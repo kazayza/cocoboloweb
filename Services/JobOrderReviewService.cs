@@ -1,0 +1,741 @@
+using System.Data;
+using System.Data.Common;
+using COCOBOLOERPNEW.DTOs;
+using COCOBOLOERPNEW.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace COCOBOLOERPNEW.Services;
+
+public class JobOrderReviewService
+{
+    public const string PhaseReviewing = "Reviewing";
+    public const string PhaseWaiting = "WaitingManagers";
+    public const string PhaseFollowUp = "FollowUp";
+
+    public const string KindInquiry = "Inquiry";
+    public const string KindNote = "Note";
+    public const string KindComment = "Comment";
+    public const string KindFinish = "Finish";
+    public const string KindPreliminary = "Preliminary";
+    public const string KindChange = "Change";
+
+    public const string SeatFactory = "Factory";
+    public const string SeatProduction = "Production";
+    public const string TargetDesign = "Design";
+    public const string TargetSales = "Sales";
+
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
+    private readonly NotificationService _notify;
+
+    public JobOrderReviewService(IDbContextFactory<db24804Context> dbFactory, NotificationService notify)
+    {
+        _dbFactory = dbFactory;
+        _notify = notify;
+    }
+
+    public async Task<JobOrderReviewView> GetAsync(int partyId, string? username)
+    {
+        if (partyId <= 0)
+            return new JobOrderReviewView();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return new JobOrderReviewView();
+
+        await EnsureStateAsync(db, partyId);
+        var state = await ReadStateAsync(db, partyId);
+        var actor = await ActorAsync(db, username, partyId);
+        var entries = await ReadEntriesAsync(db, partyId);
+        return new JobOrderReviewView
+        {
+            Ready = true,
+            Phase = state.Phase,
+            RoundNo = state.RoundNo,
+            FactoryCloseKind = state.FactoryCloseKind,
+            ProductionCloseKind = state.ProductionCloseKind,
+            Entries = entries,
+            CanFinish = actor.CanFinish && state.Phase == PhaseReviewing,
+            CanReopen = actor.CanFinish && state.Phase == PhaseFollowUp,
+            CanInquire = actor.CanFinish,
+            CanNote = actor.CanNote,
+            CanComment = actor.CanComment,
+            CanCloseFactory = actor.CanCloseFactory && state.Phase == PhaseWaiting && string.IsNullOrWhiteSpace(state.FactoryCloseKind),
+            CanCloseProduction = actor.CanCloseProduction && state.Phase == PhaseWaiting && string.IsNullOrWhiteSpace(state.ProductionCloseKind)
+        };
+    }
+
+    public async Task<(bool Ok, string Message)> AddAsync(
+        int partyId, string kind, string? body, string? target, string? seat, bool affectsCost, string? username)
+    {
+        if (partyId <= 0)
+            return (false, "الجوب أوردر غير محدد.");
+        var text = body?.Trim() ?? "";
+        if (kind != KindPreliminary && string.IsNullOrWhiteSpace(text))
+            return (false, "اكتب النص.");
+        if (text.Length > 1000)
+            text = text[..1000];
+        if (kind == KindPreliminary && string.IsNullOrWhiteSpace(text))
+            text = "اعتماد مبدئي.";
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return (false, "شغّل سكربت مراجعة الجوب أوردر مرة واحدة.");
+
+        await EnsureStateAsync(db, partyId);
+        var state = await ReadStateAsync(db, partyId);
+        var actor = await ActorAsync(db, username, partyId);
+        var by = string.IsNullOrWhiteSpace(username) ? "System" : username.Trim();
+
+        switch (kind)
+        {
+            case KindInquiry:
+                if (!actor.CanFinish)
+                    return (false, "الاستفسار من مراجعة مهندس التنفيذ.");
+                if (target != TargetDesign && target != TargetSales)
+                    return (false, "اختر مهندس التصميم أو موظف المبيعات.");
+                break;
+            case KindNote:
+                if (!actor.CanNote)
+                    return (false, "ليس لديك صلاحية إضافة ملاحظة.");
+                break;
+            case KindComment:
+                if (!actor.CanComment)
+                    return (false, "التعليق لمدير المصنع أو مدير الإنتاج.");
+                break;
+            case KindFinish:
+                if (!actor.CanFinish)
+                    return (false, "إنهاء المراجعة لمهندس التنفيذ.");
+                if (state.Phase != PhaseReviewing)
+                    return (false, "المراجعة ليست في دور مهندس التنفيذ.");
+                break;
+            case KindPreliminary:
+            case KindChange:
+                if (seat != SeatFactory && seat != SeatProduction)
+                    return (false, "اختر دور المدير.");
+                if (seat == SeatFactory && !actor.CanCloseFactory)
+                    return (false, "اعتماد مدير المصنع له أو للأدمن.");
+                if (seat == SeatProduction && !actor.CanCloseProduction)
+                    return (false, "اعتماد مدير الإنتاج له أو للأدمن.");
+                if (state.Phase != PhaseWaiting)
+                    return (false, "دور المديرين يبدأ بعد إنهاء مراجعة مهندس التنفيذ.");
+                if (seat == SeatFactory && !string.IsNullOrWhiteSpace(state.FactoryCloseKind))
+                    return (false, "مدير المصنع أغلق دوره في هذه الجولة.");
+                if (seat == SeatProduction && !string.IsNullOrWhiteSpace(state.ProductionCloseKind))
+                    return (false, "مدير الإنتاج أغلق دوره في هذه الجولة.");
+                if (kind == KindChange && string.IsNullOrWhiteSpace(body))
+                    return (false, "اكتب طلب التعديل.");
+                break;
+            default:
+                return (false, "نوع المراجعة غير معروف.");
+        }
+
+        await InsertAsync(db, partyId, state.RoundNo, kind, text, target, kind == KindChange && affectsCost, by);
+
+        if (kind == KindFinish)
+        {
+            await ExecAsync(db, @"
+UPDATE dbo.JobOrderReviewStates
+SET Phase = @phase, ExecutionFinishedAt = GETDATE()
+WHERE PartyId = @party AND Phase = @reviewing",
+                ("@phase", PhaseWaiting), ("@party", partyId), ("@reviewing", PhaseReviewing));
+            await NotifyManagersAsync(db, partyId, by);
+            return (true, "انتهت المراجعة. وصل الإشعار لمدير المصنع ومدير الإنتاج.");
+        }
+
+        if (kind == KindInquiry)
+        {
+            await NotifyInquiryAsync(db, partyId, target!, text, by);
+            return (true, "تم إرسال الاستفسار.");
+        }
+
+        if (kind is KindPreliminary or KindChange)
+        {
+            var column = seat == SeatFactory ? "FactoryCloseKind" : "ProductionCloseKind";
+            var stored = kind == KindChange ? KindChange : KindPreliminary;
+            await ExecAsync(db, $@"
+UPDATE dbo.JobOrderReviewStates
+SET {column} = @kind
+WHERE PartyId = @party AND Phase = @phase AND {column} IS NULL",
+                ("@kind", stored), ("@party", partyId), ("@phase", PhaseWaiting));
+            var sent = await TrySendFollowUpAsync(db, partyId, by);
+            return (true, sent
+                ? "أُغلق الدور، ووصل الإشعار لمتابعة العميل."
+                : "أُغلق الدور. الإشعار ينتظر إغلاق المدير الآخر.");
+        }
+
+        return (true, "تم التسجيل.");
+    }
+
+    public async Task<(bool Ok, string Message)> ReopenAsync(int partyId, string? username)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return (false, "شغّل سكربت مراجعة الجوب أوردر مرة واحدة.");
+        var actor = await ActorAsync(db, username, partyId);
+        if (!actor.CanFinish)
+            return (false, "إعادة الفتح لمهندس التنفيذ.");
+        var count = await ExecAsync(db, @"
+UPDATE dbo.JobOrderReviewStates
+SET RoundNo = RoundNo + 1,
+    Phase = @phase,
+    ExecutionFinishedAt = NULL,
+    FactoryCloseKind = NULL,
+    ProductionCloseKind = NULL,
+    FollowUpSentAt = NULL
+WHERE PartyId = @party AND Phase = @follow",
+            ("@phase", PhaseReviewing), ("@party", partyId), ("@follow", PhaseFollowUp));
+        return count == 1
+            ? (true, "عادت المراجعة إلى مهندس التنفيذ.")
+            : (false, "لا توجد متابعة مغلقة لإعادة فتحها.");
+    }
+
+    public async Task NotifyApprovedAsync(
+        int partyId, string? customerName, string? invoiceNo, DateTime? due, int executionOrderId, int invoiceId, string? actor)
+    {
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            var name = string.IsNullOrWhiteSpace(customerName) ? "العميل" : customerName.Trim();
+            var number = string.IsNullOrWhiteSpace(invoiceNo) ? $"#{invoiceId}" : invoiceNo.Trim();
+            var dueText = due.HasValue ? due.Value.ToString("yyyy/MM/dd") : "غير محدد";
+            var message = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. حضّروا اجتماع الخطة في أقرب وقت. الدعوة يرسلها مهندس التصميم.";
+            var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim();
+            var executionForm = $"sales/invoices/{invoiceId}/execution";
+            await SendRoleAsync(db, SystemRoles.FactoryManager, "اعتماد أمر التنفيذ", message, by, executionForm, "Transactions", invoiceId);
+            await SendRoleAsync(db, SystemRoles.ProductionManager, "اعتماد أمر التنفيذ", message, by, executionForm, "Transactions", invoiceId);
+            foreach (var username in await ExecutionRecipientsAsync(db, partyId))
+            {
+                if (string.Equals(username, by, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var form = partyId > 0 ? $"customers/{partyId}/job-spec" : "job-spec";
+                await _notify.AddAsync("اعتماد أمر التنفيذ", message, username, by, form, "Parties", null);
+            }
+            var invite = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. أرسل دعوة اجتماع الخطة.";
+            var planForm = $"factory/production-plans/{executionOrderId}";
+            foreach (var username in await DesignReviewRecipientsAsync(partyId))
+            {
+                if (string.IsNullOrWhiteSpace(username) || string.Equals(username, by, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                await _notify.AddAsync("دعوة اجتماع الخطة", invite, username, by, planForm, "ExecutionOrders", executionOrderId);
+            }
+        }
+        catch
+        {
+            // الاعتماد محفوظ حتى لو الإشعار فشل
+        }
+    }
+
+    private async Task<bool> TrySendFollowUpAsync(db24804Context db, int partyId, string actor)
+    {
+        var state = await ReadStateAsync(db, partyId);
+        if (state.Phase != PhaseWaiting
+            || string.IsNullOrWhiteSpace(state.FactoryCloseKind)
+            || string.IsNullOrWhiteSpace(state.ProductionCloseKind)
+            || state.FollowUpSentAt.HasValue)
+            return false;
+
+        var changes = await ReadEntriesAsync(db, partyId);
+        var roundChanges = changes
+            .Where(e => e.RoundNo == state.RoundNo && e.Kind == KindChange)
+            .ToList();
+        var changeLines = roundChanges
+            .Select(e => e.Body)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Take(4)
+            .ToList();
+        var touchesCost = roundChanges.Any(e => e.AffectsCost);
+        var partyName = await PartyNameAsync(db, partyId);
+        var message = changeLines.Count > 0
+            ? $"جوب أوردر العميل {partyName}: طُلب تعديل قبل اعتماد أمر التنفيذ. {string.Join(" ", changeLines)}"
+            : $"جوب أوردر العميل {partyName}: الاعتماد المبدئي اكتمل من مدير المصنع ومدير الإنتاج. تابع مع العميل اعتماد أمر التنفيذ.";
+        if (message.Length > 900)
+            message = message[..900];
+
+        var marked = await ExecAsync(db, @"
+UPDATE dbo.JobOrderReviewStates
+SET Phase = @phase, FollowUpSentAt = GETDATE()
+WHERE PartyId = @party AND FollowUpSentAt IS NULL
+  AND FactoryCloseKind IS NOT NULL AND ProductionCloseKind IS NOT NULL",
+            ("@phase", PhaseFollowUp), ("@party", partyId));
+        if (marked != 1)
+            return false;
+
+        var form = $"customers/{partyId}/job-spec";
+        foreach (var username in await FollowUpRecipientsAsync(db, partyId))
+        {
+            if (string.Equals(username, actor, StringComparison.OrdinalIgnoreCase))
+                continue;
+            await _notify.AddAsync("متابعة اعتماد أمر التنفيذ", message, username, actor, form, "Parties", null);
+        }
+        if (touchesCost)
+            await NotifyCostReviewAsync(db, partyId, partyName, actor, "طلب تعديل المواصفات يمس التكلفة. راجعوا التكلفة والمدة. سعر البيع لا يُكتب من المصنع.");
+        return true;
+    }
+
+    public async Task NotifyCostReviewAsync(db24804Context db, int partyId, string? partyName, string actor, string reason)
+    {
+        var name = string.IsNullOrWhiteSpace(partyName) ? await PartyNameAsync(db, partyId) : partyName.Trim();
+        var message = $"جوب أوردر العميل {name}: {reason}";
+        if (message.Length > 900)
+            message = message[..900];
+        var form = partyId > 0 ? $"customers/{partyId}/job-spec" : "job-spec";
+        await SendRoleAsync(db, "factory", "مراجعة تكلفة المواصفات", message, actor, form, "Parties", null);
+        await SendRoleAsync(db, SystemRoles.FactoryManager, "مراجعة تكلفة المواصفات", message, actor, form, "Parties", null);
+        var engineer = await ExecutionRecipientsAsync(db, partyId);
+        foreach (var username in engineer)
+        {
+            if (string.Equals(username, actor, StringComparison.OrdinalIgnoreCase))
+                continue;
+            await _notify.AddAsync("مراجعة مواصفات التنفيذ", $"جوب أوردر العميل {name}: تغيّرت مواصفة تمس التكلفة. راجع المواصفات. التكلفة ليست من دورك.", username, actor, form, "Parties", null);
+        }
+    }
+
+    private async Task NotifyManagersAsync(db24804Context db, int partyId, string actor)
+    {
+        var partyName = await PartyNameAsync(db, partyId);
+        var message = $"جوب أوردر العميل {partyName}: أنهى مهندس التنفيذ المراجعة. سجّل اعتمادًا مبدئيًا أو طلب تعديل. الاعتماد المبدئي لا يعتمد أمر التنفيذ.";
+        var form = $"customers/{partyId}/job-spec";
+        await SendRoleAsync(db, SystemRoles.FactoryManager, "مراجعة جوب أوردر", message, actor, form, "Parties", null);
+        await SendRoleAsync(db, SystemRoles.ProductionManager, "مراجعة جوب أوردر", message, actor, form, "Parties", null);
+    }
+
+    private async Task NotifyInquiryAsync(db24804Context db, int partyId, string target, string text, string actor)
+    {
+        var partyName = await PartyNameAsync(db, partyId);
+        var preview = text.Length > 180 ? text[..180] + "…" : text;
+        var message = $"جوب أوردر العميل {partyName}: استفسار من مهندس التنفيذ. {preview}";
+        var form = $"customers/{partyId}/job-spec";
+        var recipients = target == TargetDesign
+            ? await DesignRecipientsAsync(db, partyId)
+            : await SalesRecipientsAsync(db, partyId);
+        foreach (var username in recipients)
+        {
+            if (string.Equals(username, actor, StringComparison.OrdinalIgnoreCase))
+                continue;
+            await _notify.AddAsync("استفسار جوب أوردر", message, username, actor, form, "Parties", null);
+        }
+    }
+
+    private async Task SendRoleAsync(db24804Context db, string role, string title, string message, string actor, string form, string table, int? relatedId)
+    {
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Username != null && u.Role != null)
+            .Select(u => new { u.Username, u.Role })
+            .ToListAsync();
+        var norm = role.Replace(" ", "");
+        foreach (var user in users)
+        {
+            var current = (user.Role ?? "").Replace(" ", "");
+            if (!current.Equals(norm, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (string.Equals(user.Username, actor, StringComparison.OrdinalIgnoreCase))
+                continue;
+            await _notify.AddAsync(title, message, user.Username!, actor, form, table, relatedId);
+        }
+    }
+
+    private async Task<List<string>> FollowUpRecipientsAsync(db24804Context db, int partyId)
+    {
+        var people = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in await DesignRecipientsAsync(db, partyId))
+            people.Add(name);
+        foreach (var name in await SalesRecipientsAsync(db, partyId))
+            people.Add(name);
+        return people.ToList();
+    }
+
+    public async Task<List<string>> DesignReviewRecipientsAsync(int partyId)
+    {
+        if (partyId <= 0)
+            return new List<string>();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
+        if (!string.IsNullOrWhiteSpace(assigned))
+            return new List<string> { assigned };
+        var branch = await DealBranchAsync(db, partyId);
+        if (!branch.HasValue)
+            return new List<string>();
+        return await RoleUsernamesAsync(db, SystemRoles.DesignEngineer, branch);
+    }
+
+    private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)
+    {
+        var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
+        if (!string.IsNullOrWhiteSpace(assigned))
+            return new List<string> { assigned };
+        var branch = await DealBranchAsync(db, partyId);
+        return await RoleUsernamesAsync(db, SystemRoles.DesignEngineer, branch);
+    }
+
+    private async Task<List<string>> SalesRecipientsAsync(db24804Context db, int partyId)
+    {
+        var quote = await db.Quotations.AsNoTracking()
+            .Where(q => q.PartyId == partyId && q.Status == QuotationStatuses.Accepted)
+            .OrderByDescending(q => q.QuotationId)
+            .Select(q => new { q.CreatedBy, q.EmpId })
+            .FirstOrDefaultAsync();
+        if (!string.IsNullOrWhiteSpace(quote?.CreatedBy))
+            return new List<string> { quote.CreatedBy };
+        if (quote?.EmpId is int employeeId)
+        {
+            var username = await db.Users.AsNoTracking()
+                .Where(u => u.EmployeeId == employeeId && u.IsActive != false && u.Username != null)
+                .Select(u => u.Username)
+                .FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(username))
+                return new List<string> { username };
+        }
+        return new List<string>();
+    }
+
+    private async Task<List<string>> ExecutionRecipientsAsync(db24804Context db, int partyId)
+    {
+        if (partyId <= 0)
+            return new List<string>();
+        var assigned = await AssignedUsernameAsync(db, partyId, "ExecutionEmployeeId");
+        if (!string.IsNullOrWhiteSpace(assigned))
+            return new List<string> { assigned };
+        return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, await FactoryBranchIdAsync(db));
+    }
+
+    private async Task<string?> AssignedUsernameAsync(db24804Context db, int partyId, string column)
+    {
+        if (!await TableExistsAsync(db, "JobOrderEngineers"))
+            return null;
+        var employeeId = await ScalarAsync<int?>(db, $@"
+SELECT {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        if (employeeId is not int id)
+            return null;
+        return await db.Users.AsNoTracking()
+            .Where(u => u.EmployeeId == id && u.IsActive != false && u.Username != null)
+            .Select(u => u.Username)
+            .FirstOrDefaultAsync();
+    }
+
+    private async Task<List<string>> RoleUsernamesAsync(db24804Context db, string role, int? branchId)
+    {
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Username != null && u.Role != null && u.EmployeeId != null)
+            .Select(u => new { u.Username, u.Role, u.EmployeeId, u.DefaultBranchId })
+            .ToListAsync();
+        var matched = users.Where(u => (u.Role ?? "").Replace(" ", "").Equals(role.Replace(" ", ""), StringComparison.OrdinalIgnoreCase)).ToList();
+        if (!branchId.HasValue)
+            return matched.Select(u => u.Username!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var ids = matched.Select(u => u.EmployeeId!.Value).Distinct().ToList();
+        var branches = ids.Count == 0
+            ? new Dictionary<int, int?>()
+            : await db.Employees.AsNoTracking()
+                .Where(e => ids.Contains(e.EmployeeId))
+                .ToDictionaryAsync(e => e.EmployeeId, e => e.BranchId);
+        return matched
+            .Where(u =>
+            {
+                var branch = u.DefaultBranchId;
+                if (u.EmployeeId is int id && branches.TryGetValue(id, out var employeeBranch) && employeeBranch.HasValue)
+                    branch = employeeBranch;
+                return branch == branchId;
+            })
+            .Select(u => u.Username!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private async Task<ReviewActor> ActorAsync(db24804Context db, string? username, int partyId)
+    {
+        if (string.IsNullOrWhiteSpace(username))
+            return new ReviewActor();
+        var user = await db.Users.AsNoTracking()
+            .Where(u => u.Username == username && u.IsActive != false)
+            .Select(u => new { u.EmployeeId, u.Role })
+            .FirstOrDefaultAsync();
+        if (user == null)
+            return new ReviewActor();
+        var role = (user.Role ?? "").Replace(" ", "");
+        var admin = role.Equals("Admin", StringComparison.OrdinalIgnoreCase);
+        var executionRole = role.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase);
+        var designRole = role.Equals(SystemRoles.DesignEngineer, StringComparison.OrdinalIgnoreCase);
+        var sales = role.Equals(SystemRoles.Sales, StringComparison.OrdinalIgnoreCase)
+            || role.Equals(SystemRoles.SalesManager, StringComparison.OrdinalIgnoreCase);
+        var factoryManager = role.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase);
+        var productionManager = role.Equals(SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase);
+        int? executionEmployee = null;
+        int? designEmployee = null;
+        if (await TableExistsAsync(db, "JobOrderEngineers"))
+        {
+            executionEmployee = await ScalarAsync<int?>(db, "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+            designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        }
+        var isAssignedExecution = user.EmployeeId.HasValue && user.EmployeeId == executionEmployee;
+        var executionOpen = !executionEmployee.HasValue && executionRole;
+        var canFinish = admin || isAssignedExecution || executionOpen;
+        var isAssignedDesign = user.EmployeeId.HasValue && user.EmployeeId == designEmployee;
+        return new ReviewActor
+        {
+            CanFinish = canFinish,
+            CanNote = admin || canFinish || sales || designRole || isAssignedDesign || factoryManager || productionManager,
+            CanComment = admin || factoryManager || productionManager,
+            CanCloseFactory = admin || factoryManager,
+            CanCloseProduction = admin || productionManager
+        };
+    }
+
+    private static async Task<string> PartyNameAsync(db24804Context db, int partyId)
+    {
+        return await db.Parties.AsNoTracking()
+            .Where(p => p.PartyId == partyId)
+            .Select(p => p.PartyName)
+            .FirstOrDefaultAsync() ?? "العميل";
+    }
+
+    private async Task<int?> DealBranchAsync(db24804Context db, int partyId)
+    {
+        var quote = await db.Quotations.AsNoTracking()
+            .Where(q => q.PartyId == partyId && q.Status == QuotationStatuses.Accepted)
+            .OrderByDescending(q => q.QuotationId)
+            .Select(q => new { q.EmpId, q.CreatedBy, q.WarehouseId })
+            .FirstOrDefaultAsync();
+        if (quote == null)
+            return null;
+        if (quote.EmpId is int employeeId)
+        {
+            var branch = await db.Employees.AsNoTracking().Where(e => e.EmployeeId == employeeId).Select(e => e.BranchId).FirstOrDefaultAsync();
+            if (branch.HasValue) return branch;
+        }
+        if (!string.IsNullOrWhiteSpace(quote.CreatedBy))
+        {
+            var user = await db.Users.AsNoTracking()
+                .Where(u => u.Username == quote.CreatedBy)
+                .Select(u => new { u.EmployeeId, u.DefaultBranchId })
+                .FirstOrDefaultAsync();
+            if (user?.EmployeeId is int linked)
+            {
+                var branch = await db.Employees.AsNoTracking().Where(e => e.EmployeeId == linked).Select(e => e.BranchId).FirstOrDefaultAsync();
+                if (branch.HasValue) return branch;
+            }
+            if (user?.DefaultBranchId is int preferred)
+                return preferred;
+        }
+        if (quote.WarehouseId is int warehouse)
+        {
+            var branch = await db.Warehouses.AsNoTracking().Where(w => w.WarehouseId == warehouse).Select(w => w.BranchId).FirstOrDefaultAsync();
+            return branch == 0 ? null : branch;
+        }
+        return null;
+    }
+
+    private async Task<int?> FactoryBranchIdAsync(db24804Context db)
+    {
+        var branches = await db.Branches.AsNoTracking()
+            .Where(b => b.IsActive)
+            .Select(b => new { b.BranchId, b.BranchCode, b.BranchNameAr })
+            .ToListAsync();
+        return branches.FirstOrDefault(b => string.Equals((b.BranchCode ?? "").Trim(), "3", StringComparison.OrdinalIgnoreCase))?.BranchId
+            ?? branches.FirstOrDefault(b => b.BranchId == 3)?.BranchId
+            ?? branches.FirstOrDefault(b => (b.BranchNameAr ?? "").Contains("مصنع"))?.BranchId;
+    }
+
+    private async Task EnsureStateAsync(db24804Context db, int partyId)
+    {
+        await ExecAsync(db, @"
+IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderReviewStates WHERE PartyId = @party)
+    INSERT INTO dbo.JobOrderReviewStates (PartyId) VALUES (@party)",
+            ("@party", partyId));
+    }
+
+    private async Task InsertAsync(db24804Context db, int partyId, int round, string kind, string body, string? target, bool affectsCost, string by)
+    {
+        await ExecAsync(db, @"
+INSERT INTO dbo.JobOrderReviews (PartyId, RoundNo, Kind, Body, TargetSeat, AffectsCost, CreatedBy)
+VALUES (@party, @round, @kind, @body, @target, @cost, @by)",
+            ("@party", partyId), ("@round", round), ("@kind", kind), ("@body", body),
+            ("@target", (object?)target ?? DBNull.Value), ("@cost", affectsCost), ("@by", by));
+    }
+
+    private async Task<ReviewState> ReadStateAsync(db24804Context db, int partyId)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+SELECT RoundNo, Phase, FactoryCloseKind, ProductionCloseKind, FollowUpSentAt
+FROM dbo.JobOrderReviewStates WHERE PartyId = @party";
+            Add(cmd, "@party", partyId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return new ReviewState { RoundNo = 1, Phase = PhaseReviewing };
+            return new ReviewState
+            {
+                RoundNo = reader.GetInt32(0),
+                Phase = reader.GetString(1),
+                FactoryCloseKind = reader.IsDBNull(2) ? null : reader.GetString(2),
+                ProductionCloseKind = reader.IsDBNull(3) ? null : reader.GetString(3),
+                FollowUpSentAt = reader.IsDBNull(4) ? null : reader.GetDateTime(4)
+            };
+        });
+    }
+
+    private async Task<List<JobOrderReviewEntry>> ReadEntriesAsync(db24804Context db, int partyId)
+    {
+        var rows = await WithConnectionAsync(db, async conn =>
+        {
+            var list = new List<JobOrderReviewEntry>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+SELECT TOP 20 ReviewId, RoundNo, Kind, Body, TargetSeat, AffectsCost, CreatedBy, CreatedAt
+FROM dbo.JobOrderReviews
+WHERE PartyId = @party
+ORDER BY ReviewId DESC";
+            Add(cmd, "@party", partyId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                list.Add(new JobOrderReviewEntry
+                {
+                    ReviewId = reader.GetInt32(0),
+                    RoundNo = reader.GetInt32(1),
+                    Kind = reader.GetString(2),
+                    Body = reader.GetString(3),
+                    TargetSeat = reader.IsDBNull(4) ? null : reader.GetString(4),
+                    AffectsCost = !reader.IsDBNull(5) && Convert.ToBoolean(reader.GetValue(5)),
+                    CreatedBy = reader.GetString(6),
+                    CreatedAt = reader.GetDateTime(7)
+                });
+            }
+            return list;
+        });
+        rows.Reverse();
+        return rows;
+    }
+
+    private static async Task<bool> TablesReadyAsync(db24804Context db) =>
+        await TableExistsAsync(db, "JobOrderReviewStates") && await TableExistsAsync(db, "JobOrderReviews");
+
+    private static async Task<bool> TableExistsAsync(db24804Context db, string name)
+    {
+        var value = await ScalarAsync<int>(db, "SELECT CASE WHEN OBJECT_ID(@name, N'U') IS NULL THEN 0 ELSE 1 END", ("@name", "dbo." + name));
+        return value == 1;
+    }
+
+    private static async Task<T?> ScalarAsync<T>(db24804Context db, string sql, params (string Name, object Value)[] parameters)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            foreach (var parameter in parameters)
+                Add(cmd, parameter.Name, parameter.Value);
+            var value = await cmd.ExecuteScalarAsync();
+            if (value == null || value == DBNull.Value)
+                return default;
+            return (T)Convert.ChangeType(value, Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T));
+        });
+    }
+
+    private static async Task<int> ExecAsync(db24804Context db, string sql, params (string Name, object Value)[] parameters)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            foreach (var parameter in parameters)
+                Add(cmd, parameter.Name, parameter.Value);
+            return await cmd.ExecuteNonQueryAsync();
+        });
+    }
+
+    private static void Add(DbCommand cmd, string name, object value)
+    {
+        var parameter = cmd.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value ?? DBNull.Value;
+        cmd.Parameters.Add(parameter);
+    }
+
+    private static async Task<T> WithConnectionAsync<T>(db24804Context db, Func<DbConnection, Task<T>> action)
+    {
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened)
+            await connection.OpenAsync();
+        try
+        {
+            return await action(connection);
+        }
+        finally
+        {
+            if (opened)
+                await connection.CloseAsync();
+        }
+    }
+
+    private sealed class ReviewState
+    {
+        public int RoundNo { get; init; }
+        public string Phase { get; init; } = PhaseReviewing;
+        public string? FactoryCloseKind { get; init; }
+        public string? ProductionCloseKind { get; init; }
+        public DateTime? FollowUpSentAt { get; init; }
+    }
+
+    private sealed class ReviewActor
+    {
+        public bool CanFinish { get; init; }
+        public bool CanNote { get; init; }
+        public bool CanComment { get; init; }
+        public bool CanCloseFactory { get; init; }
+        public bool CanCloseProduction { get; init; }
+    }
+}
+
+public sealed class JobOrderReviewView
+{
+    public bool Ready { get; init; }
+    public string Phase { get; init; } = JobOrderReviewService.PhaseReviewing;
+    public int RoundNo { get; init; } = 1;
+    public string? FactoryCloseKind { get; init; }
+    public string? ProductionCloseKind { get; init; }
+    public bool CanFinish { get; init; }
+    public bool CanReopen { get; init; }
+    public bool CanInquire { get; init; }
+    public bool CanNote { get; init; }
+    public bool CanComment { get; init; }
+    public bool CanCloseFactory { get; init; }
+    public bool CanCloseProduction { get; init; }
+    public List<JobOrderReviewEntry> Entries { get; init; } = new();
+
+    public string PhaseText => Phase switch
+    {
+        JobOrderReviewService.PhaseWaiting => "بانتظار مدير المصنع ومدير الإنتاج",
+        JobOrderReviewService.PhaseFollowUp => "بانتظار متابعة المبيعات والتصميم مع العميل",
+        _ => "بانتظار مراجعة مهندس التنفيذ"
+    };
+
+    public static string CloseText(string? kind) => kind switch
+    {
+        JobOrderReviewService.KindChange => "طلب تعديل",
+        JobOrderReviewService.KindPreliminary => "اعتماد مبدئي",
+        _ => "لم يُغلق"
+    };
+}
+
+public sealed class JobOrderReviewEntry
+{
+    public int ReviewId { get; init; }
+    public int RoundNo { get; init; }
+    public string Kind { get; init; } = "";
+    public string Body { get; init; } = "";
+    public string? TargetSeat { get; init; }
+    public bool AffectsCost { get; init; }
+    public string CreatedBy { get; init; } = "";
+    public DateTime CreatedAt { get; init; }
+
+    public string KindText => Kind switch
+    {
+        JobOrderReviewService.KindInquiry => TargetSeat == JobOrderReviewService.TargetDesign ? "استفسار لمهندس التصميم" : "استفسار لموظف المبيعات",
+        JobOrderReviewService.KindNote => "ملاحظة",
+        JobOrderReviewService.KindComment => "تعليق",
+        JobOrderReviewService.KindFinish => "إنهاء المراجعة",
+        JobOrderReviewService.KindPreliminary => "اعتماد مبدئي",
+        JobOrderReviewService.KindChange => AffectsCost ? "طلب تعديل يمس التكلفة" : "طلب تعديل",
+        _ => Kind
+    };
+}

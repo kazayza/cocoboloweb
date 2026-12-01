@@ -159,6 +159,10 @@ builder.Services.AddHostedService<ZakiRetentionService>();
 builder.Services.AddSingleton<ZakiDigestPreferences>();
 builder.Services.AddHostedService<ZakiDailyDigestService>();
 builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه التسليم قبل الموعد بأسبوع (حسب فئة التاريخ)
+builder.Services.AddScoped<ExecutionSampleService>();
+builder.Services.AddHostedService<ExecutionSampleClockService>();
+builder.Services.AddScoped<ProductionStageScheduleService>();
+builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
 builder.Services.AddScoped<ZakiUsageReportService>();
 builder.Services.AddScoped<ZakiGoldenSetService>();
@@ -201,6 +205,7 @@ builder.Services.AddScoped<IPayrollService, PayrollService>();
 builder.Services.AddScoped<IEmployeePenaltyService, EmployeePenaltyService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<JobOrderEngineerService>();
+builder.Services.AddScoped<JobOrderReviewService>();
 builder.Services.AddSingleton<ShareTokenService>();
 builder.Services.AddScoped<IQuotationExportService, QuotationExportService>();
 builder.Services.AddScoped<ISalesDeliveryStatusService, SalesDeliveryStatusService>();

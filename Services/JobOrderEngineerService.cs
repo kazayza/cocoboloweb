@@ -46,6 +46,40 @@ public class JobOrderEngineerService
         };
     }
 
+    public async Task<Dictionary<int, JobEngineerNames>> NamesForPartiesAsync(IEnumerable<int> partyIds)
+    {
+        var result = new Dictionary<int, JobEngineerNames>();
+        var ids = partyIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0) return result;
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            if (!await TablesReadyAsync(db)) return result;
+            var seats = new List<(int PartyId, int? DesignId, int? ExecutionId)>();
+            for (var i = 0; i < ids.Count; i += 400)
+                seats.AddRange(await ReadSeatsAsync(db, ids.Skip(i).Take(400).ToList()));
+            var names = await EmployeeNamesAsync(db, seats
+                .SelectMany(seat => new[] { seat.DesignId, seat.ExecutionId })
+                .Where(id => id.HasValue)
+                .Select(id => id!.Value));
+            foreach (var seat in seats)
+            {
+                names.TryGetValue(seat.DesignId ?? 0, out var design);
+                names.TryGetValue(seat.ExecutionId ?? 0, out var execution);
+                result[seat.PartyId] = new JobEngineerNames
+                {
+                    Design = seat.DesignId.HasValue ? design ?? "غير موجود" : null,
+                    Execution = seat.ExecutionId.HasValue ? execution ?? "غير موجود" : null
+                };
+            }
+        }
+        catch
+        {
+            return result;
+        }
+        return result;
+    }
+
     public async Task<bool> UserCanOpenJobAsync(string? username)
     {
         if (string.IsNullOrWhiteSpace(username))
@@ -442,6 +476,36 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
         return (design, execution);
     }
 
+    private static async Task<List<(int PartyId, int? DesignId, int? ExecutionId)>> ReadSeatsAsync(db24804Context db, List<int> ids)
+    {
+        if (ids.Count == 0) return new();
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            var parameters = new List<string>();
+            for (var i = 0; i < ids.Count; i++)
+            {
+                var name = "@p" + i;
+                parameters.Add(name);
+                Add(cmd, name, ids[i]);
+            }
+            cmd.CommandText = $@"
+SELECT PartyId, DesignEmployeeId, ExecutionEmployeeId
+FROM dbo.JobOrderEngineers
+WHERE PartyId IN ({string.Join(", ", parameters)})";
+            var rows = new List<(int, int?, int?)>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                rows.Add((
+                    reader.GetInt32(0),
+                    reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt32(2)));
+            }
+            return rows;
+        });
+    }
+
     private async Task<EngineerRow> ReadRowAsync(db24804Context db, int partyId)
     {
         return await WithConnectionAsync(db, async conn =>
@@ -536,6 +600,12 @@ IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
     }
 
     private sealed record SeatHolder(string Username, int? EmployeeId, int? BranchId);
+}
+
+public sealed class JobEngineerNames
+{
+    public string? Design { get; init; }
+    public string? Execution { get; init; }
 }
 
 public sealed class JobEngineerView

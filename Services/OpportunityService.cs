@@ -529,6 +529,8 @@ if (f.DateTo.HasValue)
             }
 
             opp.EmployeeId = dto.EmployeeId;
+            if (isNew || oldEmployeeId != opp.EmployeeId || opp.BranchId is not > 0)
+                opp.BranchId = await WorkingBranch.ResolveAsync(_db, opp.EmployeeId, userName, null);
             opp.SourceId = dto.SourceId;
             opp.AdTypeId = dto.AdTypeId;
             opp.StageId = dto.StageId;
@@ -1198,7 +1200,6 @@ if (f.DateTo.HasValue)
                     PartyType = dto.IsCompanyB2B && companyTypeId > 0 ? companyTypeId : 1,
                     IsB2B = dto.IsCompanyB2B,            // 🏢 شركة B2B — مصدر الحقيقة للعزل
                     IsActive = true,
-                    ReferralSourceId = 2,
                     CreatedBy = userName,
                     CreatedAt = now
                 };
@@ -1284,6 +1285,7 @@ if (f.DateTo.HasValue)
                     CreatedAt = now
                 };
                 ApplyClosureState(newOpp, 0, newOpp.StageId, userName, now);
+                newOpp.BranchId = await WorkingBranch.ResolveAsync(_db, newOpp.EmployeeId, userName, null);
                 _db.SalesOpportunities.Add(newOpp);
                 await _db.SaveChangesAsync();
                 opportunityId = newOpp.OpportunityId;
@@ -1314,7 +1316,10 @@ if (f.DateTo.HasValue)
                 opp.Guidance = dto.Guidance;
                 opp.LastUpdatedBy = userName;
                 opp.LastUpdatedAt = now;
+                var employeeChanged = dto.EmployeeId.HasValue && dto.EmployeeId != oldEmployeeId;
                 opp.EmployeeId = dto.EmployeeId ?? opp.EmployeeId;
+                if (employeeChanged || opp.BranchId is not > 0)
+                    opp.BranchId = await WorkingBranch.ResolveAsync(_db, opp.EmployeeId, userName, null);
                 opp.IsB2B = workflowPartyIsB2B;
                 ApplyClosureState(opp, stageBefore, opp.StageId, userName, now);
 

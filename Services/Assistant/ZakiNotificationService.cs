@@ -269,6 +269,9 @@ public class ZakiNotificationService
     if (string.Equals(form, "purchase-receipt-status", StringComparison.OrdinalIgnoreCase))
         return "/purchase-receipt-status";
 
+    if (string.Equals(form, "delivery-maintenance", StringComparison.OrdinalIgnoreCase))
+        return "/delivery-maintenance";
+
     // 🧾 فواتير المبيعات — القائمة أو تفاصيل فاتورة محددة
     if (string.Equals(form, "sales/invoices", StringComparison.OrdinalIgnoreCase))
         return notif.RelatedId.HasValue ? $"/sales/invoices/{notif.RelatedId.Value}" : "/sales";

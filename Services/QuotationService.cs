@@ -995,6 +995,7 @@ if (canViewCost && quoteIds.Any())
             ValidUntil = dto.ValidUntil,
             PartyId = dto.PartyId!.Value,
             WarehouseId = dto.WarehouseId,
+            BranchId = await WorkingBranch.ResolveAsync(_db, dto.EmpId, currentUserName, dto.WarehouseId),
             OpportunityId = dto.OpportunityId,
             EmpId = dto.EmpId,
             PricingType = quotationPricingType,
@@ -1157,7 +1158,10 @@ if (canViewCost && quoteIds.Any())
             quotation.PartyId = dto.PartyId!.Value;
             quotation.WarehouseId = dto.WarehouseId;
             quotation.OpportunityId = dto.OpportunityId;
+            var oldEmpId = quotation.EmpId;
             quotation.EmpId = dto.EmpId;
+            if (quotation.BranchId is not > 0 || oldEmpId != quotation.EmpId)
+                quotation.BranchId = await WorkingBranch.ResolveAsync(_db, quotation.EmpId, currentUserName, quotation.WarehouseId);
             quotation.PricingType = quotationPricingType;
             quotation.TotalAmount = dto.TotalAmount;
             quotation.DiscountAmount = dto.DiscountAmount ?? 0;
@@ -1636,12 +1640,16 @@ public async Task<(bool Success, string Message, int? InvoiceId)> ConvertToInvoi
         if (dueDate < invoiceDateValue)
             return (false, "تاريخ التسليم لا يسبق تاريخ الفاتورة.", null);
 
+        if (quotation.BranchId is not > 0)
+            quotation.BranchId = await WorkingBranch.ResolveAsync(_db, quotation.EmpId, currentUserName, warehouseId);
+
         // جهّز بيانات الفاتورة
         var invoiceForm = new InvoiceFormDto
         {
             TransactionDate = invoiceDateValue,
             PartyId = quotation.PartyId,
             WarehouseId = warehouseId,
+            BranchId = quotation.BranchId,
             EmpId = quotation.EmpId,
             DueDate = dueDate,
             Notes = $"تحويل من عرض السعر QT-{quotation.QuotationDate.Year}-{quotation.QuotationId:D5}" +

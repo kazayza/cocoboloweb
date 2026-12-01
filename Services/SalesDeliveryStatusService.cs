@@ -1128,6 +1128,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         // التكلفة الداخلية لا تُعرض إلا لأدوارها (11.6) — حتى داخل DTO التقدم
         var httpUserP = _http.HttpContext?.User;
         var canSeeCostP = httpUserP != null && DeliveryPermissions.CanSeeRepairCost(httpUserP);
+        var canSeeSalesAmountsP = httpUserP != null && DeliveryPermissions.CanSeeSalesAmounts(httpUserP);
 
         DeliveryMaintenanceItemDto MapMaint(DeliveryMaintenanceItem m) => new()
         {
@@ -1143,9 +1144,9 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             Status              = m.Status,
             Billable            = m.Billable,
             AdditionalChargeId  = m.AdditionalChargeId,
-            ChargeStatus        = m.AdditionalChargeId.HasValue
+            ChargeStatus        = canSeeSalesAmountsP && m.AdditionalChargeId.HasValue
                                   && chargeById.TryGetValue(m.AdditionalChargeId.Value, out var ch0) ? ch0.Status : null,
-            ChargeAmount        = m.AdditionalChargeId.HasValue
+            ChargeAmount        = canSeeSalesAmountsP && m.AdditionalChargeId.HasValue
                                   && chargeById.TryGetValue(m.AdditionalChargeId.Value, out var ch1) ? ch1.ChargeAmount : null,
             RepairCost          = canSeeCostP ? m.RepairCost : null,
             RepairCostNotes     = canSeeCostP ? m.RepairCostNotes : null,
@@ -2024,11 +2025,13 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 .Select(p => p.PartyName)
                 .FirstOrDefaultAsync() ?? "غير محدد";
 
-            var message = $"الفاتورة {info?.ReferenceNumber ?? $"#{transactionId}"} — العميل {partyName}: {breakdown}. راجع شاشة صيانة التسليمات.";
+            var reference = info?.ReferenceNumber ?? $"#{transactionId}";
+            var factoryMessage = $"الفاتورة {reference} — العميل {partyName}: {breakdown}. راجع شاشة صيانة التسليمات.";
+            var sellerMessage = $"الفاتورة {reference} — العميل {partyName}: {breakdown}. راجع متابعة التسليم.";
 
-            await _notify.NotifyRoleAsync("↩️ مرتجع صيانة من تسليمة", message, SystemRoles.ProductionManager,
+            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.ProductionManager,
                 actorUserName, "delivery-maintenance", "Transactions", transactionId);
-            await _notify.NotifyRoleAsync("↩️ مرتجع صيانة من تسليمة", message, SystemRoles.FactoryManager,
+            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.FactoryManager,
                 actorUserName, "delivery-maintenance", "Transactions", transactionId);
 
             if (salesEmployeeId.HasValue)
@@ -2038,8 +2041,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                     .Select(u => u.Username)
                     .FirstOrDefaultAsync();
                 if (!string.IsNullOrWhiteSpace(sellerUser))
-                    await _notify.AddAsync("↩️ مرتجع صيانة من تسليمة", message, sellerUser!, actorUserName,
-                        "delivery-maintenance", "Transactions", transactionId);
+                    await _notify.AddAsync("مرتجع صيانة من تسليمة", sellerMessage, sellerUser!, actorUserName,
+                        "sales-delivery-status", "Transactions", transactionId);
             }
         }
         catch (Exception ex)

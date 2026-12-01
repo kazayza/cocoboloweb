@@ -86,7 +86,16 @@ public static class SpecVariableRules
     public static bool IsCatalogVariable(SpecQuestionDto question)
         => question.ListId.HasValue
            && question.DataType != SpecDataTypes.Number
-           && !string.Equals(question.ListCode, "BEDSIZE", StringComparison.OrdinalIgnoreCase);
+           && !string.Equals(question.ListCode, "BEDSIZE", StringComparison.OrdinalIgnoreCase)
+           && !IsSizeCatalogName(question.QuestionNameAr)
+           && !IsSizeCatalogName(question.ListNameAr);
+
+    private static bool IsSizeCatalogName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return false;
+        var compact = new string(name.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        return compact is "مقاسات" or "المقاس" or "مقاس" or "تسميةالمقاس";
+    }
 
     private static readonly string[] BasicDimensionNames = { "الطول", "العرض", "الارتفاع", "العمق", "القطر" };
 

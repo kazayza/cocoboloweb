@@ -11,6 +11,8 @@ public partial class SalesOpportunity
 
     public int? EmployeeId { get; set; }
 
+    public int? BranchId { get; set; }
+
     public int? SourceId { get; set; }
 
     public int? AdTypeId { get; set; }

@@ -14,6 +14,8 @@ public partial class Quotation
 
     public int? WarehouseId { get; set; }
 
+    public int? BranchId { get; set; }
+
     public string? PricingType { get; set; }
 
     public decimal TotalAmount { get; set; }

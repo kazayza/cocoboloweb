@@ -2,6 +2,7 @@
 @page "/customers/{PartyId:int}/job-spec"
 @page "/products/{ProductId:int}/job-spec"
 @attribute [Authorize]
+@implements IAsyncDisposable
 
 @using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Models
@@ -13,7 +14,7 @@
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Hosting
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject ISpecService SpecService
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
@@ -21,6 +22,8 @@
 @inject ISnackbar Snackbar
 @inject NotificationService NotificationService
 @inject JobOrderEngineerService Engineers
+@inject JobOrderReviewService Reviews
+@inject ExecutionSampleService Samples
 @inject IWebHostEnvironment Env
 
 <PageTitle>جوب أوردر</PageTitle>
@@ -53,9 +56,10 @@ else if (_searchMode)
             </div>
         </header>
         <section class="js-card js-search-card">
+            <label class="js-label" for="js-customer-search">العميل</label>
             <div class="js-search-wrap">
                 <MudIcon Icon="@Icons.Material.Filled.Search" />
-                <input class="js-search" @bind="_customerSearch" @bind:event="oninput" placeholder="اسم العميل أو رقم الهاتف" />
+                <input id="js-customer-search" class="js-search" @bind="_customerSearch" @bind:event="oninput" placeholder="اسم العميل أو رقم الهاتف" />
             </div>
             <p class="js-meta">@FilteredCustomers.Count نتيجة</p>
             @if (FilteredCustomers.Count == 0)
@@ -84,300 +88,622 @@ else if (_searchMode)
 else
 {
     <div class="js-page" dir="rtl">
-        <header class="js-head">
+        <header class="js-head js-file-head">
             <div class="js-id">
-                <span class="js-mark"><MudIcon Icon="@Icons.Material.Filled.Description" /></span>
+                <button type="button" class="js-back js-no-print" @onclick="GoBack" aria-label="رجوع">
+                    <MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" />
+                </button>
                 <div>
-                    <div class="js-title-line">
-                        <h1>جوب أوردر</h1>
-                        <span class="js-badge">ملف المواصفات</span>
-                    </div>
-                    <div class="js-contact">
-                        <span><MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" /> @(_partyId > 0 ? _partyName : (VisibleCards.FirstOrDefault()?.Name ?? "منتج غير مرتبط بعميل"))</span>
-                        @if (!string.IsNullOrWhiteSpace(_partyPhone))
-                        {
-                            <span><MudIcon Icon="@Icons.Material.Filled.Phone" Size="Size.Small" /> @_partyPhone</span>
+                    <div class="js-kicker">جوب أوردر</div>
+                    <h1>@(_partyId > 0 ? _partyName : (OpenCard?.Name ?? "منتج غير مرتبط بعميل"))</h1>
+                    @if (!string.IsNullOrWhiteSpace(_partyPhone))
+                    {
+                        <div class="js-phone">
+                            <span>@_partyPhone</span>
                             <button type="button" class="js-copy js-no-print" @onclick="CopyPhone">
                                 <MudIcon Icon="@(_phoneCopied ? Icons.Material.Filled.Check : Icons.Material.Filled.ContentCopy)" Size="Size.Small" />
                                 <span>@(_phoneCopied ? "تم النسخ" : "نسخ")</span>
                             </button>
-                        }
-                    </div>
+                        </div>
+                    }
                 </div>
             </div>
             <div class="js-actions js-no-print">
-                @if (_partyId > 0)
+                @if (_canAsk)
                 {
-                    <button type="button" class="js-act gold" @onclick="AddAnother"><MudIcon Icon="@Icons.Material.Filled.AddBox" Size="Size.Small" /> منتج آخر</button>
+                    <button type="button" class="js-act" @onclick="OpenOpinion">طلب رأي</button>
                 }
                 <button type="button" class="js-act" @onclick="OpenAllInquiries"><MudIcon Icon="@Icons.Material.Filled.QuestionAnswer" Size="Size.Small" /> الاستفسارات @InquiryCount</button>
                 <button type="button" class="js-act" disabled="@_printing" @onclick="Print"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
-                <button type="button" class="js-act" @onclick="GoBack"><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /> رجوع</button>
             </div>
         </header>
+        @if (_opinionOpen)
+        {
+            <section class="js-opinion js-no-print" aria-label="طلب رأي">
+                <label class="js-label" for="js-opinion-text">طلب الرأي</label>
+                <textarea id="js-opinion-text" class="js-target" rows="4" @bind="_opinionText" placeholder="ما المطلوب مراجعته فنياً؟"></textarea>
+                <div class="js-opinion-tools">
+                    <button type="button" class="js-reply-btn" disabled="@(_opinionLoading || _opinionPeople.Count == 0)" @onclick="ToggleAllOpinion">@(OpinionAllSelected ? "إلغاء الكل" : "اختيار الكل")</button>
+                    <span>@_opinionPeople.Count(p => p.Selected) من @_opinionPeople.Count</span>
+                </div>
+                @if (_opinionLoading)
+                {
+                    <p class="js-hint">جاري تحميل الأسماء...</p>
+                }
+                else if (_opinionPeople.Count == 0)
+                {
+                    <p class="js-hint">لا يوجد مستخدمون في أدوار مهندس التنفيذ أو مدير المصنع أو مدير الإنتاج.</p>
+                }
+                else
+                {
+                    <div class="js-opinion-list">
+                        @foreach (var group in _opinionPeople.GroupBy(p => p.RoleText))
+                        {
+                            <div class="js-opinion-group">
+                                <strong>@group.Key</strong>
+                                @foreach (var person in group)
+                                {
+                                    <label class="js-opinion-person">
+                                        <input type="checkbox" @bind="person.Selected" />
+                                        <span>@person.Name</span>
+                                    </label>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+                <p class="js-hint">الإشعار يصل للمختارين فقط. لا يقفل المراجعة، ولا يغيّر التكلفة، ولا يروح للمبيعات.</p>
+                <div class="js-opinion-actions">
+                    <button type="button" class="js-reply-btn gold" disabled="@(_opinionSaving || _opinionLoading)" @onclick="SendOpinion">إرسال طلب الرأي</button>
+                    <button type="button" class="js-reply-btn" disabled="@_opinionSaving" @onclick="CloseOpinion">إلغاء</button>
+                </div>
+            </section>
+        }
         @if (_partyId > 0)
         {
-            <section class="js-engineers">
+            <section class="js-people-line">
                 @if (!_engineersReady)
                 {
                     <p>شغّل سكربت مهندسي الجوب أوردر مرة واحدة حتى يُحفظ الاستلام والتحويل.</p>
                 }
                 else
                 {
-                    <div>
-                        <span>مهندس التصميم</span>
-                        <strong>@(string.IsNullOrWhiteSpace(_designEngineerName) ? "لم يُستلم" : _designEngineerName)</strong>
+                    <article class="js-seat">
+                        <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" /></span>
+                        <div>
+                            <span>مهندس التصميم</span>
+                            <strong>@(string.IsNullOrWhiteSpace(_designEngineerName) ? "لم يُستلم" : _designEngineerName)</strong>
+                        </div>
                         @if (_canTransferDesign)
                         {
                             <button type="button" class="js-no-print" @onclick='() => OpenTransfer(JobOrderEngineerService.DesignSeat)'>تحويل</button>
                         }
-                    </div>
-                    <div>
-                        <span>مهندس التنفيذ</span>
-                        <strong>@(string.IsNullOrWhiteSpace(_executionEngineerName) ? "لم يُستلم" : _executionEngineerName)</strong>
+                    </article>
+                    <article class="js-seat">
+                        <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Engineering" Size="Size.Small" /></span>
+                        <div>
+                            <span>مهندس التنفيذ</span>
+                            <strong>@(string.IsNullOrWhiteSpace(_executionEngineerName) ? "لم يُستلم" : _executionEngineerName)</strong>
+                        </div>
                         @if (_canTransferExecution)
                         {
                             <button type="button" class="js-no-print" @onclick='() => OpenTransfer(JobOrderEngineerService.ExecutionSeat)'>تحويل</button>
                         }
-                    </div>
+                    </article>
+                    <article class="js-seat">
+                        <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Badge" Size="Size.Small" /></span>
+                        <div>
+                            <span>موظف المبيعات</span>
+                            <strong>@(string.IsNullOrWhiteSpace(_salesName) ? "لا توجد فاتورة" : _salesName)</strong>
+                        </div>
+                    </article>
+                    <article class="js-seat">
+                        <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Palette" Size="Size.Small" /></span>
+                        <div>
+                            <span>عينة أمر التنفيذ</span>
+                            @if (_sampleSaved && !_sampleEditing)
+                            {
+                                <strong>@(_sampleRequired ? "مطلوبة" : "غير مطلوبة")</strong>
+                                @if (_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote))
+                                {
+                                    <p class="js-seat-note">@_sampleNote</p>
+                                }
+                            }
+                            else
+                            {
+                                <div class="js-sample-choice js-no-print">
+                                    <button type="button" class="@(!_sampleRequired ? "on" : "")" disabled="@_savingSample" @onclick="() => SetSample(false)">لا</button>
+                                    <button type="button" class="@(_sampleRequired ? "on" : "")" disabled="@_savingSample" @onclick="() => SetSample(true)">نعم</button>
+                                </div>
+                                @if (_sampleRequired)
+                                {
+                                    <input class="js-sample-field" maxlength="500" @bind="_sampleNote" placeholder="وصف العينة" />
+                                }
+                                <div class="js-sample-save">
+                                    <button type="button" disabled="@_savingSample" @onclick="SaveSample">@(_savingSample ? "..." : "حفظ")</button>
+                                    @if (_sampleSaved)
+                                    {
+                                        <button type="button" disabled="@_savingSample" @onclick="CancelSampleEdit">إلغاء</button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                        @if (_sampleSaved && !_sampleEditing)
+                        {
+                            <button type="button" class="js-no-print" @onclick="EditSample">تعديل</button>
+                        }
+                    </article>
                 }
             </section>
             @if (_transferSeat != null)
             {
-                <section class="js-engineers js-transfer js-no-print">
-                    <strong>@(_transferSeat == JobOrderEngineerService.DesignSeat ? "تحويل مهندس التصميم" : "تحويل مهندس التنفيذ")</strong>
-                    <MudSelect T="int?" @bind-Value="_transferEmployeeId" Label="المهندس" Variant="Variant.Outlined" Margin="Margin.Dense">
-                        @foreach (var candidate in _transferCandidates)
-                        {
-                            <MudSelectItem T="int?" Value="@((int?)candidate.EmployeeId)">@candidate.Name</MudSelectItem>
-                        }
-                    </MudSelect>
-                    <MudTextField @bind-Value="_transferReason" Label="سبب التحويل" Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="300" />
-                    <div class="js-actions">
-                        <button type="button" class="js-act gold" @onclick="ConfirmTransfer" disabled="@_transferring">تأكيد التحويل</button>
-                        <button type="button" class="js-act" @onclick="CloseTransfer">إلغاء</button>
+                <section class="js-transfer js-no-print">
+                    <div class="js-transfer-row">
+                        <label>
+                            <span>@(_transferSeat == JobOrderEngineerService.DesignSeat ? "مهندس التصميم" : "مهندس التنفيذ")</span>
+                            <select class="js-target" value="@(_transferEmployeeId?.ToString() ?? "")" @onchange="OnTransferPick">
+                                <option value="">اختر المهندس</option>
+                                @foreach (var candidate in _transferCandidates)
+                                {
+                                    <option value="@candidate.EmployeeId">@candidate.Name</option>
+                                }
+                            </select>
+                        </label>
+                        <label>
+                            <span>سبب التحويل</span>
+                            <input class="js-target" maxlength="300" @bind="_transferReason" placeholder="سبب التحويل" />
+                        </label>
+                        <div class="js-transfer-actions">
+                            <button type="button" class="js-act gold" @onclick="ConfirmTransfer" disabled="@_transferring">تأكيد التحويل</button>
+                            <button type="button" class="js-act" @onclick="CloseTransfer">إلغاء</button>
+                        </div>
                     </div>
                 </section>
             }
+            <section class="js-now js-no-print @(_reviewExpanded ? "open" : "")">
+                @if (!_reviewReady)
+                {
+                    <p>شغّل سكربت مراجعة الجوب أوردر مرة واحدة حتى تُحفظ المراجعة. الجوب أوردر نفسه لا يتوقف.</p>
+                }
+                else
+                {
+                    <button type="button" class="js-now-toggle" @onclick="() => _reviewExpanded = !_reviewExpanded">
+                        <div class="js-now-main">
+                            <strong>مراجعة التنفيذ @_review.PhaseText · الجولة @_review.RoundNo</strong>
+                            <small>آخر حركة: @LastReviewText</small>
+                        </div>
+                        <span>
+                            @if (ReviewNeedsYou)
+                            {
+                                <em>دورك</em>
+                            }
+                            @(_reviewExpanded ? "طي" : "فتح")
+                        </span>
+                    </button>
+                    @if (_reviewExpanded)
+                    {
+                        <div class="js-now-more">
+                            <small>مدير المصنع: @JobOrderReviewView.CloseText(_review.FactoryCloseKind) · مدير الإنتاج: @JobOrderReviewView.CloseText(_review.ProductionCloseKind)</small>
+                            <p class="js-hint">الاعتماد المبدئي لا يعتمد أمر التنفيذ ولا يغيّر تاريخ التسليم. طلب التعديل يغلّب الاعتماد المبدئي.</p>
+                            @if (_review.CanInquire || _review.CanNote || _review.CanComment || _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction)
+                            {
+                                <label class="js-label" for="js-review-text">نص المراجعة</label>
+                                <textarea id="js-review-text" class="js-target js-review-box" rows="6" @bind="_reviewText" placeholder="اكتب الاستفسار أو الملاحظة أو طلب التعديل"></textarea>
+                                @if (_review.CanCloseFactory || _review.CanCloseProduction)
+                                {
+                                    <label class="js-hint"><input type="checkbox" @bind="_reviewAffectsCost" /> طلب التعديل يمس التكلفة. السعر لا يتغير من هنا، ويصل علم للمصنع بلا مبلغ.</label>
+                                }
+                            }
+                            <div class="js-now-actions">
+                                @if (_review.CanFinish)
+                                {
+                                    <button type="button" class="js-reply-btn gold" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindFinish, null, null)'>إنهاء المراجعة</button>
+                                }
+                                @if (_review.CanCloseFactory)
+                                {
+                                    <button type="button" class="js-reply-btn gold" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindPreliminary, null, JobOrderReviewService.SeatFactory)'>اعتماد مبدئي للمصنع</button>
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindChange, null, JobOrderReviewService.SeatFactory)'>طلب تعديل من المصنع</button>
+                                }
+                                @if (_review.CanCloseProduction)
+                                {
+                                    <button type="button" class="js-reply-btn gold" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindPreliminary, null, JobOrderReviewService.SeatProduction)'>اعتماد مبدئي للإنتاج</button>
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindChange, null, JobOrderReviewService.SeatProduction)'>طلب تعديل من الإنتاج</button>
+                                }
+                                @if (_review.CanInquire)
+                                {
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindInquiry, JobOrderReviewService.TargetSales, null)'>استفسار للمبيعات</button>
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindInquiry, JobOrderReviewService.TargetDesign, null)'>استفسار للتصميم</button>
+                                }
+                                @if (_review.CanNote)
+                                {
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindNote, null, null)'>ملاحظة</button>
+                                }
+                                @if (_review.CanComment)
+                                {
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindComment, null, null)'>تعليق</button>
+                                }
+                                @if (_review.CanReopen)
+                                {
+                                    <button type="button" class="js-reply-btn" disabled="@_reviewSaving" @onclick="ReopenReview">إعادة المراجعة لمهندس التنفيذ</button>
+                                }
+                            </div>
+                            @if (_review.Entries.Count == 0)
+                            {
+                                <p class="js-hint">لا توجد مراجعات في هذه الجولة.</p>
+                            }
+                            else
+                            {
+                                <ul class="js-review-log">
+                                    @foreach (var entry in _review.Entries)
+                                    {
+                                        var latest = entry == _review.Entries[^1];
+                                        <li class="@(latest ? "latest" : "")">
+                                            <b>@entry.KindText</b>
+                                            @if (latest)
+                                            {
+                                                <span class="js-pill">آخر حركة</span>
+                                            }
+                                            <span>@entry.CreatedBy · @entry.CreatedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                                            <p>@entry.Body</p>
+                                        </li>
+                                    }
+                                </ul>
+                            }
+                        </div>
+                    }
+                }
+            </section>
         }
         <div class="js-toolbar js-no-print">
             <button type="button" class="js-filter @(_priceFilter == "all" && _invoiceFilter == "all" ? "active" : "")" @onclick="ClearFilters">الكل @_cards.Count</button>
             <button type="button" class="js-filter @(_priceFilter == "priced" ? "active" : "")" @onclick='() => SetPriceFilter("priced")'>تم التسعير @PricedCount</button>
             <button type="button" class="js-filter @(_priceFilter == "unpriced" ? "active" : "")" @onclick='() => SetPriceFilter("unpriced")'>لم يتم التسعير @UnpricedCount</button>
-            @if (_canSeeInvoices)
+            @if (_showInvoiceLinks)
             {
                 <button type="button" class="js-filter @(_invoiceFilter == "linked" ? "active" : "")" @onclick='() => SetInvoiceFilter("linked")'>مرتبطة بفاتورة @LinkedCount</button>
                 <button type="button" class="js-filter @(_invoiceFilter == "unlinked" ? "active" : "")" @onclick='() => SetInvoiceFilter("unlinked")'>بدون فاتورة @UnlinkedCount</button>
+                <button type="button" class="js-filter @(_invoiceFilter == "delivered" ? "active" : "")" @onclick='() => SetInvoiceFilter("delivered")'>تم التسليم @DeliveredCount</button>
+                <button type="button" class="js-filter @(_invoiceFilter == "open" ? "active" : "")" @onclick='() => SetInvoiceFilter("open")'>لم يتم التسليم @OpenDeliveryCount</button>
+                <button type="button" class="js-filter @(_invoiceFilter == "late" ? "active" : "")" @onclick='() => SetInvoiceFilter("late")'>متأخر @LateCount</button>
             }
         </div>
-
-        @if (!VisibleCards.Any())
-        {
-            <article class="js-card">
-                <p class="js-wait">@(_cards.Count == 0 ? "لا توجد منتجات مرتبطة بهذا العميل." : "لا توجد منتجات مطابقة للفلتر.")</p>
-            </article>
-        }
-        else
-        {
-            @foreach (var card in VisibleCards)
-            {
-                <article id="js-product-@card.ProductId" class="js-card @(card.ProductId == FocusProductId ? "focused" : "")">
-                    <div class="js-card-top">
-                        <div>
-                            <div class="js-title-row">
-                                <h2>@card.Name</h2>
-                                <span class="js-pill @(card.IsPriced ? "priced" : "")">@card.StatusName</span>
-                            </div>
-                            <p class="js-meta">كود @card.ProductId · @card.CreatedText · مدة التصنيع @card.PeriodText</p>
-                            @if (_canSeeInvoices && card.Invoices.Count > 0)
-                            {
-                                <div class="js-invoices">
-                                    @foreach (var inv in card.Invoices)
-                                    {
-                                        <button type="button" class="js-invoice" @onclick="() => OpenInvoice(inv.TransactionId)">
-                                            <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Small" />
-                                            <span>فاتورة @inv.Number</span>
-                                        </button>
-                                    }
-                                </div>
-                            }
-                        </div>
-                        <button type="button" class="js-reply-btn js-no-print" @onclick="() => OpenProduct(card.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> عرض المنتج</button>
-                    </div>
-                    <p class="js-desc">@(string.IsNullOrWhiteSpace(card.Description) ? "لا يوجد وصف." : card.Description)</p>
-                    @ImageRow(card.Images, card.Name)
-                    @SpecBlock(card.Specs)
-                    @if (!string.IsNullOrWhiteSpace(card.Manufacturing))
+        <div class="js-work">
+            <aside class="js-list js-no-print">
+                <div class="js-list-head">
+                    <h2>المنتجات @VisibleCards.Count()</h2>
+                </div>
+                <div class="js-search-wrap">
+                    <MudIcon Icon="@Icons.Material.Filled.Search" />
+                    <input class="js-search" @bind="_listQuery" @bind:event="oninput" placeholder="ابحث باسم المنتج" />
+                </div>
+                @if (!ListedCards.Any())
+                {
+                    <p class="js-wait">@(_cards.Count == 0 ? "لا توجد منتجات مرتبطة بهذا العميل." : "لا توجد منتجات مطابقة.")</p>
+                }
+                else
+                {
+                    @foreach (var item in ListedCards)
                     {
-                        <p class="js-desc"><strong>ملاحظات التصنيع: </strong>@card.Manufacturing</p>
-                    }
-                    <div class="js-reply js-no-print">
-                        <button type="button" class="js-reply-btn" @onclick="() => OpenInquiries(card.ProductId)">
-                            استفسارات المنتج
-                            @if (card.Notes.Count > 0)
+                        <button type="button" class="js-list-item @(OpenCard?.ProductId == item.ProductId ? "on" : "")" @onclick="() => PickProduct(item.ProductId)">
+                            <strong>@item.Name</strong>
+                            <em>@ListMeta(item)</em>
+                            <span class="js-badge-mini @(item.IsPriced ? "ok" : "wait")">@item.StatusName</span>
+                            @if (item.Invoices.Any(i => i.Late))
                             {
-                                <span class="js-count">@card.Notes.Count</span>
+                                <span class="js-badge-mini late">متأخر</span>
                             }
                         </button>
-                        @if (_canAsk || _canAnswer)
+                    }
+                }
+            </aside>
+            <section class="js-sheet">
+                @{
+                    var card = OpenCard;
+                }
+                @if (card == null)
+                {
+                    <p class="js-wait">اختر منتجًا من القائمة.</p>
+                }
+                else
+                {
+                    <article id="js-product-@card.ProductId" class="js-open">
+                        <header class="js-open-banner">
+                            @if (card.Images.Count > 0)
+                            {
+                                <button type="button" class="js-open-cover" title="تكبير الصورة" @onclick="() => OpenViewer(card.Images, CoverIndex(card), card.Name)">
+                                    <img src="@CoverSrc(card)" alt="@card.Name" />
+                                </button>
+                            }
+                            <div>
+                                <span class="js-kicker">المنتج المفتوح</span>
+                                <h2>@card.Name</h2>
+                                <p>@card.StatusName · @InvoiceHeadline(card)</p>
+                            </div>
+                            <div class="js-open-facts">
+                                <div><span>الكود</span><strong>@card.ProductId</strong></div>
+                                <div><span>المدة</span><strong>@card.PeriodText</strong></div>
+                                <div><span>القطع</span><strong>@card.Components.Count</strong></div>
+                                <div><span>أضيف</span><strong>@card.CreatedText</strong></div>
+                            </div>
+                        </header>
+                        <div class="js-open-body">
+                                @if (!string.IsNullOrWhiteSpace(RealText(card.Specs)))
+                                {
+                                    <p class="js-real">@RealText(card.Specs)</p>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(NoneText(card.Specs)))
+                                {
+                                    <p class="js-none">@NoneText(card.Specs)</p>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(SizeText(card.Specs)))
+                                {
+                                    <p class="js-size-line">@SizeText(card.Specs)</p>
+                                }
+                        @if (card.Images.Count > 1)
                         {
-                            <button type="button" class="js-reply-btn gold" @onclick='() => OpenReply(card.ProductId, "note")'>استفسار</button>
+                            <div class="js-thumbs">
+                                @for (var imageIndex = 0; imageIndex < card.Images.Count; imageIndex++)
+                                {
+                                    var index = imageIndex;
+                                    <button type="button" class="js-thumb @(index == CoverIndex(card) ? "on" : "")" @onclick="() => SetCover(card.ProductId, index)">
+                                        <img src="@card.Images[index]" alt="@card.Name" />
+                                    </button>
+                                }
+                            </div>
                         }
-                        @if (_canAnswer)
+                        @if (_showInvoiceLinks && card.Invoices.Count > 0)
                         {
-                            <button type="button" class="js-reply-btn" @onclick="() => OpenChange(card.ProductId)">طلب تعديل</button>
+                            <div class="js-open-invoices">
+                                @foreach (var inv in card.Invoices)
+                                {
+                                    <div class="js-open-invoice @(inv.Late ? "late" : "")">
+                                        <strong>فاتورة @inv.Number</strong>
+                                        <span>تاريخ الفاتورة @inv.InvoiceDate.ToString("yyyy/MM/dd")</span>
+                                        @if (!inv.Delivered && inv.DueDate is DateTime due)
+                                        {
+                                            <span>موعد التسليم @due.ToString("yyyy/MM/dd")</span>
+                                        }
+                                        <em class="@(inv.Delivered ? "ok" : "wait")">@inv.DeliveryText</em>
+                                        @if (inv.Late)
+                                        {
+                                            <em class="late">متأخر</em>
+                                        }
+                                        @if (inv.Delivered && inv.DeliveredOn is DateTime deliveredOn)
+                                        {
+                                            <span>تاريخ التسليم @deliveredOn.ToString("yyyy/MM/dd")</span>
+                                        }
+                                        <span class="js-invoice-actions">
+                                            @if (_canSeeInvoices)
+                                            {
+                                                <button type="button" @onclick="() => OpenInvoice(inv.TransactionId)">الفاتورة</button>
+                                            }
+                                            @if (_canOpenExecution)
+                                            {
+                                                <button type="button" @onclick="() => OpenExecution(inv.TransactionId)">أمر التنفيذ</button>
+                                            }
+                                        </span>
+                                    </div>
+                                }
+                            </div>
                         }
-                        @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest))
+                        @if (!string.IsNullOrWhiteSpace(card.Description))
                         {
-                            <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "price")'>تسعير</button>
-                            <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "alt")'>اقتراح بديل</button>
+                            <p class="js-desc">@card.Description</p>
                         }
+                        @if (!string.IsNullOrWhiteSpace(card.Manufacturing))
+                        {
+                            <div class="js-make">
+                                <span>ملاحظات التصنيع</span>
+                                <p>@card.Manufacturing</p>
+                            </div>
+                        }
+                        @if (card.Components.Count > 0)
+                        {
+                            <h3 class="js-block-title">القطع</h3>
+                            <div class="js-piece-list">
+                                @foreach (var part in card.Components)
+                                {
+                                    var specs = part.LinkedSpecs.Count > 0 ? part.LinkedSpecs : part.OwnSpecs;
+                                    <article class="js-piece-row">
+                                        @if (part.Images.Count > 0)
+                                        {
+                                            <button type="button" class="js-piece-photo" title="تكبير الصورة" @onclick="() => OpenViewer(part.Images, 0, part.Name)">
+                                                <img src="@part.Images[0]" alt="@part.Name" />
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <div class="js-piece-photo empty">بدون صورة</div>
+                                        }
+                                        <div>
+                                            <h3>@part.Name <span>@QtyText(part.Quantity)</span></h3>
+                                            @if (!string.IsNullOrWhiteSpace(part.LinkedName))
+                                            {
+                                                <p class="js-none">منتج مرتبط: @part.LinkedName</p>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(RealText(specs)))
+                                            {
+                                                <p class="js-real">@RealText(specs)</p>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(NoneText(specs)))
+                                            {
+                                                <p class="js-none">@NoneText(specs)</p>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(SizeText(specs)))
+                                            {
+                                                <p class="js-size-line">@SizeText(specs)</p>
+                                            }
+                                            else if (specs.Count > 0)
+                                            {
+                                                <p class="js-none">بدون مقاس</p>
+                                            }
+                                        </div>
+                                    </article>
+                                }
+                            </div>
+                        }
+                        @if (card.Alternatives.Count > 0)
+                        {
+                            <h3 class="js-block-title">رد المصنع</h3>
+                            @foreach (var alt in card.Alternatives)
+                            {
+                                <div class="js-alt @(alt.IsApproved ? "selected" : "")">
+                                    <div class="js-card-top">
+                                        <strong>@alt.Name</strong>
+                                        <span class="js-pill">@(alt.IsApproved ? "بديل معتمد" : "مقترح")</span>
+                                        @if (_canAnswer && !alt.IsApproved)
+                                        {
+                                            <button type="button" class="js-reply-btn gold" disabled="@_savingReply" @onclick="() => ApproveAlternative(card.ProductId, alt.AlternativeId)">اعتماد البديل</button>
+                                        }
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(alt.Summary))
+                                    {
+                                        <p class="js-desc">@alt.Summary</p>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(RealText(alt.Specs)))
+                                    {
+                                        <p class="js-real">@RealText(alt.Specs)</p>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(NoneText(alt.Specs)))
+                                    {
+                                        <p class="js-none">@NoneText(alt.Specs)</p>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(SizeText(alt.Specs)))
+                                    {
+                                        <p class="js-size-line">@SizeText(alt.Specs)</p>
+                                    }
+                                    @if (alt.Period.HasValue)
+                                    {
+                                        <p class="js-desc">مدة التصنيع: @alt.Period يوم</p>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(alt.Manufacturing))
+                                    {
+                                        <p class="js-desc">@alt.Manufacturing</p>
+                                    }
+                                    @ImageRow(alt.Images, alt.Name)
+                                </div>
+                            }
+                        }
+                        <div class="js-sheet-actions js-no-print">
+                            <button type="button" class="js-reply-btn" @onclick="() => OpenProduct(card.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> عرض المنتج</button>
+                            <button type="button" class="js-reply-btn" @onclick="() => OpenInquiries(card.ProductId)">
+                                استفسارات المنتج
+                                @if (card.Notes.Count > 0)
+                                {
+                                    <span class="js-count">@card.Notes.Count</span>
+                                }
+                            </button>
+                            @if (_canAsk || _canAnswer)
+                            {
+                                <button type="button" class="js-reply-btn gold" @onclick='() => OpenReply(card.ProductId, "note")'>استفسار</button>
+                            }
+                            @if (_canAnswer)
+                            {
+                                <button type="button" class="js-reply-btn" @onclick="() => OpenChange(card.ProductId)">طلب تعديل</button>
+                            }
+                            @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest))
+                            {
+                                <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "price")'>تسعير</button>
+                                <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "alt")'>اقتراح بديل</button>
+                            }
+                        </div>
                         @if (_replyProductId == card.ProductId)
                         {
-                            <div class="js-reply-form">
-                                @if (_replyMode == "price" && (card.NeedsReply || card.HasOpenChangeRequest))
-                                {
-                                    <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <p class="js-hint">سعر البيع يتحدث تلقائيًا حسب نسب الربح المفعلة.</p>
-                                    <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
-                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SavePricing">حفظ التسعير</MudButton>
-                                }
-                                else if (_replyMode == "alt" && (card.NeedsReply || card.HasOpenChangeRequest))
-                                {
-                                    <MudTextField T="string" @bind-Value="_altName" Label="اسم البديل" Variant="Variant.Outlined" />
-                                    <MudTextField T="string" @bind-Value="_altSummary" Label="المواصفات" Variant="Variant.Outlined" Lines="2" />
-                                    <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <p class="js-hint">سعر البيع يتحدث تلقائيًا حسب نسب الربح، ومش بيظهر على الكارت.</p>
-                                    <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                    <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
-                                    <SpecValueRows Title="متغيرات البديل" Questions="_questions" Drafts="_altSpecDrafts" VariableImages="_altVariableImages" />
-                                    <SpecFieldsEditor Questions="BasicSizes" Drafts="_altSpecDrafts" UseFormLabel="true" />
-                                    <label class="js-hint">صور البديل</label>
-                                    <InputFile OnChange="OnAltFiles" multiple accept="image/*" class="js-target" />
-                                    @if (_altFiles.Count > 0)
+                            <div class="js-reply-panel js-no-print">
+                                <div class="js-reply-form">
+                                    @if (_replyMode == "price" && (card.NeedsReply || card.HasOpenChangeRequest))
                                     {
-                                        <p class="js-hint">@_altFiles.Count صورة مختارة. حد أقصى 6 صور، وكل صورة 5MB.</p>
+                                        <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
+                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SavePricing">حفظ التسعير</MudButton>
                                     }
-                                    <p class="js-hint">قيم البديل مستقلة عن المنتج. كل متغير يُكتب أو يُكتب لا يوجد، وتقدر تضيف صورة لكل قيمة.</p>
-                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveAlternative">حفظ البديل</MudButton>
-                                }
-                                else if (_replyMode == "note")
-                                {
-                                    <label class="js-hint">الاستفسار عن</label>
-                                    <select class="js-target" @bind="_inquiryTarget">
-                                        <option value="المنتج كله">المنتج كله</option>
-                                        @foreach (var part in card.Components)
-                                        {
-                                            <option value="@($"قطعة: {part.Name}")">قطعة: @part.Name</option>
-                                        }
-                                    </select>
-                                    <textarea class="js-target" rows="4" @bind="_replyText" placeholder="اكتب الاستفسار"></textarea>
-                                    <p class="js-hint">@InquiryHint(card)</p>
-                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveNote">إرسال الاستفسار</MudButton>
-                                }
-                                else if (_replyMode == "change")
-                                {
-                                    <textarea class="js-target" rows="4" @bind="_replyText" placeholder="ما المطلوب تعديله؟"></textarea>
-                                    <p class="js-hint">يصل للمصنع ومدير الإنتاج. من غير أسعار، ومن غير بدء تصنيع.</p>
-                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveChangeRequest">إرسال طلب التعديل</MudButton>
-                                }
-                            </div>
-                        }
-                    </div>
-
-                    @if (card.Components.Count > 0)
-                    {
-                        <h3>المكونات</h3>
-                        @foreach (var part in card.Components)
-                        {
-                            <div class="js-part">
-                                <strong>@part.Name</strong>
-                                <span>كمية @part.Quantity · @part.KindLabel</span>
-                                @if (!string.IsNullOrWhiteSpace(part.LinkedName))
-                                {
-                                    <p class="js-desc">منتج مرتبط: @part.LinkedName</p>
-                                    @SpecBlock(part.LinkedSpecs)
-                                }
-                                else
-                                {
-                                    @SpecBlock(part.OwnSpecs)
-                                }
-                                @ImageRow(part.Images, part.Name)
-                            </div>
-                        }
-                    }
-
-                    <h3>رد المصنع</h3>
-                    @if (card.Alternatives.Count == 0)
-                    {
-                        <p class="js-wait">لا يوجد بديل مقترح.</p>
-                    }
-                    else
-                    {
-                        @foreach (var alt in card.Alternatives)
-                        {
-                            <div class="js-alt @(alt.IsApproved ? "selected" : "")">
-                                <div class="js-card-top">
-                                    <strong>@alt.Name</strong>
-                                    <span class="js-pill">@(alt.IsApproved ? "بديل معتمد" : "مقترح")</span>
-                                    @if (_canAnswer && !alt.IsApproved)
+                                    else if (_replyMode == "alt" && (card.NeedsReply || card.HasOpenChangeRequest))
                                     {
-                                        <button type="button" class="js-reply-btn gold" disabled="@_savingReply" @onclick="() => ApproveAlternative(card.ProductId, alt.AlternativeId)">اعتماد البديل</button>
+                                        <MudTextField T="string" @bind-Value="_altName" Label="اسم البديل" Variant="Variant.Outlined" />
+                                        <MudTextField T="string" @bind-Value="_altSummary" Label="المواصفات" Variant="Variant.Outlined" Lines="2" />
+                                        <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <p class="js-hint">سعر البيع يتحدث تلقائيًا حسب نسب الربح، ولا يظهر على البطاقة.</p>
+                                        <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
+                                        <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
+                                        <SpecValueRows Title="متغيرات البديل" Questions="_questions" Drafts="_altSpecDrafts" VariableImages="_altVariableImages" />
+                                        <SpecFieldsEditor Questions="BasicSizes" Drafts="_altSpecDrafts" UseFormLabel="true" />
+                                        <label class="js-hint">صور البديل</label>
+                                        <InputFile OnChange="OnAltFiles" multiple accept="image/*" class="js-target" />
+                                        @if (_altFiles.Count > 0)
+                                        {
+                                            <p class="js-hint">@_altFiles.Count صورة مختارة. حد أقصى 6 صور، وكل صورة 5MB.</p>
+                                        }
+                                        <p class="js-hint">قيم البديل مستقلة عن المنتج. كل متغير يُكتب أو يُكتب لا يوجد، وتقدر تضيف صورة لكل قيمة.</p>
+                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveAlternative">حفظ البديل</MudButton>
+                                    }
+                                    else if (_replyMode == "note")
+                                    {
+                                        <label class="js-label" for="js-inquiry-target">الاستفسار عن</label>
+                                        <select id="js-inquiry-target" class="js-target" @bind="_inquiryTarget">
+                                            <option value="المنتج كله">المنتج كله</option>
+                                            @foreach (var part in card.Components)
+                                            {
+                                                <option value="@($"قطعة: {part.Name}")">قطعة: @part.Name</option>
+                                            }
+                                        </select>
+                                        <label class="js-label" for="js-inquiry-text">نص الاستفسار</label>
+                                        <textarea id="js-inquiry-text" class="js-target" rows="4" @bind="_replyText" placeholder="اكتب الاستفسار"></textarea>
+                                        <p class="js-hint">@InquiryHint(card)</p>
+                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveNote">إرسال الاستفسار</MudButton>
+                                    }
+                                    else if (_replyMode == "change")
+                                    {
+                                        <label class="js-label" for="js-change-text">طلب التعديل</label>
+                                        <textarea id="js-change-text" class="js-target" rows="4" @bind="_replyText" placeholder="ما المطلوب تعديله؟"></textarea>
+                                        <p class="js-hint">يصل للمصنع ومدير الإنتاج. من غير أسعار، ومن غير بدء تصنيع.</p>
+                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveChangeRequest">إرسال طلب التعديل</MudButton>
                                     }
                                 </div>
-                                <p class="js-desc">@(string.IsNullOrWhiteSpace(alt.Summary) ? "لا يوجد ملخص." : alt.Summary)</p>
-                                @if (alt.Period.HasValue)
-                                {
-                                    <p class="js-desc">مدة التصنيع: @alt.Period يوم</p>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(alt.Manufacturing))
-                                {
-                                    <p class="js-desc">@alt.Manufacturing</p>
-                                }
-                                @ImageRow(alt.Images, alt.Name)
-                                @SpecBlock(alt.Specs)
                             </div>
                         }
-                    }
-                </article>
-            }
-        }
+                        </div>
+                    </article>
+                }
+            </section>
+        </div>
     </div>
     @if (_inquiryOpen)
     {
-        <div class="js-modal js-no-print" dir="rtl">
-            <button type="button" class="js-modal-back" @onclick="CloseInquiries" aria-label="إغلاق"></button>
-            <section class="js-modal-card">
-                <div class="js-card-top">
+        <div class="js-drawer-overlay js-no-print" @onclick="CloseInquiries">
+            <aside class="js-drawer" @onclick:stopPropagation="true">
+                <div class="js-drawer-head">
                     <div>
-                        <span class="js-badge">سجل الاستفسارات</span>
-                        <h2>@(_inquiryProductId == null ? "استفسارات الجوب أوردر" : "استفسارات المنتج")</h2>
+                        <span>سجل الاستفسارات</span>
+                        <h2>@(_inquiryProductId == null ? "الجوب أوردر كله" : "هذا المنتج")</h2>
                     </div>
-                    <button type="button" class="js-reply-btn" @onclick="CloseInquiries">إغلاق</button>
+                    <button type="button" class="js-drawer-x" @onclick="CloseInquiries" aria-label="إغلاق">✕</button>
                 </div>
-                <div class="js-modal-switch">
-                    <button type="button" class="@AllInquiryClass" @onclick="OpenAllInquiries">الجوب أوردر كله @InquiryCount</button>
-                    @if (_inquiryProductId is int selectedId)
-                    {
-                        <button type="button" class="js-filter active" @onclick="() => OpenInquiries(selectedId)">هذا المنتج @ProductInquiryCount(selectedId)</button>
-                    }
-                </div>
-                <div class="js-modal-body">
+                <div class="js-drawer-body">
+                    <div class="js-drawer-switch">
+                        <button type="button" class="@AllInquiryClass" @onclick="OpenAllInquiries">الجوب أوردر كله @InquiryCount</button>
+                        @if (_inquiryProductId is int selectedId)
+                        {
+                            <button type="button" class="js-filter active" @onclick="() => OpenInquiries(selectedId)">هذا المنتج @ProductInquiryCount(selectedId)</button>
+                        }
+                    </div>
                     @if (!InquiryView.Any())
                     {
-                        <p class="js-wait">لا توجد استفسارات.</p>
+                        <div class="js-drawer-empty">
+                            <h3>لا توجد استفسارات</h3>
+                            <p>الاستفسار يُرسل من بطاقة المنتج، ويظهر هنا بترتيب الوصول.</p>
+                        </div>
                     }
                     else
                     {
                         @foreach (var item in InquiryView)
                         {
-                            <article class="js-inquiry-group">
-                                <div class="js-card-top">
+                            <section class="js-thread">
+                                <div class="js-thread-title">
                                     <strong>@item.Name</strong>
                                     @if (_inquiryProductId == null)
                                     {
@@ -388,27 +714,49 @@ else
                                 {
                                     <p class="js-wait">لا توجد استفسارات على هذا المنتج.</p>
                                 }
-                                @foreach (var note in item.Notes)
+                                else
                                 {
-                                    <div class="js-inquiry @(note.FromFactory ? "" : "sales")">
-                                        <span class="js-pill @(note.FromFactory ? "" : "sales")">@note.Side</span>
-                                        <span class="js-pill">@note.Target</span>
-                                        <p>@note.Text</p>
-                                        <small>@note.By · @note.When</small>
-                                    </div>
+                                    <ol>
+                                        @foreach (var note in item.Notes)
+                                        {
+                                            <li class="@(note.FromFactory ? "factory" : "sales")">
+                                                <div>
+                                                    <b>@note.Side</b>
+                                                    <span>@note.Target</span>
+                                                    <time>@note.When</time>
+                                                </div>
+                                                <p>@note.Text</p>
+                                                <small>@note.By</small>
+                                            </li>
+                                        }
+                                    </ol>
                                 }
-                            </article>
+                            </section>
                         }
                     }
                 </div>
-            </section>
+            </aside>
+        </div>
+    }
+    @if (_viewerOpen && _viewer.Count > 0)
+    {
+        <div class="js-viewer js-no-print" @onclick="CloseViewer">
+            <div class="js-viewer-box" @onclick:stopPropagation="true">
+                <button type="button" class="js-viewer-x" @onclick="CloseViewer">إغلاق</button>
+                <img src="@_viewer[_viewerIndex]" alt="@_viewerTitle" />
+                <div class="js-viewer-nav">
+                    <button type="button" @onclick="PrevImage" disabled="@(_viewer.Count < 2)">السابق</button>
+                    <span>@(_viewerIndex + 1) / @_viewer.Count</span>
+                    <button type="button" @onclick="NextImage" disabled="@(_viewer.Count < 2)">التالي</button>
+                </div>
+            </div>
         </div>
     }
 }
 
 <style>
     .js-loading { min-height: 50vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; }
-    .js-page { max-width: 1180px; margin: 0 auto; padding: .7rem 1rem 2rem; }
+    .js-page { width: 100%; margin: 0; padding: .7rem 1rem 2rem; }
     .js-card-top { display: flex; justify-content: space-between; gap: .6rem; align-items: center; flex-wrap: wrap; }
     .js-head { display: flex; justify-content: space-between; gap: .7rem; align-items: center; background: linear-gradient(135deg, #1a2842 0%, #2a3f6a 58%, #1a2842 100%); color: #fff; border-radius: 16px; padding: .62rem .8rem; margin-bottom: .55rem; box-shadow: 0 8px 22px rgba(26,40,66,.16); }
     .js-id { display: flex; align-items: center; gap: .7rem; min-width: 0; }
@@ -426,42 +774,122 @@ else
     .js-act.gold { position: relative; overflow: hidden; border: 0; color: #1a2842; background: linear-gradient(180deg, #ffe9a3 0%, #f0d060 40%, #d4af37 100%); box-shadow: 0 0 0 1px rgba(255,244,196,.75), 0 0 16px rgba(212,175,55,.55); }
     .js-act.gold::after, .js-reply-btn.gold::after { content: ""; position: absolute; top: 0; bottom: 0; width: 38%; left: -55%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.62), transparent); animation: js-shine 2.8s ease-in-out infinite; pointer-events: none; }
     .js-act:disabled { opacity: .55; cursor: not-allowed; transform: none; }
-    .js-toolbar { margin: -.1rem 0 .65rem; }
-    .js-engineers { display: flex; gap: .75rem; flex-wrap: wrap; align-items: center; background: #fff; border: 1px solid rgba(26,40,66,.12); border-radius: 14px; padding: .7rem .85rem; margin: 0 0 .65rem; }
-    .js-engineers div { display: flex; align-items: center; gap: .45rem; min-width: 220px; }
-    .js-engineers span { color: #64748b; font-size: .82rem; }
-    .js-engineers strong { color: #1a2842; }
-    .js-engineers button, .js-transfer .js-act { border: 1px solid rgba(26,40,66,.16); background: #fff; border-radius: 999px; padding: .28rem .7rem; cursor: pointer; font-weight: 700; }
-    .js-transfer { display: grid; gap: .45rem; }
-    .js-filter { background: #fff; color: #1a2842; border: 1px solid #e7e1d1; border-radius: 999px; padding: .28rem .7rem; cursor: pointer; font-size: .78rem; font-weight: 800; }
+    .js-toolbar { position: sticky; top: var(--mud-appbar-height, 64px); z-index: 30; margin: 0 0 .65rem; padding: .45rem 0; background: var(--mud-palette-background, #F4F6F9); }
+    .js-engineers { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: .65rem; margin: 0 0 .65rem; }
+    .js-review { display: block; background: var(--mud-palette-surface, #fff); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-top: 3px solid var(--gold, #D4AF37); border-radius: 14px; padding: .85rem .95rem; margin: 0 0 .65rem; }
+    .js-label { display: block; margin: .15rem 0 .35rem; color: #334155; font-size: .9rem; font-weight: 800; }
+    .js-review-head, .js-review-status { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; width: 100%; }
+    .js-review-head span, .js-review-status span { color: #0A1628; font-size: .98rem; font-weight: 800; }
+    .js-review-log { list-style: none; width: 100%; margin: .4rem 0; padding: 0; display: flex; flex-direction: column; gap: .4rem; }
+    .js-review-log li { border: 1px solid rgba(26,40,66,.1); border-radius: 10px; padding: .45rem .65rem; background: #fff; }
+    .js-review-log li.latest { border-color: #d4af37; background: #fffdf6; }
+    .js-review-log p { margin: .25rem 0 0; white-space: pre-wrap; }
+    .js-review textarea { width: 100%; border: 1px solid rgba(26,40,66,.16); border-radius: 10px; padding: .55rem .7rem; font: inherit; }
+    .js-person { display: flex; align-items: center; gap: .75rem; min-width: 0; background: #fff; border: 1px solid rgba(26,40,66,.12); border-right: 3px solid #d4af37; border-radius: 14px; padding: .8rem .9rem; }
+    .js-person div { display: grid; gap: .12rem; min-width: 0; flex: 1; }
+    .js-person button { margin-inline-start: auto; }
+    .js-sample-card { background: #fff; border: 1px solid rgba(26,40,66,.12); border-right: 3px solid #d4af37; border-radius: 14px; padding: .8rem .9rem; margin: 0 0 .65rem; }
+    .js-sample-view { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; }
+    .js-sample-view p { margin: 0; flex-basis: 100%; white-space: pre-wrap; color: #0A1628; font-weight: 700; }
+    .js-sample-view button, .js-sample button { border: 1px solid rgba(26,40,66,.16); background: #fff; color: #0A1628; border-radius: 999px; padding: .32rem .8rem; font: inherit; font-weight: 800; cursor: pointer; }
+    .js-sample { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
+    .js-sample-choice { display: flex; gap: .35rem; }
+    .js-sample-choice button { border: 1px solid rgba(26,40,66,.16); border-radius: 999px; background: #fff; color: #1a2842; font: inherit; font-weight: 800; padding: .32rem .8rem; cursor: pointer; }
+    .js-sample-choice button.on { border-color: transparent; background: linear-gradient(180deg, #ffe9a3, #d4af37); color: #0A1628; }
+    .js-sample textarea { flex: 1 1 220px; min-width: 180px; border: 1px solid rgba(26,40,66,.16); border-radius: 10px; padding: .45rem .65rem; font: inherit; resize: vertical; }
+    .js-seat-icon { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: #0A1628; color: #f6e7b4; flex: 0 0 auto; }
+    .js-engineers span { color: #334155; font-size: .95rem; font-weight: 800; }
+    .js-engineers strong { color: #0A1628; font-size: 1.02rem; }
+    .js-engineers button, .js-transfer .js-act, .js-review .js-act { border: 1px solid rgba(26,40,66,.16); background: #fff; color: #0A1628; border-radius: 999px; padding: .28rem .7rem; cursor: pointer; font-weight: 700; box-shadow: none; }
+    .js-review .js-act.gold, .js-transfer .js-act.gold { color: #0A1628; border: 0; background: linear-gradient(180deg, #ffe9a3 0%, #f0d060 40%, #d4af37 100%); }
+    .js-transfer { background: #fff; border: 1px solid rgba(26,40,66,.12); border-right: 3px solid #d4af37; border-radius: 14px; padding: .7rem .85rem; margin: 0 0 .65rem; }
+    .js-transfer-row { display: grid; grid-template-columns: minmax(200px, 280px) minmax(220px, 1fr) auto; gap: .65rem; align-items: end; }
+    .js-transfer label { display: grid; gap: .28rem; min-width: 0; }
+    .js-transfer label span { color: #334155; font-size: .9rem; font-weight: 800; }
+    .js-transfer-actions { display: flex; gap: .4rem; align-items: center; }
+    .js-opinion { background: #fff; border: 1px solid rgba(26,40,66,.12); border-right: 3px solid #d4af37; border-radius: 14px; padding: .85rem .95rem; margin: 0 0 .65rem; display: grid; gap: .55rem; }
+    .js-opinion-tools, .js-opinion-actions { display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+    .js-opinion-tools span { color: #64748b; font-size: .82rem; font-weight: 800; }
+    .js-opinion-list { display: grid; gap: .55rem; max-height: 280px; overflow: auto; }
+    .js-opinion-group { display: grid; gap: .35rem; }
+    .js-opinion-group strong { color: #0A1628; font-size: .82rem; }
+    .js-opinion-person { display: flex; align-items: center; gap: .55rem; border: 1px solid #E2E8F0; border-radius: 12px; min-height: 44px; padding: .4rem .7rem; background: #fff; cursor: pointer; }
+    .js-opinion-person span { color: #0A1628; font-weight: 800; }
+    .js-filter { background: #fff; color: #1a2842; border: 1px solid #e7e1d1; border-radius: 999px; padding: .42rem .9rem; cursor: pointer; font-size: .92rem; font-weight: 800; }
     .js-filter.active { background: linear-gradient(180deg, #ffe9a3, #d4af37); color: #1a2842; border-color: #d4af37; box-shadow: 0 0 12px rgba(212,175,55,.4); }
     .js-head h1, .js-card h2, .js-card h3 { margin: 0; }
     @@keyframes js-shine { 0% { left: -55%; } 58%, 100% { left: 130%; } }
-    @@media (prefers-reduced-motion: reduce) { .js-act.gold::after, .js-reply-btn.gold::after { animation: none; } }
+    @@media (prefers-reduced-motion: reduce) { .js-act.gold::after, .js-reply-btn.gold::after, .js-drawer { animation: none; } }
     .js-card h3 { margin-top: 1rem; font-size: 1rem; }
     .js-head p, .js-desc, .js-wait, .js-meta { margin: .35rem 0 0; line-height: 1.7; }
-    .js-meta { color: #64748b; font-size: .82rem; }
-    .js-badge, .js-pill { display: inline-block; border-radius: 999px; padding: .2rem .65rem; font-size: .75rem; font-weight: 800; }
+    .js-meta { color: #334155; font-size: .95rem; font-weight: 700; }
+    .js-badge, .js-pill { display: inline-block; border-radius: 999px; padding: .24rem .7rem; font-size: .84rem; font-weight: 800; }
     .js-badge { background: rgba(212,175,55,.18); color: #f6e7b4; border: 1px solid rgba(212,175,55,.35); margin: 0; }
     .js-note, .js-card, .js-part, .js-alt { background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; }
     .js-note { padding: .8rem 1rem; margin-bottom: .8rem; color: #7c4a03; background: #fff8e8; }
     .js-card { padding: .85rem .9rem; margin-bottom: .7rem; box-shadow: 0 8px 20px rgba(26,40,66,.04); border-top: 3px solid #d4af37; }
     .js-card.focused { border-color: #d4af37; box-shadow: 0 0 0 3px rgba(212,175,55,.25); }
+    .js-product { padding: 0; overflow: hidden; border: 1px solid #E6EAF0; border-radius: 18px; border-top: 0; box-shadow: 0 16px 36px rgba(10,22,40,.06); }
+    .js-product.focused { border-color: #D4AF37; box-shadow: 0 0 0 3px rgba(212,175,55,.28), 0 16px 36px rgba(10,22,40,.06); }
+    .js-product-hero { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); min-height: 280px; }
+    .js-stage { background: #F4F6F9; border-left: 1px solid #E6EAF0; display: flex; flex-direction: column; min-width: 0; }
+    .js-cover { width: 100%; height: 248px; object-fit: cover; display: block; background: #F4F6F9; }
+    .js-cover.empty { display: grid; place-items: center; color: #94a3b8; font-weight: 800; }
+    .js-cover-btn { border: 0; padding: 0; background: transparent; cursor: zoom-in; display: block; width: 100%; }
+    .js-thumbs { display: flex; gap: .35rem; padding: .45rem; overflow-x: auto; }
+    .js-thumb { border: 2px solid transparent; padding: 0; background: #fff; border-radius: 10px; cursor: pointer; flex: 0 0 auto; }
+    .js-thumb.on, .js-thumb:hover { border-color: #d4af37; }
+    .js-thumbs img { width: 64px; height: 48px; object-fit: cover; border-radius: 8px; display: block; background: #fff; }
+    .js-photo-count { display: block; padding: 0 .55rem .5rem; color: #334155; font-size: .88rem; font-weight: 800; }
+    .js-product-main { padding: 1rem 1.1rem; display: flex; flex-direction: column; gap: .7rem; min-width: 0; }
+    .js-product-head, .js-product-actions { display: flex; align-items: flex-start; justify-content: space-between; gap: .55rem; }
+    .js-product-actions { flex-wrap: wrap; justify-content: flex-start; margin-top: auto; }
+    .js-kicker { color: #8a6a12; font-size: .86rem; font-weight: 800; }
+    .js-product h2 { margin: .1rem 0 0; font-size: 1.28rem; line-height: 1.35; color: #0A1628; }
+    .js-facts, .js-spec-grid { display: grid; gap: .45rem; }
+    .js-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .js-spec-grid { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); }
+    .js-facts div, .js-spec { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: .5rem .65rem; min-width: 0; }
+    .js-facts span, .js-spec span, .js-kicker { display: block; }
+    .js-facts span, .js-spec span { color: #334155; font-size: .86rem; font-weight: 800; }
+    .js-facts strong, .js-spec strong { display: block; margin-top: .12rem; color: #0A1628; font-size: 1rem; line-height: 1.45; }
+    .js-product-body { display: flex; flex-direction: column; gap: .75rem; padding: .15rem 1.1rem 1.1rem; border-top: 1px solid #E6EAF0; }
+    .js-block-title { display: flex; align-items: center; gap: .4rem; margin: .35rem 0 0; font-size: 1rem; font-weight: 800; color: #0A1628; }
+    .js-block-title::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #D4AF37; }
+    .js-make { background: #fffdf6; border: 1px solid #f0e2b0; border-radius: 12px; padding: .7rem .8rem; }
+    .js-make span { display: block; color: #8a6a12; font-size: .86rem; font-weight: 800; }
+    .js-make p, .js-product .js-desc { margin: .2rem 0 0; }
+    .js-parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .6rem; }
+    .js-reply-panel { padding: .85rem 1.1rem; background: #F8FAFC; border-top: 1px solid #E6EAF0; }
+    .js-product .js-alt { background: #fff; }
     .js-title-row, .js-invoices, .js-search-wrap, .js-pick { display: flex; align-items: center; gap: .45rem; }
     .js-title-row { flex-wrap: wrap; }
     .js-invoices { margin-top: .45rem; flex-wrap: wrap; }
-    .js-invoice { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid #d4af37; background: #fffdf6; color: #0f172a; border-radius: 999px; padding: .2rem .65rem; font-weight: 800; font-size: .78rem; cursor: pointer; }
+    .js-invoice { display: inline-flex; align-items: center; gap: .45rem .7rem; flex-wrap: wrap; border: 1px solid #d4af37; background: #fffdf6; color: #0A1628; border-radius: 14px; padding: .5rem .75rem; font-weight: 700; font-size: .92rem; text-align: right; }
+    .js-invoice.done { border-color: #86efac; background: #f0fdf4; }
+    .js-invoice.late { border-color: #f5c2c0; }
+    .js-invoice strong { font-size: .95rem; }
+    .js-invoice em { font-style: normal; font-weight: 800; }
+    .js-invoice em.ok { color: #166534; }
+    .js-invoice em.wait { color: #9a3412; }
+    .js-invoice em.late { color: #b91c1c; background: #fef2f2; border-radius: 999px; padding: .12rem .55rem; }
+    .js-invoice-actions { display: inline-flex; gap: .35rem; }
+    .js-invoice-actions button { border: 1px solid #d4af37; background: #fff; color: #0A1628; border-radius: 999px; padding: .32rem .7rem; font: inherit; font-weight: 800; cursor: pointer; }
     .js-search-card { padding: 1.1rem; }
-    .js-search-wrap { border: 1px solid #e2e8f0; border-radius: 14px; padding: .35rem .8rem; background: #f8fafc; }
+    .js-search-wrap { display: flex; align-items: center; gap: .45rem; min-height: 48px; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: 0 .8rem; background: var(--mud-palette-background, #F8FAFC); }
+    .js-search-wrap:focus-within { background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
+    .js-search-wrap .mud-icon-root { color: var(--gold, #D4AF37); }
     .js-search-wrap .js-search { border: 0; background: transparent; padding: .55rem .2rem; }
-    .js-pill { background: #f8fafc; color: #0f172a; border: 1px solid #e2e8f0; }
+    .js-pill { background: #f8fafc; color: #0A1628; border: 1px solid #e2e8f0; }
     .js-pill.priced { background: #e8f6ee; color: #166534; border-color: #bbf7d0; }
     .js-specs { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .45rem; }
-    .js-specs span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: .25rem .6rem; font-size: .78rem; }
+    .js-specs span { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: .3rem .7rem; font-size: .9rem; font-weight: 700; color: #0A1628; }
     .js-images { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: .5rem; }
-    .js-images img { width: 92px; height: 72px; object-fit: cover; border-radius: 10px; border: 1px solid #e2e8f0; }
+    .js-images button { border: 2px solid transparent; padding: 0; background: #fff; border-radius: 12px; cursor: zoom-in; }
+    .js-images button:hover { border-color: #d4af37; }
+    .js-images img { width: 128px; height: 96px; object-fit: cover; border-radius: 10px; display: block; background: #F4F6F9; }
     .js-part, .js-alt { margin-top: .55rem; padding: .75rem .85rem; }
-    .js-part span { display: block; color: #64748b; font-size: .75rem; }
+    .js-part span { display: block; color: #334155; font-size: .88rem; font-weight: 700; }
     .js-alt.selected { border-color: #d4af37; background: #fffdf6; }
     .js-wait { color: #64748b; }
     .js-reply, .js-notes { margin-top: .8rem; padding: .75rem; border: 1px solid #e2e8f0; border-radius: 14px; background: #f8fafc; }
@@ -469,24 +897,37 @@ else
     .js-reply-btn { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid #e7e1d1; background: #fff; color: #1a2842; border-radius: 999px; min-height: 32px; padding: .28rem .7rem; cursor: pointer; font-weight: 800; font-size: .8rem; }
     .js-reply-btn:hover { border-color: #d4af37; box-shadow: 0 0 12px rgba(212,175,55,.28); }
     .js-reply-btn.gold { position: relative; overflow: hidden; border: 0; color: #1a2842; background: linear-gradient(180deg, #ffe9a3, #d4af37); box-shadow: 0 0 14px rgba(212,175,55,.45); }
-    .js-hint { margin: 0; color: #64748b; font-size: .78rem; }
-    .js-target { width: 100%; direction: rtl; text-align: right; color: #0f172a; background: #fff; color-scheme: light; border: 1px solid #cbd5e1; border-radius: 10px; padding: .6rem .75rem; font: inherit; }
-    .js-target option { color: #0f172a; background: #fff; }
-    .js-inquiry.sales { border-right-color: #1a2842; }
-    .js-pill.sales { background: #eef2ff; color: #1e3a8a; border-color: #c7d2fe; }
-    .js-modal { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 1rem; }
-    .js-modal-back { position: absolute; inset: 0; border: 0; background: rgba(15,23,42,.55); cursor: pointer; }
-    .js-modal-card { position: relative; z-index: 1; width: min(760px, 100%); max-height: min(82vh, 820px); overflow: auto; background: #fff; color: #0f172a; border-radius: 18px; border-top: 3px solid #d4af37; padding: 1rem 1.1rem 1.2rem; box-shadow: 0 24px 60px rgba(15,23,42,.25); }
-    .js-modal-card h2 { margin: .25rem 0 0; font-size: 1.15rem; color: #0f172a; }
-    .js-modal-card .js-badge { color: #8a6a12; background: #faf6e8; }
-    .js-modal-switch { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .8rem; }
-    .js-modal-switch .js-filter { color: #0f172a; border-color: #e2e8f0; }
-    .js-modal-switch .js-filter.active { background: #1a2842; color: #f6e7b4; border-color: #1a2842; box-shadow: none; }
-    .js-modal-body { margin-top: .8rem; }
-    .js-inquiry-group { border: 1px solid #e2e8f0; border-radius: 14px; padding: .75rem .85rem; margin-bottom: .6rem; }
-    .js-inquiry { margin-top: .55rem; padding: .65rem .75rem; border-radius: 12px; background: #f8fafc; border-right: 3px solid #d4af37; }
-    .js-inquiry p { margin: .35rem 0; line-height: 1.7; white-space: pre-wrap; }
-    .js-inquiry small { color: #64748b; }
+    .js-hint { margin: 0; color: #334155; font-size: .95rem; font-weight: 700; line-height: 1.7; }
+    .js-target { width: 100%; direction: rtl; text-align: right; color: var(--mud-palette-text-primary, #1E293B); background: var(--mud-palette-background, #F8FAFC); color-scheme: light; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; min-height: 48px; padding: .7rem .8rem; font: inherit; }
+    .js-target:focus { outline: none; background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
+    textarea.js-target { min-height: 96px; }
+    .js-target option { color: #1E293B; background: #fff; }
+    .js-pill.sales { background: #F4F6F9; color: #0A1628; border-color: #E2E8F0; }
+    .js-drawer-overlay { position: fixed; inset: 0; z-index: 1320; display: flex; justify-content: flex-start; background: rgba(10, 22, 40, .45); }
+    .js-drawer { width: min(520px, 94vw); height: 100%; background: var(--mud-palette-surface, #fff); color: var(--mud-palette-text-primary, #1E293B); box-shadow: 8px 0 36px rgba(10, 22, 40, .22); display: flex; flex-direction: column; animation: js-drawer-in .18s ease; }
+    .js-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: .9rem 1rem; background: #0A1628; color: #fff; border-bottom: 3px solid var(--gold, #D4AF37); }
+    .js-drawer-head span { color: #F6E7B4; font-size: .75rem; font-weight: 800; }
+    .js-drawer-head h2 { margin: .15rem 0 0; font-size: 1.05rem; color: #fff; }
+    .js-drawer-x { border: 0; width: 34px; height: 34px; border-radius: 10px; background: rgba(255,255,255,.08); color: #fff; cursor: pointer; font-size: .95rem; }
+    .js-drawer-x:hover { background: rgba(212,175,55,.28); color: #F6E7B4; }
+    .js-drawer-body { flex: 1; overflow: auto; padding: .9rem 1rem 1.2rem; }
+    .js-drawer-switch { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .85rem; }
+    .js-drawer-switch .js-filter.active { background: #0A1628; color: #F6E7B4; border-color: #0A1628; box-shadow: none; }
+    .js-drawer-empty { text-align: center; padding: 3rem 1rem; color: #64748b; }
+    .js-drawer-empty h3 { margin: 0 0 .35rem; color: #0A1628; font-size: .95rem; }
+    .js-thread { margin-bottom: 1rem; }
+    .js-thread-title { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .45rem; }
+    .js-thread ol { list-style: none; margin: 0; padding: 0 1.6rem 0 0; position: relative; display: flex; flex-direction: column; gap: .55rem; }
+    .js-thread ol::before { content: ""; position: absolute; top: .4rem; bottom: .4rem; right: .42rem; width: 2px; background: linear-gradient(180deg, #D4AF37, #E2E8F0); }
+    .js-thread li { position: relative; background: var(--mud-palette-background, #F8FAFC); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: .65rem .75rem; }
+    .js-thread li::before { content: ""; position: absolute; right: -1.35rem; top: .85rem; width: 12px; height: 12px; border-radius: 50%; background: #D4AF37; border: 2px solid #fff; box-shadow: 0 0 0 1px #E2E8F0; }
+    .js-thread li.sales::before { background: #0A1628; }
+    .js-thread li div { display: flex; flex-wrap: wrap; gap: .35rem .55rem; align-items: center; }
+    .js-thread b { font-size: .75rem; color: #0A1628; }
+    .js-thread span, .js-thread time, .js-thread small { color: #334155; font-size: .88rem; font-weight: 700; }
+    .js-thread time { margin-inline-start: auto; }
+    .js-thread p { margin: .35rem 0; line-height: 1.7; white-space: pre-wrap; }
+    @@keyframes js-drawer-in { from { transform: translateX(16px); opacity: .6; } to { transform: none; opacity: 1; } }
     .js-reply-form { flex: 1 1 100%; display: grid; gap: .35rem; margin-top: .4rem; }
     .js-input { width: 100%; border: 1px solid #e2e8f0; border-radius: 10px; padding: .55rem .7rem; font: inherit; }
     .js-notes h3 { margin: 0 0 .35rem; }
@@ -494,14 +935,107 @@ else
     .js-picks { display: flex; flex-direction: column; gap: .55rem; margin-top: .8rem; }
     .js-pick { width: 100%; text-align: right; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: .75rem .85rem; cursor: pointer; }
     .js-pick:hover { border-color: #d4af37; background: #fffdf8; }
-    .js-avatar { width: 38px; height: 38px; border-radius: 12px; background: #0f172a; color: #f6e7b4; display: grid; place-items: center; font-weight: 800; flex: 0 0 auto; }
+    .js-avatar { width: 38px; height: 38px; border-radius: 12px; background: #0A1628; color: #f6e7b4; display: grid; place-items: center; font-weight: 800; flex: 0 0 auto; }
     .js-pick-body { flex: 1; min-width: 0; }
     .js-pick-body strong, .js-pick-body span { display: block; }
-    .js-pick-body span, .js-count { color: #64748b; font-size: .78rem; }
+    .js-pick-body span, .js-count { color: #334155; font-size: .9rem; font-weight: 700; }
     .js-count { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: .2rem .55rem; white-space: nowrap; }
     @@media (max-width: 860px) {
         .js-head { flex-wrap: wrap; }
         .js-actions { width: 100%; justify-content: flex-start; }
+        .js-product-hero, .js-facts { grid-template-columns: 1fr; }
+        .js-stage { border-left: 0; border-bottom: 1px solid #E6EAF0; }
+        .js-cover { height: 210px; }
+        .js-transfer-row { grid-template-columns: 1fr; }
+    }
+    .js-viewer { position: fixed; inset: 0; z-index: 1500; background: rgba(10,22,40,.72); display: grid; place-items: center; padding: 1rem; }
+    .js-viewer-box { width: min(920px, 96vw); background: #fff; border-radius: 16px; padding: .8rem; display: grid; gap: .6rem; }
+    .js-viewer-box img { width: 100%; max-height: 72vh; object-fit: contain; background: #F4F6F9; border-radius: 12px; }
+    .js-viewer-nav { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+    .js-viewer-nav button, .js-viewer-x { border: 1px solid #e2e8f0; background: #fff; color: #0A1628; border-radius: 999px; padding: .4rem .8rem; font-weight: 800; cursor: pointer; }
+    .js-viewer-x { justify-self: end; }
+    .js-viewer-nav span { color: #0A1628; font-weight: 800; }
+    .js-file-head h1 { font-size: 1.7rem; line-height: 1.2; }
+    .js-kicker { color: #f6e7b4; font-size: .78rem; font-weight: 800; }
+    .js-kicker.dark { color: #8a6a12; }
+    .js-phone { display: flex; align-items: center; gap: .4rem; margin-top: .15rem; color: rgba(255,255,255,.84); font-size: .95rem; }
+    .js-back { width: 36px; height: 36px; border-radius: 10px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: #fff; display: grid; place-items: center; cursor: pointer; flex: 0 0 auto; }
+    .js-people-line { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; margin: 0 0 .65rem; align-items: start; }
+    .js-seat { display: flex; align-items: flex-start; gap: .7rem; min-width: 0; background: #fff; border: 1px solid #E2E8F0; border-right: 3px solid #D4AF37; border-radius: 14px; padding: .8rem .85rem; }
+    .js-seat-note { margin: .2rem 0 0; color: #334155; font-size: .82rem; font-weight: 700; line-height: 1.55; white-space: pre-wrap; }
+    .js-seat .js-sample-choice { margin-top: .2rem; }
+    .js-seat .js-sample-choice button { min-height: 28px; padding: .15rem .55rem; font-size: .78rem; }
+    .js-sample-field { width: 100%; margin-top: .35rem; border: 1px solid #E2E8F0; border-radius: 8px; min-height: 32px; padding: .3rem .5rem; font: inherit; font-size: .82rem; }
+    .js-sample-save { display: flex; gap: .35rem; margin-top: .35rem; }
+    .js-sample-save button { border: 1px solid #E2E8F0; background: #fff; color: #0A1628; border-radius: 999px; padding: .15rem .55rem; font: inherit; font-size: .78rem; font-weight: 800; cursor: pointer; }
+    .js-seat div { display: grid; gap: .12rem; min-width: 0; flex: 1; }
+    .js-seat span { color: #64748b; font-size: .78rem; font-weight: 800; }
+    .js-seat strong { color: #0A1628; font-size: 1rem; line-height: 1.35; }
+    .js-seat button { border: 1px solid #E2E8F0; background: #fff; color: #0A1628; border-radius: 999px; padding: .28rem .7rem; font: inherit; font-weight: 800; cursor: pointer; }
+    .js-now { display: flex; flex-direction: column; align-items: stretch; gap: .55rem; background: #fff; border: 1px solid #E2E8F0; border-right: 4px solid #D4AF37; border-radius: 14px; padding: .7rem .85rem; margin: 0 0 .65rem; }
+    .js-now-toggle { display: flex; justify-content: space-between; align-items: center; gap: .8rem; width: 100%; border: 0; background: transparent; text-align: right; cursor: pointer; padding: 0; color: #0A1628; }
+    .js-now-toggle span { display: inline-flex; align-items: center; gap: .4rem; color: #8a6a12; font-weight: 800; white-space: nowrap; }
+    .js-now-toggle em { font-style: normal; background: #fff7ed; color: #9a3412; border-radius: 999px; padding: .12rem .55rem; }
+    .js-now-main { display: grid; gap: .15rem; }
+    .js-now-main strong { font-size: 1.02rem; }
+    .js-now small { color: #64748b; font-size: .86rem; font-weight: 800; }
+    .js-review-box { min-height: 148px; width: 100%; resize: vertical; }
+    .js-now-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+    .js-now-more { width: 100%; }
+    .js-sample-note { margin: -.25rem 0 .65rem; color: #334155; font-weight: 700; }
+    .js-work { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: .7rem; align-items: start; }
+    .js-list, .js-sheet { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; min-width: 0; }
+    .js-list { padding: .85rem; }
+    .js-sheet { padding: 0; overflow: hidden; }
+    .js-sheet > .js-wait { margin: 1rem; }
+    .js-list-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+    .js-list-head h2 { margin: 0; font-size: 1rem; }
+    .js-list-head button { border: 0; background: transparent; color: #8a6a12; font: inherit; font-weight: 800; cursor: pointer; }
+    .js-filters { display: flex; flex-wrap: wrap; gap: .35rem; margin: .55rem 0; }
+    .js-list-item { width: 100%; text-align: right; border: 1px solid #E2E8F0; background: #fff; border-radius: 12px; padding: .7rem .75rem; margin-top: .5rem; cursor: pointer; }
+    .js-list-item.on { border-color: #D4AF37; background: #fffdf6; box-shadow: inset -3px 0 0 #D4AF37; }
+    .js-list-item strong, .js-list-item em { display: block; }
+    .js-list-item em { font-style: normal; color: #64748b; font-size: .8rem; font-weight: 700; }
+    .js-badge-mini { display: inline-block; margin-top: .35rem; border-radius: 999px; padding: .12rem .5rem; font-size: .72rem; font-weight: 800; background: #f8fafc; color: #0A1628; }
+    .js-badge-mini.ok { background: #e8f6ee; color: #166534; }
+    .js-badge-mini.wait { background: #fff7ed; color: #9a3412; }
+    .js-badge-mini.late { background: #fef2f2; color: #b91c1c; margin-inline-start: .3rem; }
+    .js-open-banner { display: flex; align-items: center; gap: .9rem; padding: .9rem 1rem; background: linear-gradient(135deg, #0A1628, #1a2842 72%); color: #fff; }
+    .js-open-banner h2, .js-open-banner p { margin: .1rem 0 0; color: #fff; }
+    .js-open-banner h2 { font-size: 1.35rem; line-height: 1.3; }
+    .js-open-banner p { color: rgba(255,255,255,.82); font-weight: 700; }
+    .js-open-facts { margin-inline-start: auto; display: grid; grid-template-columns: repeat(4, minmax(72px, auto)); gap: .45rem; }
+    .js-open-facts div { background: rgba(255,255,255,.06); border: 1px solid rgba(212,175,55,.35); border-radius: 10px; padding: .35rem .55rem; min-width: 72px; }
+    .js-open-facts span { display: block; color: #f6e7b4; font-size: .72rem; font-weight: 800; }
+    .js-open-facts strong { display: block; color: #fff; font-size: .92rem; }
+    .js-open-body { padding: .9rem 1rem 1rem; }
+    .js-open-cover { border: 0; padding: 0; background: rgba(255,255,255,.08); border-radius: 12px; overflow: hidden; cursor: zoom-in; flex: 0 0 auto; }
+    .js-open-cover img { width: 84px; height: 84px; object-fit: cover; display: block; }
+    .js-open-banner h2 { margin: .1rem 0 0; font-size: 1.35rem; line-height: 1.3; color: #fff; }
+    .js-open-status { margin: .15rem 0 0; font-weight: 800; color: #0A1628; }
+    .js-open-meta { margin: .15rem 0 0; color: #64748b; font-size: .86rem; font-weight: 700; }
+    .js-real { margin: .35rem 0 0; font-size: 1.02rem; line-height: 1.8; color: #0A1628; }
+    .js-none { margin: .15rem 0 0; color: #94a3b8; font-weight: 700; }
+    .js-size-line { margin: .2rem 0 0; font-weight: 800; color: #0A1628; }
+    .js-open-invoices { display: flex; flex-direction: column; gap: .45rem; margin-top: .85rem; }
+    .js-open-invoice { display: flex; flex-wrap: wrap; gap: .35rem .7rem; align-items: center; border: 1px solid #E2E8F0; border-radius: 12px; padding: .55rem .7rem; background: #fff; }
+    .js-open-invoice.late { border-color: #fecaca; background: #fffafa; }
+    .js-open-invoice em { font-style: normal; font-weight: 800; }
+    .js-open-invoice em.ok { color: #166534; }
+    .js-open-invoice em.wait { color: #9a3412; }
+    .js-open-invoice em.late { color: #b91c1c; }
+    .js-piece-list { display: flex; flex-direction: column; }
+    .js-piece-row { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: .85rem; align-items: start; padding: .85rem 0; border-top: 1px solid #E2E8F0; }
+    .js-piece-photo { width: 84px; height: 84px; border: 0; padding: 0; border-radius: 12px; overflow: hidden; background: #F4F6F9; cursor: zoom-in; }
+    .js-piece-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .js-piece-photo.empty { display: grid; place-items: center; color: #94a3b8; font-size: .72rem; font-weight: 800; text-align: center; cursor: default; }
+    .js-piece-row h3 { margin: 0; font-size: 1.05rem; color: #0A1628; }
+    .js-piece-row h3 span { color: #64748b; font-size: .82rem; font-weight: 700; margin-inline-start: .35rem; }
+    .js-sheet-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .9rem; padding-top: .8rem; border-top: 1px solid #E2E8F0; }
+    @@media (max-width: 860px) {
+        .js-work, .js-people-line, .js-piece-row, .js-open-banner { grid-template-columns: 1fr; display: grid; }
+        .js-open-facts { margin-inline-start: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .js-file-head h1 { font-size: 1.35rem; }
     }
     @@media print {
         .js-no-print { display: none !important; }
@@ -518,6 +1052,11 @@ else
     private bool _loading = true;
     private bool _canView;
     private bool _canSeeInvoices;
+    private bool _canOpenExecution;
+    private bool _reviewExpanded;
+    private IEnumerable<JobOrderReviewEntry> VisibleReviewEntries =>
+        _reviewExpanded || _review.Entries.Count <= 1 ? _review.Entries : _review.Entries.TakeLast(1);
+    private bool _showInvoiceLinks => _canSeeInvoices || _canOpenExecution;
     private bool _canReply;
     private bool _canAsk;
     private bool _canAnswer;
@@ -542,6 +1081,8 @@ else
     private bool _searchMode;
     private string _customerSearch = "";
     private string _priceFilter = "all";
+    private string _listQuery = "";
+    private int _pickedProductId;
     private string _invoiceFilter = "all";
     private bool _phoneCopied;
     private bool _printing;
@@ -549,6 +1090,12 @@ else
     private bool _focusScrolled;
     private int? _inquiryProductId;
     private string _inquiryTarget = "المنتج كله";
+    private bool _opinionOpen;
+    private bool _opinionLoading;
+    private bool _opinionSaving;
+    private string _opinionText = "";
+    private List<OpinionPerson> _opinionPeople = new();
+    private bool OpinionAllSelected => _opinionPeople.Count > 0 && _opinionPeople.All(p => p.Selected);
     private List<CustomerPick> _customerChoices = new();
     private int _partyId;
     private int _seenParty = -1;
@@ -577,6 +1124,10 @@ else
             || user.IsInRole("factory")
             || await Engineers.UserCanOpenJobAsync(_userName);
         _canSeeInvoices = user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
+        _canOpenExecution = user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
+            || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole(SystemRoles.GeneralManager)
+            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.FactoryManager)
+            || user.IsInRole("factory") || user.HasClaim("Permission", "frm_JobOrders:View");
         _authChecked = true;
     }
 
@@ -591,6 +1142,11 @@ else
         catch { }
     }
 
+    private db24804Context? _ownDb;
+    private db24804Context Db => _ownDb ??= DbFactory.CreateDbContext();
+    private readonly SemaphoreSlim _loadLock = new(1, 1);
+    private int _loadSerial;
+
     protected override async Task OnParametersSetAsync()
     {
         if (!_authChecked || !_canView)
@@ -603,15 +1159,41 @@ else
             _loading = false;
             return;
         }
+        var serial = ++_loadSerial;
         _seenParty = PartyId;
         _seenProduct = ProductId;
         _focusScrolled = false;
         _loading = true;
-        var redirected = await LoadAsync();
-        if (!redirected && _partyId > 0)
-            await LoadEngineersAsync();
-        if (!redirected)
-            _loading = false;
+        await _loadLock.WaitAsync();
+        try
+        {
+            if (serial != _loadSerial) return;
+            var redirected = await LoadAsync();
+            if (serial != _loadSerial) return;
+            if (!redirected && _partyId > 0)
+            {
+                await LoadEngineersAsync();
+                if (serial != _loadSerial) return;
+                await LoadReviewAsync();
+            }
+            if (serial == _loadSerial && !redirected)
+                _loading = false;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            if (serial == _loadSerial)
+                _loading = false;
+        }
+        finally
+        {
+            _loadLock.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_ownDb != null)
+            await _ownDb.DisposeAsync();
     }
 
     private async Task<bool> LoadAsync()
@@ -661,6 +1243,7 @@ else
         _partyId = party.PartyId;
         _partyName = party.PartyName;
         _partyPhone = party.Phone;
+        await LoadSalesOwnerAsync();
         await LoadSharedAsync();
         var products = await Db.Products.AsNoTracking()
             .Where(p => p.Customer == PartyId)
@@ -685,7 +1268,11 @@ else
 
     private async Task<ProductCard> BuildCardAsync(Product product)
     {
-        var images = await Db.ProductImages.AsNoTracking().Where(i => i.ProductId == product.ProductId).ToListAsync();
+        var images = await Db.ProductImages.AsNoTracking()
+            .Where(i => i.ProductId == product.ProductId)
+            .OrderByDescending(i => i.IsPrimary)
+            .ThenBy(i => i.ProductImagesId)
+            .ToListAsync();
         var components = await Db.ProductComponents.AsNoTracking().Where(c => c.ProductId == product.ProductId).ToListAsync();
         var links = await LoadComponentLinksAsync(components);
         var partImages = await LoadComponentImagesAsync(components);
@@ -1179,7 +1766,7 @@ else
             var form = _partyId > 0
                 ? $"customers/{_partyId}/job-spec?product={productId}"
                 : $"products/{productId}/job-spec";
-            await NotifyPartiesAsync("تم اعتماد البديل", $"{name}: تم اعتماد البديل {chosen.AlternativeName}.", form, null, "factory", SystemRoles.ProductionManager);
+            await NotifyPartiesAsync("تم اعتماد البديل", $"{name}: تم اعتماد البديل {chosen.AlternativeName}.", form, null, null, "factory", SystemRoles.ProductionManager);
             Snackbar.Add("تم اعتماد البديل.", Severity.Success);
             await ReloadCurrent();
         }
@@ -1213,7 +1800,7 @@ else
     }
 
     private string InquiryHint(ProductCard card) => SendsAsFactory(card)
-        ? "يصل لصاحب المنتج، ومدير المبيعات، والمدير العام."
+        ? "يصل لصاحب المنتج، ومدير المبيعات، والمدير العام، ومهندس التصميم."
         : "يصل للمصنع ومدير الإنتاج.";
 
     private Task SaveNote()
@@ -1310,13 +1897,18 @@ else
             var roles = new List<string> { SystemRoles.SalesManager, SystemRoles.GeneralManager };
             if (string.IsNullOrWhiteSpace(owner))
                 roles.Add(SystemRoles.Sales);
-            await NotifyPartiesAsync("استفسار من المصنع", message, form, owner, roles.ToArray());
+            IEnumerable<string>? design = null;
+            if (_partyId > 0)
+                design = await Reviews.DesignReviewRecipientsAsync(_partyId);
+            else
+                roles.Add(SystemRoles.DesignEngineer);
+            await NotifyPartiesAsync("استفسار من المصنع", message, form, owner, design, roles.ToArray());
             return;
         }
-        await NotifyPartiesAsync("استفسار من المبيعات", message, form, null, "factory", SystemRoles.ProductionManager);
+        await NotifyPartiesAsync("استفسار من المبيعات", message, form, null, null, "factory", SystemRoles.ProductionManager);
     }
 
-    private async Task NotifyPartiesAsync(string title, string message, string form, string? extraUser, params string[] roles)
+    private async Task NotifyPartiesAsync(string title, string message, string form, string? extraUser, IEnumerable<string>? namedUsers, params string[] roles)
     {
         var users = await Db.Users.AsNoTracking()
             .Where(u => u.IsActive != false && u.Username != null && u.Role != null)
@@ -1348,6 +1940,9 @@ else
             foreach (var name in matches)
                 await SendAsync(name);
         }
+        if (namedUsers == null) return;
+        foreach (var name in namedUsers)
+            await SendAsync(name);
     }
 
     private async Task<string?> ResolveOwnerUsernameAsync(string? createdBy)
@@ -1412,12 +2007,26 @@ else
         _loading = true;
         var redirected = await LoadAsync();
         if (!redirected && _partyId > 0)
+        {
             await LoadEngineersAsync();
+            await LoadReviewAsync();
+        }
         if (!redirected)
             _loading = false;
     }
 
+    private JobOrderReviewView _review = new();
+    private bool _reviewReady;
+    private bool _reviewSaving;
+    private string _reviewText = "";
+    private bool _reviewAffectsCost;
     private bool _engineersReady;
+    private bool _sampleRequired;
+    private bool _sampleSaved;
+    private bool _sampleEditing;
+    private string _sampleNote = "";
+    private string _salesName = "";
+    private bool _savingSample;
     private string? _designEngineerName;
     private string? _executionEngineerName;
     private bool _canTransferDesign;
@@ -1428,6 +2037,98 @@ else
     private bool _transferring;
     private List<JobEngineerCandidate> _transferCandidates = new();
 
+    private async Task LoadReviewAsync()
+    {
+        _review = await Reviews.GetAsync(_partyId, _userName);
+        _reviewReady = _review.Ready;
+    }
+
+    private async Task SendReview(string kind, string? target, string? seat)
+    {
+        if (_reviewSaving) return;
+        _reviewSaving = true;
+        try
+        {
+            var (ok, message) = await Reviews.AddAsync(_partyId, kind, _reviewText, target, seat, _reviewAffectsCost, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok)
+            {
+                _reviewText = "";
+                _reviewAffectsCost = false;
+                await LoadReviewAsync();
+            }
+        }
+        finally { _reviewSaving = false; }
+    }
+
+    private async Task ReopenReview()
+    {
+        if (_reviewSaving) return;
+        _reviewSaving = true;
+        try
+        {
+            var (ok, message) = await Reviews.ReopenAsync(_partyId, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await LoadReviewAsync();
+        }
+        finally { _reviewSaving = false; }
+    }
+
+    private void SetSample(bool required)
+    {
+        _sampleRequired = required;
+        if (!required) _sampleNote = "";
+    }
+
+    private void EditSample() => _sampleEditing = true;
+
+    private void CancelSampleEdit() => _sampleEditing = false;
+
+    private async Task SaveSample()
+    {
+        if (_savingSample) return;
+        _savingSample = true;
+        try
+        {
+            var result = await Samples.SaveRequestAsync(_partyId, _sampleRequired, _sampleNote, _userName);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                _sampleSaved = true;
+                _sampleEditing = false;
+            }
+        }
+        finally { _savingSample = false; }
+    }
+
+    private async Task LoadSalesOwnerAsync()
+    {
+        _salesName = "";
+        if (_partyId <= 0 || _user == null) return;
+        var protectedCreators = SalesInvoiceAccess.CanViewAccountManagerInvoices(_user)
+            ? new List<string>()
+            : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(Db);
+        var creators = await (
+            from detail in Db.TransactionDetails.AsNoTracking()
+            join invoice in Db.Transactions.AsNoTracking() on detail.TransactionId equals invoice.TransactionId
+            join product in Db.Products.AsNoTracking() on detail.ProductId equals product.ProductId
+            where product.Customer == _partyId
+                && invoice.TransactionType == TransactionTypes.Sale
+                && (invoice.InvoiceStatus == null || invoice.InvoiceStatus != InvoiceStatuses.Cancelled)
+            select invoice.CreatedBy).Distinct().ToListAsync();
+        creators = creators.Where(name => !string.IsNullOrWhiteSpace(name) && !protectedCreators.Contains(name)).Distinct().ToList();
+        if (creators.Count == 0) return;
+        var users = await Db.Users.AsNoTracking()
+            .Where(user => user.Username != null && creators.Contains(user.Username))
+            .Select(user => new { user.Username, user.FullName })
+            .ToListAsync();
+        _salesName = string.Join("، ", creators.Select(name =>
+        {
+            var match = users.FirstOrDefault(user => user.Username == name);
+            return string.IsNullOrWhiteSpace(match?.FullName) ? name : match.FullName;
+        }).Distinct());
+    }
+
     private async Task LoadEngineersAsync()
     {
         var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
@@ -1435,6 +2136,11 @@ else
             Snackbar.Add(claim.Note, Severity.Warning);
         var view = await Engineers.GetAsync(_partyId, _userName);
         _engineersReady = view.Ready;
+        var sample = await Samples.GetRequestAsync(_partyId);
+        _sampleSaved = sample.Saved;
+        _sampleEditing = !sample.Saved;
+        _sampleRequired = sample.Required;
+        _sampleNote = sample.Note ?? "";
         _designEngineerName = view.DesignName;
         _executionEngineerName = view.ExecutionName;
         _canTransferDesign = view.CanTransferDesign;
@@ -1481,6 +2187,7 @@ else
 
     private void OpenCustomer(int partyId) => Navigation.NavigateTo($"/customers/{partyId}/job-spec");
     private Task OpenInvoice(int transactionId) => OpenExternal($"/sales/invoices/{transactionId}");
+    private Task OpenExecution(int transactionId) => OpenExternal($"/sales/invoices/{transactionId}/execution");
     private Task OpenProduct(int productId) => OpenExternal($"/products/form/{productId}");
     private async Task OpenExternal(string url) => await JS.InvokeVoidAsync("open", url, "_blank");
 
@@ -1516,12 +2223,25 @@ else
 
     private IEnumerable<ProductCard> VisibleCards => _cards.Where(c =>
         (_priceFilter == "all" || (_priceFilter == "priced" ? c.IsPriced : !c.IsPriced))
-        && (_invoiceFilter == "all" || (_invoiceFilter == "linked" ? c.Invoices.Count > 0 : c.Invoices.Count == 0)));
+        && InvoiceFilterMatches(c));
+
+    private bool InvoiceFilterMatches(ProductCard card) => _invoiceFilter switch
+    {
+        "linked" => card.Invoices.Count > 0,
+        "unlinked" => card.Invoices.Count == 0,
+        "delivered" => card.Invoices.Any(i => i.DeliveryKnown && i.Delivered),
+        "open" => card.Invoices.Any(i => i.DeliveryKnown && !i.Delivered),
+        "late" => card.Invoices.Any(i => i.Late),
+        _ => true
+    };
 
     private int PricedCount => _cards.Count(c => c.IsPriced);
     private int UnpricedCount => _cards.Count(c => !c.IsPriced);
     private int LinkedCount => _cards.Count(c => c.Invoices.Count > 0);
     private int UnlinkedCount => _cards.Count(c => c.Invoices.Count == 0);
+    private int DeliveredCount => _cards.Count(c => c.Invoices.Any(i => i.DeliveryKnown && i.Delivered));
+    private int OpenDeliveryCount => _cards.Count(c => c.Invoices.Any(i => i.DeliveryKnown && !i.Delivered));
+    private int LateCount => _cards.Count(c => c.Invoices.Any(i => i.Late));
 
     private static string TranslateStatus(int statusId, string? name) => statusId switch
     {
@@ -1555,7 +2275,7 @@ else
 
     private async Task AttachInvoicesAsync()
     {
-        if (!_canSeeInvoices || _cards.Count == 0 || _user == null) return;
+        if (!_showInvoiceLinks || _cards.Count == 0 || _user == null) return;
         var ids = _cards.Select(c => c.ProductId).ToList();
         var protectedCreators = SalesInvoiceAccess.CanViewAccountManagerInvoices(_user)
             ? new List<string>()
@@ -1567,20 +2287,130 @@ else
                 && invoice.TransactionType == TransactionTypes.Sale
                 && (invoice.InvoiceStatus == null || invoice.InvoiceStatus != InvoiceStatuses.Cancelled)
             orderby invoice.TransactionDate descending
-            select new { detail.ProductId, invoice.TransactionId, invoice.ReferenceNumber, invoice.CreatedBy }
+            select new { detail.ProductId, invoice.TransactionId, invoice.ReferenceNumber, invoice.CreatedBy, invoice.TransactionDate, invoice.DueDate }
         ).ToListAsync();
         var seen = new HashSet<(int ProductId, int TransactionId)>();
+        var invoiceIds = rows.Select(r => r.TransactionId).Distinct().ToList();
+        var delivery = await LoadInvoiceDeliveryAsync(invoiceIds);
         foreach (var row in rows)
         {
             if (protectedCreators.Contains(row.CreatedBy)) continue;
             if (!seen.Add((row.ProductId, row.TransactionId))) continue;
             var card = _cards.FirstOrDefault(c => c.ProductId == row.ProductId);
-            card?.Invoices.Add(new InvoiceLink
+            if (card == null) continue;
+            delivery.Marks.TryGetValue(row.TransactionId, out var mark);
+            mark ??= new DeliverySnap();
+            card.Invoices.Add(new InvoiceLink
             {
                 TransactionId = row.TransactionId,
-                Number = string.IsNullOrWhiteSpace(row.ReferenceNumber) ? row.TransactionId.ToString() : row.ReferenceNumber
+                Number = string.IsNullOrWhiteSpace(row.ReferenceNumber) ? row.TransactionId.ToString() : row.ReferenceNumber,
+                InvoiceDate = row.TransactionDate,
+                DueDate = row.DueDate,
+                DeliveryKnown = delivery.Known,
+                Delivered = delivery.Known && mark.Finished,
+                Partial = delivery.Known && mark.Started && !mark.Finished,
+                DeliveredOn = mark.FinishedOn
             });
         }
+    }
+
+    private async Task<(bool Known, Dictionary<int, DeliverySnap> Marks)> LoadInvoiceDeliveryAsync(List<int> ids)
+    {
+        var marks = new Dictionary<int, DeliverySnap>();
+        if (ids.Count == 0) return (true, marks);
+        try
+        {
+            var invoiced = await Db.TransactionDetails.AsNoTracking()
+                .Where(d => ids.Contains(d.TransactionId))
+                .GroupBy(d => d.TransactionId)
+                .Select(g => new { Id = g.Key, Qty = g.Sum(d => d.Quantity) })
+                .ToListAsync();
+            var accepted = await (
+                from item in Db.InvoiceDeliveryItems.AsNoTracking()
+                join ev in Db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals ev.DeliveryId
+                where ids.Contains(ev.TransactionId) && !ev.IsVoided
+                group item by ev.TransactionId into g
+                select new { Id = g.Key, Qty = g.Sum(x => x.AcceptedQty) }).ToListAsync();
+            var settled = await Db.DeliveryMaintenanceItems.AsNoTracking()
+                .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
+                .GroupBy(m => m.TransactionId)
+                .Select(g => new { Id = g.Key, Qty = g.Sum(m => m.Quantity) })
+                .ToListAsync();
+            var events = await Db.InvoiceDeliveries.AsNoTracking()
+                .Where(d => ids.Contains(d.TransactionId) && !d.IsVoided)
+                .Select(d => new { d.TransactionId, d.DeliveryDate, d.CompletedInvoice })
+                .ToListAsync();
+            var acceptedMap = accepted.ToDictionary(x => x.Id, x => x.Qty);
+            var settledMap = settled.ToDictionary(x => x.Id, x => x.Qty);
+            var eventsById = events.GroupBy(e => e.TransactionId).ToDictionary(g => g.Key, g => g.ToList());
+            foreach (var id in invoiced.Select(r => r.Id).Union(eventsById.Keys).Distinct())
+            {
+                eventsById.TryGetValue(id, out var evs);
+                evs ??= new();
+                acceptedMap.TryGetValue(id, out var acceptedQty);
+                settledMap.TryGetValue(id, out var settledQty);
+                var invoicedQty = invoiced.FirstOrDefault(r => r.Id == id)?.Qty ?? 0;
+                var open = invoicedQty - acceptedQty - settledQty;
+                var finished = evs.Count > 0 && (evs.Any(e => e.CompletedInvoice) || open <= 0.0005m);
+                DateTime? finishedOn = null;
+                if (finished)
+                {
+                    var completing = evs.Where(e => e.CompletedInvoice).Select(e => (DateTime?)e.DeliveryDate).Max();
+                    finishedOn = completing ?? evs.Max(e => e.DeliveryDate);
+                }
+                marks[id] = new DeliverySnap { Started = evs.Count > 0, Finished = finished, FinishedOn = finishedOn };
+            }
+            return (true, marks);
+        }
+        catch
+        {
+            return (false, marks);
+        }
+    }
+
+    private void OnTransferPick(ChangeEventArgs e)
+    {
+        _transferEmployeeId = int.TryParse(e.Value?.ToString(), out var id) ? id : null;
+    }
+
+    private readonly Dictionary<int, int> _coverIndex = new();
+    private List<string> _viewer = new();
+    private int _viewerIndex;
+    private string _viewerTitle = "";
+    private bool _viewerOpen;
+
+    private int CoverIndex(ProductCard card)
+    {
+        if (!_coverIndex.TryGetValue(card.ProductId, out var index) || index < 0 || index >= card.Images.Count)
+            return 0;
+        return index;
+    }
+
+    private string CoverSrc(ProductCard card) => card.Images[CoverIndex(card)];
+
+    private void SetCover(int productId, int index) => _coverIndex[productId] = index;
+
+    private void OpenViewer(List<string> images, int index, string title)
+    {
+        if (images.Count == 0) return;
+        _viewer = images.ToList();
+        _viewerIndex = Math.Clamp(index, 0, _viewer.Count - 1);
+        _viewerTitle = title;
+        _viewerOpen = true;
+    }
+
+    private void CloseViewer() => _viewerOpen = false;
+
+    private void PrevImage()
+    {
+        if (_viewer.Count == 0) return;
+        _viewerIndex = (_viewerIndex - 1 + _viewer.Count) % _viewer.Count;
+    }
+
+    private void NextImage()
+    {
+        if (_viewer.Count == 0) return;
+        _viewerIndex = (_viewerIndex + 1) % _viewer.Count;
     }
 
     private string HeaderLine()
@@ -1594,27 +2424,148 @@ else
         @if (images.Count > 0)
         {
             <div class="js-images">
-                @foreach (var src in images.Take(8))
+                @for (var imageIndex = 0; imageIndex < images.Count; imageIndex++)
                 {
-                    <img src="@src" alt="@title" />
+                    var index = imageIndex;
+                    <button type="button" title="تكبير الصورة" @onclick="() => OpenViewer(images, index, title)">
+                        <img src="@images[index]" alt="@title" />
+                    </button>
                 }
             </div>
+            @if (images.Count > 1)
+            {
+                <p class="js-hint">@images.Count صور. اضغط أي صورة للتكبير والتنقل.</p>
+            }
         }
     </text>;
 
     private RenderFragment SpecBlock(List<string> lines) => @<text>
         @if (lines.Count > 0)
         {
-            <div class="js-specs">
+            <div class="js-spec-grid">
                 @foreach (var line in lines)
                 {
-                    <span>@line</span>
+                    var spec = SplitSpec(line);
+                    <div class="js-spec">
+                        <span>@spec.Label</span>
+                        <strong>@(string.IsNullOrWhiteSpace(spec.Value) ? "—" : spec.Value)</strong>
+                    </div>
                 }
             </div>
         }
     </text>;
 
-    private void GoBack() => Navigation.NavigateTo(_partyId > 0 ? "/products" : $"/products/form/{ProductId}");
+    private static (string Label, string Value) SplitSpec(string line)
+    {
+        var text = line?.Trim() ?? "";
+        var index = text.IndexOf(':');
+        if (index < 0) index = text.IndexOf('：');
+        if (index <= 0) return ("بيان", text);
+        return (text[..index].Trim(), text[(index + 1)..].Trim());
+    }
+
+    private IEnumerable<ProductCard> ListedCards
+    {
+        get
+        {
+            var term = _listQuery?.Trim() ?? "";
+            if (term.Length == 0) return VisibleCards;
+            return VisibleCards.Where(c => (c.Name ?? "").ContainsArabic(term));
+        }
+    }
+
+    private ProductCard? OpenCard
+    {
+        get
+        {
+            var cards = ListedCards.ToList();
+            if (cards.Count == 0) return null;
+            var prefer = _pickedProductId > 0 ? _pickedProductId : (FocusProductId ?? 0);
+            return cards.FirstOrDefault(c => c.ProductId == prefer) ?? cards[0];
+        }
+    }
+
+    private void PickProduct(int id) => _pickedProductId = id;
+
+    private bool ReviewNeedsYou => _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanReopen || _review.CanInquire || _review.CanNote || _review.CanComment;
+
+    private string LastReviewText
+    {
+        get
+        {
+            var last = _review.Entries.LastOrDefault();
+            if (last == null) return "لا توجد مراجعات في هذه الجولة.";
+            var body = string.IsNullOrWhiteSpace(last.Body) ? last.KindText : last.Body;
+            return $"{last.KindText} — {body}";
+        }
+    }
+
+    private static string InvoiceHeadline(ProductCard card)
+    {
+        if (card.Invoices.Count == 0) return "بدون فاتورة";
+        var linked = card.Invoices.Count == 1
+            ? $"مرتبطة بفاتورة {card.Invoices[0].Number}"
+            : $"مرتبطة بـ {card.Invoices.Count} فواتير";
+        if (card.Invoices.Any(i => i.Late)) return linked + " · متأخر";
+        if (card.Invoices.All(i => i.DeliveryKnown && i.Delivered)) return linked + " · تم التسليم";
+        if (card.Invoices.Any(i => i.DeliveryKnown && !i.Delivered)) return linked + " · لم يتم التسليم";
+        return linked;
+    }
+
+    private static string ListMeta(ProductCard card)
+    {
+        var pieces = card.Components.Count == 0 ? "بدون قطع" : $"{card.Components.Count} قطع";
+        if (card.Invoices.Count == 0) return $"{pieces} · بدون فاتورة";
+        if (card.Invoices.Count == 1) return $"{pieces} · فاتورة {card.Invoices[0].Number}";
+        return $"{pieces} · {card.Invoices.Count} فواتير";
+    }
+
+    private static string QtyText(int qty) => qty switch
+    {
+        1 => "قطعة واحدة",
+        2 => "قطعتان",
+        _ => $"{qty} قطع"
+    };
+
+    private static List<(string Label, string Value)> SpecPairs(List<string> lines)
+    {
+        var list = new List<(string Label, string Value)>();
+        foreach (var line in lines)
+        {
+            var spec = SplitSpec(line);
+            if (string.IsNullOrWhiteSpace(spec.Value) || spec.Value == "—") continue;
+            list.Add((spec.Label, spec.Value));
+        }
+        return list;
+    }
+
+    private static bool IsMeasure(string label)
+    {
+        var name = label.Trim();
+        return name is "الطول" or "العرض" or "الارتفاع" or "العمق" or "القطر" or "السمك" or "ارتفاع الجلسة" or "ارتفاع الظهر"
+            || name.Contains("مقاس") || name.Contains("داخلي") || name.Contains("خارجي");
+    }
+
+    private static string RealText(List<string> lines) =>
+        string.Join("، ", SpecPairs(lines).Where(x => !IsMeasure(x.Label) && !SpecVariableRules.IsNone(x.Value)).Select(x => $"{x.Label} {x.Value}"));
+
+    private static string NoneText(List<string> lines)
+    {
+        var names = SpecPairs(lines).Where(x => !IsMeasure(x.Label) && SpecVariableRules.IsNone(x.Value)).Select(x => x.Label).ToList();
+        return names.Count == 0 ? "" : "بدون " + string.Join(" وبدون ", names);
+    }
+
+    private static string SizeText(List<string> lines)
+    {
+        var pairs = SpecPairs(lines).Where(x => IsMeasure(x.Label)).ToList();
+        if (pairs.Count == 0) return "";
+        var basic = new[] { "الطول", "العرض", "الارتفاع", "العمق", "القطر" };
+        var ordered = basic.Select(name => pairs.FirstOrDefault(x => x.Label == name)).Where(x => !string.IsNullOrWhiteSpace(x.Label)).ToList();
+        if (ordered.Count == 0) ordered = pairs;
+        return "المقاس " + string.Join(" × ", ordered.Select(x => x.Value));
+    }
+
+    private void GoBack() => Navigation.NavigateTo(_partyId > 0 || PartyId > 0 ? "/job-spec" : ProductId > 0 ? $"/products/form/{ProductId}" : "/job-spec");
     private void AddAnother() => Navigation.NavigateTo($"/products/form?customer={_partyId}", forceLoad: true);
     private async Task Print()
     {
@@ -1703,6 +2654,156 @@ else
     }
 
 
+    private async Task OpenOpinion()
+    {
+        if (_opinionOpen)
+        {
+            _opinionOpen = false;
+            return;
+        }
+        _opinionOpen = true;
+        _opinionText = "";
+        _opinionLoading = true;
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var users = await db.Users.AsNoTracking()
+                .Where(u => u.IsActive != false && u.Username != null && u.Role != null)
+                .Select(u => new { u.Username, u.FullName, u.Role })
+                .ToListAsync();
+            _opinionPeople = users
+                .Select(u =>
+                {
+                    var role = OpinionRole(u.Role);
+                    return role == null
+                        ? null
+                        : new OpinionPerson
+                        {
+                            Username = u.Username!,
+                            Name = string.IsNullOrWhiteSpace(u.FullName) ? u.Username! : u.FullName!,
+                            RoleText = role.Value.Text,
+                            RoleOrder = role.Value.Order
+                        };
+                })
+                .Where(p => p != null && !string.Equals(p.Username, _userName, StringComparison.OrdinalIgnoreCase))
+                .Select(p => p!)
+                .OrderBy(p => p.RoleOrder)
+                .ThenBy(p => p.Name)
+                .ToList();
+        }
+        catch
+        {
+            _opinionPeople = new();
+            Snackbar.Add("تعذر تحميل قائمة الرأي.", Severity.Warning);
+        }
+        finally
+        {
+            _opinionLoading = false;
+        }
+    }
+
+    private void CloseOpinion() => _opinionOpen = false;
+
+    private void ToggleAllOpinion()
+    {
+        var select = _opinionPeople.Any(p => !p.Selected);
+        foreach (var person in _opinionPeople)
+            person.Selected = select;
+    }
+
+    private async Task SendOpinion()
+    {
+        if (!_canAsk || _opinionSaving) return;
+        var text = (_opinionText ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            Snackbar.Add("اكتب طلب الرأي أولاً.", Severity.Warning);
+            return;
+        }
+        var picked = _opinionPeople.Where(p => p.Selected && !string.IsNullOrWhiteSpace(p.Username)).ToList();
+        if (picked.Count == 0)
+        {
+            Snackbar.Add("اختر شخصًا واحدًا على الأقل.", Severity.Warning);
+            return;
+        }
+        var productId = OpenCard?.ProductId ?? (ProductId > 0 ? ProductId : 0);
+        if (_partyId <= 0 && productId <= 0)
+        {
+            Snackbar.Add("افتح الجوب أوردر أولًا.", Severity.Warning);
+            return;
+        }
+        var subject = _partyId > 0 && !string.IsNullOrWhiteSpace(_partyName)
+            ? _partyName
+            : (OpenCard?.Name ?? "الجوب أوردر");
+        var preview = text.Length > 400 ? text[..400] + "…" : text;
+        var message = $"جوب أوردر {subject}: طلب رأي فني. {preview}";
+        var form = _partyId > 0
+            ? $"customers/{_partyId}/job-spec"
+            : $"products/{productId}/job-spec";
+        _opinionSaving = true;
+        var sent = 0;
+        var failed = 0;
+        try
+        {
+            foreach (var person in picked)
+            {
+                if (string.Equals(person.Username, _userName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                try
+                {
+                    await NotificationService.AddAsync("طلب رأي فني", message, person.Username, _userName, form, "Parties", null);
+                    sent++;
+                }
+                catch
+                {
+                    failed++;
+                }
+            }
+            if (sent == 0)
+            {
+                Snackbar.Add("تعذر إرسال طلب الرأي.", Severity.Warning);
+                return;
+            }
+            Snackbar.Add(failed > 0
+                ? $"تم الإرسال إلى {sent}، وتعذر الإرسال إلى {failed}."
+                : sent == 1 ? "تم إرسال طلب الرأي." : $"تم إرسال طلب الرأي إلى {sent}.",
+                failed > 0 ? Severity.Warning : Severity.Success);
+            _opinionOpen = false;
+            _opinionText = "";
+            foreach (var person in _opinionPeople)
+                person.Selected = false;
+        }
+        finally
+        {
+            _opinionSaving = false;
+        }
+    }
+
+    private static (string Text, int Order)? OpinionRole(string? role)
+    {
+        var norm = (role ?? "").Replace(" ", "").Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا");
+        if (norm.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("مهندستنفيد", StringComparison.Ordinal)
+            || norm.Equals("مهندسالتنفيذ", StringComparison.Ordinal))
+            return ("مهندس التنفيذ", 0);
+        if (norm.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("مديرالمصنع", StringComparison.Ordinal))
+            return ("مدير المصنع", 1);
+        if (norm.Equals(SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("مديرالانتاج", StringComparison.Ordinal))
+            return ("مدير الإنتاج", 2);
+        return null;
+    }
+
+    private sealed class OpinionPerson
+    {
+        public string Username { get; set; } = "";
+        public string Name { get; set; } = "";
+        public string RoleText { get; set; } = "";
+        public int RoleOrder { get; set; }
+        public bool Selected { get; set; }
+    }
+
     private sealed class CustomerPick
     {
         public int PartyId { get; set; }
@@ -1734,6 +2835,21 @@ else
     {
         public int TransactionId { get; set; }
         public string Number { get; set; } = "";
+        public DateTime InvoiceDate { get; set; }
+        public DateTime? DueDate { get; set; }
+        public bool DeliveryKnown { get; set; }
+        public bool Delivered { get; set; }
+        public bool Partial { get; set; }
+        public DateTime? DeliveredOn { get; set; }
+        public bool Late => DeliveryKnown && !Delivered && DueDate is DateTime due && due.Date < DateTime.Today;
+        public string DeliveryText => !DeliveryKnown ? "حالة التسليم غير متاحة" : Delivered ? "تم التسليم" : Partial ? "تسليم جزئي" : "لم يتم التسليم";
+    }
+
+    private sealed class DeliverySnap
+    {
+        public bool Started { get; set; }
+        public bool Finished { get; set; }
+        public DateTime? FinishedOn { get; set; }
     }
     private sealed class NoteVm
     {

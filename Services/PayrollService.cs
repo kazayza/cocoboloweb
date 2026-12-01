@@ -57,6 +57,8 @@ public class PayrollService : IPayrollService
         { "HrManager", "HRManager", "AccountManager", "AccountsManager" };
     private static readonly string[] PayrollReviewPayRoles =
         { "AccountManager", "AccountsManager" };
+    private static readonly string[] OffPayrollPayRoles =
+        { "AccountManager", "Account", "Accountant" };
     private static readonly string[] PayrollViewRoles =
         { "HrManager", "HRManager", "AccountManager", "Accountant", "AccountsManager" };
     private static readonly string[] PayrollViewClaims =
@@ -66,6 +68,8 @@ public class PayrollService : IPayrollService
         => AppAuthorization.HasClaimOrRole(CurrentUser, new[] { "frm_Payroll:Edit" }, PayrollProcessRoles);
     private bool CanReviewOrPayPayroll()
         => AppAuthorization.HasClaimOrRole(CurrentUser, Array.Empty<string>(), PayrollReviewPayRoles);
+    private bool CanPayOffPayroll()
+        => AppAuthorization.HasClaimOrRole(CurrentUser, Array.Empty<string>(), OffPayrollPayRoles);
     private bool CanEnterPayroll()
         => AppAuthorization.HasClaimOrRole(CurrentUser, PayrollViewClaims, PayrollViewRoles);
     private bool IsInternalPayrollUser() => AppAuthorization.IsInternalUser(CurrentUser);
@@ -770,18 +774,22 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     public async Task<(bool Ok, string Msg)> PayOneAsync(int payrollId, int cashBoxId, string user)
     {
-        if (!CanReviewOrPayPayroll())
-            return (false, PayrollDeniedMessage);
-        var reviewer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
-        if (!IsPayrollReviewerRole(reviewer?.Role))
-            return (false, "ليس لديك صلاحية صرف الرواتب");
-
         var p = await _db.Payrolls
             .Include(x => x.Employee)
             .Include(x => x.PayrollDetails)
             .FirstOrDefaultAsync(x => x.PayrollId == payrollId);
 
         if (p is null) return (false, "الراتب غير موجود");
+        var payer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
+        if (IsOffPayrollRecord(p.Notes))
+        {
+            if (!CanPayOffPayroll() && !IsOffPayrollPayerRole(payer?.Role))
+                return (false, "ليس لديك صلاحية صرف الدفعات خارج الراتب.");
+        }
+        else if (!CanReviewOrPayPayroll() || !IsPayrollReviewerRole(payer?.Role))
+        {
+            return (false, PayrollDeniedMessage);
+        }
         if (p.PaymentStatus == PayrollPaymentStatuses.Paid) return (false, "الراتب تم صرفه بالفعل");
         if (p.PaymentStatus == PayrollPaymentStatuses.Cancelled) return (false, "لا يمكن صرف راتب ملغي");
         if (p.PaymentStatus != PayrollPaymentStatuses.Approved && p.PaymentStatus != PayrollPaymentStatuses.Unpaid)
@@ -881,8 +889,9 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     public async Task<(bool Ok, string Msg)> PayOneWithLoanAllocationAsync(
         int payrollId, int cashBoxId, List<OutOfPayrollPaymentItemDto> allocations, string user)
     {
-        if (!CanReviewOrPayPayroll())
-            return (false, PayrollDeniedMessage);
+        var payer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
+        if (!CanPayOffPayroll() && !IsOffPayrollPayerRole(payer?.Role))
+            return (false, "ليس لديك صلاحية صرف الدفعات خارج الراتب.");
         if (allocations is null || allocations.Count == 0)
             return await PayOneAsync(payrollId, cashBoxId, user);
 
@@ -1818,6 +1827,16 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     {
         if (string.IsNullOrWhiteSpace(role)) return false;
         return role == SystemRoles.Admin || role == SystemRoles.AccountManager;
+    }
+
+    private static bool IsOffPayrollPayerRole(string? role)
+    {
+        if (string.IsNullOrWhiteSpace(role)) return false;
+        var compact = role.Replace(" ", "");
+        return compact.Equals(SystemRoles.Admin, StringComparison.OrdinalIgnoreCase)
+            || compact.Equals(SystemRoles.AccountManager, StringComparison.OrdinalIgnoreCase)
+            || compact.Equals(SystemRoles.Account, StringComparison.OrdinalIgnoreCase)
+            || compact.Equals("Accountant", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string AppendLine(string? notes, string line)

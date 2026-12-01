@@ -24,6 +24,8 @@ public interface IEmployeePenaltyService
 
     // عمليات دورة الحياة
     Task<PenaltyMutationResult> CreateAsync(PenaltyCreateDto dto, string userName);
+    Task<PenaltyMutationResult> CreateSystemDayAsync(int employeeId, string reason);
+    Task<PenaltyMutationResult> CreateSystemDaysAsync(int employeeId, decimal days, string reason);
     Task<PenaltyMutationResult> ApproveAsync(int penaltyId, string userName);
     Task<PenaltyMutationResult> RejectAsync(int penaltyId, string userName);
     Task<PenaltyMutationResult> CancelAsync(int penaltyId, string userName);

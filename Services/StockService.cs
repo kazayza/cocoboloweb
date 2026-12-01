@@ -468,6 +468,16 @@ public class StockService : IStockService
         }
     }
 
+    private static string[] ReasonAliases(string value) => value switch
+    {
+        "SaleInvoice" => new[] { "SaleInvoice", "SalesInvoice" },
+        "SaleInvoiceCancel" => new[] { "SaleInvoiceCancel", "SalesInvoiceCancel" },
+        "SaleInvoiceEdit" => new[] { "SaleInvoiceEdit", "SalesInvoiceEdit", "SaleInvoiceedite", "SalesInvoiceedite" },
+        "PurchaseInvoiceCancel" => new[] { "PurchaseInvoiceCancel", "PurchasesInvoiceCancel" },
+        "PurchaseInvoiceEdit" => new[] { "PurchaseInvoiceEdit", "PurchaseInvoiceedite", "PurchasesInvoiceEdit", "PurchasesInvoiceedite" },
+        _ => new[] { value }
+    };
+
     public async Task<List<StockTransactionListDto>> GetStockTransactionsAsync(StockTransactionFilterDto filter)
     {
         var query = _db.StockTransactions
@@ -483,6 +493,8 @@ public class StockService : IStockService
         if (filter.WarehouseId.HasValue)
             query = query.Where(t => t.WarehouseId == filter.WarehouseId.Value);
 
+        query = query.Where(t => !t.Product.Customer.HasValue);
+
         if (filter.ProductId.HasValue)
             query = query.Where(t => t.ProductId == filter.ProductId.Value);
 
@@ -490,7 +502,10 @@ public class StockService : IStockService
             query = query.Where(t => t.TransactionType == filter.TransactionType);
 
         if (!string.IsNullOrWhiteSpace(filter.ReferenceType))
-            query = query.Where(t => t.ReferenceType == filter.ReferenceType);
+        {
+            var reasons = ReasonAliases(filter.ReferenceType);
+            query = query.Where(t => t.ReferenceType != null && reasons.Contains(t.ReferenceType));
+        }
 
         if (filter.DateFrom.HasValue)
             query = query.Where(t => t.TransactionDate >= filter.DateFrom.Value.Date);
@@ -503,10 +518,12 @@ public class StockService : IStockService
             var s = filter.SearchText.Trim();
             query = query.Where(t =>
                 t.Product.ProductName.Contains(s)
+                || t.ProductId.ToString().Contains(s)
                 || (t.Warehouse.WarehouseName != null && t.Warehouse.WarehouseName.Contains(s))
                 || (t.Warehouse.Branch != null && t.Warehouse.Branch.BranchNameAr.Contains(s))
                 || (t.Notes != null && t.Notes.Contains(s))
-                || (t.CreatedBy != null && t.CreatedBy.Contains(s)));
+                || (t.CreatedBy != null && t.CreatedBy.Contains(s))
+                || (t.ReferenceType != null && t.ReferenceType.Contains(s)));
         }
 
         return await query
@@ -869,7 +886,7 @@ public class StockService : IStockService
         var raw = await (from sl in _db.StockLevels.AsNoTracking()
                          join w in warehousesQuery on sl.WarehouseId equals w.WarehouseId
                          join p in _db.Products.AsNoTracking() on sl.ProductId equals p.ProductId
-                         where sl.Quantity > 0
+                         where sl.Quantity > 0 && !p.Customer.HasValue
                          select new
                          {
                              sl.ProductId,

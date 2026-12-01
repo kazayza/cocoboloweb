@@ -23,6 +23,8 @@ public class ProductionStage
     public int StageId { get; set; }
     public int PlanId { get; set; }
     public string StageName { get; set; } = "";
+    [MaxLength(20)]
+    public string? StageKind { get; set; }
     public int DurationDays { get; set; }
     public DateTime? PlannedStart { get; set; }
     public DateTime? PlannedEnd { get; set; }
@@ -45,6 +47,27 @@ public class ProductionStage
     [MaxLength(20)]
     public string? SampleType { get; set; }
     public int SortOrder { get; set; }
+    [MaxLength(100)]
+    public string? QualitySubstituteBy { get; set; }
+    public DateTime? QualitySubstituteAt { get; set; }
+    [MaxLength(100)]
+    public string? ProductionApprovedBy { get; set; }
+    public DateTime? ProductionApprovedAt { get; set; }
+    [MaxLength(100)]
+    public string? FactoryApprovedBy { get; set; }
+    public DateTime? FactoryApprovedAt { get; set; }
+    [MaxLength(20)]
+    public string? OverlapChoice { get; set; }
+    [MaxLength(100)]
+    public string? OverlapChosenBy { get; set; }
+    public DateTime? OverlapChosenAt { get; set; }
+    [MaxLength(300)]
+    public string? OverlapNote { get; set; }
+    public DateTime? WarningAt { get; set; }
+    public DateTime? DeadlineNoticeAt { get; set; }
+    public DateTime? Penalty1At { get; set; }
+    public DateTime? Penalty2At { get; set; }
+    public DateTime? Penalty4At { get; set; }
 }
 
 [Table("ProductionStageDependencies")]
@@ -116,6 +139,7 @@ public class ProductionPlanMeeting
     public int ExecutionOrderId { get; set; }
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAt { get; set; }
+    public DateTime? MeetingAt { get; set; }
 }
 
 [Table("ProductionPlanAttendees")]
@@ -175,4 +199,47 @@ public class ProductionPlanSampleBatch
     public string? DecidedBy { get; set; }
     [MaxLength(500)]
     public string? Note { get; set; }
+}
+
+[Table("ProductionCarpentryTypes")]
+public class ProductionCarpentryType
+{
+    [Key]
+    [MaxLength(30)]
+    public string TypeCode { get; set; } = "";
+    [MaxLength(100)]
+    public string TypeName { get; set; } = "";
+    public int? DefaultDays { get; set; }
+    [MaxLength(100)]
+    public string? UpdatedBy { get; set; }
+    public DateTime? UpdatedAt { get; set; }
+}
+
+[Table("ProductionCarpentryLines")]
+public class ProductionCarpentryLine
+{
+    [Key]
+    public int LineId { get; set; }
+    public int StageId { get; set; }
+    public int ProductId { get; set; }
+    [MaxLength(200)]
+    public string ProductName { get; set; } = "";
+    [MaxLength(30)]
+    public string TypeCode { get; set; } = "";
+    public int DurationDays { get; set; }
+    public DateTime? PlannedStart { get; set; }
+    public DateTime? PlannedEnd { get; set; }
+}
+
+[Table("ProductionStageReturns")]
+public class ProductionStageReturn
+{
+    [Key]
+    public int ReturnId { get; set; }
+    public int StageId { get; set; }
+    [MaxLength(500)]
+    public string Reason { get; set; } = "";
+    [MaxLength(100)]
+    public string ReturnedBy { get; set; } = "";
+    public DateTime ReturnedAt { get; set; }
 }

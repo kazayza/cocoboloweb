@@ -16,6 +16,9 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject NotificationService NotificationService
+@inject JobOrderEngineerService Engineers
+@inject JobOrderReviewService Reviews
+@inject ExecutionSampleService Samples
 @inject IAuditService AuditService
 @inject IJSRuntime JS
 
@@ -29,129 +32,164 @@ else if (!_canView)
 {
     <MudAlert Severity="Severity.Error">ليس لديك صلاحية عرض أمر التنفيذ.</MudAlert>
 }
-else if (_searchMode)
+else if (_searchMode || (PartyId > 0 && InvoiceId == 0))
 {
     <div class="ex-page" dir="rtl">
-        <header class="ex-head">
-            <div class="ex-id">
-                <span class="ex-mark"><MudIcon Icon="@Icons.Material.Filled.Search" /></span>
-                <div>
-                    <div class="ex-title-line">
-                        <h1>أمر التنفيذ</h1>
-                        <span class="ex-badge">بحث العملاء</span>
+        @if (_searchMode)
+        {
+            <header class="ex-head">
+                <div class="ex-id">
+                    <span class="ex-mark"><MudIcon Icon="@Icons.Material.Filled.PrecisionManufacturing" /></span>
+                    <div>
+                        <div class="ex-title-line">
+                            <h1>أمر التنفيذ</h1>
+                            <span class="ex-badge">@SliceTitle</span>
+                        </div>
+                        <p>القائمة تفتح على كل الأوامر. البحث والشرائح يضيّقان النتيجة.</p>
                     </div>
-                    <p>ابحث بالاسم أو الهاتف، ثم اختر العميل.</p>
                 </div>
-            </div>
-            <div class="ex-head-stat">
-                <strong>@_customers.Count</strong>
-                <span>عميل</span>
-            </div>
-        </header>
-        <section class="ex-board">
-            <div class="ex-search-wrap">
-                <MudIcon Icon="@Icons.Material.Filled.Search" />
-                <input class="ex-search" @bind="_search" @bind:event="oninput" placeholder="اسم العميل أو رقم الهاتف" />
-            </div>
-            <p class="ex-meta">@FilteredCustomers.Count نتيجة ظاهرة@(HiddenMatches > 0 ? $"، و{HiddenMatches} أخرى. يُرجى تضييق البحث." : "")</p>
-            @if (FilteredCustomers.Count == 0)
-            {
-                <div class="ex-empty">
-                    <MudIcon Icon="@Icons.Material.Filled.PersonSearch" Style="font-size:2.4rem;color:#94a3b8" />
-                    <p>لا توجد نتائج مطابقة.</p>
+                <div class="ex-head-stat">
+                    <strong>@SliceCount(_slice)</strong>
+                    <span>أمر</span>
                 </div>
-            }
-            else
-            {
-                <div class="ex-picks">
-                    @foreach (var customer in FilteredCustomers)
+            </header>
+        }
+        else
+        {
+            <header class="ex-head">
+                <div class="ex-id">
+                    <span class="ex-mark"><MudIcon Icon="@Icons.Material.Filled.Person" /></span>
+                    <div>
+                        <div class="ex-title-line">
+                            <h1 class="ex-party">@_partyName</h1>
+                            <span class="ex-badge">@SliceTitle</span>
+                        </div>
+                        <p>@(string.IsNullOrWhiteSpace(_partyPhone) ? "فواتير البيع وأوامر التنفيذ" : _partyPhone)</p>
+                    </div>
+                </div>
+                <div class="ex-actions">
+                    @if (_partyId > 0)
                     {
-                        <button type="button" class="ex-pick" @onclick="() => OpenCustomer(customer.PartyId)">
-                            <span class="ex-avatar">@Initial(customer.Name)</span>
-                            <span class="ex-pick-body">
-                                <strong>@customer.Name</strong>
-                                <span>@(string.IsNullOrWhiteSpace(customer.Phone) ? "بدون رقم هاتف" : customer.Phone)</span>
-                            </span>
-                            <span class="ex-count">@customer.Count @(_canApprove ? "فاتورة" : "أمر")</span>
-                            <MudIcon Icon="@Icons.Material.Filled.ChevronLeft" />
-                        </button>
+                        <button type="button" class="ex-back" @onclick="() => OpenJobSpec(0)"><MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" /> ملف الجوب أوردر</button>
                     }
+                    <button type="button" class="ex-back" @onclick="GoSearch"><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /> قائمة الأوامر</button>
                 </div>
-            }
-        </section>
-    </div>
-}
-else if (PartyId > 0 && InvoiceId == 0)
-{
-    <div class="ex-page" dir="rtl">
-        <header class="ex-head">
-            <div class="ex-id">
-                <span class="ex-mark"><MudIcon Icon="@Icons.Material.Filled.Person" /></span>
-                <div>
-                    <div class="ex-title-line">
-                        <h1>@_partyName</h1>
-                        <span class="ex-badge">ملف العميل</span>
-                    </div>
-                    <p>@(string.IsNullOrWhiteSpace(_partyPhone) ? "فواتير البيع وأوامر التنفيذ" : _partyPhone)</p>
-                </div>
-            </div>
-            <div class="ex-actions">
-                @if (_partyId > 0)
-                {
-                    <button type="button" class="ex-back" @onclick="() => OpenJobSpec(0)"><MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Small" /> ملف الجوب أوردر</button>
-                }
-                <button type="button" class="ex-back" @onclick="GoSearch"><MudIcon Icon="@Icons.Material.Filled.ArrowForward" Size="Size.Small" /> البحث</button>
-            </div>
-        </header>
+            </header>
+        }
         @if (_needsScript)
         {
             <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ExecutionOrder.sql مرة واحدة. يمكن الاطلاع على الفواتير، ولن يُحفظ الاعتماد قبل تشغيله.</MudAlert>
         }
-        @if (_rows.Count == 0)
-        {
-            <section class="ex-board ex-empty">
-                <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Style="font-size:2.4rem;color:#94a3b8" />
-                <p>@(_canApprove ? "لا توجد فواتير بيع غير ملغاة لهذا العميل." : "لا يوجد أمر تنفيذ معتمد لهذا العميل.")</p>
-            </section>
-        }
-        else
-        {
-            <section class="ex-board">
-                <div class="ex-table-head">
-                    <span>الفاتورة</span>
-                    <span>التاريخ</span>
-                    <span>الحالة</span>
-                    <span></span>
+        <section class="ex-board">
+            <div class="ex-tools">
+                <div class="ex-search-col">
+                    <label class="ex-label" for="ex-queue-search">بحث</label>
+                    <div class="ex-search-wrap">
+                        <MudIcon Icon="@Icons.Material.Filled.Search" />
+                        <input id="ex-queue-search" class="ex-search" @bind="_search" @bind:event="oninput" placeholder="اسم العميل أو الهاتف أو رقم الفاتورة أو المهندس أو موظف المبيعات" />
+                    </div>
                 </div>
-                @foreach (var row in _rows)
+                <div class="ex-filter-col">
+                    <label class="ex-label">تصفية</label>
+                    <div class="ex-slices" role="group" aria-label="حالة الأمر">
+                        <button type="button" class="ex-slice @(_slice == "all" ? "on" : "")" @onclick='() => SetSlice("all")'>الكل <b>@SliceCount("all")</b></button>
+                        <button type="button" class="ex-slice @(_slice == "running" ? "on" : "")" @onclick='() => SetSlice("running")'>جارٍ <b>@SliceCount("running")</b></button>
+                        <button type="button" class="ex-slice @(_slice == "partial" ? "on" : "")" @onclick='() => SetSlice("partial")'>جزئي <b>@SliceCount("partial")</b></button>
+                        <button type="button" class="ex-slice @(_slice == "done" ? "on" : "")" @onclick='() => SetSlice("done")'>تم التسليم <b>@SliceCount("done")</b></button>
+                        @if (_canApprove)
+                        {
+                            <button type="button" class="ex-slice @(_slice == "waiting" ? "on" : "")" @onclick='() => SetSlice("waiting")'>بانتظار الاعتماد <b>@SliceCount("waiting")</b></button>
+                        }
+                    </div>
+                </div>
+            </div>
+            <p class="ex-meta">@VisibleRows().Count أمر ظاهر@(HiddenSliceCount() > 0 ? $"، و{HiddenSliceCount()} أخرى. يُرجى تضييق البحث." : "")</p>
+            @if (!VisibleRows().Any())
+            {
+                <div class="ex-empty">
+                    <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Style="font-size:2.4rem;color:#94a3b8" />
+                    <p>@EmptySliceText()</p>
+                </div>
+            }
+            else
+            {
+                <div class="ex-orders">
+                @foreach (var row in VisibleRows())
                 {
-                    <article class="ex-invoice">
-                        <div>
-                            <strong>@row.Number</strong>
-                            <span>@row.ItemCount منتج</span>
+                    <article class="ex-order">
+                        <header class="ex-order-head">
+                            <div class="ex-order-id">
+                                <span class="ex-invoice-kicker">فاتورة @row.Number · @row.ItemCount منتج</span>
+                                <strong class="ex-customer">@(string.IsNullOrWhiteSpace(row.PartyName) ? "عميل" : row.PartyName)</strong>
+                            </div>
+                            <div class="ex-order-status">
+                                @if (row.Finished)
+                                {
+                                    <span class="ex-chip ok">معتمد ومنتهى</span>
+                                }
+                                else if (row.Partial)
+                                {
+                                    <span class="ex-chip wait">تسليم جزئي</span>
+                                }
+                                else if (row.Approved)
+                                {
+                                    <span class="ex-chip">جارٍ</span>
+                                }
+                                else
+                                {
+                                    <span class="ex-chip wait">بانتظار الاعتماد</span>
+                                }
+                                @if (row.Late)
+                                {
+                                    <span class="ex-chip late">متأخر</span>
+                                }
+                            </div>
+                            <button type="button" class="ex-gold" @onclick="() => OpenInvoiceOrder(row.InvoiceId)">عرض الأمر</button>
+                        </header>
+                        <section class="ex-zone">
+                            <h3>المسؤولون</h3>
+                        <div class="ex-people">
+                            <div class="ex-person">
+                                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" /></span>
+                                <div>
+                                    <span>مهندس التصميم</span>
+                                    <strong class="@(string.IsNullOrWhiteSpace(row.DesignName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(row.DesignName) ? "لم يُستلم" : row.DesignName)</strong>
+                                </div>
+                            </div>
+                            <div class="ex-person">
+                                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Engineering" Size="Size.Small" /></span>
+                                <div>
+                                    <span>مهندس التنفيذ</span>
+                                    <strong class="@(string.IsNullOrWhiteSpace(row.ExecutionName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(row.ExecutionName) ? "لم يُستلم" : row.ExecutionName)</strong>
+                                </div>
+                            </div>
+                            <div class="ex-person">
+                                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Badge" Size="Size.Small" /></span>
+                                <div>
+                                    <span>موظف المبيعات</span>
+                                    <strong class="@(string.IsNullOrWhiteSpace(row.SalesName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(row.SalesName) ? "غير مسجّل" : row.SalesName)</strong>
+                                </div>
+                            </div>
                         </div>
-                        <div>
-                            <span>تاريخ الفاتورة</span>
-                            <strong>@row.InvoiceDate.ToString("yyyy/MM/dd")</strong>
-                            <span>تاريخ التسليم: @(row.InvoiceDeliveryDate?.ToString("yyyy/MM/dd") ?? "غير مسجّل")</span>
-                        </div>
-                        <div>
-                            @if (row.Approved)
+                        </section>
+                        <section class="ex-zone ex-zone-dates">
+                            <h3>المواعيد</h3>
+                        <div class="ex-order-dates">
+                            <div><span>تاريخ الفاتورة</span><strong>@row.InvoiceDate.ToString("yyyy/MM/dd")</strong></div>
+                            <div><span>تاريخ التسليم</span><strong>@(row.InvoiceDeliveryDate?.ToString("yyyy/MM/dd") ?? "غير مسجّل")</strong></div>
+                            <div><span>اعتماد أمر التنفيذ</span><strong>@(row.ApprovedAt?.ToString("yyyy/MM/dd") ?? "لم يُعتمد")</strong></div>
+                            <div><span>تاريخ التنفيذ المعتمد</span><strong>@(row.DueDate?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                            @if (row.Finished)
                             {
-                                <span class="ex-chip ok">معتمد</span>
-                                <span>تاريخ التنفيذ @row.DueDate?.ToString("yyyy/MM/dd")</span>
-                            }
-                            else
-                            {
-                                <span class="ex-chip wait">بانتظار اعتماد التاريخ</span>
-                                <span>المنتجات متاحة للاطلاع</span>
+                                <div><span>آخر تسليم فعلي</span><strong>@(row.FinishedOn?.ToString("yyyy/MM/dd") ?? "غير مسجّل")</strong></div>
                             }
                         </div>
-                        <button type="button" class="ex-gold" @onclick="() => OpenInvoiceOrder(row.InvoiceId)">عرض أمر التنفيذ</button>
+                        </section>
                     </article>
                 }
-            </section>
-        }
+                </div>
+            }
+        </section>
     </div>
 }
 else if (_missing)
@@ -167,15 +205,23 @@ else
                 <div>
                     <div class="ex-title-line">
                         <h1>أمر التنفيذ — @_invoiceNo</h1>
-                        <span class="ex-badge @(_order == null ? "wait" : "ok")">@(_order == null ? "بانتظار الاعتماد" : "أمر معتمد")</span>
+                        <span class="ex-badge @(_order == null && !_deliveryFinished ? "wait" : "ok")">@OrderStateText</span>
                     </div>
-                    <p>@_partyName@(string.IsNullOrWhiteSpace(_partyPhone) ? "" : $" — {_partyPhone}")</p>
+                    <strong class="ex-head-customer">@_partyName</strong>
+                    @if (!string.IsNullOrWhiteSpace(_partyPhone))
+                    {
+                        <p>@_partyPhone</p>
+                    }
                 </div>
             </div>
             <div class="ex-actions">
-                @if (_canApprove && _order == null)
+                @if (_canApprove && _order == null && !_deliveryFinished)
                 {
                     <button type="button" class="ex-gold" title="اعتماد أمر التنفيذ" disabled="@_saving" @onclick="OpenApprove"><MudIcon Icon="@Icons.Material.Filled.Verified" Size="Size.Small" /> اعتماد</button>
+                }
+                @if (_sample.Required && _sample.DeliveredAt == null && _order != null && _canDeliverSample)
+                {
+                    <button type="button" class="ex-gold" title="تم تسليم العينة" disabled="@_saving" @onclick="DeliverSample"><MudIcon Icon="@Icons.Material.Filled.Inventory" Size="Size.Small" /> تم تسليم العينة</button>
                 }
                 @if (_partyId > 0)
                 {
@@ -189,27 +235,80 @@ else
             </div>
         </header>
 
+        <section class="ex-panel">
+            <h3>المسؤولون</h3>
+        <section class="ex-people ex-people-page">
+            <div class="ex-person">
+                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Person" Size="Size.Small" /></span>
+                <div>
+                    <span>مهندس التصميم</span>
+                    <strong class="@(string.IsNullOrWhiteSpace(_designName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(_designName) ? "لم يُستلم" : _designName)</strong>
+                </div>
+            </div>
+            <div class="ex-person">
+                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Engineering" Size="Size.Small" /></span>
+                <div>
+                    <span>مهندس التنفيذ</span>
+                    <strong class="@(string.IsNullOrWhiteSpace(_executionName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(_executionName) ? "لم يُستلم" : _executionName)</strong>
+                </div>
+            </div>
+            <div class="ex-person">
+                <span class="ex-person-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Badge" Size="Size.Small" /></span>
+                <div>
+                    <span>موظف المبيعات</span>
+                    <strong class="@(string.IsNullOrWhiteSpace(_salesName) ? "muted" : "")">@(string.IsNullOrWhiteSpace(_salesName) ? "غير مسجّل" : _salesName)</strong>
+                </div>
+            </div>
+        </section>
+        </section>
         @if (_needsScript)
         {
             <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ExecutionOrder.sql مرة واحدة قبل حفظ الاعتماد.</MudAlert>
         }
+        @if (_order != null && _sample.Ready)
+        {
+            <section class="ex-sample">
+                <span>عينة أمر التنفيذ</span>
+                <strong>@_sample.StateText</strong>
+                @if (!string.IsNullOrWhiteSpace(_sample.Note))
+                {
+                    <p>@_sample.Note</p>
+                }
+                @if (_sample.Required)
+                {
+                    <small>الموعد @_sample.DueAt?.ToString("yyyy/MM/dd")@(_sample.DeliveredAt is DateTime done ? $" · سُلّمت {done:yyyy/MM/dd}" : "")</small>
+                }
+            </section>
+        }
 
+        <section class="ex-panel ex-panel-dates">
+            <h3>بيانات الأمر</h3>
         <div class="ex-metrics">
             <article><span>تاريخ الفاتورة</span><strong>@_invoiceDate.ToString("yyyy/MM/dd")</strong></article>
             <article><span>تاريخ التسليم في الفاتورة</span><strong>@(_invoiceDueDate?.ToString("yyyy/MM/dd") ?? "غير مسجّل")</strong></article>
             <article><span>عدد المنتجات</span><strong>@_display.Count</strong></article>
-            @if (_order == null)
+            @if (_deliveryFinished)
+            {
+                <article><span>آخر تسليم فعلي</span><strong>@(_lastDeliveryDate?.ToString("yyyy/MM/dd") ?? "غير مسجّل")</strong><small>الأمر منتهٍ. التاريخ لا يُعاد حسابه.</small></article>
+            }
+            else if (_order == null)
             {
                 <article><span>أطول مدة تصنيع</span><strong>@_previewDays يوم</strong><small>عند الاعتماد: تاريخ الاعتماد + هذه المدة، ويُكتب على الفاتورة والأمر.</small></article>
             }
-            else
+            @if (_order != null)
             {
                 <article><span>تاريخ الاعتماد</span><strong>@_order.CreatedAt.ToString("yyyy/MM/dd HH:mm")</strong><small>سجّله @_order.CreatedBy</small></article>
                 <article><span>تاريخ التنفيذ المعتمد</span><strong>@_order.DueDate.ToString("yyyy/MM/dd")</strong></article>
             }
         </div>
+        </section>
 
-        @if (_order != null && (!string.IsNullOrWhiteSpace(_order.ChangeNote) || (_isAdmin && _order.Status != "ChangeRequested")))
+        @if (_deliveryFinished)
+        {
+            <MudAlert Severity="Severity.Info">الفاتورة تم تسليمها. أمر التنفيذ معتمد ومنتهٍ، ولا يجوز تعديله.</MudAlert>
+        }
+
+        @if (!_deliveryFinished && _order != null && (!string.IsNullOrWhiteSpace(_order.ChangeNote) || (_isAdmin && _order.Status != "ChangeRequested")))
         {
             <section class="ex-board">
                 @if (!string.IsNullOrWhiteSpace(_order.ChangeNote))
@@ -218,7 +317,8 @@ else
                 }
                 @if (_isAdmin && _order.Status != "ChangeRequested")
                 {
-                    <textarea class="ex-note-box" rows="3" @bind="_changeNote" placeholder="سبب طلب التعديل"></textarea>
+                    <label class="ex-label" for="ex-change-note">سبب طلب التعديل</label>
+                    <textarea id="ex-change-note" class="ex-note-box" rows="3" @bind="_changeNote" placeholder="سبب طلب التعديل"></textarea>
                     <button type="button" class="ex-gold" disabled="@_saving" @onclick="RequestChange"><MudIcon Icon="@Icons.Material.Filled.Send" Size="Size.Small" /> إرسال طلب التعديل</button>
                 }
             </section>
@@ -226,8 +326,8 @@ else
 
         <section class="ex-board">
                 <div class="ex-board-top">
-                    <h2>@(_order == null ? "منتجات الفاتورة" : "مواصفات التنفيذ المعتمدة")</h2>
-                    <p class="ex-lead">@(_order == null ? "الاطلاع لا يحتاج اعتمادًا. الاعتماد يثبت التاريخ والمواصفات ويشعر المصنع. خطة الإنتاج شاشة مستقلة." : "المواصفات مثبتة عند الاعتماد. الجوب أوردر يفتح الملف الكامل.")</p>
+                    <h2>@(_deliveryFinished ? "مواصفات التنفيذ المنتهية" : _order == null ? "منتجات الفاتورة" : "مواصفات التنفيذ المعتمدة")</h2>
+                    <p class="ex-lead">@(_deliveryFinished ? "التسليم الفعلي أنهى الأمر. لا اعتماد جديد، ولا طلب تعديل، ولا تغيير للتاريخ." : _order == null ? "الاطلاع لا يحتاج اعتمادًا. الاعتماد يثبت التاريخ والمواصفات. خطة الإنتاج شاشة مستقلة." : "المواصفات مثبتة عند الاعتماد. الجوب أوردر يفتح الملف الكامل.")</p>
                 </div>
                 @if (_display.Count == 0)
                 {
@@ -235,39 +335,55 @@ else
                 }
                 @foreach (var line in _display)
                 {
-                    <article class="ex-line">
-                        @if (!string.IsNullOrWhiteSpace(line.ImageUrl))
-                        {
-                            <img class="ex-photo" src="@line.ImageUrl" alt="@line.ProductName" />
-                        }
-                        else
-                        {
-                            <span class="ex-photo empty">لا توجد صورة</span>
-                        }
-                        <div class="ex-line-body">
-                            <strong>@line.ProductName</strong>
-                            <span>الكمية @line.Quantity.ToString("0.##") — @(string.IsNullOrWhiteSpace(line.AlternativeName) ? "المنتج الأصلي" : line.AlternativeName)</span>
-                            <span>
-                                @if (line.PeriodDays is > 0)
-                                {
-                                    <text>مدة التصنيع: @line.PeriodDays يوم. </text>
-                                }
-                                تاريخ التسليم: @(line.DeliveryDate?.ToString("yyyy/MM/dd") ?? "يتبع تاريخ الفاتورة")
-                            </span>
-                            @if (line.Frozen)
+                    <article class="ex-product @(line.Frozen || _deliveryFinished ? "frozen" : "")">
+                        <div class="ex-media">
+                            @if (!string.IsNullOrWhiteSpace(line.ImageUrl))
                             {
-                                <span class="ex-chip ok">مثبتة عند الاعتماد</span>
+                                <img src="@line.ImageUrl" alt="@line.ProductName" />
                             }
+                            else
+                            {
+                                <span>لا توجد صورة</span>
+                            }
+                        </div>
+                        <div class="ex-product-main">
+                            <div class="ex-product-head">
+                                <div>
+                                    <span class="ex-kicker">@(string.IsNullOrWhiteSpace(line.AlternativeName) ? "المنتج الأصلي" : line.AlternativeName)</span>
+                                    <h3>@line.ProductName</h3>
+                                </div>
+                                @if (_deliveryFinished && _order == null)
+                                {
+                                    <span class="ex-chip ok">مثبتة بالتسليم</span>
+                                }
+                                else if (line.Frozen)
+                                {
+                                    <span class="ex-chip ok">مثبتة عند الاعتماد</span>
+                                }
+                            </div>
+                            <div class="ex-facts">
+                                <div><span>الكمية</span><strong>@line.Quantity.ToString("0.##")</strong></div>
+                                <div><span>مدة التصنيع</span><strong>@(line.PeriodDays is > 0 ? $"{line.PeriodDays} يوم" : "—")</strong></div>
+                                <div><span>تاريخ التسليم</span><strong>@(line.DeliveryDate?.ToString("yyyy/MM/dd") ?? "يتبع الفاتورة")</strong></div>
+                            </div>
                             @if (!string.IsNullOrWhiteSpace(line.SpecText))
                             {
-                                <p>@line.SpecText</p>
+                                <div class="ex-spec-grid">
+                                    @foreach (var bit in line.SpecText.Split('|', StringSplitOptions.RemoveEmptyEntries))
+                                    {
+                                        var spec = SplitSpec(bit);
+                                        <div><span>@spec.Label</span><strong>@spec.Value</strong></div>
+                                    }
+                                </div>
                             }
                             @if (!string.IsNullOrWhiteSpace(line.ComponentText))
                             {
-                                <p>المكونات: @line.ComponentText</p>
+                                <p class="ex-components"><span>المكونات</span> @line.ComponentText</p>
                             }
                         </div>
-                        <button type="button" class="ex-gold ex-line-btn" @onclick="() => OpenJobSpec(line.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> الجوب أوردر</button>
+                        <div class="ex-product-action">
+                            <button type="button" class="ex-gold ex-line-btn" @onclick="() => OpenJobSpec(line.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> الجوب أوردر</button>
+                        </div>
                     </article>
                 }
         </section>
@@ -281,7 +397,7 @@ else
         <section class="ex-modal-card">
             <span class="ex-badge">تأكيد الاعتماد</span>
             <h2>اعتماد أمر التنفيذ</h2>
-            <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات، وتحديث تاريخ التسليم تلقائيًا، وإشعار المصنع ومدير الإنتاج.</p>
+            <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات، وتحديث تاريخ التسليم تلقائيًا. يصل الإشعار لمدير المصنع ومدير الإنتاج ومدير التخطيط ومهندس التنفيذ المعيّن.</p>
             <div class="ex-alert">تاريخ التسليم بعد الاعتماد: <strong>@CalculatedDeliveryDate.ToString("yyyy/MM/dd")</strong>. يحسب من تاريخ الاعتماد زائد @_previewDays يوم، ويُكتب نفسه على الفاتورة وأمر التنفيذ. التاريخ القديم يبقى في سجل الفاتورة.</div>
             @if (HasSpecialLineDates)
             {
@@ -304,6 +420,8 @@ else
     .ex-mark { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; flex: 0 0 auto; color: #1a2842; background: linear-gradient(135deg, #ffe9a3, #d4af37); box-shadow: 0 0 14px rgba(212,175,55,.5); }
     .ex-title-line { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
     .ex-head h1 { margin: 0; font-size: 1.12rem; font-weight: 800; line-height: 1.3; }
+    .ex-head h1.ex-party { font-size: 1.45rem; }
+    .ex-head-customer { display: block; margin-top: .18rem; color: #fff; font-size: 1.28rem; font-weight: 800; line-height: 1.35; }
     .ex-head p { margin: .12rem 0 0; color: rgba(255,255,255,.72); font-size: .8rem; line-height: 1.4; }
     .ex-badge { display: inline-flex; background: rgba(212,175,55,.18); color: #f6e7b4; border: 1px solid rgba(212,175,55,.35); border-radius: 999px; padding: .12rem .55rem; font-weight: 800; font-size: .72rem; }
     .ex-head .ex-badge.ok { background: rgba(34,197,94,.16); color: #bbf7d0; border-color: rgba(34,197,94,.35); }
@@ -315,40 +433,96 @@ else
     .ex-back, .ex-cancel, .ex-gold { display: inline-flex; align-items: center; justify-content: center; gap: .32rem; border-radius: 999px; min-height: 34px; padding: .32rem .78rem; font-weight: 800; cursor: pointer; font-size: .82rem; white-space: nowrap; }
     .ex-back { border: 1px solid rgba(212,175,55,.5); background: rgba(255,255,255,.07); color: #fff; box-shadow: inset 0 0 10px rgba(212,175,55,.12), 0 0 10px rgba(212,175,55,.16); transition: box-shadow .2s ease, background .2s ease, transform .2s ease; }
     .ex-back:hover { background: rgba(212,175,55,.16); box-shadow: 0 0 16px rgba(212,175,55,.42); transform: translateY(-1px); }
-    .ex-cancel { border: 1px solid #cbd5e1; background: #fff; color: #0f172a; }
+    .ex-label { display: block; margin: 0 0 .35rem; color: var(--mud-palette-text-secondary, #64748b); font-size: .75rem; font-weight: 800; }
+    .ex-cancel { border: 1px solid #cbd5e1; background: #fff; color: #1E293B; }
     .ex-board { background: #fff; border: 1px solid #e7e1d1; border-radius: 16px; padding: .85rem .95rem; box-shadow: 0 8px 20px rgba(26,40,66,.04); }
     .ex-board-top { display: flex; justify-content: space-between; align-items: baseline; gap: .8rem; margin-bottom: .35rem; }
     .ex-board h2 { margin: 0; font-size: 1.05rem; }
     .ex-lead { margin: 0; font-size: .8rem; line-height: 1.45; }
-    .ex-search-wrap { display: flex; align-items: center; gap: .55rem; border: 1px solid #cbd5e1; border-radius: 16px; padding: .35rem .9rem; background: #f8fafc; min-height: 62px; }
-    .ex-search { width: 100%; border: 0; background: transparent; font: inherit; font-size: 1.08rem; outline: none; padding: .7rem .2rem; }
+    .ex-search-wrap { display: flex; align-items: center; gap: .55rem; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: 0 .9rem; background: var(--mud-palette-background, #F8FAFC); min-height: 48px; }
+    .ex-search-wrap:focus-within { background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
+    .ex-search-wrap .mud-icon-root { color: var(--gold, #D4AF37); }
+    .ex-search { width: 100%; border: 0; background: transparent; font: inherit; font-size: 1rem; outline: none; padding: .55rem .2rem; color: var(--mud-palette-text-primary, #1E293B); }
     .ex-meta, .ex-board p, .ex-pick-body span, .ex-invoice span, .ex-line span, .ex-metrics span, .ex-metrics small { color: #64748b; }
     .ex-board p, .ex-line p { line-height: 1.75; }
     .ex-meta { margin: .75rem 0 0; }
     .ex-picks { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: .8rem; margin-top: .9rem; }
-    .ex-pick { width: 100%; min-height: 92px; display: flex; align-items: center; gap: .85rem; text-align: right; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.05rem; cursor: pointer; color: #0f172a; font: inherit; }
-    .ex-pick:hover { border-color: #d4af37; background: #fffdf8; box-shadow: 0 12px 26px rgba(15,23,42,.08); }
-    .ex-avatar { width: 54px; height: 54px; border-radius: 16px; background: #0f172a; color: #f6e7b4; display: grid; place-items: center; font-weight: 800; font-size: 1.25rem; flex: 0 0 auto; }
+    .ex-pick { width: 100%; min-height: 92px; display: flex; align-items: center; gap: .85rem; text-align: right; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; padding: 1rem 1.05rem; cursor: pointer; color: #0A1628; font: inherit; }
+    .ex-pick:hover { border-color: #d4af37; background: #fffdf8; box-shadow: 0 12px 26px rgba(10,22,40,.08); }
+    .ex-avatar { width: 54px; height: 54px; border-radius: 16px; background: #0A1628; color: #f6e7b4; display: grid; place-items: center; font-weight: 800; font-size: 1.25rem; flex: 0 0 auto; }
     .ex-pick-body { flex: 1; min-width: 0; }
     .ex-pick-body strong, .ex-pick-body span { display: block; }
     .ex-pick-body strong, .ex-invoice strong, .ex-line strong { font-size: 1.05rem; }
     .ex-count, .ex-chip { border-radius: 999px; padding: .28rem .7rem; font-size: .8rem; font-weight: 800; white-space: nowrap; }
     .ex-count { background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; }
-    .ex-chip { display: inline-flex; width: fit-content; background: #f8fafc; border: 1px solid #e2e8f0; color: #0f172a; }
+    .ex-chip { display: inline-flex; width: fit-content; background: #f8fafc; border: 1px solid #e2e8f0; color: #0A1628; }
     .ex-chip.ok { background: #e8f6ee; color: #166534; border-color: #bbf7d0; }
     .ex-chip.wait { background: #fff8e8; color: #92400e; border-color: #fde68a; }
+    .ex-chip.late { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+    .ex-tools { display: flex; align-items: flex-end; gap: .75rem; }
+    .ex-search-col { flex: 1 1 auto; min-width: 0; }
+    .ex-filter-col { flex: 0 0 auto; }
+    .ex-slices { display: inline-flex; align-items: center; gap: .28rem; min-height: 0; width: auto; border: 0; background: transparent; overflow: visible; }
+    .ex-slice { flex: 0 0 auto; min-height: 32px; height: 32px; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 999px; background: var(--mud-palette-background, #F8FAFC); color: var(--mud-palette-text-secondary, #64748b); font: inherit; font-weight: 800; font-size: .74rem; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: .28rem; padding: 0 .62rem; white-space: nowrap; }
+    .ex-slice.on { background: var(--gold, #D4AF37); border-color: var(--gold, #D4AF37); color: var(--mud-palette-drawer-background, #0A1628); }
+    .ex-slice b { font-size: .68rem; font-weight: 800; }
+    .ex-orders { display: flex; flex-direction: column; gap: 1.15rem; margin-top: 1rem; }
+    .ex-order { background: #fff; border: 1px solid #d5deea; border-radius: 18px; overflow: hidden; box-shadow: 0 14px 32px rgba(10,22,40,.08); }
+    .ex-order-head { display: flex; align-items: center; gap: .9rem; background: linear-gradient(135deg, #0A1628 0%, #1c3158 100%); color: #fff; padding: 1rem 1.1rem; }
+    .ex-order-id { min-width: 0; flex: 1; }
+    .ex-invoice-kicker { display: block; color: #f6e7b4; font-size: .82rem; font-weight: 800; }
+    .ex-order-head .ex-customer { display: block; margin-top: .12rem; color: #fff; font-size: 1.45rem; font-weight: 800; line-height: 1.3; overflow-wrap: anywhere; }
+    .ex-zone { padding: .9rem 1.1rem 1rem; }
+    .ex-zone-dates { background: #f4f7fb; border-top: 1px solid #e4ebf3; }
+    .ex-zone h3, .ex-panel h3 { margin: 0 0 .55rem; color: #64748b; font-size: .78rem; font-weight: 800; }
+    .ex-panel { background: #fff; border: 1px solid #d5deea; border-radius: 16px; padding: .9rem 1rem; box-shadow: 0 8px 20px rgba(10,22,40,.05); }
+    .ex-panel-dates { background: #f8fafc; }
+    .ex-people { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; margin: 0; }
+    .ex-people-page { margin-top: 0; }
+    .ex-person { display: flex; align-items: center; gap: .65rem; min-width: 0; background: #fffdf8; border: 1px solid #eadfc0; border-right: 4px solid #d4af37; border-radius: 12px; padding: .7rem .8rem; }
+    .ex-person-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; background: #0A1628; color: #f6e7b4; flex: 0 0 auto; }
+    .ex-person div { min-width: 0; }
+    .ex-person div > span { display: block; color: #8a6a12; font-size: .75rem; font-weight: 800; }
+    .ex-person .ex-person-icon { display: grid; color: #f6e7b4; }
+    .ex-person strong { display: block; margin-top: .08rem; color: #0A1628; font-size: 1.05rem; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; }
+    .ex-person strong.muted { color: #94a3b8; font-weight: 700; }
+    .ex-order-status { display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+    .ex-order-dates { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem; margin: 0; }
+    .ex-order-dates div { background: #fff; border: 1px solid #e4ebf3; border-radius: 12px; padding: .5rem .6rem; min-width: 0; }
+    .ex-order-dates span { display: block; color: #64748b; font-size: .72rem; font-weight: 800; }
+    .ex-order-dates strong { display: block; margin-top: .12rem; color: #0A1628; font-size: .95rem; }
     .ex-empty { min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .45rem; text-align: center; }
     .ex-table-head, .ex-invoice { display: grid; grid-template-columns: 1.2fr 1.3fr 1.3fr auto; gap: 1rem; align-items: center; }
     .ex-table-head { color: #64748b; font-size: .82rem; font-weight: 800; padding: .2rem .4rem .7rem; }
-    .ex-invoice { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 16px; min-height: 96px; padding: 1rem 1.05rem; margin-bottom: .7rem; }
+    .ex-invoice { background: #f8fafc; border: 1px solid #e2e8f0; border-top: 3px solid #D4AF37; border-radius: 16px; min-height: 96px; padding: 1rem 1.05rem; margin-bottom: .7rem; }
     .ex-invoice strong, .ex-line strong { display: block; }
     .ex-invoice div, .ex-line-body { display: flex; flex-direction: column; gap: .25rem; align-items: flex-start; }
+    .ex-sample { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; background: #fff; border: 1px solid #e7e1d1; border-right: 3px solid #d4af37; border-radius: 12px; padding: .55rem .75rem; margin-bottom: .55rem; }
+    .ex-sample span, .ex-sample small { color: #64748b; }
+    .ex-sample strong { color: #1a2842; }
+    .ex-sample p { margin: 0; flex-basis: 100%; color: #1a2842; white-space: pre-wrap; }
     .ex-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .45rem; }
     .ex-metrics article { background: #fff; border: 1px solid #e7e1d1; border-right: 3px solid #d4af37; border-radius: 12px; padding: .5rem .7rem; }
     .ex-metrics strong { display: block; margin-top: .12rem; font-size: .98rem; color: #1a2842; }
     .ex-metrics small { display: block; margin-top: .1rem; font-size: .72rem; }
     .ex-split { display: grid; grid-template-columns: 1.55fr .8fr; gap: 1rem; align-items: start; }
     .ex-line { display: flex; align-items: center; gap: .75rem; border: 1px solid #e7e1d1; border-radius: 14px; padding: .65rem; margin-top: .5rem; background: #fff; }
+    .ex-product { display: grid; grid-template-columns: 176px minmax(0, 1fr) auto; gap: 0; align-items: stretch; margin-top: 1rem; background: #fff; border: 1px solid #d5deea; border-radius: 18px; overflow: hidden; box-shadow: 0 14px 32px rgba(10,22,40,.08); }
+    .ex-product.frozen { box-shadow: inset 3px 0 0 #D4AF37, 0 12px 28px rgba(10,22,40,.05); }
+    .ex-media { background: #F4F6F9; min-height: 156px; display: grid; place-items: center; color: #94a3b8; font-weight: 800; font-size: .78rem; }
+    .ex-media img { width: 100%; height: 100%; min-height: 156px; object-fit: cover; display: block; }
+    .ex-product-main { padding: .9rem 1rem; display: flex; flex-direction: column; gap: .65rem; min-width: 0; }
+    .ex-product-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem; }
+    .ex-kicker { display: block; color: #8a6a12; font-size: .72rem; font-weight: 800; }
+    .ex-product h3 { margin: .1rem 0 0; font-size: 1.08rem; color: #0A1628; }
+    .ex-facts, .ex-spec-grid { display: grid; gap: .4rem; }
+    .ex-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .ex-spec-grid { grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+    .ex-facts div, .ex-spec-grid div { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; padding: .42rem .55rem; min-width: 0; }
+    .ex-facts span, .ex-spec-grid span, .ex-components span { display: block; color: #64748b; font-size: .68rem; font-weight: 800; }
+    .ex-facts strong, .ex-spec-grid strong { display: block; margin-top: .1rem; color: #0A1628; font-size: .88rem; }
+    .ex-components { margin: 0; color: #1E293B; line-height: 1.6; }
+    .ex-product-action { display: flex; align-items: center; padding: .9rem; background: #fffdf8; border-right: 1px solid #F0E2B0; }
     .ex-line-body { flex: 1; min-width: 0; }
     .ex-line p { margin: .15rem 0 0; }
     .ex-photo { width: 92px; height: 76px; object-fit: cover; border-radius: 12px; border: 1px solid #e7e1d1; flex: 0 0 auto; background: #f8fafc; }
@@ -367,20 +541,29 @@ else
     @@keyframes ex-shine { 0% { left: -55%; } 58%, 100% { left: 130%; } }
     @@media (prefers-reduced-motion: reduce) { .ex-gold::after { animation: none; } }
     .ex-note { color: #9a3412 !important; font-weight: 800; }
-    .ex-note-box { width: 100%; border: 1px solid #cbd5e1; border-radius: 12px; padding: .75rem; font: inherit; margin: .4rem 0 .7rem; }
+    .ex-note-box { width: 100%; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; min-height: 96px; padding: .7rem .8rem; font: inherit; margin: 0 0 .7rem; background: var(--mud-palette-background, #F8FAFC); color: var(--mud-palette-text-primary, #1E293B); }
+    .ex-note-box:focus { outline: none; background: #fff; border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
     .ex-modal { position: fixed; inset: 0; z-index: 2000; display: grid; place-items: center; padding: 1rem; }
-    .ex-modal-back { position: absolute; inset: 0; border: 0; background: rgba(15,23,42,.55); cursor: pointer; }
-    .ex-modal-card { position: relative; z-index: 1; width: min(680px, 100%); max-height: min(86vh, 860px); overflow: auto; background: #fff; color: #0f172a; border-radius: 18px; border-top: 4px solid #d4af37; padding: 1.15rem 1.2rem 1.25rem; box-shadow: 0 24px 60px rgba(15,23,42,.25); }
+    .ex-modal-back { position: absolute; inset: 0; border: 0; background: rgba(10,22,40,.45); cursor: pointer; }
+    .ex-modal-card { position: relative; z-index: 1; width: min(680px, 100%); max-height: min(86vh, 860px); overflow: auto; background: #fff; color: #1E293B; border-radius: 18px; border-top: 4px solid #d4af37; padding: 1.15rem 1.2rem 1.25rem; box-shadow: 0 24px 60px rgba(10,22,40,.25); }
     .ex-modal-card h2 { margin: .35rem 0 .4rem; font-size: 1.35rem; }
     .ex-modal-card .ex-badge { color: #8a6a12; background: #faf6e8; }
     .ex-alert { background: #fff8e8; border: 1px solid #fde68a; color: #92400e; border-radius: 14px; padding: .9rem 1rem; font-weight: 800; line-height: 1.7; margin: .8rem 0; }
     .ex-choice, .ex-modal-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .8rem; }
-    .ex-choice button { border: 1px solid #e2e8f0; background: #fff; color: #0f172a; border-radius: 14px; min-height: 46px; padding: .7rem 1rem; font-weight: 800; cursor: pointer; }
-    .ex-choice button.active { background: #0f172a; color: #f6e7b4; border-color: #0f172a; }
+    .ex-choice button { border: 1px solid #e2e8f0; background: #fff; color: #1E293B; border-radius: 14px; min-height: 46px; padding: .7rem 1rem; font-weight: 800; cursor: pointer; }
+    .ex-choice button.active { background: #0A1628; color: #f6e7b4; border-color: #0A1628; }
     @@media (max-width: 860px) {
         .ex-head { flex-wrap: wrap; }
-        .ex-split, .ex-table-head, .ex-invoice, .ex-line { display: flex; flex-direction: column; align-items: stretch; }
+        .ex-split, .ex-table-head, .ex-invoice, .ex-line, .ex-product { display: flex; flex-direction: column; align-items: stretch; }
+        .ex-facts { grid-template-columns: 1fr; }
+        .ex-product-action { border-right: 0; border-top: 1px solid #F0E2B0; }
         .ex-table-head { display: none; }
+        .ex-tools { flex-wrap: wrap; }
+        .ex-search-col, .ex-filter-col { flex: 1 1 100%; }
+        .ex-slices { flex-wrap: wrap; }
+        .ex-order-head { flex-wrap: wrap; align-items: flex-start; }
+        .ex-order-dates { grid-template-columns: 1fr 1fr; }
+        .ex-people { grid-template-columns: 1fr; }
         .ex-actions { width: 100%; justify-content: flex-start; }
         .ex-board-top { flex-direction: column; align-items: flex-start; }
         .ex-picks { grid-template-columns: 1fr; }
@@ -408,9 +591,14 @@ else
     private int _seenInvoice = -1;
     private string _userName = "System";
     private string _search = "";
+    private string _slice = "all";
     private string _invoiceNo = "";
     private string _partyName = "";
     private string? _partyPhone;
+    private string? _designName;
+    private string? _executionName;
+    private string? _salesName;
+    private ClaimsPrincipal? _user;
 
     private int _partyId;
     private int _previewDays;
@@ -419,23 +607,21 @@ else
     private DateTime? _invoiceDueDate;
     private DateTime CalculatedDeliveryDate => DateTime.Today.AddDays(Math.Max(0, _previewDays));
     private ExecutionOrder? _order;
+    private SampleSnapshot _sample = new();
+    private bool _canDeliverSample;
+    private bool _deliveryFinished;
+    private DateTime? _lastDeliveryDate;
+    private string OrderStateText => _deliveryFinished ? "معتمد ومنتهى" : _order == null ? "بانتظار الاعتماد" : "أمر معتمد";
     private List<ExecutionOrderLine> _lines = new();
     private List<DisplayLine> _display = new();
-    private List<CustomerRow> _customers = new();
     private List<InvoiceRow> _rows = new();
 
-    private IEnumerable<CustomerRow> Matches => string.IsNullOrWhiteSpace(_search)
-        ? _customers
-        : _customers.Where(c => (c.Name ?? "").Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || (c.Phone ?? "").Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
-
-    private List<CustomerRow> FilteredCustomers => Matches.Take(48).ToList();
-    private int HiddenMatches => Math.Max(0, Matches.Count() - FilteredCustomers.Count);
     private bool HasSpecialLineDates => _invoiceDueDate.HasValue && _display.Any(l => l.DeliveryDate.HasValue && l.DeliveryDate.Value.Date != _invoiceDueDate.Value.Date);
 
     protected override async Task OnInitializedAsync()
     {
         var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _user = user;
         _userName = user.Identity?.Name ?? "System";
         _isAdmin = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin");
         var sales = _isAdmin || user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
@@ -464,6 +650,8 @@ else
         }
         _seenParty = PartyId;
         _seenInvoice = InvoiceId;
+        _slice = "all";
+        _search = "";
         _showApprove = false;
         _loading = true;
         await Task.Yield();
@@ -477,15 +665,20 @@ else
         _missing = false;
         _needsScript = false;
         _order = null;
+        _deliveryFinished = false;
+        _lastDeliveryDate = null;
         _lines = new();
         _display = new();
         _rows = new();
+        _designName = null;
+        _executionName = null;
+        _salesName = null;
         try
         {
             if (InvoiceId <= 0 && PartyId <= 0)
             {
                 _searchMode = true;
-                await LoadCustomersAsync();
+                await LoadQueueAsync();
                 return;
             }
             if (InvoiceId <= 0)
@@ -501,27 +694,203 @@ else
         }
     }
 
-    private async Task LoadCustomersAsync()
+    private async Task LoadQueueAsync()
     {
-        if (_canApprove)
+        List<int>? only = _canApprove ? null : await VisibleInvoiceIdsAsync();
+        if (only != null && only.Count == 0)
         {
-            _customers = await (from invoice in Db.Transactions.AsNoTracking()
-                                where invoice.TransactionType == TransactionTypes.Sale
-                                    && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
-                                join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
-                                group invoice by new { party.PartyId, party.PartyName, party.Phone } into g
-                                orderby g.Key.PartyName
-                                select new CustomerRow { PartyId = g.Key.PartyId, Name = g.Key.PartyName, Phone = g.Key.Phone, Count = g.Count() })
-                .ToListAsync();
+            _rows = new();
             return;
         }
-        _customers = await (from order in Db.ExecutionOrders.AsNoTracking()
-                            join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
-                            join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
-                            group order by new { party.PartyId, party.PartyName, party.Phone } into g
-                            orderby g.Key.PartyName
-                            select new CustomerRow { PartyId = g.Key.PartyId, Name = g.Key.PartyName, Phone = g.Key.Phone, Count = g.Count() })
-            .ToListAsync();
+        var heads = await LoadInvoiceHeadsAsync(only, null);
+        _rows = await BuildRowsAsync(heads);
+        if (!_canApprove)
+            _rows = _rows.Where(r => r.Approved || r.Finished || r.Partial).ToList();
+    }
+
+    private async Task<List<int>> VisibleInvoiceIdsAsync()
+    {
+        var ids = new HashSet<int>();
+        try
+        {
+            foreach (var id in await Db.ExecutionOrders.AsNoTracking().Select(o => o.TransactionId).ToListAsync())
+                ids.Add(id);
+        }
+        catch { _needsScript = true; }
+        try
+        {
+            foreach (var id in await Db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionType == TransactionTypes.Sale && t.InvoiceStatus != InvoiceStatuses.Cancelled && t.IsDelivered == true)
+                .Select(t => t.TransactionId).ToListAsync())
+                ids.Add(id);
+            foreach (var id in await (
+                from delivery in Db.InvoiceDeliveries.AsNoTracking()
+                join invoice in Db.Transactions.AsNoTracking() on delivery.TransactionId equals invoice.TransactionId
+                where !delivery.IsVoided
+                    && invoice.TransactionType == TransactionTypes.Sale
+                    && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+                select delivery.TransactionId).Distinct().ToListAsync())
+                ids.Add(id);
+        }
+        catch { }
+        return ids.ToList();
+    }
+
+    private async Task<List<InvoiceHead>> LoadInvoiceHeadsAsync(List<int>? only, int? partyId)
+    {
+        async Task<List<InvoiceHead>> Read(List<int>? chunk)
+        {
+            var invoices = Db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionType == TransactionTypes.Sale && t.InvoiceStatus != InvoiceStatuses.Cancelled);
+            if (partyId is int id && id > 0)
+                invoices = invoices.Where(t => t.PartyId == id);
+            if (chunk != null)
+                invoices = invoices.Where(t => chunk.Contains(t.TransactionId));
+            return await (
+                from invoice in invoices
+                join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+                orderby invoice.TransactionDate descending
+                select new InvoiceHead
+                {
+                    TransactionId = invoice.TransactionId,
+                    ReferenceNumber = invoice.ReferenceNumber,
+                    TransactionDate = invoice.TransactionDate,
+                    DueDate = invoice.DueDate,
+                    PartyId = invoice.PartyId,
+                    PartyName = party.PartyName,
+                    Phone = party.Phone,
+                    CreatedBy = invoice.CreatedBy
+                }).ToListAsync();
+        }
+        if (only == null) return await Read(null);
+        var rows = new List<InvoiceHead>();
+        for (var i = 0; i < only.Count; i += 700)
+            rows.AddRange(await Read(only.Skip(i).Take(700).ToList()));
+        return rows;
+    }
+
+    private async Task<List<InvoiceRow>> BuildRowsAsync(List<InvoiceHead> heads)
+    {
+        var ids = heads.Select(h => h.TransactionId).Distinct().ToList();
+        var orders = new List<ExecutionOrder>();
+        var counts = new Dictionary<int, int>();
+        if (ids.Count > 0)
+        {
+            try
+            {
+                for (var i = 0; i < ids.Count; i += 700)
+                {
+                    var chunk = ids.Skip(i).Take(700).ToList();
+                    orders.AddRange(await Db.ExecutionOrders.AsNoTracking().Where(o => chunk.Contains(o.TransactionId)).ToListAsync());
+                }
+            }
+            catch { _needsScript = true; }
+            for (var i = 0; i < ids.Count; i += 700)
+            {
+                var chunk = ids.Skip(i).Take(700).ToList();
+                var part = await Db.TransactionDetails.AsNoTracking()
+                    .Where(d => chunk.Contains(d.TransactionId))
+                    .GroupBy(d => d.TransactionId)
+                    .Select(g => new { Id = g.Key, Count = g.Count() })
+                    .ToListAsync();
+                foreach (var row in part) counts[row.Id] = row.Count;
+            }
+        }
+        var marks = await LoadDeliveryMarksAsync(ids);
+        var rows = heads.Select(head =>
+        {
+            var order = orders.FirstOrDefault(o => o.TransactionId == head.TransactionId);
+            marks.TryGetValue(head.TransactionId, out var mark);
+            counts.TryGetValue(head.TransactionId, out var count);
+            return new InvoiceRow
+            {
+                InvoiceId = head.TransactionId,
+                PartyId = head.PartyId,
+                PartyName = head.PartyName,
+                PartyPhone = head.Phone,
+                CreatedBy = head.CreatedBy,
+                Number = string.IsNullOrWhiteSpace(head.ReferenceNumber) ? head.TransactionId.ToString() : head.ReferenceNumber,
+                InvoiceDate = head.TransactionDate,
+                InvoiceDeliveryDate = head.DueDate,
+                ItemCount = count,
+                Approved = order != null,
+                ApprovedAt = order?.CreatedAt,
+                DueDate = order?.DueDate,
+                Finished = mark?.Finished == true,
+                Partial = mark is { Started: true, Finished: false },
+                FinishedOn = mark?.FinishedOn
+            };
+        }).ToList();
+        await AttachPeopleAsync(rows);
+        return rows;
+    }
+
+    private async Task AttachPeopleAsync(List<InvoiceRow> rows)
+    {
+        if (rows.Count == 0) return;
+        try
+        {
+            var engineers = await Engineers.NamesForPartiesAsync(rows.Select(row => row.PartyId));
+            var sales = await SalesLabelsAsync(rows.Select(row => row.CreatedBy));
+            foreach (var row in rows)
+            {
+                if (engineers.TryGetValue(row.PartyId, out var seat))
+                {
+                    row.DesignName = seat.Design;
+                    row.ExecutionName = seat.Execution;
+                }
+                if (!string.IsNullOrWhiteSpace(row.CreatedBy) && sales.TryGetValue(row.CreatedBy, out var name))
+                    row.SalesName = name;
+            }
+        }
+        catch { }
+    }
+
+    private async Task<Dictionary<string, string>> SalesLabelsAsync(IEnumerable<string?> creators)
+    {
+        var names = creators.Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0) return map;
+        var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_user == null || !SalesInvoiceAccess.CanViewAccountManagerInvoices(_user))
+        {
+            foreach (var name in await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(Db))
+                hidden.Add(name);
+        }
+        var visible = names.Where(name => !hidden.Contains(name)).ToList();
+        var users = new List<(string Username, int? EmployeeId)>();
+        for (var i = 0; i < visible.Count; i += 700)
+        {
+            var chunk = visible.Skip(i).Take(700).ToList();
+            var part = await Db.Users.AsNoTracking()
+                .Where(user => user.Username != null && chunk.Contains(user.Username))
+                .Select(user => new { user.Username, user.EmployeeId })
+                .ToListAsync();
+            users.AddRange(part.Select(user => (user.Username, user.EmployeeId)));
+        }
+        var employeeIds = users.Where(user => user.EmployeeId is > 0).Select(user => user.EmployeeId!.Value).Distinct().ToList();
+        var employees = employeeIds.Count == 0
+            ? new List<(int EmployeeId, string FullName)>()
+            : (await Db.Employees.AsNoTracking()
+                .Where(employee => employeeIds.Contains(employee.EmployeeId))
+                .Select(employee => new { employee.EmployeeId, employee.FullName })
+                .ToListAsync())
+                .Select(employee => (employee.EmployeeId, employee.FullName))
+                .ToList();
+        foreach (var name in names)
+        {
+            if (hidden.Contains(name))
+            {
+                map[name] = "غير ظاهر";
+                continue;
+            }
+            var match = users.FirstOrDefault(user => string.Equals(user.Username, name, StringComparison.OrdinalIgnoreCase));
+            var employee = match.EmployeeId is int employeeId
+                ? employees.FirstOrDefault(item => item.EmployeeId == employeeId)
+                : default;
+            map[name] = string.IsNullOrWhiteSpace(employee.FullName) ? "غير مربوط بموظف" : employee.FullName;
+        }
+        return map;
     }
 
     private async Task LoadCustomerAsync()
@@ -531,42 +900,9 @@ else
         _partyName = party?.PartyName ?? "عميل";
         _partyPhone = party?.Phone;
         _partyId = PartyId;
-        var invoices = await Db.Transactions.AsNoTracking()
-            .Where(t => t.PartyId == PartyId && t.TransactionType == TransactionTypes.Sale && t.InvoiceStatus != InvoiceStatuses.Cancelled)
-            .OrderByDescending(t => t.TransactionDate)
-            .Select(t => new { t.TransactionId, t.ReferenceNumber, t.TransactionDate, t.DueDate })
-            .ToListAsync();
-        var ids = invoices.Select(i => i.TransactionId).ToList();
-        var orders = new List<ExecutionOrder>();
-        if (ids.Count > 0)
-        {
-            try
-            {
-                orders = await Db.ExecutionOrders.AsNoTracking().Where(o => ids.Contains(o.TransactionId)).ToListAsync();
-            }
-            catch
-            {
-                _needsScript = true;
-            }
-        }
-        var detailIds = ids.Count == 0
-            ? new List<int>()
-            : await Db.TransactionDetails.AsNoTracking().Where(d => ids.Contains(d.TransactionId)).Select(d => d.TransactionId).ToListAsync();
-        _rows = invoices.Select(i =>
-        {
-            var order = orders.FirstOrDefault(o => o.TransactionId == i.TransactionId);
-            return new InvoiceRow
-            {
-                InvoiceId = i.TransactionId,
-                Number = string.IsNullOrWhiteSpace(i.ReferenceNumber) ? i.TransactionId.ToString() : i.ReferenceNumber,
-                InvoiceDate = i.TransactionDate,
-                InvoiceDeliveryDate = i.DueDate,
-                ItemCount = detailIds.Count(id => id == i.TransactionId),
-                Approved = order != null,
-                ApprovedAt = order?.CreatedAt,
-                DueDate = order?.DueDate
-            };
-        }).Where(r => _canApprove || r.Approved).ToList();
+        var heads = await LoadInvoiceHeadsAsync(null, PartyId);
+        _rows = await BuildRowsAsync(heads);
+        _rows = _rows.Where(r => _canApprove || r.Approved || r.Finished || r.Partial).ToList();
     }
 
     private async Task LoadOrderAsync()
@@ -585,13 +921,41 @@ else
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
         _partyName = party?.PartyName ?? "عميل";
         _partyPhone = party?.Phone;
+        try
+        {
+            var people = await Engineers.NamesForPartiesAsync(new[] { invoice.PartyId });
+            if (people.TryGetValue(invoice.PartyId, out var seat))
+            {
+                _designName = seat.Design;
+                _executionName = seat.Execution;
+            }
+            var sales = await SalesLabelsAsync(new[] { invoice.CreatedBy });
+            if (!string.IsNullOrWhiteSpace(invoice.CreatedBy) && sales.TryGetValue(invoice.CreatedBy, out var salesName))
+                _salesName = salesName;
+        }
+        catch { }
         _display = await BuildInvoiceLinesAsync(invoice.DueDate);
         _previewDays = _display.Select(l => l.PeriodDays ?? 0).DefaultIfEmpty(0).Max();
+        var finished = await LoadFinishedDeliveriesAsync(new[] { InvoiceId });
+        if (finished.TryGetValue(InvoiceId, out var finishedOn))
+        {
+            _deliveryFinished = true;
+            _lastDeliveryDate = finishedOn;
+        }
         try
         {
             _order = await Db.ExecutionOrders.AsNoTracking().FirstOrDefaultAsync(o => o.TransactionId == InvoiceId);
             if (_order == null) return;
             _lines = await Db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == _order.ExecutionOrderId).ToListAsync();
+            _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
+            if (_sample.ResponsibleEmployeeId is int ownerId)
+            {
+                var mine = await Db.Users.AsNoTracking()
+                    .Where(u => u.Username == _userName)
+                    .Select(u => u.EmployeeId)
+                    .FirstOrDefaultAsync();
+                if (mine == ownerId) _canDeliverSample = true;
+            }
             ApplyFrozen();
         }
         catch
@@ -671,20 +1035,43 @@ else
         }
     }
 
-    private void OpenApprove() => _showApprove = true;
+    private async Task DeliverSample()
+    {
+        if (_order == null || _saving) return;
+        _saving = true;
+        try
+        {
+            var result = await Samples.MarkDeliveredAsync(_order.ExecutionOrderId, _userName, _canDeliverSample);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok) _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
+        }
+        finally { _saving = false; }
+    }
+
+    private void OpenApprove()
+    {
+        if (_deliveryFinished || _order != null) return;
+        _showApprove = true;
+    }
 
     private void CloseApprove() => _showApprove = false;
 
     private async Task ConfirmApprove()
     {
-        if (_saving || _order != null) return;
+        if (_saving || _order != null || _deliveryFinished) return;
         _showApprove = false;
         await ApproveOrder(DateTime.Today);
     }
 
     private async Task ApproveOrder(DateTime approvalDate)
     {
-        if (!_canApprove || _saving || _order != null) return;
+        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
+        if ((await LoadFinishedDeliveriesAsync(new[] { InvoiceId })).ContainsKey(InvoiceId))
+        {
+            _deliveryFinished = true;
+            Snackbar.Add("الفاتورة تم تسليمها. أمر التنفيذ منتهٍ ولا يُعتمد من جديد.", Severity.Warning);
+            return;
+        }
         _saving = true;
         var committed = false;
         try
@@ -718,6 +1105,12 @@ else
                     ComponentSnapshot = parts.Count == 0 ? null : string.Join("، ", parts.Select(p => $"{p.ComponentName} × {p.Quantity:0.##}"))
                 });
             }
+            var freeze = await Samples.PrepareApprovalAsync(_partyId);
+            if (!freeze.Ok)
+            {
+                Snackbar.Add(freeze.Message, Severity.Warning);
+                return;
+            }
             var days = lines.Select(l => l.PeriodDays ?? 0).DefaultIfEmpty(0).Max();
             var due = approvalDate.Date.AddDays(Math.Max(0, days));
             var delivered = await LoadDeliveredQtyAsync();
@@ -742,11 +1135,10 @@ else
             await Db.SaveChangesAsync();
             await tx.CommitAsync();
             committed = true;
+            if (freeze.Freeze != null)
+                await Samples.WriteSnapshotAsync(order.ExecutionOrderId, freeze.Freeze, order.CreatedAt);
             await AuditService.LogAsync("Transactions", "ExecutionApprovalDate", InvoiceId.ToString(), _deliveryAuditOld, _deliveryAuditNew, _userName);
-            var form = $"sales/invoices/{InvoiceId}/execution";
-            var message = $"{_invoiceNo}: تم اعتماد أمر التنفيذ. تاريخ التسليم {order.DueDate:yyyy/MM/dd}، وهو نفسه على الفاتورة.";
-            await NotificationService.NotifyRoleAsync("اعتماد أمر التنفيذ", message, "factory", _userName, form, "Transactions", InvoiceId);
-            await NotificationService.NotifyRoleAsync("اعتماد أمر التنفيذ", message, SystemRoles.ProductionManager, _userName, form, "Transactions", InvoiceId);
+            await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName);
             Snackbar.Add($"تم الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}", Severity.Success);
             await LoadOrderAsync();
         }
@@ -849,7 +1241,13 @@ else
 
     private async Task RequestChange()
     {
-        if (!_isAdmin || _order == null || string.IsNullOrWhiteSpace(_changeNote)) return;
+        if (_deliveryFinished || !_isAdmin || _order == null || string.IsNullOrWhiteSpace(_changeNote)) return;
+        if ((await LoadFinishedDeliveriesAsync(new[] { InvoiceId })).ContainsKey(InvoiceId))
+        {
+            _deliveryFinished = true;
+            Snackbar.Add("الفاتورة تم تسليمها. لا يجوز طلب تعديل أمر التنفيذ.", Severity.Warning);
+            return;
+        }
         _saving = true;
         try
         {
@@ -864,19 +1262,6 @@ else
             await LoadOrderAsync();
         }
         finally { _saving = false; }
-    }
-
-    private static string Initial(string? name)
-    {
-        var text = (name ?? "").Trim();
-        return text.Length == 0 ? "ع" : text[..1];
-    }
-
-    private void OpenCustomer(int id)
-    {
-        if (id <= 0) return;
-        _loading = true;
-        Navigation.NavigateTo($"/customers/{id}/execution");
     }
 
     private void OpenInvoiceOrder(int id)
@@ -908,14 +1293,6 @@ else
         return JS.InvokeVoidAsync("open", url, "_blank").AsTask();
     }
 
-    private sealed class CustomerRow
-    {
-        public int PartyId { get; set; }
-        public string? Name { get; set; }
-        public string? Phone { get; set; }
-        public int Count { get; set; }
-    }
-
     private sealed class InvoiceRow
     {
         public int InvoiceId { get; set; }
@@ -926,6 +1303,120 @@ else
         public bool Approved { get; set; }
         public DateTime? ApprovedAt { get; set; }
         public DateTime? DueDate { get; set; }
+        public bool Finished { get; set; }
+        public bool Partial { get; set; }
+        public DateTime? FinishedOn { get; set; }
+        public int PartyId { get; set; }
+        public string? PartyName { get; set; }
+        public string? PartyPhone { get; set; }
+        public string? CreatedBy { get; set; }
+        public string? DesignName { get; set; }
+        public string? ExecutionName { get; set; }
+        public string? SalesName { get; set; }
+        public bool Late => !Finished && InvoiceDeliveryDate.HasValue && InvoiceDeliveryDate.Value.Date < DateTime.Today;
+    }
+
+    private sealed class InvoiceHead
+    {
+        public int TransactionId { get; set; }
+        public string? ReferenceNumber { get; set; }
+        public DateTime TransactionDate { get; set; }
+        public DateTime? DueDate { get; set; }
+        public int PartyId { get; set; }
+        public string? PartyName { get; set; }
+        public string? Phone { get; set; }
+        public string? CreatedBy { get; set; }
+    }
+
+    private sealed class DeliveryMark
+    {
+        public bool Finished { get; set; }
+        public bool Started { get; set; }
+        public DateTime? FinishedOn { get; set; }
+    }
+
+    private const decimal DeliveryQtyEpsilon = 0.0005m;
+
+    private async Task<Dictionary<int, DateTime?>> LoadFinishedDeliveriesAsync(IReadOnlyCollection<int> invoiceIds)
+    {
+        var marks = await LoadDeliveryMarksAsync(invoiceIds);
+        return marks.Where(p => p.Value.Finished).ToDictionary(p => p.Key, p => p.Value.FinishedOn);
+    }
+
+    private async Task<Dictionary<int, DeliveryMark>> LoadDeliveryMarksAsync(IReadOnlyCollection<int> invoiceIds)
+    {
+        var result = new Dictionary<int, DeliveryMark>();
+        var ids = invoiceIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0) return result;
+        if (ids.Count > 700)
+        {
+            for (var i = 0; i < ids.Count; i += 700)
+            {
+                foreach (var pair in await LoadDeliveryMarksAsync(ids.Skip(i).Take(700).ToList()))
+                    result[pair.Key] = pair.Value;
+            }
+            return result;
+        }
+        try
+        {
+            var invoiced = await Db.TransactionDetails.AsNoTracking()
+                .Where(d => ids.Contains(d.TransactionId))
+                .GroupBy(d => d.TransactionId)
+                .Select(g => new { Id = g.Key, Qty = g.Sum(d => d.Quantity) })
+                .ToListAsync();
+            var accepted = await (
+                from item in Db.InvoiceDeliveryItems.AsNoTracking()
+                join ev in Db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals ev.DeliveryId
+                where ids.Contains(ev.TransactionId) && !ev.IsVoided
+                group item by ev.TransactionId into g
+                select new { Id = g.Key, Qty = g.Sum(x => x.AcceptedQty) }).ToListAsync();
+            var settled = await Db.DeliveryMaintenanceItems.AsNoTracking()
+                .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
+                .GroupBy(m => m.TransactionId)
+                .Select(g => new { Id = g.Key, Qty = g.Sum(m => m.Quantity) })
+                .ToListAsync();
+            var events = await Db.InvoiceDeliveries.AsNoTracking()
+                .Where(d => ids.Contains(d.TransactionId) && !d.IsVoided)
+                .Select(d => new { d.TransactionId, d.DeliveryDate, d.CompletedInvoice })
+                .ToListAsync();
+            var acceptedMap = accepted.ToDictionary(x => x.Id, x => x.Qty);
+            var settledMap = settled.ToDictionary(x => x.Id, x => x.Qty);
+            var eventsById = events.GroupBy(e => e.TransactionId).ToDictionary(g => g.Key, g => g.ToList());
+            var known = invoiced.Select(r => r.Id).Union(eventsById.Keys).Distinct();
+            foreach (var id in known)
+            {
+                eventsById.TryGetValue(id, out var evs);
+                evs ??= new();
+                acceptedMap.TryGetValue(id, out var acceptedQty);
+                settledMap.TryGetValue(id, out var settledQty);
+                var invoicedQty = invoiced.FirstOrDefault(r => r.Id == id)?.Qty ?? 0;
+                var open = invoicedQty - acceptedQty - settledQty;
+                var finished = evs.Count > 0 && (evs.Any(e => e.CompletedInvoice) || open <= DeliveryQtyEpsilon);
+                DateTime? finishedOn = null;
+                if (finished)
+                {
+                    var completing = evs.Where(e => e.CompletedInvoice).Select(e => (DateTime?)e.DeliveryDate).Max();
+                    finishedOn = completing ?? evs.Max(e => e.DeliveryDate);
+                }
+                if (!finished && evs.Count == 0) continue;
+                result[id] = new DeliveryMark { Finished = finished, Started = evs.Count > 0, FinishedOn = finishedOn };
+            }
+        }
+        catch
+        {
+            return new Dictionary<int, DeliveryMark>();
+        }
+        return result;
+    }
+
+    private static (string Label, string Value) SplitSpec(string line)
+    {
+        var text = line?.Trim() ?? "";
+        var index = text.IndexOf(':');
+        if (index < 0) index = text.IndexOf('：');
+        if (index <= 0) return ("بيان", text);
+        var value = text[(index + 1)..].Trim();
+        return (text[..index].Trim(), string.IsNullOrWhiteSpace(value) ? "—" : value);
     }
 
     private sealed class DisplayLine
@@ -942,4 +1433,77 @@ else
         public DateTime? DeliveryDate { get; set; }
         public bool Frozen { get; set; }
     }
+
+    private string SliceTitle => _slice switch
+    {
+        "running" => "جارٍ",
+        "partial" => "تسليم جزئي",
+        "done" => "تم التسليم",
+        "waiting" => "بانتظار الاعتماد",
+        _ => "الكل"
+    };
+
+    private void SetSlice(string slice)
+    {
+        if (slice == "waiting" && !_canApprove) return;
+        _slice = slice;
+    }
+
+    private static bool InSlice(InvoiceRow row, string slice) => slice switch
+    {
+        "running" => row.Approved && !row.Finished && !row.Partial,
+        "partial" => row.Partial,
+        "done" => row.Finished,
+        "waiting" => !row.Approved && !row.Finished && !row.Partial,
+        _ => true
+    };
+
+    private int SliceCount(string slice) => _rows.Count(r => InSlice(r, slice));
+
+    private List<InvoiceRow> VisibleRows()
+    {
+        var slice = _slice == "waiting" && !_canApprove ? "all" : _slice;
+        IEnumerable<InvoiceRow> rows = _rows.Where(r => InSlice(r, slice));
+        var term = _search?.Trim();
+        if (!string.IsNullOrWhiteSpace(term))
+        {
+            rows = rows.Where(r => Matches(r, term));
+        }
+        rows = slice == "done"
+            ? rows.OrderByDescending(r => r.FinishedOn ?? DateTime.MinValue).ThenByDescending(r => r.InvoiceDate)
+            : slice is "running" or "partial"
+                ? rows.OrderBy(r => r.InvoiceDeliveryDate ?? DateTime.MaxValue).ThenBy(r => r.InvoiceDate)
+                : rows.OrderByDescending(r => r.InvoiceDate);
+        return rows.ToList();
+    }
+
+    private int HiddenSliceCount()
+    {
+        var slice = _slice == "waiting" && !_canApprove ? "all" : _slice;
+        var term = _search?.Trim();
+        var count = _rows.Count(r => InSlice(r, slice) && (string.IsNullOrWhiteSpace(term) || Matches(r, term)));
+        return 0;
+    }
+
+    private static bool Matches(InvoiceRow row, string term) =>
+        (row.Number ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+        || (row.PartyName ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+        || (row.PartyPhone ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+        || (row.DesignName ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+        || (row.ExecutionName ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+        || (row.SalesName ?? "").Contains(term, StringComparison.OrdinalIgnoreCase);
+
+    private string EmptySliceText()
+    {
+        if (!string.IsNullOrWhiteSpace(_search)) return "لا توجد نتائج مطابقة في هذه الشريحة.";
+        return _slice switch
+        {
+            "partial" => "لا توجد فواتير بتسليم جزئي.",
+            "done" => "لا توجد فواتير تم تسليمها.",
+            "waiting" => "لا توجد فواتير بانتظار اعتماد أمر التنفيذ.",
+            "running" => "لا توجد أوامر جارية.",
+            _ => "لا توجد أوامر في هذه القائمة."
+        };
+    }
+
 }

@@ -55,6 +55,10 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
     public async Task<List<DeliveryMaintenanceItemDto>> GetQueueAsync(
         string? status, string? reasonClass, string? search, bool includeTerminal)
     {
+        var actor = User;
+        if (actor != null && !DeliveryPermissions.CanViewMaintenance(actor))
+            return new List<DeliveryMaintenanceItemDto>();
+
         try
         {
             using var db = await _factory.CreateDbContextAsync();
@@ -81,7 +85,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             var txIds = records.Select(r => r.TransactionId).Distinct().ToList();
             var txs = await db.Transactions.AsNoTracking()
                 .Where(t => txIds.Contains(t.TransactionId))
-                .Select(t => new { t.TransactionId, t.ReferenceNumber, t.PartyId })
+                .Select(t => new { t.TransactionId, t.ReferenceNumber, t.PartyId, t.TransactionType })
                 .ToListAsync();
             var txById = txs.ToDictionary(t => t.TransactionId);
 
@@ -114,7 +118,8 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
                     .Select(e => new { e.EmployeeId, e.FullName })
                     .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
 
-            var canSeeCost = User != null && DeliveryPermissions.CanSeeRepairCost(User);
+            var canSeeCost = actor != null && DeliveryPermissions.CanSeeRepairCost(actor);
+            var canSeeSalesAmounts = actor != null && DeliveryPermissions.CanSeeSalesAmounts(actor);
 
             var dtos = records.Select(m => new DeliveryMaintenanceItemDto
             {
@@ -123,6 +128,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
                 DeliveryId          = m.DeliveryId,
                 TransactionId       = m.TransactionId,
                 TransactionRef      = txById.TryGetValue(m.TransactionId, out var tx) ? tx.ReferenceNumber : null,
+                TransactionType     = txById.TryGetValue(m.TransactionId, out var txType) ? txType.TransactionType : null,
                 PartyName           = txById.TryGetValue(m.TransactionId, out var tx2)
                                       && partyById.TryGetValue(tx2.PartyId, out var pn) ? pn : null,
                 TransactionDetailId = m.TransactionDetailId,
@@ -133,9 +139,9 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
                 Status              = m.Status,
                 Billable            = m.Billable,
                 AdditionalChargeId  = m.AdditionalChargeId,
-                ChargeStatus        = m.AdditionalChargeId.HasValue
+                ChargeStatus        = canSeeSalesAmounts && m.AdditionalChargeId.HasValue
                                       && chargeById.TryGetValue(m.AdditionalChargeId.Value, out var ch) ? ch.Status : null,
-                ChargeAmount        = m.AdditionalChargeId.HasValue
+                ChargeAmount        = canSeeSalesAmounts && m.AdditionalChargeId.HasValue
                                       && chargeById.TryGetValue(m.AdditionalChargeId.Value, out var ch2) ? ch2.ChargeAmount : null,
                 RepairCost          = canSeeCost ? m.RepairCost : null,
                 RepairCostNotes     = canSeeCost ? m.RepairCostNotes : null,
@@ -440,7 +446,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             var message = $"الفاتورة {info?.ReferenceNumber ?? $"#{rec.TransactionId}"} — العميل {partyName}: " +
                           $"بند «{productName}» × {rec.Quantity:0.###} ({DeliveryDispositions.NameOf(rec.ReasonClass)}) أصبح جاهزًا لإعادة التسليم.";
 
-            await _notify.NotifyRoleAsync("🔧 بند جاهز لإعادة التسليم", message, SystemRoles.DeliveryOfficer,
+            await _notify.NotifyRoleAsync("بند جاهز لإعادة التسليم", message, SystemRoles.DeliveryOfficer,
                 actorUserName, "delivery-maintenance", "Transactions", rec.TransactionId);
 
             if (info?.EmpId != null)
@@ -450,8 +456,8 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
                     .Select(u => u.Username)
                     .FirstOrDefaultAsync();
                 if (!string.IsNullOrWhiteSpace(sellerUser))
-                    await _notify.AddAsync("🔧 بند جاهز لإعادة التسليم", message, sellerUser!, actorUserName,
-                        "delivery-maintenance", "Transactions", rec.TransactionId);
+                    await _notify.AddAsync("بند جاهز لإعادة التسليم", message, sellerUser!, actorUserName,
+                        "sales-delivery-status", "Transactions", rec.TransactionId);
             }
         }
         catch (Exception ex)

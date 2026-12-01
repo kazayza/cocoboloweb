@@ -14,6 +14,9 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject NotificationService NotificationService
+@inject ExecutionSampleService Samples
+@inject ProductionStageScheduleService Schedule
+@inject JobOrderReviewService Reviews
 
 <PageTitle>خطة الإنتاج</PageTitle>
 
@@ -28,7 +31,7 @@ else if (_denied)
 {
     <MudAlert Severity="Severity.Warning" Class="ma-4">هذه الخطة ليست ضمن تعيينك.</MudAlert>
 }
-else if (!_canView && !_assignedViewer)
+else if (!_canView && !_assignedViewer && !_isDesign)
 {
     <MudAlert Severity="Severity.Error" Class="ma-4">خطة الإنتاج لطاقم المصنع فقط. فروع المعرض لا تفتحها.</MudAlert>
 }
@@ -47,10 +50,6 @@ else if (OrderId <= 0)
             </div>
             <div class="fpp-count"><strong>@_orders.Count</strong><span>أمر معتمد</span></div>
         </header>
-        @if (_needsScript)
-        {
-            <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ProductionPlanMeeting.sql مرة واحدة بعد ProductionStagePeople.sql.</MudAlert>
-        }
         <section class="fpp-card fpp-table-card">
             <MudTable T="OrderRow" Items="_orders" Hover="true" Striped="true" OnRowClick="@((TableRowClickEventArgs<OrderRow> args) => Open(args.Item.OrderId))">
                 <HeaderContent>
@@ -102,19 +101,22 @@ else
             </div>
         </header>
 
-            @if (_needsScript)
+            @if (_sample.Ready && OrderId > 0)
             {
-                <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ProductionPlanMeeting.sql مرة واحدة بعد ProductionStagePeople.sql.</MudAlert>
-            }
-            else if (_needsExtraScript)
-            {
-                <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ProductionPlanStageExtras.sql مرة واحدة لإضافة الوحدة والتعليمات وعينات العميل. إذا كان قد شُغّل قبل ذلك، يُعاد تشغيله؛ الإضافات لا تتكرر.</MudAlert>
-            }
-            else
-            {
-            @if (_needsMeetingScript)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true">يلزم تشغيل سكربت ProductionPlanMeeting.sql مرة واحدة قبل عرض الدعوات وطلبات الخامات.</MudAlert>
+                <section class="fpp-card fpp-sample">
+                    <div class="fpp-card-title">
+                        <h2>عينة أمر التنفيذ</h2>
+                        <p>@_sample.StateText@(_sample.Required && _sample.DueAt is DateTime due ? $" · الموعد {due:yyyy/MM/dd}" : "")@(_sample.DeliveredAt is DateTime done ? $" · سُلّمت {done:yyyy/MM/dd}" : "")</p>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(_sample.Note))
+                    {
+                        <p class="fpp-sample-note">@_sample.Note</p>
+                    }
+                    @if (_sample.Required && _sample.DeliveredAt == null && _canDeliverSample)
+                    {
+                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="DeliverSample">تم تسليم العينة</MudButton>
+                    }
+                </section>
             }
             @if (OrderIsLate)
             {
@@ -124,9 +126,17 @@ else
             <section class="fpp-guide">
                 <div>
                     <h2>وظيفة الشاشة</h2>
-                    @if (_canPlan)
+                    @if (_canPlan && _canInvite)
                     {
-                        <p>تُستخدم لترتيب خطة أمر التنفيذ قبل بدء التشغيل: إرسال الدعوة، ثم موافقة المدعوين، ثم تحديد بداية كل مرحلة ونهايتها، ثم حفظ الخطة. لا تُخصم الخامات من المخزون، ولا تُصدر فاتورة بيع.</p>
+                        <p>من هنا تُرسل الدعوة، ثم تُضاف المراحل بعد موافقة المدعوين، ثم تُحفظ الخطة. لا تُخصم الخامات من المخزون.</p>
+                    }
+                    else if (_canInvite)
+                    {
+                        <p>الدعوة من خانة المدعوين: تاريخ الاجتماع، الساعة، ثم الموظف، ثم إرسال الدعوة. إضافة المراحل وحفظ الخطة لمدير الإنتاج.</p>
+                    }
+                    else if (_canPlan)
+                    {
+                        <p>إضافة المراحل وحفظ الخطة من هنا. الدعوة يرسلها مهندس التصميم، والمواعيد تُفتح بعد موافقة كل المدعوين.</p>
                     }
                     else if (MyInvite != null)
                     {
@@ -134,7 +144,7 @@ else
                     }
                     else
                     {
-                        <p>تعرض مراحل أمر @_number: الموظف المسؤول، وتاريخ البداية والنهاية، وحالة اعتماد الجودة.</p>
+                        <p>الدعوة يرسلها مهندس التصميم. إضافة المراحل وحفظ الخطة لمدير الإنتاج. الشاشة تعرض المراحل بعد إضافتها.</p>
                     }
                 </div>
                 <p class="fpp-now">@NowText</p>
@@ -171,11 +181,6 @@ else
                     }
                 </section>
             }
-            else if (_needsMeetingScript && !_canPlan)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true">الدعوة موجودة، لكن تعذر قراءتها. يُشغَّل سكربت ProductionPlanMeeting.sql مرة واحدة.</MudAlert>
-            }
-
             @if (_canPlan)
             {
                 <ol class="fpp-steps">
@@ -204,6 +209,76 @@ else
                 </article>
             </div>
 
+            <section class="fpp-card">
+                <div class="fpp-card-title">
+                    <h2>نجارة الأوامر الأخرى</h2>
+                    <p>@CarpentryQueueText()</p>
+                </div>
+                <p class="fpp-quiet">النظام لا يحجز البداية. عند تحديد موعد النجارة يظهر التنبيه، وتختار البداية بعد آخر أمر أو تاريخًا في نفس الفترة.</p>
+            </section>
+            @if (HasCarpentry && !_needsScheduleScript)
+            {
+                <section class="fpp-card">
+                    <div class="fpp-card-title">
+                        <h2>صفوف النجارة</h2>
+                        <p>كل صف منتج ونوع. الصفوف تشتغل مع بعض، ونهاية المرحلة هي أطول صف. تعديل المدة يزحلق المراحل التالية في نفس الأمر فقط.</p>
+                    </div>
+                    @if (_canEditCatalog)
+                    {
+                        <div class="fpp-form">
+                            <div class="fpp-fields">
+                                @foreach (var type in _carpentryTypes)
+                                {
+                                    <div class="fpp-col-6">
+                                        <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="@type.TypeName" Variant="Variant.Outlined" Min="1" HelperText="أيام ثابتة. فاضية حتى تُحدد." />
+                                    </div>
+                                }
+                            </div>
+                            <div class="fpp-actions">
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="fpp-quiet">@CatalogText()</p>
+                    }
+                    @if (_carpentryLines.Count > 0)
+                    {
+                        @foreach (var line in _carpentryLines)
+                        {
+                            <p>@line.ProductName · @TypeName(line.TypeCode) · @line.DurationDays يوم@(line.PlannedEnd.HasValue ? $" · حتى {line.PlannedEnd:yyyy/MM/dd}" : "")</p>
+                        }
+                    }
+                    @if (_canPlan && !_saved)
+                    {
+                        <div class="fpp-form">
+                            <div class="fpp-fields">
+                                <div class="fpp-col-4">
+                                    <MudSelect T="int" @bind-Value="_lineProductId" Label="المنتج" Variant="Variant.Outlined">
+                                        @foreach (var product in _orderProducts)
+                                        {
+                                            <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                                <div class="fpp-col-4">
+                                    <MudSelect T="string" @bind-Value="_lineTypeCode" Label="نوع النجارة" Variant="Variant.Outlined">
+                                        @foreach (var type in _carpentryTypes)
+                                        {
+                                            <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                            <div class="fpp-actions">
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
+                            </div>
+                        </div>
+                    }
+                </section>
+            }
+
             @if (_products.Count > 0)
             {
                 <div class="fpp-card fpp-products">
@@ -218,11 +293,11 @@ else
             <section class="fpp-card">
                 <div class="fpp-card-title">
                     <h2>المدعوون</h2>
-                    <p>@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.")</p>
+                    <p>@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
                 </div>
                 @if (_attendees.Count == 0)
                 {
-                    <p class="fpp-quiet">@(_needsMeetingScript ? "لا تظهر الأسماء لأن جدول الاجتماع غير متاح." : _canPlan ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "لا توجد دعوة ظاهرة على هذا الحساب.")</p>
+                    <p class="fpp-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
                 }
                 else
                 {
@@ -235,7 +310,7 @@ else
                                     <small>@person.Department @(string.IsNullOrWhiteSpace(person.JobTitle) ? "" : "· " + person.JobTitle)</small>
                                 </div>
                                 <MudChip T="string" Size="Size.Small" Color="@(person.Status == "Approved" ? Color.Success : person.Status == "Rejected" ? Color.Error : Color.Warning)">@(person.Status == "Approved" ? "موافق" : person.Status == "Rejected" ? "رافض" : "بانتظار الرد")</MudChip>
-                                @if (_canPlan && !_saved && person.Status != "Approved" && person.UserId != _userId)
+                                @if (_canInvite && !_saved && person.Status != "Approved" && person.UserId != _userId)
                                 {
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => RemoveAttendee(person.AttendeeId))">حذف</MudButton>
                                 }
@@ -243,10 +318,16 @@ else
                         }
                     </div>
                 }
-                @if (_canPlan && !_saved)
+                @if (_canInvite && !_saved)
                 {
                     <div class="fpp-form">
                         <div class="fpp-fields">
+                            <div class="fpp-col-4">
+                                <MudDatePicker @bind-Date="_meetingDate" Label="تاريخ الاجتماع" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" />
+                            </div>
+                            <div class="fpp-col-2">
+                                <MudTimePicker @bind-Time="_meetingTime" Label="الساعة" Variant="Variant.Outlined" />
+                            </div>
                             <div class="fpp-col-6">
                                 <MudSelect T="int" @bind-Value="_inviteId" Label="الموظف المدعو" Variant="Variant.Outlined">
                                     @foreach (var person in InviteOptions)
@@ -334,7 +415,7 @@ else
                 <section class="fpp-card">
                     <div class="fpp-card-title">
                         <h2>إضافة مرحلة</h2>
-                        <p>يُحدد اسم المرحلة وموظفها ومسؤول الجودة، مع التعليمات والملاحظات. لا تُدخل المواعيد هنا. إذا لم تُربط بمرحلة سابقة فهي متوازية، وإذا رُبطت فلا تبدأ إلا بعد نهاية المرحلة المشروطة.</p>
+                        <p>النجارة مرحلة ثابتة، وبدايتها من الطابور بعد موافقة الاجتماع. أي مرحلة أخرى يُكتب اسمها. لا تُدخل المواعيد هنا.</p>
                     </div>
                     @if (_factoryBranchMissing)
                     {
@@ -347,7 +428,16 @@ else
                     <div class="fpp-form">
                         <div class="fpp-fields">
                             <div class="fpp-col-4">
-                                <MudTextField T="string" @bind-Value="_newName" Label="اسم المرحلة" Placeholder="مثال: نجارة" Variant="Variant.Outlined" />
+                                <MudSelect T="string" @bind-Value="_newKind" Label="نوع المرحلة" Variant="Variant.Outlined" Disabled="@HasCarpentry">
+                                    @if (!HasCarpentry)
+                                    {
+                                        <MudSelectItem T="string" Value="@("Carpentry")">نجارة</MudSelectItem>
+                                    }
+                                    <MudSelectItem T="string" Value="@("Other")">مرحلة أخرى</MudSelectItem>
+                                </MudSelect>
+                            </div>
+                            <div class="fpp-col-4">
+                                <MudTextField T="string" @bind-Value="_newName" Label="اسم المرحلة" Placeholder="مثال: قشرة" Variant="Variant.Outlined" Disabled="@(_newKind == "Carpentry")" />
                             </div>
                             <div class="fpp-col-4">
                                 <MudSelect T="int" @bind-Value="_workerId" Label="موظف المرحلة" Variant="Variant.Outlined" Placeholder="اختر الموظف">
@@ -468,11 +558,19 @@ else
                         <h2>@(_saved ? "طلب تغيير التاريخ" : "مواعيد المرحلة") — @(_stages.FirstOrDefault(s => s.StageId == _dateStageId.Value)?.StageName)</h2>
                         <p>@ScheduleHint(_dateStageId.Value)</p>
                     </div>
-                    <p class="fpp-quiet">@(_saved ? "بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة. يُرسل طلبًا، ويبقى التاريخ الحالي ساريًا حتى موافقة مدير الإنتاج أو الأدمن." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل تاريخ البداية والنهاية فيُحسب عدد الأيام. اليومان شاملان.")</p>
+                    <p class="fpp-quiet">@(_saved ? "بعد الحفظ، مدير المصنع أو مدير الإنتاج يحفظ التعديل بسبب مكتوب. غيرهم يرسل طلبًا، والتاريخ الحالي ساري حتى الموافقة." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل التاريخين. اليومان شاملان.")</p>
+                    @if (_overlaps.Count > 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true">نجارة أمر آخر في نفس الفترة. اختر البداية بعد آخر نهاية، أو احفظ التداخل عن قصد.</MudAlert>
+                        @foreach (var hit in _overlaps)
+                        {
+                            <p>@hit.Number · @hit.Customer · @hit.Start.ToString("yyyy/MM/dd") إلى @hit.End.ToString("yyyy/MM/dd")@(hit.Started ? " · شغالة" : "")</p>
+                        }
+                    }
                     <div class="fpp-form">
                         <div class="fpp-fields">
                             <div class="fpp-col-4">
-                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@EarliestStart(_dateStageId.Value)" MaxDate="@_due" />
+                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart(_dateStageId.Value)" MaxDate="@_due" />
                             </div>
                             <div class="fpp-col-2">
                                 <MudNumericField T="int?" Value="_changeDays" ValueChanged="OnDaysChanged" Label="عدد الأيام" Variant="Variant.Outlined" Min="1" />
@@ -495,7 +593,16 @@ else
                             }
                         </div>
                         <div class="fpp-actions">
-                            @if (_saved)
+                            @if (_overlaps.Count > 0)
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, false))">ابدأ بعد آخر أمر</MudButton>
+                                <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, true))">احفظ في نفس الفترة</MudButton>
+                            }
+                            else if (_saved && _canEditDuration)
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApplyDirectDates(_dateStageId.Value))">حفظ وتحديث التواريخ</MudButton>
+                            }
+                            else if (_saved)
                             {
                                 <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => RequestDateChange(_dateStageId.Value))">إرسال الطلب</MudButton>
                             }
@@ -503,7 +610,7 @@ else
                             {
                                 <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || UndatedPreds(_dateStageId.Value).Count > 0)" OnClick="@(() => SetStageDates(_dateStageId.Value))">حفظ المواعيد</MudButton>
                             }
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _dateStageId = null; })">إلغاء</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _dateStageId = null; _overlaps.Clear(); })">إلغاء</MudButton>
                         </div>
                     </div>
                 </section>
@@ -621,7 +728,7 @@ else
             <section class="fpp-card fpp-table-card">
                 <div class="fpp-card-title">
                     <h2>مراحل التشغيل</h2>
-                    <p>المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة.</p>
+                    <p>المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة. اعتماد الجودة والمديرين، والرفض ورجوع الشغل، من <a href="/factory/stage-follow">متابعة المراحل</a>.</p>
                 </div>
                 @if (_stages.Count > 0)
                 {
@@ -674,8 +781,10 @@ else
                                 }
                                 @if (context.QualityStatus == "Approved")
                                 {
-                                    <span>اعتمدها @(string.IsNullOrWhiteSpace(context.QualityBy) ? "مسؤول الجودة" : context.QualityBy) · @(context.QualityAt?.ToString("yyyy/MM/dd HH:mm"))</span>
+                                    <span>الجودة: @(string.IsNullOrWhiteSpace(context.QualitySubstituteBy) ? context.QualityBy : context.QualitySubstituteBy + " بدل الجودة")</span>
                                 }
+                                <span>مدير الإنتاج: @(context.ProductionApprovedAt.HasValue ? context.ProductionApprovedBy : "بانتظار الاعتماد")</span>
+                                <span>مدير المصنع: @(context.FactoryApprovedAt.HasValue ? context.FactoryApprovedBy : "بانتظار الاعتماد")</span>
                                 @{
                                     var pendingDate = PendingDate(context.StageId);
                                 }
@@ -752,13 +861,28 @@ else
                                     <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => FinishStage(context.StageId))">إنهاء</MudButton>
                                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => { _issueStageId = context.StageId; })">صرف خامة</MudButton>
                                 }
-                                @if (_saved && context.Status == "Done" && context.QualityStatus != "Approved" && IsAssignedQuality(context))
+                                @if (_saved && context.Status == "Done" && !FullyClosed(context))
                                 {
-                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(context.StageId))">اعتماد الانتهاء</MudButton>
-                                }
-                                else if (_saved && context.Status == "Done" && context.QualityStatus != "Approved")
-                                {
-                                    <span class="fpp-gate">الاعتماد لـ @(string.IsNullOrWhiteSpace(context.QualityUserName) ? "مسؤول الجودة غير المعيّن" : context.QualityUserName) فقط</span>
+                                    @if (context.QualityStatus != "Approved" && IsAssignedQuality(context))
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(context.StageId))">اعتماد الجودة</MudButton>
+                                    }
+                                    @if (context.QualityStatus != "Approved" && _canSubstituteQuality)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => SubstituteQuality(context.StageId))">اعتماد بدل الجودة</MudButton>
+                                    }
+                                    @if (QualityOpen(context) && context.ProductionApprovedAt == null && _canApproveProduction)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(context.StageId, true))">اعتماد مدير الإنتاج</MudButton>
+                                    }
+                                    @if (QualityOpen(context) && context.FactoryApprovedAt == null && _canApproveFactory)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(context.StageId, false))">اعتماد مدير المصنع</MudButton>
+                                    }
+                                    @if (context.QualityStatus != "Approved" && !IsAssignedQuality(context) && !_canSubstituteQuality)
+                                    {
+                                        <span class="fpp-gate">بانتظار @(string.IsNullOrWhiteSpace(context.QualityUserName) ? "مسؤول الجودة" : context.QualityUserName)</span>
+                                    }
                                 }
                                 @if (!_saved && context.WorkerUserId == _userId)
                                 {
@@ -816,7 +940,6 @@ else
                     }
                 </section>
             }
-        }
     </div>
 }
 
@@ -862,6 +985,8 @@ else
     .fpp-card-title p, .fpp-name span, .fpp-actual { color: var(--mud-palette-text-secondary); font-size: .78rem; }
     .fpp-card-title p { margin: 0; line-height: 1.6; }
     .fpp-invite { border-right: 3px solid var(--gold, #d4af37); }
+    .fpp-sample { border-right: 3px solid var(--gold, #d4af37); }
+    .fpp-sample-note { margin: 0 0 .7rem; white-space: pre-wrap; line-height: 1.7; }
     .fpp-products { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
     .fpp-products > span { font-size: .78rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
     .fpp-people { display: flex; flex-direction: column; }
@@ -925,9 +1050,30 @@ else
     private bool _saving;
     private bool _authChecked;
     private bool _canView;
+    private bool _isAdmin;
+    private bool _isDesign;
+    private bool _canInvite;
     private bool _canPlan;
     private bool _canMove;
     private bool _canApproveDate;
+    private bool _canEditCatalog;
+    private bool _canEditDuration;
+    private bool _canSubstituteQuality;
+    private bool _canApproveProduction;
+    private bool _canApproveFactory;
+    private bool _needsScheduleScript;
+    private DateTime? _meetingDate;
+    private TimeSpan? _meetingTime;
+    private int _lineProductId;
+    private string _lineTypeCode = ProductionStageScheduleService.BedroomDining;
+    private List<OrderProduct> _orderProducts = new();
+    private List<ProductionCarpentryType> _carpentryTypes = new();
+    private List<ProductionCarpentryLine> _carpentryLines = new();
+    private List<CarpentryOverlap> _overlaps = new();
+    private Dictionary<string, int?> _typeDays = new();
+    private string? _overlapChoice;
+    private string? _overlapNote;
+    private string _meetingWhen => _meeting?.MeetingAt is DateTime at ? $"موعد الاجتماع {at:yyyy/MM/dd HH:mm}." : "موعد الاجتماع لم يُحدد.";
     private bool _assignedViewer;
     private bool _denied;
     private bool _missing;
@@ -941,6 +1087,9 @@ else
     private string _number = "";
     private string _customer = "";
     private string _newName = "";
+    private string _newKind = "Carpentry";
+    private DateTime _carpentryStart;
+    private DateTime? _carpentryBusyUntil;
     private string _newSample = "None";
     private string _editSample = "None";
     private string _newInstructions = "";
@@ -979,14 +1128,14 @@ else
         get
         {
             if (MyInvite != null && MyInvite.Status != "Approved" && MyInvite.Status != "Rejected")
-                return _canPlan
+                return _canInvite
                     ? "توجد دعوة باسمك في أعلى الصفحة. يُرجى الموافقة أو الرفض، ويمكن إرسال دعوة لموظف آخر."
                     : "المطلوب الآن الموافقة أو الرفض. لا يُطلب التخطيط ولا تحديد المواعيد قبل ذلك.";
             if (MyInvite?.Status == "Rejected" && !_canPlan)
                 return "تم تسجيل الرفض. يمكن تغيير القرار بالضغط على موافقة. لن تُطلب المدد قبل الموافقة.";
             if (_needsMeetingScript)
-                return "الدعوة موجودة، لكن تعذر قراءتها حتى يُشغَّل سكربت الاجتماع مرة واحدة.";
-            if (_canPlan && _attendees.Count == 0)
+                return "تعذر قراءة الدعوة. أعد فتح الصفحة.";
+            if (_canInvite && _attendees.Count == 0)
                 return "الخطوة الحالية: اختيار الموظف وإرسال الدعوة. لا تُحدد مواعيد المراحل قبل موافقة جميع المدعوين.";
             if (!MeetingApproved)
                 return "أُرسلت الدعوات. تبقى المواعيد مغلقة حتى موافقة الجميع، ويمكن لمن رفض أن يوافق لاحقًا.";
@@ -1036,6 +1185,8 @@ else
     private DateTime? _pathEnd;
     private ProductionPlan? _plan;
     private ExecutionOrder? _order;
+    private SampleSnapshot _sample = new();
+    private bool _canDeliverSample;
     private List<ProductionStage> _stages = new();
     private List<ProductionPlanSampleBatch> _sampleBatches = new();
     private List<ProductionStageDependency> _deps = new();
@@ -1067,16 +1218,26 @@ else
         var admin = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin);
         var factory = user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager);
         var production = user.IsInRole(SystemRoles.ProductionManager);
-        _canView = admin || factory || production;
+        var planning = user.IsInRole(SystemRoles.PlanningManager);
+        _isAdmin = admin;
+        _isDesign = user.IsInRole(SystemRoles.DesignEngineer);
+        _canView = admin || factory || production || planning;
+        _canInvite = admin;
         _canPlan = admin || production;
+        _canDeliverSample = admin || production || factory;
         _canMove = admin || factory || production;
         _canApproveDate = admin || production;
+        _canEditCatalog = admin || user.IsInRole(SystemRoles.FactoryManager);
+        _canEditDuration = production || user.IsInRole(SystemRoles.FactoryManager);
+        _canSubstituteQuality = user.IsInRole(SystemRoles.FactoryManager);
+        _canApproveProduction = production;
+        _canApproveFactory = user.IsInRole(SystemRoles.FactoryManager);
         _authChecked = true;
     }
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_authChecked || (!_canView && OrderId <= 0))
+        if (!_authChecked || (!_canView && !_isDesign && OrderId <= 0))
         {
             _loading = false;
             return;
@@ -1100,6 +1261,7 @@ else
         _denied = false;
         _assignedViewer = false;
         _needsScript = false;
+        _needsScheduleScript = false;
         _needsExtraScript = false;
         _needsMeetingScript = false;
         _orders = new();
@@ -1133,17 +1295,30 @@ else
             return;
         }
         var invoice = await Db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == _order.TransactionId);
-        var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == invoice.PartyId).Select(p => p.PartyName).FirstOrDefaultAsync();
+        var partyId = invoice?.PartyId ?? 0;
+        var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
+        _canInvite = _isAdmin || await IsDesignSenderAsync(partyId);
+        if (_canInvite && !_canView)
+            _assignedViewer = true;
+        _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
+        if (_sample.ResponsibleEmployeeId is int ownerId && _userId > 0)
+        {
+            var mine = await Db.Users.AsNoTracking().Where(u => u.UserId == _userId).Select(u => u.EmployeeId).FirstOrDefaultAsync();
+            if (mine == ownerId) _canDeliverSample = true;
+        }
         _number = $"EXE-{_order.ExecutionOrderId:D5}";
         _customer = partyName ?? "عميل";
         _anchor = _order.CreatedAt.Date;
         _due = _order.DueDate.Date;
         _newStart = _anchor;
         _newEnd = _anchor;
+        _carpentryStart = DateTime.Today.AddDays(1);
+        await LoadCarpentryQueueAsync();
         await LoadStaffAsync();
         var lines = await Db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == OrderId)
-            .Select(l => new { l.ProductName, l.Quantity, l.ComponentSnapshot }).ToListAsync();
-        _products = lines.Select(l => $"{l.ProductName} × {l.Quantity:0.##}").ToList();
+            .Select(l => new { l.ProductId, l.ProductName, l.Quantity, l.ComponentSnapshot }).ToListAsync();
+        _orderProducts = lines.Select(l => new OrderProduct { ProductId = l.ProductId, Label = $"{l.ProductName} × {l.Quantity:0.##}" }).ToList();
+        _products = _orderProducts.Select(l => l.Label).ToList();
         _componentHints = lines.Where(l => !string.IsNullOrWhiteSpace(l.ComponentSnapshot))
             .SelectMany(l => l.ComponentSnapshot!.Split('،', ','))
             .Select(p => p.Split('×', 'x', 'X')[0].Trim())
@@ -1158,13 +1333,15 @@ else
             await LoadMeetingAsync();
             if (_plan == null)
             {
-                if (!_canView && !IsAttendee)
+                if (!_canView && !_canInvite && !IsAttendee)
                     _denied = true;
                 else if (!_canView)
                     _assignedViewer = true;
                 return;
             }
             _stages = await Db.ProductionStages.AsNoTracking().Where(s => s.PlanId == _plan.PlanId).OrderBy(s => s.SortOrder).ToListAsync();
+            _newKind = _stages.Any(IsCarpentry) ? "Other" : "Carpentry";
+            await LoadScheduleAsync();
             _sampleBatches = await Db.ProductionPlanSampleBatches.AsNoTracking().Where(b => b.ExecutionOrderId == OrderId).OrderByDescending(b => b.SentAt).ToListAsync();
             var ids = _stages.Select(s => s.StageId).ToList();
             _deps = ids.Count == 0 ? new() : await Db.ProductionStageDependencies.AsNoTracking().Where(d => ids.Contains(d.StageId)).ToListAsync();
@@ -1173,7 +1350,7 @@ else
             _dateRequests = ids.Count == 0 ? new() : await Db.ProductionStageDateRequests.AsNoTracking().Where(r => ids.Contains(r.StageId)).ToListAsync();
             if (!_canView)
             {
-                var mine = _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
+                var mine = _canInvite || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
                 if (!mine)
                 {
                     _denied = true;
@@ -1188,10 +1365,27 @@ else
         }
         catch (Exception ex)
         {
-            if (MissingExtra(ex))
+            if (ScheduleMissing(ex))
+                _needsScheduleScript = true;
+            else if (MissingExtra(ex))
                 _needsExtraScript = true;
             else
                 _needsScript = true;
+        }
+    }
+
+    private async Task LoadScheduleAsync()
+    {
+        _needsScheduleScript = !await Schedule.ReadyAsync();
+        if (_needsScheduleScript) return;
+        _carpentryTypes = await Schedule.TypesAsync();
+        _typeDays = _carpentryTypes.ToDictionary(t => t.TypeCode, t => t.DefaultDays);
+        var carpentry = _stages.FirstOrDefault(IsCarpentry);
+        _carpentryLines = carpentry == null ? new() : await Schedule.LinesAsync(carpentry.StageId);
+        if (_meeting?.MeetingAt is DateTime at)
+        {
+            _meetingDate = at.Date;
+            _meetingTime = at.TimeOfDay;
         }
     }
 
@@ -1264,7 +1458,7 @@ else
             join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where order.Status == "Approved" && invoice.TransactionType == TransactionTypes.Sale && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             orderby order.DueDate
-            select new { order.ExecutionOrderId, order.DueDate, party.PartyName }).ToListAsync();
+            select new { order.ExecutionOrderId, order.DueDate, party.PartyId, party.PartyName }).ToListAsync();
         var ids = raw.Select(r => r.ExecutionOrderId).ToList();
         var plans = new Dictionary<int, string>();
         try
@@ -1276,20 +1470,41 @@ else
         {
             _needsScript = true;
         }
-        _orders = raw.Select(r => new OrderRow
+        var rows = new List<OrderRow>();
+        foreach (var row in raw)
         {
-            OrderId = r.ExecutionOrderId,
-            Number = $"EXE-{r.ExecutionOrderId:D5}",
-            CustomerName = r.PartyName ?? "عميل",
-            DueDate = r.DueDate,
-            PlanText = plans.TryGetValue(r.ExecutionOrderId, out var status) ? status == "Saved" ? "خطة محفوظة" : "مسودة" : "لا توجد خطة"
-        }).ToList();
+            if (_isDesign && !_canView && !await IsDesignSenderAsync(row.PartyId))
+                continue;
+            rows.Add(new OrderRow
+            {
+                OrderId = row.ExecutionOrderId,
+                Number = $"EXE-{row.ExecutionOrderId:D5}",
+                CustomerName = row.PartyName ?? "عميل",
+                DueDate = row.DueDate,
+                PlanText = plans.TryGetValue(row.ExecutionOrderId, out var status) ? status == "Saved" ? "خطة محفوظة" : "مسودة" : "لا توجد خطة"
+            });
+        }
+        _orders = rows;
+    }
+
+    private async Task<bool> IsDesignSenderAsync(int partyId)
+    {
+        if (!_isDesign || partyId <= 0)
+            return false;
+        var people = await Reviews.DesignReviewRecipientsAsync(partyId);
+        return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
     }
 
     private async Task AddStage()
     {
         if (!_canPlan || _saved || _saving || _order == null) return;
-        if (string.IsNullOrWhiteSpace(_newName))
+        var carpentry = _newKind == "Carpentry" || string.Equals(_newName.Trim(), "نجارة", StringComparison.Ordinal);
+        if (carpentry && HasCarpentry)
+        {
+            Snackbar.Add("مرحلة النجارة موجودة مرة واحدة في الأمر.", Severity.Warning);
+            return;
+        }
+        if (!carpentry && string.IsNullOrWhiteSpace(_newName))
         {
             Snackbar.Add("أدخل اسم المرحلة.", Severity.Warning);
             return;
@@ -1311,7 +1526,8 @@ else
             var stage = new ProductionStage
             {
                 PlanId = plan.PlanId,
-                StageName = _newName.Trim(),
+                StageName = carpentry ? "نجارة" : _newName.Trim(),
+                StageKind = carpentry ? "Carpentry" : null,
                 DurationDays = 0,
                 Status = "Pending",
                 QualityStatus = "Pending",
@@ -1335,6 +1551,7 @@ else
             if (MeetingApproved)
                 await NotifyUserAsync(worker.UserId, "تحديد مدد المرحلة", $"{_number}: مرحلة {stage.StageName}. اكتب تاريخ البداية وتاريخ النهاية. السقف {_due:yyyy/MM/dd}.");
             _newName = "";
+            _newKind = HasCarpentry ? "Other" : "Carpentry";
             _newSample = "None";
             _newInstructions = "";
             _newNote = "";
@@ -1352,12 +1569,12 @@ else
             if (MissingExtra(ex))
             {
                 _needsExtraScript = true;
-                Snackbar.Add("تعذر الحفظ. شغّل سكربت ProductionPlanStageExtras.sql مرة واحدة.", Severity.Error);
+                Snackbar.Add("تعذر حفظ المرحلة.", Severity.Error);
             }
             else
             {
                 _needsScript = true;
-                Snackbar.Add("تعذر الحفظ. شغّل سكربت ProductionPlanMeeting.sql مرة واحدة.", Severity.Error);
+                Snackbar.Add("تعذر حفظ المرحلة.", Severity.Error);
             }
         }
         finally { _saving = false; }
@@ -1387,10 +1604,7 @@ else
         }
         var lateStage = _stages.FirstOrDefault(s => s.PlannedEnd!.Value.Date > _due.Date);
         if (lateStage != null)
-        {
-            Snackbar.Add($"مرحلة {lateStage.StageName} تنتهي بعد تاريخ التنفيذ.", Severity.Warning);
-            return;
-        }
+            Snackbar.Add($"تحذير: مرحلة {lateStage.StageName} تنتهي بعد تاريخ التنفيذ. التاريخ نفسه لن يتغير.", Severity.Warning);
         var missingPeople = _stages.FirstOrDefault(s => s.WorkerUserId is not > 0 || s.QualityUserId is not > 0
             || _staff.All(p => p.UserId != s.WorkerUserId) || _staff.All(p => p.UserId != s.QualityUserId));
         if (missingPeople != null)
@@ -1467,8 +1681,8 @@ else
             stage.Status = "Done";
             stage.ActualEnd = DateTime.Now;
             await Db.SaveChangesAsync();
-            await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتمادك. لا يبدأ ما بعدها قبل اعتمادك.");
-            Snackbar.Add($"انتهت مرحلة {stage.StageName}. اعتمادها لمسؤول الجودة المعيّن فقط.", Severity.Success);
+            await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتماد الجودة، ثم اعتماد مدير الإنتاج ومدير المصنع.");
+            Snackbar.Add($"انتهت مرحلة {stage.StageName}. بانتظار الجودة ثم اعتماد المديرين.", Severity.Success);
             _seen = -1;
             await LoadAsync();
         }
@@ -1491,6 +1705,8 @@ else
             stage.QualityBy = _userName;
             stage.QualityAt = DateTime.Now;
             await Db.SaveChangesAsync();
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
             Snackbar.Add($"تم اعتماد جودة {stage.StageName}.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -1622,12 +1838,12 @@ else
         }
         catch
         {
-            Snackbar.Add("تعذر التعيين. شغّل سكربت ProductionStagePeople.sql مرة واحدة.", Severity.Error);
+            Snackbar.Add("تعذر حفظ التعيين.", Severity.Error);
         }
         finally { _saving = false; }
     }
 
-    private void OpenDate(int stageId)
+    private async Task OpenDate(int stageId)
     {
         var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (stage == null) return;
@@ -1639,18 +1855,21 @@ else
         _dateStageId = stageId;
         _assignStageId = null;
         _noteStageId = null;
-        _changeStart = stage.PlannedStart ?? EarliestStart(stageId) ?? _anchor;
+        _overlaps.Clear();
+        _changeStart = stage.PlannedStart ?? FloorStart(stageId) ?? _anchor;
         _changeEnd = stage.PlannedEnd;
         _changeDays = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
             ? InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value)
             : null;
         _changeReason = "";
+        await RefreshOverlapsAsync();
     }
 
-    private void OnStartChanged(DateTime? value)
+    private async Task OnStartChanged(DateTime? value)
     {
         _changeStart = value;
         RecalcEndFromDays();
+        await RefreshOverlapsAsync();
     }
 
     private void OnDaysChanged(int? value)
@@ -1659,11 +1878,12 @@ else
         RecalcEndFromDays();
     }
 
-    private void OnEndChanged(DateTime? value)
+    private async Task OnEndChanged(DateTime? value)
     {
         _changeEnd = value;
         if (_changeStart.HasValue && value.HasValue && value.Value.Date >= _changeStart.Value.Date)
             _changeDays = InclusiveDays(_changeStart.Value, value.Value);
+        await RefreshOverlapsAsync();
     }
 
     private void RecalcEndFromDays()
@@ -1675,6 +1895,11 @@ else
     private async Task SetStageDates(int stageId)
     {
         if (_saving || _saved || !MeetingApproved) return;
+        if (_overlaps.Count > 0 && string.IsNullOrWhiteSpace(_overlapChoice))
+        {
+            Snackbar.Add("اختر البداية بعد الأمر الآخر، أو احفظ التداخل.", Severity.Warning);
+            return;
+        }
         var current = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (current == null || current.WorkerUserId != _userId) return;
         RecalcEndFromDays();
@@ -1693,11 +1918,18 @@ else
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
             if (stage == null) return;
+            var oldEnd = stage.PlannedEnd;
             stage.PlannedStart = _changeStart.Value.Date;
             stage.PlannedEnd = _changeEnd.Value.Date;
             stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
             await Db.SaveChangesAsync();
+            if (IsCarpentry(stage))
+            {
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+                if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
+            }
             _dateStageId = null;
+            _overlaps.Clear();
             Snackbar.Add("تم حفظ المواعيد.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -1713,10 +1945,17 @@ else
             _meeting = await Db.ProductionPlanMeetings.AsNoTracking().FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
             _attendees = _meeting == null ? new() : await Db.ProductionPlanAttendees.AsNoTracking().Where(a => a.MeetingId == _meeting.MeetingId).ToListAsync();
             _materials = _meeting == null ? new() : await Db.ProductionPlanMaterialRequests.AsNoTracking().Where(m => m.MeetingId == _meeting.MeetingId).ToListAsync();
+            if (_meeting?.MeetingAt is DateTime meetingAt)
+            {
+                _meetingDate = meetingAt.Date;
+                _meetingTime = meetingAt.TimeOfDay;
+            }
         }
         catch (Exception ex)
         {
-            if (MissingExtra(ex))
+            if (ScheduleMissing(ex))
+                _needsScheduleScript = true;
+            else if (MissingExtra(ex))
                 _needsExtraScript = true;
             else
                 _needsMeetingScript = true;
@@ -1728,7 +1967,12 @@ else
 
     private async Task Invite()
     {
-        if (!_canPlan || _saved || _saving) return;
+        if (!_canInvite || _saved || _saving) return;
+        if (!TryMeetingAt(out var meetingAt))
+        {
+            Snackbar.Add("حدد تاريخ الاجتماع وساعته قبل إرسال الدعوة.", Severity.Warning);
+            return;
+        }
         var person = _staff.FirstOrDefault(s => s.UserId == _inviteId);
         if (person == null)
         {
@@ -1739,8 +1983,10 @@ else
         try
         {
             var meeting = _meeting == null
-                ? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now }
+                ? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now, MeetingAt = meetingAt }
                 : await Db.ProductionPlanMeetings.FirstAsync(m => m.MeetingId == _meeting.MeetingId);
+            var changed = meeting.MeetingAt != meetingAt;
+            meeting.MeetingAt = meetingAt;
             if (_meeting == null)
                 Db.ProductionPlanMeetings.Add(meeting);
             if (meeting.MeetingId == 0)
@@ -1760,7 +2006,13 @@ else
                 Status = "Invited"
             });
             await Db.SaveChangesAsync();
-            await NotifyUserAsync(person.UserId, "اجتماع خطة الإنتاج", $"{_number}: مدعو لاجتماع الخطة. موافقتك لازمة قبل تحديد مدد المراحل.");
+            var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
+            await NotifyUserAsync(person.UserId, "اجتماع خطة الإنتاج", $"{_number}: مدعو لاجتماع الخطة يوم {when}. موافقتك لازمة قبل تحديد مدد المراحل.");
+            if (changed)
+            {
+                foreach (var attendee in _attendees.Where(a => a.UserId != person.UserId))
+                    await NotifyUserAsync(attendee.UserId, "تغيير موعد الاجتماع", $"{_number}: موعد اجتماع الخطة أصبح {when}.");
+            }
             _inviteId = 0;
             Snackbar.Add("تم إرسال الدعوة.", Severity.Success);
             _seen = -1;
@@ -1768,7 +2020,7 @@ else
         }
         catch
         {
-            Snackbar.Add("تعذر إرسال الدعوة. شغّل سكربت ProductionPlanMeeting.sql مرة واحدة.", Severity.Error);
+            Snackbar.Add("تعذر إرسال الدعوة.", Severity.Error);
         }
         finally { _saving = false; }
     }
@@ -1800,7 +2052,7 @@ else
 
     private async Task RemoveAttendee(int attendeeId)
     {
-        if (!_canPlan || _saved || _saving) return;
+        if (!_canInvite || _saved || _saving) return;
         _saving = true;
         try
         {
@@ -1854,7 +2106,7 @@ else
         }
         catch
         {
-            Snackbar.Add("تعذر تسجيل الطلب. شغّل سكربت ProductionPlanStageExtras.sql مرة واحدة.", Severity.Error);
+            Snackbar.Add("تعذر تسجيل الخامة.", Severity.Error);
         }
         finally { _saving = false; }
     }
@@ -1909,7 +2161,7 @@ else
         }
         catch
         {
-            Snackbar.Add("تعذر إرسال الطلب. شغّل سكربت ProductionStagePeople.sql مرة واحدة.", Severity.Error);
+            Snackbar.Add("تعذر إرسال طلب تغيير التاريخ.", Severity.Error);
         }
         finally { _saving = false; }
     }
@@ -1931,6 +2183,7 @@ else
             request.Status = approve ? "Approved" : "Rejected";
             request.DecidedBy = _userName;
             request.DecidedAt = DateTime.Now;
+            var oldEnd = stage.PlannedEnd;
             if (approve)
             {
                 stage.PlannedStart = request.NewStart.Date;
@@ -1938,6 +2191,11 @@ else
                 stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
             }
             await Db.SaveChangesAsync();
+            if (approve && IsCarpentry(stage))
+            {
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
+                if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
+            }
             var decision = approve ? "تمت الموافقة وتحدّث تاريخ المرحلة." : "رُفض الطلب. التاريخ القديم ما زال ساريًا.";
             await NotificationService.AddAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", request.RequestedBy, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             if (approve)
@@ -1968,7 +2226,7 @@ else
         }
         catch
         {
-            Snackbar.Add("تعذر الإغلاق. شغّل سكربت ProductionStagePeople.sql مرة واحدة.", Severity.Error);
+            Snackbar.Add("تعذر إغلاق التعذر.", Severity.Error);
         }
         finally { _saving = false; }
     }
@@ -2008,7 +2266,8 @@ else
             error = "تاريخ النهاية لا يسبق تاريخ البداية.";
             return false;
         }
-        if (end.Date > _due.Date)
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        if (end.Date > _due.Date && (stage == null || !IsCarpentry(stage)))
         {
             error = $"تاريخ النهاية يتجاوز تاريخ التنفيذ {_due:yyyy/MM/dd}.";
             return false;
@@ -2025,6 +2284,8 @@ else
             error = $"تاريخ البداية يجب أن يكون بعد نهاية المرحلة السابقة. أقرب بداية مسموحة {earliest:yyyy/MM/dd}.";
             return false;
         }
+        if (stage != null && IsCarpentry(stage))
+            return true;
         var blocks = _deps.Where(d => d.DependsOnStageId == stageId)
             .Select(d => _stages.FirstOrDefault(s => s.StageId == d.StageId))
             .Where(s => s != null && s!.PlannedStart.HasValue && s.PlannedStart.Value.Date <= end.Date)
@@ -2043,7 +2304,69 @@ else
         || ex.ToString().Contains("Invalid column name 'Note'", StringComparison.OrdinalIgnoreCase)
         || ex.ToString().Contains("Invalid column name 'Unit'", StringComparison.OrdinalIgnoreCase)
         || ex.ToString().Contains("SampleType", StringComparison.OrdinalIgnoreCase)
-        || ex.ToString().Contains("ProductionPlanSampleBatches", StringComparison.OrdinalIgnoreCase);
+        || ex.ToString().Contains("ProductionPlanSampleBatches", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("StageKind", StringComparison.OrdinalIgnoreCase);
+
+    private bool HasCarpentry => _stages.Any(IsCarpentry);
+
+    private bool SavedCarpentryBehindQueue =>
+        _saved && _stages.Any(s => IsCarpentry(s) && s.PlannedStart.HasValue && s.PlannedStart.Value.Date < _carpentryStart.Date);
+
+    private static bool IsCarpentry(ProductionStage stage) =>
+        stage.StageKind == "Carpentry" || stage.StageName == "نجارة";
+
+    private string CarpentryQueueText()
+    {
+        var start = _carpentryStart == default ? DateTime.Today.AddDays(1) : _carpentryStart;
+        return _carpentryBusyUntil.HasValue
+            ? $"فيه نجارة محفوظة حتى {_carpentryBusyUntil:yyyy/MM/dd}. أقرب بداية بعد الآخر {start:yyyy/MM/dd}، والتداخل مسموح باختيار صريح."
+            : "لا توجد نجارة أخرى محفوظة ولم تنتهِ. التداخل يظهر عند تحديد الموعد لو اخترت أيامًا متقاطعة.";
+    }
+
+    private bool CarpentryStartLocked(int stageId)
+    {
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        return !_saved && stage != null && IsCarpentry(stage);
+    }
+
+    private DateTime? FloorStart(int stageId)
+    {
+        var dates = new List<DateTime>();
+        var dependency = EarliestStart(stageId);
+        if (dependency.HasValue)
+            dates.Add(dependency.Value.Date);
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        return dates.Count == 0 ? null : dates.Max();
+    }
+
+    private async Task LoadCarpentryQueueAsync()
+    {
+        var tomorrow = DateTime.Today.AddDays(1);
+        _carpentryStart = tomorrow;
+        _carpentryBusyUntil = null;
+        try
+        {
+            var ends = await (
+                from stage in Db.ProductionStages.AsNoTracking()
+                join plan in Db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+                where plan.Status == "Saved"
+                    && plan.ExecutionOrderId != OrderId
+                    && stage.PlannedEnd != null
+                    && stage.Status != "Done"
+                    && stage.ActualEnd == null
+                    && (stage.StageKind == "Carpentry" || stage.StageName == "نجارة")
+                select stage.PlannedEnd).ToListAsync();
+            if (ends.Count == 0) return;
+            var until = ends.Max()!.Value.Date;
+            _carpentryBusyUntil = until;
+            var next = until.AddDays(1);
+            _carpentryStart = next > tomorrow ? next : tomorrow;
+        }
+        catch (Exception ex) when (MissingExtra(ex))
+        {
+            _needsExtraScript = true;
+        }
+    }
 
     private DateTime? EarliestStart(int stageId)
     {
@@ -2074,6 +2397,9 @@ else
 
     private string ScheduleHint(int stageId)
     {
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        if (stage != null && IsCarpentry(stage))
+            return "لو فيه نجارة أمر آخر في نفس الأيام، اختر البداية بعد نهايته أو تاريخًا في نفس الفترة. الصفوف تشتغل مع بعض، وتعديل المدة يزحلق المراحل التالية في نفس الأمر فقط.";
         var preds = PredecessorNames(stageId);
         if (preds.Count == 0)
             return "هذه المرحلة غير مشروطة، ويمكن أن تعمل بالتوازي مع غيرها. يجوز تداخل المواعيد، ويُعتمد أطول مسار لا مجموع الأيام.";
@@ -2118,7 +2444,7 @@ else
             if (MissingExtra(ex))
             {
                 _needsExtraScript = true;
-                Snackbar.Add("تعذر الحفظ. شغّل سكربت ProductionPlanStageExtras.sql مرة واحدة.", Severity.Error);
+                Snackbar.Add("تعذر حفظ بيانات المرحلة.", Severity.Error);
             }
             else
                 Snackbar.Add("تعذر حفظ التعليمات.", Severity.Error);
@@ -2143,12 +2469,12 @@ else
             return "لا تبدأ هذه المرحلة قبل اعتماد عينة " + SampleLabel(stage.SampleType) + ". العينتان تُرسلان معًا، ومهلة الرد 5 أيام.";
         var blocked = _deps.Where(d => d.StageId == stageId)
             .Select(d => _stages.FirstOrDefault(s => s.StageId == d.DependsOnStageId))
-            .Where(s => s != null && !(s!.Status == "Done" && s.QualityStatus == "Approved"))
+            .Where(s => s != null && !FullyClosed(s!))
             .Select(s => s!.QualityUserId is > 0 ? s!.StageName : s!.StageName + " (بلا مسؤول جودة)")
             .ToList();
         return blocked.Count == 0
             ? null
-            : "لا تبدأ هذه المرحلة قبل أن يعتمد مسؤول الجودة المعيّن انتهاء: " + string.Join("، ", blocked);
+            : "لا تبدأ هذه المرحلة قبل اعتماد الجودة ومدير الإنتاج ومدير المصنع على: " + string.Join("، ", blocked);
     }
 
     private bool CanStart(int stageId)
@@ -2160,7 +2486,7 @@ else
         return preds.All(id =>
         {
             var pred = _stages.FirstOrDefault(s => s.StageId == id);
-            return pred != null && pred.Status == "Done" && pred.QualityStatus == "Approved";
+            return pred != null && FullyClosed(pred);
         });
     }
 
@@ -2226,7 +2552,7 @@ else
             if (MissingExtra(ex))
             {
                 _needsExtraScript = true;
-                Snackbar.Add("تعذر الإرسال. شغّل سكربت ProductionPlanStageExtras.sql مرة واحدة.", Severity.Error);
+                Snackbar.Add("تعذر إرسال العينة.", Severity.Error);
             }
             else
                 Snackbar.Add("تعذر إرسال العينات.", Severity.Error);
@@ -2294,12 +2620,251 @@ else
     private static string StageText(string status) => status switch { "Started" => "بدأت", "Done" => "انتهت", _ => "لم تبدأ" };
     private static string QualityText(string status) => status == "Approved" ? "معتمدة" : "بانتظار الاعتماد";
     private void Open(int id) => Navigation.NavigateTo($"/factory/production-plans/{id}");
+    private async Task DeliverSample()
+    {
+        if (_order == null || _saving) return;
+        _saving = true;
+        try
+        {
+            var result = await Samples.MarkDeliveredAsync(_order.ExecutionOrderId, _userName, _canDeliverSample);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok) _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
+        }
+        finally { _saving = false; }
+    }
+
     private void OpenOrder() => Navigation.NavigateTo($"/factory/production-products/{OrderId}");
     private void GoList() => Navigation.NavigateTo("/factory/production-plans");
 
     private bool IsAssignedQuality(ProductionStage stage) => _userId > 0 && stage.QualityUserId == _userId;
     private bool StageIsLate(ProductionStage stage) => stage.Status == "Started" && stage.PlannedEnd.HasValue && DateTime.Today > stage.PlannedEnd.Value.Date;
     private ProductionStageDateRequest? PendingDate(int stageId) => _dateRequests.FirstOrDefault(r => r.StageId == stageId && r.Status == "Pending");
+
+    private bool TryMeetingAt(out DateTime at)
+    {
+        at = default;
+        if (_meetingDate is not DateTime date || _meetingTime is not TimeSpan time) return false;
+        at = date.Date.Add(time);
+        return true;
+    }
+
+    private async Task RefreshOverlapsAsync()
+    {
+        _overlaps.Clear();
+        _overlapChoice = null;
+        if (_dateStageId is not int stageId || !_changeStart.HasValue || !_changeEnd.HasValue) return;
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        if (stage == null || !IsCarpentry(stage)) return;
+        try { _overlaps = await Schedule.OverlapsAsync(OrderId, _changeStart.Value, _changeEnd.Value); }
+        catch { _needsScheduleScript = true; }
+    }
+
+    private async Task ChooseOverlap(int stageId, bool overlap)
+    {
+        if (_overlaps.Count == 0 || !_changeStart.HasValue) return;
+        if (!overlap)
+        {
+            _changeStart = _overlaps.Max(hit => hit.End).Date.AddDays(1);
+            RecalcEndFromDays();
+            _overlapChoice = "After";
+            _overlapNote = "بداية بعد " + string.Join("، ", _overlaps.Select(hit => hit.Number));
+        }
+        else
+        {
+            _overlapChoice = "Overlap";
+            _overlapNote = "تداخل مقصود مع " + string.Join("، ", _overlaps.Select(hit => hit.Number));
+        }
+        if (_saved && _canEditDuration) await ApplyDirectDates(stageId);
+        else if (_saved) await RequestDateChange(stageId);
+        else await SetStageDates(stageId);
+    }
+
+    private async Task ApplyDirectDates(int stageId)
+    {
+        if (!_canEditDuration || _saving) return;
+        if (_saved && string.IsNullOrWhiteSpace(_changeReason))
+        {
+            Snackbar.Add("اكتب سبب التغيير.", Severity.Warning);
+            return;
+        }
+        RecalcEndFromDays();
+        if (!_changeStart.HasValue || !_changeEnd.HasValue)
+        {
+            Snackbar.Add("أدخل المواعيد.", Severity.Warning);
+            return;
+        }
+        if (!DatesFit(stageId, _changeStart.Value, _changeEnd.Value, out var error))
+        {
+            Snackbar.Add(error, Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
+            if (stage == null) return;
+            var oldEnd = stage.PlannedEnd;
+            if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue)
+            {
+                Db.ProductionStageDateRequests.Add(new ProductionStageDateRequest
+                {
+                    StageId = stageId,
+                    OldStart = stage.PlannedStart.Value,
+                    OldEnd = stage.PlannedEnd.Value,
+                    NewStart = _changeStart.Value.Date,
+                    NewEnd = _changeEnd.Value.Date,
+                    Reason = _changeReason.Trim(),
+                    RequestedBy = _userName,
+                    RequestedAt = DateTime.Now,
+                    Status = "Approved",
+                    DecidedBy = _userName,
+                    DecidedAt = DateTime.Now
+                });
+            }
+            stage.PlannedStart = _changeStart.Value.Date;
+            stage.PlannedEnd = _changeEnd.Value.Date;
+            stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
+            await Db.SaveChangesAsync();
+            if (IsCarpentry(stage))
+            {
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+                if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
+            }
+            _dateStageId = null;
+            _overlaps.Clear();
+            Snackbar.Add("تم حفظ التواريخ.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task SaveTypeDays()
+    {
+        if (!_canEditCatalog || _saving) return;
+        _saving = true;
+        try
+        {
+            foreach (var type in _carpentryTypes)
+            {
+                if (_typeDays.TryGetValue(type.TypeCode, out var days) && days is > 0)
+                {
+                    var result = await Schedule.SaveTypeDaysAsync(type.TypeCode, days.Value, _userName);
+                    if (!result.Ok)
+                    {
+                        Snackbar.Add(result.Message, Severity.Warning);
+                        return;
+                    }
+                }
+            }
+            Snackbar.Add("تم حفظ مدد الأنواع.", Severity.Success);
+            await LoadScheduleAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task SaveCarpentryLine()
+    {
+        if (!_canPlan || _saved || _saving) return;
+        var product = _orderProducts.FirstOrDefault(p => p.ProductId == _lineProductId);
+        var stage = _stages.FirstOrDefault(IsCarpentry);
+        if (product == null || stage == null)
+        {
+            Snackbar.Add("اختر المنتج بعد إضافة مرحلة النجارة.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var result = await Schedule.SaveLineAsync(stage.StageId, product.ProductId, product.Label, _lineTypeCode, null, false, _userName);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                _seen = -1;
+                await LoadAsync();
+            }
+        }
+        finally { _saving = false; }
+    }
+
+    private int? TypeDays(string code) => _typeDays.TryGetValue(code, out var days) ? days : null;
+    private void SetTypeDays(string code, int? days) => _typeDays[code] = days;
+    private string TypeName(string code) => _carpentryTypes.FirstOrDefault(t => t.TypeCode == code)?.TypeName ?? code;
+    private string CatalogText() => _carpentryTypes.Count == 0
+        ? "أنواع النجارة غير متاحة الآن."
+        : string.Join(" · ", _carpentryTypes.Select(t => $"{t.TypeName}: {(t.DefaultDays is > 0 ? t.DefaultDays + " يوم" : "لم تُحدد")}"));
+
+    private async Task SubstituteQuality(int stageId)
+    {
+        if (!_canSubstituteQuality || _saving) return;
+        _saving = true;
+        try
+        {
+            var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
+            if (stage == null || stage.QualityStatus == "Approved") return;
+            stage.QualityStatus = "Approved";
+            stage.QualitySubstituteBy = _userName;
+            stage.QualitySubstituteAt = DateTime.Now;
+            stage.QualityBy = _userName;
+            stage.QualityAt = DateTime.Now;
+            await Db.SaveChangesAsync();
+            Snackbar.Add("تم الاعتماد بدل الجودة. اعتماد مدير المصنع لسه ضغطة مستقلة.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task ApproveManager(int stageId, bool production)
+    {
+        if (_saving) return;
+        if (production && !_canApproveProduction) return;
+        if (!production && !_canApproveFactory) return;
+        _saving = true;
+        try
+        {
+            var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
+            if (stage == null || !QualityOpen(stage))
+            {
+                Snackbar.Add("اعتماد المديرين بعد اعتماد الجودة أو بدلها.", Severity.Warning);
+                return;
+            }
+            if (production)
+            {
+                stage.ProductionApprovedBy = _userName;
+                stage.ProductionApprovedAt = DateTime.Now;
+            }
+            else
+            {
+                stage.FactoryApprovedBy = _userName;
+                stage.FactoryApprovedAt = DateTime.Now;
+            }
+            await Db.SaveChangesAsync();
+            Snackbar.Add(production ? "تم اعتماد مدير الإنتاج." : "تم اعتماد مدير المصنع.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        finally { _saving = false; }
+    }
+
+    private static bool QualityOpen(ProductionStage stage) => stage.QualityStatus == "Approved";
+    private static bool FullyClosed(ProductionStage stage) =>
+        stage.Status == "Done" && QualityOpen(stage) && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue;
+
+    private static bool ScheduleMissing(Exception ex) =>
+        ex.ToString().Contains("MeetingAt", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("ProductionCarpentry", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("Penalty1At", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("ProductionApprovedBy", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("QualitySubstituteBy", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("FactoryApprovedBy", StringComparison.OrdinalIgnoreCase)
+        || ex.ToString().Contains("OverlapChoice", StringComparison.OrdinalIgnoreCase);
+
+    private sealed class OrderProduct
+    {
+        public int ProductId { get; set; }
+        public string Label { get; set; } = "";
+    }
 
     private sealed class OrderRow
     {

@@ -852,6 +852,10 @@ public class InvoiceService : IInvoiceService
                 .Where(item => productMap[item.ProductId].Customer.HasValue)
                 .ToList();
 
+            var saleBranchId = dto.BranchId is > 0
+                ? dto.BranchId
+                : await WorkingBranch.ResolveAsync(_db, dto.EmpId, currentUserName, dto.WarehouseId);
+
             // فاتورة المبيعات
             var saleTransaction = new Transaction
             {
@@ -859,6 +863,7 @@ public class InvoiceService : IInvoiceService
                 PartyId = dto.PartyId!.Value,
                 TransactionType = TransactionTypes.Sale,
                 WarehouseId = dto.WarehouseId!.Value,
+                BranchId = saleBranchId,
                 ReferenceNumber = dto.ReferenceNumber,
                 ReferenceType = "Invoice",
                 OpportunityId = dto.OpportunityId,
@@ -894,6 +899,7 @@ public class InvoiceService : IInvoiceService
                     PartyId = SystemConstants.DefaultSupplierId,
                     TransactionType = TransactionTypes.Purchase,
                     WarehouseId = dto.WarehouseId.Value,
+                    BranchId = saleBranchId,
                     ReferenceNumber = mirrorRefNumber,
                     ReferenceType = "MirrorOf:" + saleTransaction.TransactionId,
                     EmpId = dto.PartyId,
@@ -1142,12 +1148,17 @@ public class InvoiceService : IInvoiceService
                 if (exists) return (false, $"رقم فاتورة الشراء '{dto.ReferenceNumber}' مستخدم.", null, null);
             }
 
+            var purchaseBranchId = dto.BranchId is > 0
+                ? dto.BranchId
+                : await WorkingBranch.ResolveAsync(_db, null, currentUserName, dto.WarehouseId);
+
             var purchaseTransaction = new Transaction
             {
                 TransactionDate = dto.TransactionDate,
                 PartyId = dto.PartyId!.Value,
                 TransactionType = TransactionTypes.Purchase,
                 WarehouseId = dto.WarehouseId!.Value,
+                BranchId = purchaseBranchId,
                 ReferenceNumber = dto.ReferenceNumber,
                 ReferenceType = "PurchaseInvoice",
                 OpportunityId = dto.OpportunityId,
@@ -1295,6 +1306,11 @@ public class InvoiceService : IInvoiceService
     };
 
     transaction.Notes = dto.Notes;
+    if (transaction.BranchId is not > 0)
+    {
+        var employeeId = transaction.TransactionType == TransactionTypes.Sale ? transaction.EmpId : null;
+        transaction.BranchId = await WorkingBranch.ResolveAsync(_db, employeeId, currentUserName, transaction.WarehouseId);
+    }
     transaction.DueDate = dto.DueDate;
     transaction.IsDelivered = dto.IsDelivered;
     transaction.PaymentMethod = dto.PaymentMethod;
@@ -1691,6 +1707,11 @@ public class InvoiceService : IInvoiceService
             transaction.TotalChargesAmount = dto.TotalChargesAmount;
             transaction.GrandTotal = dto.GrandTotal;
             transaction.WarehouseId = newWarehouse;
+            if (transaction.BranchId is not > 0)
+            {
+                var employeeId = transaction.TransactionType == TransactionTypes.Sale ? transaction.EmpId : null;
+                transaction.BranchId = await WorkingBranch.ResolveAsync(_db, employeeId, currentUserName, newWarehouse);
+            }
             transaction.TransactionDate = dto.TransactionDate;
             transaction.DueDate = dto.DueDate;
             transaction.PaymentMethod = dto.PaymentMethod;
@@ -2413,10 +2434,12 @@ public class InvoiceService : IInvoiceService
 
     // ⭐⭐⭐ منتجات العميل المختار فقط
         public async Task<List<ProductLookupDto>> SearchProductsForPartyAsync(
-        int partyId, string? search, int max = 50)
+        int partyId, string? search, int max = 50, bool includeSelected = false)
     {
         var query = _db.Products.AsNoTracking()
-            .Where(p => p.Customer == partyId && (p.IsSelected == false || p.IsSelected == null));
+            .Where(p => p.Customer == partyId);
+        if (!includeSelected)
+            query = query.Where(p => p.IsSelected == false || p.IsSelected == null);
 
         // جلب البيانات من الداتابيز أولاً
         var products = await query
@@ -2456,9 +2479,9 @@ public class InvoiceService : IInvoiceService
         return products.Take(max).ToList();
     }
 
-    public async Task<List<ProductLookupDto>> SearchAvailableSaleProductsAsync(int partyId, int warehouseId, string? search, int max = 200, int? searchWarehouseId = null)
+    public async Task<List<ProductLookupDto>> SearchAvailableSaleProductsAsync(int partyId, int warehouseId, string? search, int max = 200, int? searchWarehouseId = null, bool includeSelected = false)
     {
-        var customerProducts = await SearchProductsForPartyAsync(partyId, search, int.MaxValue);
+        var customerProducts = await SearchProductsForPartyAsync(partyId, search, int.MaxValue, includeSelected);
 
         var showroomProducts = await _db.Products.AsNoTracking()
             .Where(p => !p.Customer.HasValue)
@@ -2521,6 +2544,88 @@ public class InvoiceService : IInvoiceService
             .ThenBy(p => p.ProductName)
             .Take(max)
             .ToList();
+    }
+
+    public async Task<List<ProductLookupDto>> SearchLinkedSaleCustomerProductsAsync(int saleTransactionId, string? search, int max = 200)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+
+        var salePartyId = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == saleTransactionId && t.TransactionType == TransactionTypes.Sale)
+            .Select(t => t.PartyId)
+            .FirstOrDefaultAsync();
+        if (salePartyId is not > 0)
+            return new();
+
+        var productIds = await db.TransactionDetails.AsNoTracking()
+            .Where(d => d.TransactionId == saleTransactionId)
+            .Select(d => d.ProductId)
+            .Distinct()
+            .ToListAsync();
+        if (productIds.Count == 0)
+            return new();
+
+        var products = await db.Products.AsNoTracking()
+            .Where(p => productIds.Contains(p.ProductId) && p.Customer == salePartyId)
+            .OrderBy(p => p.ProductName)
+            .Select(p => new ProductLookupDto
+            {
+                ProductId = p.ProductId,
+                ProductName = p.ProductName,
+                ProductDescription = p.ProductDescription,
+                ImagePath = null,
+                SuggestedSalePriceCClass = p.SuggestedSalePriceCClass,
+                SuggestedSalePrice = p.SuggestedSalePrice,
+                SuggestedSalePriceElite = p.SuggestedSalePriceElite,
+                PurchasePriceCClass = p.PurchasePriceCClass,
+                PurchasePrice = p.PurchasePrice,
+                PurchasePriceElite = p.PurchasePriceElite,
+                AvailableStock = db.StockLevels
+                    .Where(s => s.ProductId == p.ProductId)
+                    .Sum(s => (int?)s.Quantity) ?? 0,
+                IsShowroomProduct = false,
+                Period = p.Period,
+                PricingType = p.PricingType
+            })
+            .ToListAsync();
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var numeric = int.TryParse(search.Trim(), out var searchId);
+            products = products
+                .Where(p => (p.ProductName ?? "").ContainsArabic(search) ||
+                            (p.ProductDescription ?? "").ContainsArabic(search) ||
+                            (numeric && p.ProductId == searchId))
+                .ToList();
+        }
+
+        return products.Take(max).ToList();
+    }
+
+    public async Task<decimal?> GetLastUnitPriceAsync(int productId, string transactionType, int? excludeTransactionId = null)
+    {
+        if (productId <= 0 || string.IsNullOrWhiteSpace(transactionType))
+            return null;
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query =
+            from d in db.TransactionDetails.AsNoTracking()
+            join t in db.Transactions.AsNoTracking() on d.TransactionId equals t.TransactionId
+            where d.ProductId == productId
+                  && t.TransactionType == transactionType
+                  && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                  && d.UnitPrice > 0
+            select new { d.UnitPrice, t.TransactionDate, t.TransactionId, d.DetailId };
+
+        if (excludeTransactionId is > 0)
+            query = query.Where(x => x.TransactionId != excludeTransactionId.Value);
+
+        var row = await query
+            .OrderByDescending(x => x.TransactionDate)
+            .ThenByDescending(x => x.TransactionId)
+            .ThenByDescending(x => x.DetailId)
+            .FirstOrDefaultAsync();
+        return row == null ? null : row.UnitPrice;
     }
 
     public async Task<List<ProductLookupDto>> SearchShowroomProductsAsync(string? search, int max = 200, int? warehouseId = null, int? searchWarehouseId = null)

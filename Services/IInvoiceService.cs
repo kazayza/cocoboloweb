@@ -56,9 +56,13 @@ public interface IInvoiceService
     // Lookups
     Task<List<PartyLookupDto>> SearchPartiesAsync(string? search, int max = 20);
 
-    // ⭐ منتجات عميل معين فقط
-    Task<List<ProductLookupDto>> SearchProductsForPartyAsync(int partyId, string? search, int max = 50);
-    Task<List<ProductLookupDto>> SearchAvailableSaleProductsAsync(int partyId, int warehouseId, string? search, int max = 200, int? searchWarehouseId = null);
+    // ⭐ منتجات عميل معين فقط. includeSelected للتعديل فقط — الإنشاء يفضل يستبعد المحجوز.
+    Task<List<ProductLookupDto>> SearchProductsForPartyAsync(int partyId, string? search, int max = 50, bool includeSelected = false);
+    Task<List<ProductLookupDto>> SearchAvailableSaleProductsAsync(int partyId, int warehouseId, string? search, int max = 200, int? searchWarehouseId = null, bool includeSelected = false);
+    // منتجات العميل الموجودة في فاتورة البيع المرتبطة بالمرآة، حتى لو IsSelected.
+    Task<List<ProductLookupDto>> SearchLinkedSaleCustomerProductsAsync(int saleTransactionId, string? search, int max = 200);
+    // آخر سعر فعلي لنفس نوع الفاتورة. excludeTransactionId عشان التعديل ما يقرأش سعره الحالي.
+    Task<decimal?> GetLastUnitPriceAsync(int productId, string transactionType, int? excludeTransactionId = null);
     // warehouseId = مخزن الفاتورة (وجهة التسليم) — لحساب StockInInvoiceWarehouse فقط (ليس فلترة)
     // searchWarehouseId = فلتر عرض اختياري: يعرض المنتجات المتوفرة في مخزن محدد مرتبة برصيده فيه
     Task<List<ProductLookupDto>> SearchShowroomProductsAsync(string? search, int max = 200, int? warehouseId = null, int? searchWarehouseId = null);

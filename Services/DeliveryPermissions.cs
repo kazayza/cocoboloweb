@@ -150,4 +150,41 @@ public static class DeliveryPermissions
         || user.IsInRole(RoleAccountManager)
         || user.IsInRole(RoleProductionManager)
         || user.IsInRole(RoleFactoryManager);
+
+    // ════════════════════════════════════════════════════════
+    //   فواتير البيع والشراء — بوابتان منفصلتان، والمبالغ غير الرابط
+    // ════════════════════════════════════════════════════════
+
+    public const string PermSalesInvoiceView = "frm_PartiesInvoices:View";
+    public const string PermPurchaseInvoiceView = "frm_SupplierInvoices:View";
+
+    /// <summary>طاقم التوريد: يشوف فواتير الشراء فقط، حتى لو اتعلم له عرض فواتير البيع.</summary>
+    public static bool IsSupplyCrew(ClaimsPrincipal user) =>
+        user.IsInRole("factory")
+        || user.IsInRole(RoleProductionManager)
+        || user.IsInRole(RoleFactoryManager);
+
+    /// <summary>
+    /// فتح فاتورة بيع. المدير، أو صلاحية فواتير البيع، بشرط ألا يكون من طاقم التوريد.
+    /// </summary>
+    public static bool CanOpenSalesInvoice(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true
+        && (user.IsInRole(RoleAdmin)
+            || (user.HasClaim("Permission", PermSalesInvoiceView) && !IsSupplyCrew(user)));
+
+    /// <summary>
+    /// فتح فاتورة شراء. المدير، أو صلاحية فواتير الشراء، أو طاقم التوريد.
+    /// </summary>
+    public static bool CanOpenPurchaseInvoice(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true
+        && (user.IsInRole(RoleAdmin)
+            || user.HasClaim("Permission", PermPurchaseInvoiceView)
+            || IsSupplyCrew(user));
+
+    /// <summary>
+    /// مبالغ العميل على شاشات التسليم: البائع والإدارة والحسابات فقط.
+    /// طاقم التوريد ومسئول التسليمات لا يرونها حتى لو فُتحت لهم شاشة الصيانة.
+    /// </summary>
+    public static bool CanSeeSalesAmounts(ClaimsPrincipal user) =>
+        CanSeeAmounts(user) && (user.IsInRole(RoleAdmin) || !IsSupplyCrew(user));
 }

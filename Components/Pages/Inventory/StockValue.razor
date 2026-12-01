@@ -1,232 +1,629 @@
-@page "/inventory/stock-value"
-
 @using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
-@using Microsoft.AspNetCore.Authorization
-@using Microsoft.AspNetCore.Components.Authorization
-@using MudBlazor
-
-@attribute [Authorize]
-
-@inject IStockService StockService
-@inject AuthenticationStateProvider AuthProvider
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.AspNetCore.Hosting
+@inject ISpecService SpecService
 @inject ISnackbar Snackbar
-@inject NavigationManager Navigation
+@inject IWebHostEnvironment Env
 
-<PageTitle>قيمة المخزون</PageTitle>
-
-@if (_isLoading)
-{
-    <div class="sv-loading">
-        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
-        <MudText Typo="Typo.h6" Class="mt-4">جاري حساب قيمة المخزون...</MudText>
+<section class="spec-value-wrap @(ThemeFields ? "is-theme" : null)">
+    <div class="spec-value-head">
+        <div>
+            <h3>@Title</h3>
+            <p>ابحث في الحقل فتظهر القيم. لو القيمة غير موجودة، اكتبها ثم اضغط إضافة. أو اختر لا يوجد.</p>
+        </div>
+        @if (ThemeFields && _rows.Count > 0)
+        {
+            <div class="spec-meter">
+                <strong>@_rows.Count(r => !string.IsNullOrWhiteSpace(r.Text))</strong>
+                <span>من @_rows.Count</span>
+            </div>
+        }
     </div>
-}
-else if (!_canView)
-{
-    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
-        هذه شاشة مالية (قيمة المخزون) — متاحة لمدير النظام ومدير الحسابات فقط.
-    </MudAlert>
-}
-else
-{
-    <div class="sv-page" dir="rtl">
-        <div class="sv-hero">
-            <div class="sv-hero-bg"></div>
-            <div class="sv-hero-content">
-                <div>
-                    <h1>قيمة المخزون</h1>
-                    <p>تقييم مالي للمخزون: قيمة التكلفة وقيمة البيع المتوقعة — حسب الفلاتر وباقة السعر المختارة.</p>
-                </div>
-                <div class="sv-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.Inventory2" Style="font-size:2.7rem" /></div>
-            </div>
-        </div>
-
-        <MudPaper Class="sv-filters" Elevation="0">
-            <MudSelect T="int?" Label="الفرع" Variant="Variant.Outlined" Dense="true" Value="_branchId" ValueChanged="OnBranchChanged">
-                <MudSelectItem T="int?" Value="@(null)">كل الفروع</MudSelectItem>
-                @foreach (var b in _branches)
-                {
-                    <MudSelectItem T="int?" Value="@((int?)b.BranchId)">@b.BranchNameAr</MudSelectItem>
-                }
-            </MudSelect>
-            <MudSelect T="int?" Label="المخزن" Variant="Variant.Outlined" Dense="true" Value="_warehouseId" ValueChanged="OnWarehouseChanged" Disabled="@(!_warehouses.Any())">
-                <MudSelectItem T="int?" Value="@(null)">كل المخازن</MudSelectItem>
-                @foreach (var w in _warehouses)
-                {
-                    <MudSelectItem T="int?" Value="@((int?)w.WarehouseId)">@w.WarehouseName</MudSelectItem>
-                }
-            </MudSelect>
-            <MudSelect T="string" Label="باقة السعر" Variant="Variant.Outlined" Dense="true" Value="_tier" ValueChanged="OnTierChanged">
-                <MudSelectItem T="string" Value="@("Premium")">بريميوم (الأساسي)</MudSelectItem>
-                <MudSelectItem T="string" Value="@("CClass")">ستاندرد</MudSelectItem>
-                <MudSelectItem T="string" Value="@("Elite")">إيليت</MudSelectItem>
-            </MudSelect>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Rounded.Refresh"
-                       OnClick="LoadAsync" Disabled="_isBusy" Class="sv-refresh">
-                @(_isBusy ? "جاري التحديث..." : "تحديث")
-            </MudButton>
-        </MudPaper>
-
-        <div class="sv-kpis">
-            <div class="sv-kpi cost">
-                <span>إجمالي قيمة التكلفة</span>
-                <strong>@Fmt(_summary.TotalCostValue) ج</strong>
-            </div>
-            <div class="sv-kpi sale">
-                <span>إجمالي قيمة البيع</span>
-                <strong>@Fmt(_summary.TotalSaleValue) ج</strong>
-            </div>
-            <div class="sv-kpi profit">
-                <span>الربح المتوقع</span>
-                <strong>@Fmt(_summary.TotalExpectedProfit) ج</strong>
-            </div>
-            <div class="sv-kpi info">
-                <span>@_summary.TotalProducts صنف | @_summary.TotalQuantity وحدة | @_summary.WarehousesCount مخزن</span>
-                <strong>@_rows.Count سجل</strong>
-            </div>
-        </div>
-
-        <MudPaper Class="sv-table-card" Elevation="0">
-            @if (_isBusy)
+    @if (_rows.Count == 0)
+    {
+        <p class="spec-value-foot">لا توجد أنواع متغيرات بعد. أضفها من إدارة المتغيرات.</p>
+    }
+    else
+    {
+        @if (!ReadOnly && Missing.Count > 0)
+        {
+            <div class="spec-miss">@SpecVariableRules.MissingMessage("", Missing)</div>
+        }
+        <div class="spec-all-grid">
+            @foreach (var row in _rows)
             {
-                <MudProgressLinear Indeterminate Color="Color.Primary" Class="mb-1" />
-            }
-            <MudTable T="StockValueRowDto" Items="@_rows" Hover="true" Dense="true" Striped="true" RowsPerPage="25">
-                <HeaderContent>
-                    <MudTh>الصنف</MudTh>
-                    <MudTh>المخزن</MudTh>
-                    <MudTh>الفرع</MudTh>
-                    <MudTh Class="text-center">الكمية</MudTh>
-                    <MudTh Class="text-center">تكلفة الوحدة</MudTh>
-                    <MudTh Class="text-center">قيمة التكلفة</MudTh>
-                    <MudTh Class="text-center">سعر البيع</MudTh>
-                    <MudTh Class="text-center">قيمة البيع</MudTh>
-                    <MudTh Class="text-center">الربح المتوقع</MudTh>
-                </HeaderContent>
-                <RowTemplate>
-                    <MudTd DataLabel="الصنف">
-                        <div class="sv-prod-cell">
-                            <strong>@context.ProductName</strong>
-                            <MudIconButton Icon="@Icons.Material.Rounded.OpenInNew" Size="Size.Small" Color="Color.Primary"
-                                           Title="فتح بيانات الصنف" OnClick="@(() => OpenProduct(context.ProductId))" />
+                var matches = Matches(row).ToList();
+                var isNew = IsNew(row);
+                var empty = string.IsNullOrWhiteSpace(row.Text);
+                var images = ImagesOf(row.QuestionId);
+                var none = SpecVariableRules.IsNone(row.Text);
+                var state = empty && !ReadOnly ? "is-empty" : !empty ? (ThemeFields && none ? "is-none" : "is-done") : "";
+                <div class="spec-card @state">
+                    @if (ThemeFields)
+                    {
+                        <div class="spec-card-top">
+                            <strong>@row.Name</strong>
+                            <span class="spec-state">@(empty ? "ناقص" : none ? "لا يوجد" : "مكتمل")</span>
                         </div>
-                    </MudTd>
-                    <MudTd DataLabel="المخزن">@context.WarehouseName</MudTd>
-                    <MudTd DataLabel="الفرع">@(context.BranchNameAr ?? "—")</MudTd>
-                    <MudTd Class="text-center">@context.Quantity</MudTd>
-                    <MudTd Class="text-center">@FmtU(context.UnitCost)</MudTd>
-                    <MudTd Class="text-center cost-text">@Fmt(context.CostValue)</MudTd>
-                    <MudTd Class="text-center">@FmtU(context.UnitSalePrice)</MudTd>
-                    <MudTd Class="text-center sale-text">@Fmt(context.SaleValue)</MudTd>
-                    <MudTd Class="@(context.ExpectedProfit >= 0 ? "sale-text text-center" : "neg-text text-center")">@Fmt(context.ExpectedProfit)</MudTd>
-                </RowTemplate>
-                <PagerContent>
-                    <MudTablePager RowsPerPageString="صفوف بالصفحة" PageSizeOptions="@(new[] { 25, 50, 100 })" />
-                </PagerContent>
-            </MudTable>
-        </MudPaper>
-    </div>
-}
+                    }
+                    else
+                    {
+                        <label>@row.Name</label>
+                    }
+                    <div class="spec-pick">
+                        @if (ThemeFields)
+                        {
+                            <div class="pf-field-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.Search" Class="pf-field-icon" />
+                                <div class="spec-pick-field">
+                                    <MudTextField T="string" Value="@Display(row)" ValueChanged="@(v => OnText(row, v))" Immediate="true"
+                                                  Variant="Variant.Outlined" Placeholder="ابحث أو اكتب قيمة جديدة"
+                                                  Disabled="ReadOnly" MaxLength="300" Margin="Margin.Dense" Class="pf-bare"
+                                                  OnFocus="@(() => Open(row))"
+                                                  OnBlur="@(_ => Close(row))" />
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="spec-pick-field">
+                                <MudTextField T="string" Value="@Display(row)" ValueChanged="@(v => OnText(row, v))" Immediate="true"
+                                              Variant="Variant.Outlined" Placeholder="ابحث أو اكتب قيمة جديدة"
+                                              Disabled="ReadOnly" MaxLength="300" Margin="Margin.Dense"
+                                              OnFocus="@(() => Open(row))"
+                                              OnBlur="@(_ => Close(row))" />
+                            </div>
+                        }
+                        @if (!ReadOnly)
+                        {
+                            <label class="var-upload @(images.Count > 0 ? "has-photos" : null)" title="@(images.Count > 0 ? $"إضافة صور أخرى ({images.Count})" : "إضافة صور للمتغير")" aria-label="إضافة صور للمتغير">
+                                <InputFile OnChange="@(e => UploadImages(e, row.QuestionId))" accept="image/*" multiple />
+                                <span class="var-upload-face">
+                                    @if (images.Count > 0)
+                                    {
+                                        <img src="@images[images.Count - 1].Path" alt="" />
+                                    }
+                                    else
+                                    {
+                                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                                            <rect x="2.6" y="5.1" width="13.6" height="13.8" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+                                            <circle cx="6.7" cy="9.15" r="1.15" fill="currentColor"/>
+                                            <path d="M5.15 15.55l2.55-2.55 1.7 1.65 2.05-2.25 2.45 3.15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+                                            <circle cx="17.85" cy="7.15" r="4.15" fill="#d4af37"/>
+                                            <path d="M17.85 5.2v3.9M15.9 7.15h3.9" fill="none" stroke="#1c1917" stroke-width="1.6" stroke-linecap="round"/>
+                                        </svg>
+                                    }
+                                </span>
+                                @if (images.Count > 0)
+                                {
+                                    <span class="var-upload-badge">@images.Count</span>
+                                }
+                            </label>
+                        }
+                    </div>
+                    @if (!ReadOnly && row.Open && (matches.Count > 0 || isNew))
+                    {
+                        <div class="spec-suggest">
+                            @foreach (var match in matches)
+                            {
+                                <button type="button" @onmousedown:preventDefault @onmousedown="@(() => Pick(row, match))">@match</button>
+                            }
+                            @if (isNew)
+                            {
+                                <button type="button" class="is-add" @onmousedown:preventDefault @onmousedown="@(() => AddNew(row))">إضافة «@Typed(row)»</button>
+                            }
+                        </div>
+                    }
+                    @if (!ReadOnly)
+                    {
+                        <div class="spec-actions">
+                            @if (isNew)
+                            {
+                                <button type="button" class="spec-add-btn" @onmousedown:preventDefault @onmousedown="@(() => AddNew(row))">إضافة القيمة</button>
+                            }
+                            <button type="button" class="spec-none-btn" @onmousedown:preventDefault @onmousedown="@(() => SetNone(row))">لا يوجد</button>
+                        </div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(row.Note))
+                    {
+                        <small class="spec-note">@row.Note</small>
+                    }
+                    @if (images.Count > 0)
+                    {
+                        <div class="var-gallery">
+                            @foreach (var image in images)
+                            {
+                                <figure class="var-shot">
+                                    <img src="@image.Path" alt="@row.Name" />
+                                    @if (!ReadOnly)
+                                    {
+                                        <button type="button" title="حذف الصورة" @onclick="@(() => RemoveImage(image))">×</button>
+                                    }
+                                </figure>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</section>
 
 <style>
-    .sv-loading { min-height: 55vh; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-    .sv-page { max-width: 1280px; margin: 0 auto; padding: 1rem; }
-    .sv-hero { position: relative; border-radius: 16px; overflow: hidden; color: #fff; padding: 1.6rem 1.8rem; }
-    .sv-hero-bg { position: absolute; inset: 0; background: linear-gradient(120deg, #1e293b 0%, #134e4a 60%, #166534 100%); opacity: .96; }
-    .sv-hero-content { position: relative; display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
-    .sv-hero h1 { margin: 0; font-weight: 900; font-size: 1.5rem; }
-    .sv-hero p { margin: .35rem 0 0; opacity: .85; font-size: .88rem; }
-    .sv-hero-icon { width: 72px; height: 72px; border-radius: 20px; background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.28); display: flex; align-items: center; justify-content: center; box-shadow: inset 0 0 18px rgba(255,255,255,.08); }
-    .sv-prod-cell { display: flex; align-items: center; gap: .15rem; }
-    .sv-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .8rem; align-items: center; padding: 1rem 1.2rem; border-radius: 14px; margin-top: .9rem; border: 1px solid #e2e8f0; background: #fff; }
-    .sv-refresh { height: 52px; }
-    .sv-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .9rem; margin-top: .9rem; }
-    .sv-kpi { border-radius: 14px; padding: 1rem 1.2rem; color: #fff; display: flex; flex-direction: column; gap: .3rem; box-shadow: 0 6px 18px rgba(15,23,42,.12); }
-    .sv-kpi span { font-size: .8rem; opacity: .92; font-weight: 700; }
-    .sv-kpi strong { font-size: 1.35rem; font-weight: 900; direction: ltr; text-align: right; }
-    .sv-kpi.cost { background: linear-gradient(135deg, #7c2d12, #b45309); }
-    .sv-kpi.sale { background: linear-gradient(135deg, #14532d, #16a34a); }
-    .sv-kpi.profit { background: linear-gradient(135deg, #1e3a8a, #2563eb); }
-    .sv-kpi.info { background: linear-gradient(135deg, #334155, #475569); }
-    .sv-table-card { border-radius: 14px; border: 1px solid #e2e8f0; margin-top: .9rem; background: #fff; padding: .4rem .6rem .8rem; overflow: hidden; }
-    .sv-table-card .cost-text { color: #b45309; font-weight: 800; }
-    .sv-table-card .sale-text { color: #15803d; font-weight: 800; }
-    .sv-table-card .neg-text { color: #b91c1c; font-weight: 800; }
+    .spec-value-wrap {
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-right: 4px solid var(--gold, #d4af37);
+        border-radius: 16px;
+        padding: .95rem 1rem 1rem;
+        margin-bottom: 1rem;
+    }
+    .spec-value-head h3 { margin: 0; font-size: 1rem; font-weight: 800; color: var(--mud-palette-text-primary); }
+    .spec-value-head p, .spec-value-foot { margin: .25rem 0 0; font-size: .82rem; color: var(--mud-palette-text-secondary); }
+    .spec-miss {
+        margin-top: .8rem;
+        background: #fff7ed;
+        color: #9a3412;
+        border: 1px solid #fdba74;
+        border-radius: 12px;
+        padding: .7rem .85rem;
+        font-weight: 700;
+    }
+    .spec-all-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: .75rem;
+        margin-top: .9rem;
+    }
+    .spec-card {
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: 14px;
+        padding: .7rem .75rem .55rem;
+        background: var(--mud-palette-background);
+        min-width: 0;
+    }
+    .spec-card.is-empty { border-color: #fdba74; background: #fffaf5; }
+    .spec-card.is-done { border-color: #bbf7d0; }
+    .spec-card label { display: block; font-weight: 800; margin-bottom: .15rem; color: var(--mud-palette-text-primary); }
+    .spec-suggest {
+        margin-top: .35rem;
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: 10px;
+        max-height: 9.5rem;
+        overflow: auto;
+        background: var(--mud-palette-surface);
+    }
+    .spec-suggest button {
+        display: block;
+        width: 100%;
+        text-align: right;
+        background: transparent;
+        border: 0;
+        border-bottom: 1px solid var(--mud-palette-divider);
+        padding: .45rem .65rem;
+        cursor: pointer;
+        color: var(--mud-palette-text-primary);
+    }
+    .spec-suggest button.is-add { color: #9a3412; font-weight: 800; }
+    .spec-actions { display: flex; gap: .35rem; align-items: center; margin-top: .35rem; flex-wrap: wrap; }
+    .spec-add-btn, .spec-none-btn {
+        border-radius: 8px;
+        padding: .35rem .7rem;
+        cursor: pointer;
+        font-weight: 700;
+    }
+    .spec-add-btn { border: 0; background: var(--mud-palette-primary); color: var(--mud-palette-primary-text); }
+    .spec-none-btn { border: 1px solid var(--mud-palette-divider); background: transparent; color: var(--mud-palette-text-primary); }
+    .spec-note { display: block; margin-top: .25rem; color: #166534; font-weight: 700; }
+    .spec-pick { display: flex; align-items: center; gap: .45rem; }
+    .spec-pick-field { flex: 1; min-width: 0; }
+    .spec-pick-field .mud-input-control { margin-top: 0; margin-bottom: 0; }
+    .var-upload {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 40px;
+        height: 40px;
+        padding: 3px;
+        border: 1.5px solid #d4af37;
+        border-radius: 12px;
+        background: var(--mud-palette-surface);
+        color: var(--mud-palette-text-primary);
+        cursor: pointer;
+        flex: 0 0 auto;
+        box-shadow: 0 1px 2px rgba(28, 25, 23, .06);
+        transition: box-shadow .15s ease, transform .15s ease, background .15s ease;
+    }
+    .var-upload:hover {
+        background: color-mix(in srgb, #d4af37 14%, var(--mud-palette-surface));
+        box-shadow: 0 6px 16px rgba(212, 175, 55, .28);
+        transform: translateY(-1px);
+    }
+    .var-upload:focus-within { outline: 2px solid #d4af37; outline-offset: 2px; }
+    .var-upload input { display: none; }
+    .var-upload-face { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 8px; overflow: hidden; }
+    .var-upload svg { width: 26px; height: 26px; display: block; }
+    .var-upload.has-photos { border-color: #d4af37; background: #fff; }
+    .var-upload-face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .var-upload-badge {
+        position: absolute;
+        top: -7px;
+        inset-inline-end: -7px;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: #1c1917;
+        color: #f6e7b4;
+        border: 2px solid #fff;
+        font-size: 10px;
+        font-weight: 800;
+        line-height: 14px;
+        text-align: center;
+        pointer-events: none;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, .18);
+    }
+    .var-gallery { display: flex; gap: .5rem; overflow-x: auto; margin-top: .6rem; padding-bottom: .15rem; }
+    .var-shot { position: relative; flex: 0 0 132px; height: 96px; margin: 0; border-radius: 12px; overflow: hidden; border: 1px solid var(--mud-palette-divider); background: #f8fafc; box-shadow: 0 6px 16px rgba(15, 23, 42, .08); }
+    .var-shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .var-shot button { position: absolute; top: 5px; left: 5px; width: 22px; height: 22px; border: 0; border-radius: 50%; background: rgba(15, 23, 42, .72); color: #fff; font-size: .95rem; line-height: 1; cursor: pointer; }
+    @@media (max-width: 1100px) { .spec-all-grid { grid-template-columns: 1fr 1fr; } }
+    @@media (max-width: 700px) { .spec-all-grid { grid-template-columns: 1fr; } }
+
+    .is-theme.spec-value-wrap {
+        background: transparent;
+        border: 0;
+        border-radius: 0;
+        padding: 0;
+        margin-bottom: .4rem;
+        box-shadow: none;
+    }
+    .is-theme .spec-value-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; }
+    .is-theme .spec-meter {
+        min-width: 74px; height: 54px; border-radius: 14px; flex: 0 0 auto;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background: var(--gold-subtle); border: 1px solid var(--gold-border);
+    }
+    .is-theme .spec-meter strong { font-size: 1.15rem; line-height: 1; color: var(--gold-dark, var(--gold)); }
+    .is-theme .spec-meter span { margin-top: .15rem; font-size: .68rem; color: var(--mud-palette-text-secondary); font-weight: 700; }
+    .is-theme .spec-all-grid { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+    .is-theme .spec-card {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        padding: 0 0 .15rem;
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: 18px;
+        overflow: hidden;
+        box-shadow: 0 10px 24px rgba(15, 23, 42, .05);
+    }
+    .is-theme .spec-card::before { content: ""; display: block; height: 3px; background: var(--mud-palette-warning); }
+    .is-theme .spec-card.is-done::before { background: var(--mud-palette-success); }
+    .is-theme .spec-card.is-none::before { background: var(--gold); }
+    .is-theme .spec-card.is-empty,
+    .is-theme .spec-card.is-done,
+    .is-theme .spec-card.is-none { background: var(--mud-palette-surface); border-color: var(--mud-palette-divider); }
+    .is-theme .spec-card-top {
+        display: flex; align-items: center; justify-content: space-between; gap: .6rem;
+        padding: .85rem 1rem .7rem;
+    }
+    .is-theme .spec-card-top strong { font-size: .98rem; color: var(--mud-palette-text-primary); }
+    .is-theme .spec-state {
+        flex: 0 0 auto; border-radius: 999px; padding: .18rem .55rem;
+        font-size: .68rem; font-weight: 800;
+        background: color-mix(in srgb, var(--mud-palette-warning) 16%, var(--mud-palette-surface));
+        color: var(--mud-palette-warning);
+    }
+    .is-theme .spec-card.is-done .spec-state {
+        background: color-mix(in srgb, var(--mud-palette-success) 14%, var(--mud-palette-surface));
+        color: var(--mud-palette-success);
+    }
+    .is-theme .spec-card.is-none .spec-state { background: var(--gold-subtle); color: var(--gold-dark, var(--gold)); }
+    .is-theme .spec-miss {
+        background: color-mix(in srgb, var(--mud-palette-warning) 14%, var(--mud-palette-surface));
+        color: var(--mud-palette-text-primary);
+        border-color: var(--mud-palette-warning);
+    }
+    .is-theme .spec-pick { align-items: flex-start; padding: 0 1rem; }
+    .is-theme .spec-suggest { margin: .5rem 1rem 0; border-radius: 12px; box-shadow: 0 12px 28px rgba(15, 23, 42, .08); }
+    .is-theme .spec-suggest button:hover { background: var(--gold-subtle); }
+    .is-theme .spec-suggest button.is-add { color: var(--gold-dark, var(--gold)); }
+    .is-theme .spec-actions {
+        margin: .75rem 0 0; padding: .7rem 1rem .85rem;
+        border-top: 1px solid var(--mud-palette-divider);
+        justify-content: space-between;
+    }
+    .is-theme .spec-note, .is-theme .var-gallery { margin: 0 1rem .8rem; }
+    .is-theme .pf-field-box {
+        flex: 1; min-width: 0; min-height: 48px; display: flex; align-items: flex-start; gap: .4rem;
+        padding: 0 .75rem; background: var(--mud-palette-background);
+        border: 1px solid var(--mud-palette-divider); border-radius: 12px;
+    }
+    .is-theme .pf-field-box:focus-within {
+        background: var(--mud-palette-surface); border-color: var(--gold);
+        box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212, 175, 55, .18));
+    }
+    .is-theme .pf-field-icon,
+    .is-theme ::deep .pf-field-icon .mud-icon-root { color: var(--gold); margin-top: 12px; flex: 0 0 auto; }
+    .is-theme ::deep .pf-bare { flex: 1; min-width: 0; width: 100%; }
+    .is-theme ::deep .pf-bare .mud-input-control { margin: 0; }
+    .is-theme ::deep .pf-bare .mud-input-root,
+    .is-theme ::deep .pf-bare .mud-input-slot,
+    .is-theme ::deep .pf-bare .mud-input-outlined { background: transparent !important; }
+    .is-theme ::deep .pf-bare .mud-input-slot { padding-inline: 0; min-height: 46px; }
+    .is-theme ::deep .pf-bare .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
+    .is-theme ::deep .pf-bare .mud-input-outlined-border,
+    .is-theme ::deep .pf-bare fieldset { border-color: transparent !important; }
+    .is-theme .var-upload { width: 48px; height: 48px; border-color: var(--gold); border-radius: 12px; background: var(--mud-palette-surface); }
+    .is-theme .var-upload svg circle[fill="#d4af37"] { fill: var(--gold); }
+    .is-theme .spec-add-btn, .is-theme .spec-none-btn { height: 36px; border-radius: 10px; padding: 0 .85rem; }
+    .is-theme .spec-add-btn { background: var(--gold); color: var(--mud-palette-drawer-background, #0A1628); }
+    .is-theme .spec-none-btn { border-color: var(--mud-palette-divider); color: var(--mud-palette-text-primary); background: var(--mud-palette-background); }
+    .is-theme .spec-card.is-none .spec-none-btn { border-color: var(--gold); background: var(--gold-subtle); color: var(--gold-dark, var(--gold)); }
+    @@media (max-width: 700px) {
+        .is-theme .spec-all-grid { grid-template-columns: 1fr; }
+        .is-theme .spec-value-head { flex-direction: column; }
+    }
 </style>
 
 @code {
-    private bool _isLoading = true;
-    private bool _isBusy;
-    private bool _canView;
+    [Parameter] public List<SpecQuestionDto> Questions { get; set; } = new();
+    [Parameter] public Dictionary<int, SpecAnswerDto> Drafts { get; set; } = new();
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string Title { get; set; } = "المتغيرات";
+    [Parameter] public List<SpecVariableImageDto> VariableImages { get; set; } = new();
+    [Parameter] public EventCallback<SpecImagePick> ImagesAdded { get; set; }
+    [Parameter] public EventCallback<SpecVariableImageDto> ImageRemoved { get; set; }
+    [Parameter] public bool ThemeFields { get; set; }
+    private const long MaxImageSize = 5 * 1024 * 1024;
 
-    private int? _branchId;
-    private int? _warehouseId;
-    private string _tier = "Premium";
+    private readonly List<RowModel> _rows = new();
+    private string _signature = "";
+    private List<string> Missing => _rows.Where(r => string.IsNullOrWhiteSpace(r.Text)).Select(r => r.Name).ToList();
 
-    private List<BranchListDto> _branches = new();
-    private List<WarehouseListDto> _warehouses = new();
-    private List<StockValueRowDto> _rows = new();
-    private StockValueSummaryDto _summary = new();
+    private List<SpecVariableImageDto> ImagesOf(int questionId)
+        => VariableImages.Where(i => i.QuestionId == questionId).ToList();
 
-    protected override async Task OnInitializedAsync()
+    private async Task UploadImages(InputFileChangeEventArgs e, int questionId)
     {
-        var auth = await AuthProvider.GetAuthenticationStateAsync();
-        var user = auth.User;
-        _canView = user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.AccountManager);
-
-        if (_canView)
+        var files = e.GetMultipleFiles(12).ToList();
+        if (files.Count == 0) return;
+        if (ImagesAdded.HasDelegate)
         {
-            _branches = await StockService.GetBranchesAsync();
-            _warehouses = await StockService.GetWarehousesAsync(null);
-            await LoadAsync();
+            await ImagesAdded.InvokeAsync(new SpecImagePick { QuestionId = questionId, Files = files });
+            return;
         }
-
-        _isLoading = false;
+        var added = new List<SpecVariableImageDto>();
+        foreach (var file in files)
+        {
+            if (file.Size > MaxImageSize) continue;
+            var path = await SaveImage(file);
+            if (path == null) continue;
+            added.Add(new SpecVariableImageDto { QuestionId = questionId, Path = path });
+        }
+        foreach (var image in added)
+            VariableImages.Add(image);
     }
 
-    private async Task OnBranchChanged(int? branchId)
+    private async Task RemoveImage(SpecVariableImageDto image)
     {
-        _branchId = branchId;
-        _warehouseId = null;
-        _warehouses = await StockService.GetWarehousesAsync(branchId);
-        await LoadAsync();
+        if (ImageRemoved.HasDelegate)
+        {
+            await ImageRemoved.InvokeAsync(image);
+            return;
+        }
+        VariableImages.Remove(image);
     }
 
-    private async Task OnWarehouseChanged(int? warehouseId)
+    private async Task<string?> SaveImage(IBrowserFile file)
     {
-        _warehouseId = warehouseId;
-        await LoadAsync();
-    }
-
-    private async Task OnTierChanged(string tier)
-    {
-        _tier = tier ?? "Premium";
-        await LoadAsync();
-    }
-
-    private async Task LoadAsync()
-    {
-        _isBusy = true;
         try
         {
-            var (rows, summary) = await StockService.GetStockValueAsync(_branchId, _warehouseId, _tier);
-            _rows = rows;
-            _summary = summary;
+            var folder = Path.Combine(Env.WebRootPath, "uploads", "variable-images");
+            Directory.CreateDirectory(folder);
+            var fileName = $"{Guid.NewGuid()}{Path.GetExtension(file.Name)}";
+            await using var stream = new FileStream(Path.Combine(folder, fileName), FileMode.Create);
+            await file.OpenReadStream(MaxImageSize).CopyToAsync(stream);
+            return $"/uploads/variable-images/{fileName}";
         }
-        catch (Exception ex)
+        catch
         {
-            Snackbar.Add("خطأ أثناء حساب قيمة المخزون: " + ex.Message, Severity.Error);
-        }
-        finally
-        {
-            _isBusy = false;
-            StateHasChanged();
+            Snackbar.Add("تعذر رفع الصورة.", Severity.Error);
+            return null;
         }
     }
 
-    private void OpenProduct(int productId) => Navigation.NavigateTo($"/products/form/{productId}");
+    protected override async Task OnParametersSetAsync()
+    {
+        var visible = Questions.Where(SpecVariableRules.IsCatalogVariable).OrderBy(q => q.SortOrder).ThenBy(q => q.QuestionId).ToList();
+        var signature = string.Join(",", visible.Select(q => q.QuestionId));
+        if (signature != _signature)
+        {
+            _signature = signature;
+            _rows.Clear();
+            foreach (var question in visible)
+            {
+                var options = question.Options.Count > 0
+                    ? question.Options
+                    : question.ListId.HasValue ? await SpecService.GetOptionsAsync(question.ListId.Value) : new();
+                var names = options.Select(o => o.OptionNameAr).ToList();
+                names.AddRange(await SpecService.GetTextSuggestionsAsync(question.QuestionId));
+                Drafts.TryGetValue(question.QuestionId, out var answer);
+                var text = answer?.TextValue;
+                if (string.IsNullOrWhiteSpace(text) && answer?.OptionId is int optionId)
+                    text = options.FirstOrDefault(o => o.OptionId == optionId)?.OptionNameAr;
+                _rows.Add(new RowModel
+                {
+                    QuestionId = question.QuestionId,
+                    ListId = question.ListId,
+                    Name = string.IsNullOrWhiteSpace(question.QuestionNameAr) ? (question.ListNameAr ?? "متغير") : question.QuestionNameAr,
+                    Text = text ?? "",
+                    OptionId = answer?.OptionId,
+                    Suggestions = names.Where(x => !string.IsNullOrWhiteSpace(x) && !SpecVariableRules.IsNone(x))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(x => x)
+                        .ToList()
+                });
+            }
+        }
+        SyncFromDrafts();
+    }
 
-    private static string Fmt(decimal v) => string.Format("{0:N0}", v);
-    private static string FmtU(decimal v) => string.Format("{0:N2}", v);
+    private void SyncFromDrafts()
+    {
+        foreach (var row in _rows)
+        {
+            if (!string.IsNullOrWhiteSpace(row.Text)) continue;
+            if (!Drafts.TryGetValue(row.QuestionId, out var answer)) continue;
+            if (!string.IsNullOrWhiteSpace(answer.TextValue))
+                row.Text = answer.TextValue;
+        }
+    }
+
+    private static string Typed(RowModel row) => (row.Open ? row.Query : row.Text)?.Trim() ?? "";
+
+    private static string Display(RowModel row) => row.Open ? row.Query : row.Text;
+
+    private void Open(RowModel row)
+    {
+        row.Query = row.Text;
+        row.Open = true;
+        row.Picking = false;
+    }
+
+    private void Close(RowModel row)
+    {
+        _ = CloseLater(row);
+    }
+
+    private async Task CloseLater(RowModel row)
+    {
+        await Task.Delay(200);
+        if (row.Picking)
+        {
+            row.Picking = false;
+            row.Open = false;
+            return;
+        }
+        var query = row.Query?.Trim() ?? "";
+        var exact = row.Suggestions.FirstOrDefault(x => string.Equals(x, query, StringComparison.OrdinalIgnoreCase));
+        if (exact != null)
+            await Pick(row, exact);
+        else if (string.IsNullOrWhiteSpace(query))
+        {
+            row.Text = "";
+            row.OptionId = null;
+            row.Open = false;
+            WriteDraft(row);
+        }
+        else
+        {
+            row.Query = row.Text;
+            row.Open = false;
+        }
+    }
+
+    private IEnumerable<string> Matches(RowModel row)
+    {
+        var query = Typed(row);
+        if (string.IsNullOrWhiteSpace(query) || string.Equals(query, row.Text?.Trim(), StringComparison.OrdinalIgnoreCase))
+            return row.Suggestions.Take(8);
+        return row.Suggestions.Where(x => x.Contains(query, StringComparison.OrdinalIgnoreCase)).Take(12);
+    }
+
+    private bool IsNew(RowModel row)
+    {
+        var text = Typed(row);
+        if (string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNone(text) || text.Length > 100)
+            return false;
+        return !row.Suggestions.Any(x => string.Equals(x, text, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void OnText(RowModel row, string? value)
+    {
+        row.Query = value ?? "";
+        row.Open = true;
+        row.Note = "";
+    }
+
+    private async Task Pick(RowModel row, string value)
+    {
+        row.Picking = true;
+        row.Text = value;
+        row.Query = value;
+        row.Open = false;
+        row.Note = "";
+        row.OptionId = await OptionIdFor(row, value);
+        WriteDraft(row);
+    }
+
+    private void SetNone(RowModel row)
+    {
+        row.Picking = true;
+        row.Text = SpecVariableRules.NoneText;
+        row.Query = SpecVariableRules.NoneText;
+        row.OptionId = null;
+        row.Open = false;
+        row.Note = "";
+        WriteDraft(row);
+    }
+
+    private async Task AddNew(RowModel row)
+    {
+        var text = Typed(row);
+        row.Picking = true;
+        row.Open = false;
+        if (ReadOnly || !row.ListId.HasValue || string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNone(text) || text.Length > 100)
+            return;
+        var (ok, _, optionId) = await SpecService.AddOptionAsync(row.ListId.Value, text);
+        if (!row.Suggestions.Any(x => string.Equals(x, text, StringComparison.OrdinalIgnoreCase)))
+            row.Suggestions.Add(text);
+        row.Suggestions = row.Suggestions
+            .Where(x => !string.IsNullOrWhiteSpace(x) && !SpecVariableRules.IsNone(x))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x)
+            .ToList();
+        row.Text = text;
+        row.Query = text;
+        row.OptionId = ok && optionId.HasValue ? optionId : await OptionIdFor(row, text);
+        row.Note = ok ? "تمت إضافة القيمة وحفظها في القائمة." : "";
+        WriteDraft(row);
+    }
+
+    private async Task<int?> OptionIdFor(RowModel row, string value)
+    {
+        if (!row.ListId.HasValue) return null;
+        var options = await SpecService.GetOptionsAsync(row.ListId.Value);
+        return options.FirstOrDefault(o => string.Equals(o.OptionNameAr, value, StringComparison.OrdinalIgnoreCase))?.OptionId;
+    }
+
+    private void WriteDraft(RowModel row)
+    {
+        var text = row.Text?.Trim();
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            Drafts.Remove(row.QuestionId);
+            return;
+        }
+        if (!Drafts.TryGetValue(row.QuestionId, out var answer))
+            Drafts[row.QuestionId] = answer = new SpecAnswerDto { QuestionId = row.QuestionId };
+        answer.OptionId = SpecVariableRules.IsNone(text) ? null : row.OptionId;
+        answer.TextValue = text;
+    }
+
+    private sealed class RowModel
+    {
+        public int QuestionId { get; set; }
+        public int? ListId { get; set; }
+        public string Name { get; set; } = "";
+        public string Text { get; set; } = "";
+        public string Query { get; set; } = "";
+        public int? OptionId { get; set; }
+        public bool Open { get; set; }
+        public bool Picking { get; set; }
+        public string Note { get; set; } = "";
+        public List<string> Suggestions { get; set; } = new();
+    }
 }

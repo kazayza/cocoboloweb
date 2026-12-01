@@ -1649,6 +1649,7 @@ modelBuilder.Entity<PartyContact>(entity =>
                 .HasColumnType("datetime");
             entity.Property(e => e.TotalAmount).HasColumnType("decimal(18, 2)");
             entity.Property(e => e.WarehouseId).HasColumnName("WarehouseID");
+            entity.Property(e => e.BranchId).HasColumnName("BranchID");
             entity.Property(e => e.Status)
         .IsRequired()
         .HasMaxLength(50)
@@ -1737,6 +1738,7 @@ modelBuilder.Entity<PartyContact>(entity =>
             entity.HasIndex(e => e.StageId, "IX_SalesOpportunities_StageID");
 
             entity.Property(e => e.OpportunityId).HasColumnName("OpportunityID");
+            entity.Property(e => e.BranchId).HasColumnName("BranchID");
             entity.Property(e => e.AdTypeId).HasColumnName("AdTypeID");
             entity.Property(e => e.CategoryId).HasColumnName("CategoryID");
             entity.Property(e => e.CreatedAt)
@@ -2051,6 +2053,7 @@ modelBuilder.Entity<PartyContact>(entity =>
                 .HasMaxLength(20)
                 .IsUnicode(false);
             entity.Property(e => e.WarehouseId).HasColumnName("WarehouseID");
+            entity.Property(e => e.BranchId).HasColumnName("BranchID");
             entity.HasIndex(e => e.OpportunityId, "IX_Transactions_OpportunityID");
         });
 

@@ -777,6 +777,18 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
                 resolvedAdTypeId = parsedLeadAdTypeId;
             }
 
+            if (resolvedSourceId is int sourceId
+                && !await _db.ContactSources.AsNoTracking().AnyAsync(s => s.SourceId == sourceId))
+            {
+                resolvedSourceId = null;
+            }
+
+            if (resolvedAdTypeId is int adTypeId
+                && !await _db.AdTypes.AsNoTracking().AnyAsync(a => a.AdTypeId == adTypeId))
+            {
+                resolvedAdTypeId = null;
+            }
+
             var existingParty = candidatePhones.Count > 0
                 ? await _db.Parties
                     .FirstOrDefaultAsync(p =>
@@ -795,7 +807,7 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
                 Address = lead.Address?.Trim(),
                 PartyType = 1,
                 IsActive = true,
-                ReferralSourceId = resolvedSourceId ?? 2,
+                ContactSourceId = resolvedSourceId,
                 CreatedBy = userName,
                 CreatedAt = now
             };

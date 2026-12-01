@@ -5,6 +5,7 @@
 @using COCOBOLOERPNEW.Services
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Hosting
 @using MudBlazor
 
 @attribute [Authorize]
@@ -12,130 +13,176 @@
 @inject IStockService StockService
 @inject AuthenticationStateProvider AuthProvider
 @inject ISnackbar Snackbar
-@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject IWebHostEnvironment Env
 
 <PageTitle>حركة المخزون</PageTitle>
 
 @if (_isLoading)
 {
-    <div class="stock-loading-wrap">
+    <div class="state-box page-loading">
         <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
-        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل حركة المخزون...</MudText>
+        <p>جارٍ تحميل حركة المخزون...</p>
     </div>
 }
 else if (!_canView)
 {
-    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
-        غير مسموح لك بعرض هذه الشاشة.
-    </MudAlert>
+    <div class="state-box page-loading">
+        <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+        <h3>غير مصرح بالوصول</h3>
+        <p>هذه الشاشة لعرض حركة أصناف المخازن فقط.</p>
+    </div>
 }
 else
 {
-    <div class="stock-page" dir="rtl">
-        <div class="stock-hero history-hero">
-            <div class="stock-hero-bg"></div>
-            <div class="stock-hero-content">
+    <div class="move-page" dir="rtl">
+        <header class="page-header">
+            <div class="header-left">
+                <div class="page-icon"><MudIcon Icon="@Icons.Material.Outlined.History" /></div>
                 <div>
                     <h1>حركة المخزون</h1>
-                    <p>سجل كامل لدخول وخروج وتحويلات المخزون حسب المنتج والمخزن والفرع.</p>
-                </div>
-                <MudButton Variant="Variant.Outlined" Color="Color.Inherit" StartIcon="@Icons.Material.Filled.ArrowBack" OnClick="GoBack">
-                    رجوع
-                </MudButton>
-            </div>
-        </div>
-
-        <MudPaper Class="stock-form-card mt-2" Elevation="0">
-            <div class="section-header compact">
-                <MudIcon Icon="@Icons.Material.Filled.FilterAlt" />
-                <div>
-                    <h3>الفلاتر</h3>
-                    <p>اختر الفرع أو المخزن أو المنتج للحصول على صورة دقيقة لحركة الرصيد.</p>
+                    <p>دخول وخروج أصناف المخازن فقط. المنتجات المرتبطة بعميل لا تظهر هنا.</p>
                 </div>
             </div>
-
-            <MudGrid Spacing="2">
-                <MudItem xs="12" md="3">
-                    <MudSelect T="int?" Label="الفرع" Variant="Variant.Outlined" Dense="true" Value="_filter.BranchId" ValueChanged="OnBranchChanged" Clearable="true">
-                        <MudSelectItem T="int?" Value="@((int?)null)">كل الفروع</MudSelectItem>
-                        @foreach (var branch in _branches)
-                        {
-                            <MudSelectItem T="int?" Value="@((int?)branch.BranchId)">@branch.BranchNameAr</MudSelectItem>
-                        }
-                    </MudSelect>
-                </MudItem>
-
-                <MudItem xs="12" md="3">
-                    <MudSelect T="int?" Label="المخزن" Variant="Variant.Outlined" Dense="true" Value="_filter.WarehouseId" ValueChanged="OnWarehouseChanged" Clearable="true">
-                        <MudSelectItem T="int?" Value="@((int?)null)">كل المخازن</MudSelectItem>
-                        @foreach (var warehouse in _warehouses)
-                        {
-                            <MudSelectItem T="int?" Value="@((int?)warehouse.WarehouseId)">@warehouse.WarehouseName</MudSelectItem>
-                        }
-                    </MudSelect>
-                </MudItem>
-
-                <MudItem xs="12" md="3">
-                    <MudAutocomplete T="StockProductLookupDto"
-                                     Label="المنتج"
-                                     Variant="Variant.Outlined"
-                                     Dense="true"
-                                     Value="_selectedProduct"
-                                     ValueChanged="OnProductChanged"
-                                     SearchFunc="SearchProductsAsync"
-                                     ToStringFunc="@(p => p == null ? string.Empty : $"{p.ProductName} {(p.HasCustomer ? $"- {p.CustomerName}" : "- منتج معرض")}")"
-                                     Clearable="true"
-                                     ResetValueOnEmptyText="true" />
-                </MudItem>
-
-                <MudItem xs="12" md="3">
-                    <MudSelect T="string" Label="نوع الحركة" Variant="Variant.Outlined" Dense="true" Value="_filter.ReferenceType" ValueChanged="OnReferenceTypeChanged" Clearable="true">
-                        <MudSelectItem T="string" Value='@("OpeningBalance")'>رصيد افتتاحي</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("ShowroomSupply")'>إدخال للمخزن / صالة العرض</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("FactoryReceive")'>استلام من المصنع</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("Adjustment")'>تسوية</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("WarehouseTransferOut")'>تحويل صادر</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("WarehouseTransferIn")'>تحويل وارد</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("SaleInvoice")'>بيع</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("PurchaseInvoice")'>شراء</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("PurchaseInvoiceReceipt")'>استلام فاتورة شراء</MudSelectItem>
-                        <MudSelectItem T="string" Value='@("PurchaseInvoiceCancel")'>إلغاء فاتورة شراء</MudSelectItem>
-                    </MudSelect>
-                </MudItem>
-
-                <MudItem xs="12" md="3">
-                    <MudDatePicker T="DateTime?" Label="من تاريخ" Variant="Variant.Outlined" Date="_filter.DateFrom" DateChanged="@(d => _filter.DateFrom = d)" />
-                </MudItem>
-                <MudItem xs="12" md="3">
-                    <MudDatePicker T="DateTime?" Label="إلى تاريخ" Variant="Variant.Outlined" Date="_filter.DateTo" DateChanged="@(d => _filter.DateTo = d)" />
-                </MudItem>
-                <MudItem xs="12" md="6">
-                    <MudTextField T="string" Label="بحث" Variant="Variant.Outlined" Dense="true" @bind-Value="_filter.SearchText" />
-                </MudItem>
-            </MudGrid>
-
-            <MudStack Row="true" Justify="Justify.FlexEnd" Spacing="2" Class="mt-3">
-                <MudButton Variant="Variant.Text" OnClick="ResetFilters">مسح الفلاتر</MudButton>
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadDataAsync">تطبيق</MudButton>
-            </MudStack>
-        </MudPaper>
-
-        <MudPaper Class="stock-form-card mt-2" Elevation="0">
-            <div class="section-header compact">
-                <MudIcon Icon="@Icons.Material.Filled.History" />
-                <div>
-                    <h3>الحركات</h3>
-                    <p>إجمالي الحركات المعروضة: @_items.Count</p>
+            <div class="header-actions">
+                <button type="button" class="gold-btn" @onclick="ExportPdf" disabled="@(_exporting || !_items.Any())">@(_exporting ? "جارٍ التجهيز" : "طباعة PDF")</button>
+                <div class="header-stats">
+                    <div><span>الحركات</span><strong>@_items.Count</strong></div>
+                    <div><span>دخول</span><strong>@InQty</strong></div>
+                    <div><span>خروج</span><strong>@OutQty</strong></div>
                 </div>
             </div>
+        </header>
 
-            @if (!_items.Any())
+        <section class="filter-panel">
+            <div class="filter-grid">
+                <div class="field field-search">
+                    <span class="field-label">بحث</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Search" Class="field-icon" />
+                        <MudTextField T="string" Value="_filter.SearchText" ValueChanged="OnSearchChanged" Immediate="true" DebounceInterval="250"
+                                      Placeholder="اسم المنتج، رقمه، المخزن أو الملاحظة" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">الفرع</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.AccountTree" Class="field-icon" />
+                        <MudSelect T="int?" Value="_filter.BranchId" ValueChanged="OnBranchChanged" Placeholder="كل الفروع" Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="bare-field">
+                            @foreach (var branch in _branches)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)branch.BranchId)">@branch.BranchNameAr</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">المخزن</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Inventory2" Class="field-icon" />
+                        <MudSelect T="int?" Value="_filter.WarehouseId" ValueChanged="OnWarehouseChanged" Placeholder="كل المخازن" Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="bare-field">
+                            @foreach (var warehouse in _warehouses)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)warehouse.WarehouseId)">@warehouse.WarehouseName</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">المنتج</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Category" Class="field-icon" />
+                        <MudAutocomplete T="StockProductLookupDto" Value="_selectedProduct" ValueChanged="OnProductChanged" SearchFunc="SearchProductsAsync" ToStringFunc="ProductText"
+                                         Placeholder="ابحث في أصناف المخازن" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field"
+                                         Clearable="true" MinCharacters="0" CoerceText="true" ResetValueOnEmptyText="true" />
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">السبب</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Label" Class="field-icon" />
+                        <MudSelect T="string" Value="_filter.ReferenceType" ValueChanged="OnReasonChanged" Placeholder="كل الأسباب" Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="bare-field">
+                            @foreach (var reason in Reasons)
+                            {
+                                <MudSelectItem T="string" Value="@reason.Value">@reason.Label</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">من تاريخ</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Event" Class="field-icon" />
+                        <MudDatePicker T="DateTime?" Date="_filter.DateFrom" DateChanged="OnFromChanged" Placeholder="البداية" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Clearable="true" DateFormat="yyyy/MM/dd" />
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">إلى تاريخ</span>
+                    <div class="field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Event" Class="field-icon" />
+                        <MudDatePicker T="DateTime?" Date="_filter.DateTo" DateChanged="OnToChanged" Placeholder="النهاية" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Clearable="true" DateFormat="yyyy/MM/dd" />
+                    </div>
+                </div>
+                <div class="field">
+                    <span class="field-label">الاتجاه</span>
+                    <div class="status-chips">
+                        <button type="button" class="@AllDirClass" @onclick="ShowAllDirections">الكل</button>
+                        <button type="button" class="@InDirClass" @onclick="ShowIn">دخول</button>
+                        <button type="button" class="@OutDirClass" @onclick="ShowOut">خروج</button>
+                    </div>
+                </div>
+            </div>
+            @if (HasActiveFilters)
             {
-                <MudAlert Severity="Severity.Info" Dense="true">لا توجد حركات مطابقة للفلاتر الحالية.</MudAlert>
+                <div class="active-filters">
+                    @if (!string.IsNullOrWhiteSpace(_filter.SearchText))
+                    {
+                        <button type="button" class="tag" @onclick="ClearSearch">بحث: @_filter.SearchText <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (_filter.BranchId.HasValue)
+                    {
+                        <button type="button" class="tag" @onclick="ClearBranch">الفرع: @BranchName <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (_filter.WarehouseId.HasValue)
+                    {
+                        <button type="button" class="tag" @onclick="ClearWarehouse">المخزن: @WarehouseName <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (_selectedProduct != null)
+                    {
+                        <button type="button" class="tag" @onclick="ClearProduct">المنتج: @_selectedProduct.ProductName <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_filter.ReferenceType))
+                    {
+                        <button type="button" class="tag" @onclick="ClearReason">السبب: @ReasonText(_filter.ReferenceType) <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_filter.TransactionType))
+                    {
+                        <button type="button" class="tag" @onclick="ShowAllDirections">الاتجاه: @DirectionText(_filter.TransactionType) <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    <button type="button" class="clear-all" @onclick="ResetFilters">مسح الكل</button>
+                </div>
+            }
+        </section>
+
+        <div class="table-container">
+            @if (_busy)
+            {
+                <div class="state-box">
+                    <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                    <p>جارٍ تحديث الحركة...</p>
+                </div>
+            }
+            else if (!_items.Any())
+            {
+                <div class="state-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Inventory" Size="Size.Large" />
+                    <h3>لا توجد حركات</h3>
+                    <p>@(HasActiveFilters ? "لا توجد حركة مخزنية مطابقة للتصفية." : "لا توجد حركة لأصناف المخازن.")</p>
+                </div>
             }
             else
             {
-                <MudTable Items="_items" Dense="true" Hover="true" Striped="true" Breakpoint="Breakpoint.Md" Elevation="0">
+                <MudTable Items="_items" Hover="true" Breakpoint="Breakpoint.Md" RowsPerPage="20" Elevation="0" Class="move-table">
                     <HeaderContent>
                         <MudTh>التاريخ</MudTh>
                         <MudTh>المنتج</MudTh>
@@ -148,91 +195,110 @@ else
                         <MudTh>بواسطة</MudTh>
                     </HeaderContent>
                     <RowTemplate>
-                        <MudTd>@(context.TransactionDate?.ToString("yyyy/MM/dd HH:mm") ?? "—")</MudTd>
-                        <MudTd>
-                            <div>
+                        <MudTd DataLabel="التاريخ">@(context.TransactionDate?.ToString("yyyy/MM/dd HH:mm") ?? "—")</MudTd>
+                        <MudTd DataLabel="المنتج">
+                            <div class="name-cell">
                                 <strong>@context.ProductName</strong>
-                                <small class="stock-inline-id">#@context.ProductId</small>
+                                <span>#@context.ProductId</span>
                             </div>
                         </MudTd>
-                        <MudTd>@(context.BranchNameAr ?? "—")</MudTd>
-                        <MudTd>@context.WarehouseName</MudTd>
-                        <MudTd>
-                            <MudChip T="string" Color="@(context.TransactionType == "In" ? Color.Success : Color.Error)" Variant="Variant.Outlined">
-                                @(context.TransactionType == "In" ? "دخول" : "خروج")
-                            </MudChip>
-                        </MudTd>
-                        <MudTd>@context.Quantity</MudTd>
-                        <MudTd>@GetReferenceTypeText(context.ReferenceType)</MudTd>
-                        <MudTd>@(context.Notes ?? "—")</MudTd>
-                        <MudTd>@(context.CreatedBy ?? "—")</MudTd>
+                        <MudTd DataLabel="الفرع">@(context.BranchNameAr ?? "—")</MudTd>
+                        <MudTd DataLabel="المخزن">@context.WarehouseName</MudTd>
+                        <MudTd DataLabel="الاتجاه"><span class="@DirectionClass(context.TransactionType)">@DirectionText(context.TransactionType)</span></MudTd>
+                        <MudTd DataLabel="الكمية"><strong class="@QtyClass(context.TransactionType)">@SignedQty(context)</strong></MudTd>
+                        <MudTd DataLabel="السبب"><span class="reason-badge">@ReasonLabel(context)</span></MudTd>
+                        <MudTd DataLabel="ملاحظات">@(string.IsNullOrWhiteSpace(context.Notes) ? "—" : context.Notes)</MudTd>
+                        <MudTd DataLabel="بواسطة">@(context.CreatedBy ?? "—")</MudTd>
                     </RowTemplate>
+                    <PagerContent>
+                        <MudTablePager PageSizeOptions="PageSizes" />
+                    </PagerContent>
                 </MudTable>
             }
-        </MudPaper>
+        </div>
     </div>
 }
 
 <style>
-    .stock-loading-wrap {
-        min-height: 50vh;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-    }
-    .stock-page {
-        padding: 1rem;
-        display: flex;
-        flex-direction: column;
-        gap: 1rem;
-    }
-    .stock-hero {
-        position: relative;
-        overflow: hidden;
-        border-radius: 22px;
-        background: linear-gradient(135deg,#0f172a 0%,#1e293b 100%);
-        color: white;
-        box-shadow: 0 16px 45px rgba(15,23,42,.18);
-    }
-    .history-hero .stock-hero-bg {
-        position: absolute;
-        inset: 0;
-        background: radial-gradient(circle at 18% 20%, rgba(236,72,153,.22), transparent 35%), radial-gradient(circle at 82% 78%, rgba(56,189,248,.16), transparent 30%);
-    }
-    .stock-hero-content {
-        position: relative;
-        z-index: 1;
-        padding: 1.4rem 1.6rem;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 1rem;
-        flex-wrap: wrap;
-    }
-    .stock-hero h1 { margin: 0; font-size: 1.55rem; font-weight: 800; }
-    .stock-hero p { margin: .3rem 0 0; color: rgba(255,255,255,.82); }
-    .stock-form-card {
-        border-radius: 18px;
-        background: white;
-        border: 1px solid rgba(226,232,240,.9);
-        box-shadow: 0 14px 28px rgba(15,23,42,.05);
-        padding: 1rem;
-    }
-    .section-header {
-        display: flex;
-        align-items: center;
-        gap: .75rem;
-        margin-bottom: 1rem;
-    }
-    .section-header.compact { margin-bottom: .8rem; }
-    .section-header h3 { margin: 0; font-size: 1.05rem; font-weight: 800; color: #0f172a; }
-    .section-header p { margin: .15rem 0 0; color: #64748b; font-size: .82rem; }
-    .stock-inline-id { display:block; color:#64748b; font-size:.74rem; }
+    .move-page { padding: 1.5rem 1.75rem 2.5rem; color: #1E293B; }
+    .page-header { background: linear-gradient(135deg, #0A1628 0%, #1E293B 100%); border-bottom: 3px solid #D4AF37; border-radius: 18px; padding: 1.3rem 1.5rem; margin-bottom: 1.1rem; box-shadow: 0 12px 30px rgba(10, 22, 40, 0.18); display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap; }
+    .header-left { display: flex; align-items: center; gap: 1rem; }
+    .page-icon { width: 58px; height: 58px; border-radius: 16px; display: grid; place-items: center; color: #D4AF37; background: rgba(212, 175, 55, 0.14); border: 1px solid rgba(212, 175, 55, 0.45); }
+    .page-icon .mud-icon-root { font-size: 1.8rem; }
+    .page-header h1 { margin: 0; color: #fff; font-size: 1.5rem; font-weight: 800; }
+    .page-header p { margin: 0.3rem 0 0; color: #CBD5E1; line-height: 1.7; max-width: 46rem; }
+    .header-actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+    .gold-btn { height: 48px; border: 0; border-radius: 12px; padding: 0 1rem; background: #D4AF37; color: #0A1628; font-weight: 800; cursor: pointer; }
+    .gold-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .header-stats { display: flex; gap: 0.55rem; }
+    .header-stats div { min-width: 76px; height: 58px; border-radius: 14px; background: rgba(255,255,255,0.06); border: 1px solid rgba(212,175,55,0.35); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    .header-stats span { color: #CBD5E1; font-size: 0.68rem; font-weight: 700; }
+    .header-stats strong { color: #D4AF37; font-size: 1.15rem; line-height: 1.15; }
+    .filter-panel, .table-container { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; }
+    .filter-panel { padding: 1rem; margin-bottom: 1rem; box-shadow: 0 8px 24px rgba(10, 22, 40, 0.05); }
+    .table-container { overflow: hidden; }
+    .filter-grid { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 0.85rem; align-items: end; }
+    .field-search { grid-column: span 1; }
+    .field-label { display: block; margin: 0 0.15rem 0.4rem; color: #64748B; font-size: 0.75rem; font-weight: 800; }
+    .field-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; }
+    .field-box:focus-within { background: #fff; border-color: #D4AF37; box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.18); }
+    .field-icon { color: #D4AF37; font-size: 1.15rem; }
+    .status-chips { height: 48px; display: flex; padding: 4px; gap: 4px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; }
+    .status-chips button { flex: 1; border: 0; background: transparent; color: #64748B; border-radius: 9px; font-weight: 800; cursor: pointer; }
+    .status-chips button.on { background: #0A1628; color: #fff; }
+    .status-chips button.on.good { background: #047857; }
+    .status-chips button.on.bad { background: #B91C1C; }
+    .active-filters { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-top: 0.85rem; }
+    .tag, .clear-all { border: 0; cursor: pointer; border-radius: 999px; display: inline-flex; align-items: center; gap: 0.25rem; font-weight: 700; }
+    .tag { background: rgba(212, 175, 55, 0.16); color: #0A1628; padding: 0.28rem 0.55rem 0.28rem 0.75rem; }
+    .clear-all { background: transparent; color: #B91C1C; padding: 0.28rem 0.4rem; }
+    .name-cell strong, .name-cell span { display: block; }
+    .name-cell span { color: #64748B; font-size: 0.8rem; }
+    .dir-badge, .reason-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.22rem 0.7rem; font-size: 0.8rem; font-weight: 800; }
+    .dir-badge.in, .qty-in { color: #047857; }
+    .dir-badge.out, .qty-out { color: #B91C1C; }
+    .dir-badge.in { background: #ECFDF5; }
+    .dir-badge.out { background: #FEF2F2; }
+    .reason-badge { background: rgba(212, 175, 55, 0.16); color: #0A1628; }
+    .state-box, .page-loading { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; text-align: center; color: #64748B; }
+    .page-loading { min-height: 50vh; }
+    .state-box h3, .page-loading h3 { margin: 0; color: #0A1628; }
+    .page-loading .mud-icon-root { font-size: 2.4rem; color: #D4AF37; }
+    ::deep .bare-field { flex: 1; }
+    ::deep .bare-field .mud-input-control { margin: 0; }
+    ::deep .bare-field .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .bare-field .mud-input { color: #1E293B; font-weight: 600; }
+    ::deep .bare-field .mud-input-underline:before, ::deep .bare-field .mud-input-underline:after { display: none; }
+    ::deep .move-table th { color: #64748B; font-weight: 800; }
+    @@media (max-width: 1100px) { .filter-grid { grid-template-columns: 1fr 1fr; } }
+    @@media (max-width: 700px) { .move-page { padding: 1rem; } .filter-grid { grid-template-columns: 1fr; } }
 </style>
 
 @code {
+    private static readonly (string Value, string Label)[] Reasons =
+    {
+        ("OpeningBalance", "رصيد افتتاحي"),
+        ("ShowroomSupply", "إدخال للمخزن"),
+        ("FactoryReceive", "استلام من المصنع"),
+        ("Adjustment", "تسوية مخزنية"),
+        ("WarehouseTransferOut", "تحويل صادر"),
+        ("WarehouseTransferIn", "تحويل وارد"),
+        ("SaleInvoice", "فاتورة بيع"),
+        ("SaleInvoiceCancel", "إلغاء فاتورة بيع"),
+        ("SaleInvoiceEdit", "تعديل فاتورة بيع"),
+        ("PurchaseInvoice", "فاتورة شراء"),
+        ("PurchaseInvoiceReceipt", "استلام فاتورة شراء"),
+        ("PurchaseInvoiceCancel", "إلغاء فاتورة شراء"),
+        ("PurchaseInvoiceEdit", "تعديل فاتورة شراء"),
+        ("StockCountAdjustmentIn", "زيادة جرد"),
+        ("StockCountAdjustmentOut", "نقص جرد")
+    };
+
+    private readonly int[] PageSizes = { 20, 50, 100 };
     private bool _isLoading = true;
+    private bool _busy;
+    private bool _exporting;
+    private string _printedBy = "";
     private bool _canView;
     private StockTransactionFilterDto _filter = new();
     private StockProductLookupDto? _selectedProduct;
@@ -240,10 +306,23 @@ else
     private List<WarehouseListDto> _warehouses = new();
     private List<StockTransactionListDto> _items = new();
 
+    private int InQty => _items.Where(x => x.TransactionType == "In").Sum(x => x.Quantity);
+    private int OutQty => _items.Where(x => x.TransactionType == "Out").Sum(x => x.Quantity);
+    private string AllDirClass => string.IsNullOrWhiteSpace(_filter.TransactionType) ? "on" : "";
+    private string InDirClass => _filter.TransactionType == "In" ? "on good" : "";
+    private string OutDirClass => _filter.TransactionType == "Out" ? "on bad" : "";
+    private bool HasActiveFilters =>
+        !string.IsNullOrWhiteSpace(_filter.SearchText) || _filter.BranchId.HasValue || _filter.WarehouseId.HasValue
+        || _filter.ProductId.HasValue || !string.IsNullOrWhiteSpace(_filter.ReferenceType)
+        || !string.IsNullOrWhiteSpace(_filter.TransactionType) || _filter.DateFrom.HasValue || _filter.DateTo.HasValue;
+    private string BranchName => _branches.FirstOrDefault(x => x.BranchId == _filter.BranchId)?.BranchNameAr ?? "";
+    private string WarehouseName => _warehouses.FirstOrDefault(x => x.WarehouseId == _filter.WarehouseId)?.WarehouseName ?? "";
+
     protected override async Task OnInitializedAsync()
     {
         var auth = await AuthProvider.GetAuthenticationStateAsync();
         var user = auth.User;
+        _printedBy = user.Identity?.Name ?? "—";
         _canView = user.IsInRole("Admin")
             || user.IsInRole(SystemRoles.Admin)
             || user.IsInRole(SystemRoles.GeneralManager)
@@ -265,40 +344,175 @@ else
         _isLoading = false;
     }
 
+    private async Task ExportPdf()
+    {
+        if (_items.Count == 0)
+        {
+            Snackbar.Add("لا توجد حركات لتصديرها.", Severity.Info);
+            return;
+        }
+
+        _exporting = true;
+        try
+        {
+            var report = new StockMovementReport
+            {
+                PrintedAt = DateTime.Now,
+                PrintedBy = _printedBy,
+                FilterLine = FilterLine(),
+                InQty = InQty,
+                OutQty = OutQty,
+                Rows = _items.Select(item => new StockMovementReportRow
+                {
+                    Date = item.TransactionDate?.ToString("yyyy/MM/dd HH:mm") ?? "—",
+                    Product = $"{item.ProductName} #{item.ProductId}",
+                    Branch = item.BranchNameAr ?? "—",
+                    Warehouse = item.WarehouseName ?? "—",
+                    Direction = DirectionText(item.TransactionType),
+                    Quantity = SignedQty(item),
+                    Reason = ReasonLabel(item),
+                    Notes = Short(item.Notes),
+                    By = item.CreatedBy ?? "—"
+                }).ToList()
+            };
+            var bytes = StockMovementPdfBuilder.Create(Env.WebRootPath, report);
+            var fileName = $"حركة-المخزون-{DateTime.Now:yyyyMMdd-HHmm}.pdf";
+            await JS.InvokeVoidAsync("downloadFile", fileName, "application/pdf", Convert.ToBase64String(bytes));
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex is InvalidOperationException ? ex.Message : "تعذر إنشاء ملف الطباعة.", Severity.Error);
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
+    private string FilterLine()
+    {
+        var parts = new List<string>
+        {
+            "الفرع: " + (string.IsNullOrWhiteSpace(BranchName) ? "الكل" : BranchName),
+            "المخزن: " + (string.IsNullOrWhiteSpace(WarehouseName) ? "الكل" : WarehouseName),
+            "المنتج: " + (_selectedProduct?.ProductName ?? "الكل"),
+            "السبب: " + (string.IsNullOrWhiteSpace(_filter.ReferenceType) ? "الكل" : ReasonText(_filter.ReferenceType)),
+            "الاتجاه: " + (string.IsNullOrWhiteSpace(_filter.TransactionType) ? "الكل" : DirectionText(_filter.TransactionType))
+        };
+        if (_filter.DateFrom.HasValue) parts.Add("من: " + _filter.DateFrom.Value.ToString("yyyy/MM/dd"));
+        if (_filter.DateTo.HasValue) parts.Add("إلى: " + _filter.DateTo.Value.ToString("yyyy/MM/dd"));
+        if (!string.IsNullOrWhiteSpace(_filter.SearchText)) parts.Add("بحث: " + _filter.SearchText.Trim());
+        return string.Join("  ·  ", parts);
+    }
+
+    private static string Short(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "—";
+        var text = value.Trim();
+        return text.Length <= 80 ? text : text[..80] + "…";
+    }
+
+    private async Task LoadDataAsync()
+    {
+        _busy = true;
+        _items = await StockService.GetStockTransactionsAsync(_filter);
+        _busy = false;
+    }
+
+    private async Task OnSearchChanged(string value)
+    {
+        _filter.SearchText = value;
+        await LoadDataAsync();
+    }
+
     private async Task OnBranchChanged(int? value)
     {
         _filter.BranchId = value;
         _filter.WarehouseId = null;
         _warehouses = await StockService.GetWarehousesAsync(value);
+        await LoadDataAsync();
     }
 
-    private Task OnWarehouseChanged(int? value)
+    private async Task OnWarehouseChanged(int? value)
     {
         _filter.WarehouseId = value;
-        return Task.CompletedTask;
+        await LoadDataAsync();
     }
 
-    private Task OnReferenceTypeChanged(string? value)
-    {
-        _filter.ReferenceType = value;
-        return Task.CompletedTask;
-    }
-
-    private async Task<IEnumerable<StockProductLookupDto>> SearchProductsAsync(string? value, CancellationToken token)
-    {
-        return await StockService.SearchProductsAsync(value, 30);
-    }
-
-    private Task OnProductChanged(StockProductLookupDto? product)
+    private async Task OnProductChanged(StockProductLookupDto? product)
     {
         _selectedProduct = product;
         _filter.ProductId = product?.ProductId;
-        return Task.CompletedTask;
+        await LoadDataAsync();
     }
 
-    private async Task LoadDataAsync()
+    private async Task OnReasonChanged(string? value)
     {
-        _items = await StockService.GetStockTransactionsAsync(_filter);
+        _filter.ReferenceType = value;
+        await LoadDataAsync();
+    }
+
+    private async Task OnFromChanged(DateTime? value)
+    {
+        _filter.DateFrom = value;
+        await LoadDataAsync();
+    }
+
+    private async Task OnToChanged(DateTime? value)
+    {
+        _filter.DateTo = value;
+        await LoadDataAsync();
+    }
+
+    private async Task ShowAllDirections()
+    {
+        _filter.TransactionType = null;
+        await LoadDataAsync();
+    }
+
+    private async Task ShowIn()
+    {
+        _filter.TransactionType = "In";
+        await LoadDataAsync();
+    }
+
+    private async Task ShowOut()
+    {
+        _filter.TransactionType = "Out";
+        await LoadDataAsync();
+    }
+
+    private async Task ClearSearch()
+    {
+        _filter.SearchText = null;
+        await LoadDataAsync();
+    }
+
+    private async Task ClearBranch()
+    {
+        _filter.BranchId = null;
+        _filter.WarehouseId = null;
+        _warehouses = await StockService.GetWarehousesAsync();
+        await LoadDataAsync();
+    }
+
+    private async Task ClearWarehouse()
+    {
+        _filter.WarehouseId = null;
+        await LoadDataAsync();
+    }
+
+    private async Task ClearProduct()
+    {
+        _selectedProduct = null;
+        _filter.ProductId = null;
+        await LoadDataAsync();
+    }
+
+    private async Task ClearReason()
+    {
+        _filter.ReferenceType = null;
+        await LoadDataAsync();
     }
 
     private async Task ResetFilters()
@@ -309,20 +523,47 @@ else
         await LoadDataAsync();
     }
 
-    private string GetReferenceTypeText(string? value) => value switch
-    {
-        "OpeningBalance" => "رصيد افتتاحي",
-        "ShowroomSupply" => "إدخال للمخزن / صالة العرض",
-        "FactoryReceive" => "استلام من المصنع",
-        "Adjustment" => "تسوية",
-        "WarehouseTransferOut" => "تحويل صادر",
-        "WarehouseTransferIn" => "تحويل وارد",
-        "SaleInvoice" => "بيع",
-        "PurchaseInvoice" => "شراء",
-        "PurchaseInvoiceReceipt" => "استلام فاتورة شراء",
-        "PurchaseInvoiceCancel" => "إلغاء فاتورة شراء",
-        _ => value ?? "—"
-    };
+    private async Task<IEnumerable<StockProductLookupDto>> SearchProductsAsync(string? value, CancellationToken token)
+        => await StockService.SearchProductsAsync(value, 30);
 
-    private void GoBack() => Navigation.NavigateTo("/products");
+    private static string ProductText(StockProductLookupDto? product)
+        => product == null ? "" : $"{product.ProductName} — #{product.ProductId}";
+
+    private static string DirectionText(string? value) => value == "In" ? "دخول" : value == "Out" ? "خروج" : "—";
+    private static string DirectionClass(string? value) => value == "In" ? "dir-badge in" : "dir-badge out";
+    private static string QtyClass(string? value) => value == "In" ? "qty-in" : "qty-out";
+    private static string SignedQty(StockTransactionListDto item) => item.TransactionType == "In" ? $"+{item.Quantity}" : $"-{item.Quantity}";
+    private static string ReasonLabel(StockTransactionListDto item)
+    {
+        var text = ReasonText(item.ReferenceType);
+        return item.ReferenceId is int id and > 0 ? $"{text} #{id}" : text;
+    }
+
+    private static string ReasonText(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "—";
+        var key = new string(value.Trim().Where(c => !char.IsWhiteSpace(c)).ToArray()).ToLowerInvariant();
+        return key switch
+        {
+            "openingbalance" => "رصيد افتتاحي",
+            "showroomsupply" => "إدخال للمخزن",
+            "factoryreceive" => "استلام من المصنع",
+            "adjustment" => "تسوية مخزنية",
+            "warehousetransferout" => "تحويل صادر",
+            "warehousetransferin" => "تحويل وارد",
+            "saleinvoice" or "salesinvoice" => "فاتورة بيع",
+            "saleinvoicecancel" or "salesinvoicecancel" => "إلغاء فاتورة بيع",
+            "saleinvoiceedit" or "salesinvoiceedit" or "saleinvoiceedite" or "salesinvoiceedite" => "تعديل فاتورة بيع",
+            "purchaseinvoice" => "فاتورة شراء",
+            "purchaseinvoicereceipt" => "استلام فاتورة شراء",
+            "purchaseinvoicecancel" or "purchasesinvoicecancel" => "إلغاء فاتورة شراء",
+            "purchaseinvoiceedit" or "purchaseinvoiceedite" or "purchasesinvoiceedit" or "purchasesinvoiceedite" => "تعديل فاتورة شراء",
+            "stockcountadjustmentin" => "زيادة جرد",
+            "stockcountadjustmentout" => "نقص جرد",
+            "invoice" => "فاتورة",
+            "charge" => "رسوم",
+            _ when key.StartsWith("mirrorof:") => "مرآة فاتورة",
+            _ => value.Trim()
+        };
+    }
 }

@@ -65,6 +65,7 @@ public class InvoiceFormDto
     public int? PartyId { get; set; }
     public string? PartyName { get; set; }
     public int? WarehouseId { get; set; }
+    public int? BranchId { get; set; }
     public int? OpportunityId { get; set; }
     public int? EmpId { get; set; }
     public string? EmpName { get; set; }
@@ -539,6 +540,7 @@ public static class SystemRoles
     public const string Account = "Account";
     public const string SocialManager = "SocialManager";
     public const string ProductionManager = "ProductionManager";
+    public const string PlanningManager = "PlanningManager";
     public const string FactoryManager = "FactoryManager";
     public const string DeliveryOfficer = "DeliveryOfficer";
     public const string DesignEngineer = "DesignEngineer";

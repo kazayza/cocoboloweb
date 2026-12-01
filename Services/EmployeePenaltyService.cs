@@ -434,6 +434,47 @@ public class EmployeePenaltyService : IEmployeePenaltyService
     // اعتماد — موقّع مباشر على موظف الجزاء فقط، وبمنع صارم
     // للاعتماد الذاتي، وبحارس ذرّي على الحالة المعلقة.
     // ─────────────────────────────────────────────────────────
+    public Task<PenaltyMutationResult> CreateSystemDayAsync(int employeeId, string reason)
+        => CreateSystemDaysAsync(employeeId, 1m, reason);
+
+    public async Task<PenaltyMutationResult> CreateSystemDaysAsync(int employeeId, decimal days, string reason)
+    {
+        var text = (reason ?? "").Trim();
+        if (employeeId <= 0 || days <= 0 || string.IsNullOrWhiteSpace(text))
+            return PenaltyMutationResult.Fail("بيانات الجزاء النظامي ناقصة.");
+        if (text.Length > 500) text = text[..500];
+        var employee = await _db.Employees.AsNoTracking().FirstOrDefaultAsync(e => e.EmployeeId == employeeId);
+        if (employee == null)
+            return PenaltyMutationResult.Fail("الموظف غير موجود");
+        var month = DateTime.Now.ToString("yyyy-MM");
+        var rolled = await RollOverAsync(employeeId, month);
+        var calc = await ComputeAsync(employee, PenaltyTypes.Days, days, null, rolled.Month);
+        var users = await _db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Role != null)
+            .Select(u => new { u.UserId, u.Role })
+            .ToListAsync();
+        var actorId = users.FirstOrDefault(u => (u.Role ?? "").Replace(" ", "").Equals(SystemRoles.Admin, StringComparison.OrdinalIgnoreCase))?.UserId
+            ?? users.FirstOrDefault()?.UserId
+            ?? 0;
+        var penalty = new EmployeePenalty
+        {
+            EmployeeId = employeeId,
+            PenaltyType = PenaltyTypes.Days,
+            DaysCount = days,
+            ComputedAmount = calc.ComputedAmount,
+            TargetMonth = rolled.Month,
+            Reason = text,
+            Status = PenaltyStatuses.Approved,
+            CreatedBy = actorId,
+            ApprovedBy = actorId > 0 ? actorId : null,
+            CreatedAt = DateTime.Now,
+            ApprovedAt = DateTime.Now
+        };
+        _db.EmployeePenalties.Add(penalty);
+        await _db.SaveChangesAsync();
+        return PenaltyMutationResult.Ok("تم تسجيل جزاء يوم خصم.");
+    }
+
     public async Task<PenaltyMutationResult> ApproveAsync(int penaltyId, string userName)
     {
         var actor = await ResolveActorAsync(userName);

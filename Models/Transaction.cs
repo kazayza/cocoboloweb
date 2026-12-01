@@ -17,6 +17,8 @@ public partial class Transaction
 
     public int WarehouseId { get; set; }
 
+    public int? BranchId { get; set; }
+
     public string? ReferenceNumber { get; set; }
 
     public string? ReferenceType { get; set; }
