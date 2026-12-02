@@ -23,6 +23,8 @@
 @inject NotificationService NotificationService
 @inject JobOrderEngineerService Engineers
 @inject JobOrderReviewService Reviews
+@inject FactoryCostOrderExport CostExport
+@inject FactoryCostCatalog CostNames
 @inject ExecutionSampleService Samples
 @inject IWebHostEnvironment Env
 
@@ -114,6 +116,10 @@ else
                     <button type="button" class="js-act" @onclick="OpenOpinion">طلب رأي</button>
                 }
                 <button type="button" class="js-act" @onclick="OpenAllInquiries"><MudIcon Icon="@Icons.Material.Filled.QuestionAnswer" Size="Size.Small" /> الاستفسارات @InquiryCount</button>
+                @if (CanExportCost && _cards.Count > 0)
+                {
+                    <button type="button" class="js-act" disabled="@_exportingCost" @onclick="ExportOrderCost">تكاليف الأوردر</button>
+                }
                 <button type="button" class="js-act" disabled="@_printing" @onclick="Print"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
             </div>
         </header>
@@ -196,42 +202,6 @@ else
                             <span>موظف المبيعات</span>
                             <strong>@(string.IsNullOrWhiteSpace(_salesName) ? "لا توجد فاتورة" : _salesName)</strong>
                         </div>
-                    </article>
-                    <article class="js-seat">
-                        <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Palette" Size="Size.Small" /></span>
-                        <div>
-                            <span>عينة أمر التنفيذ</span>
-                            @if (_sampleSaved && !_sampleEditing)
-                            {
-                                <strong>@(_sampleRequired ? "مطلوبة" : "غير مطلوبة")</strong>
-                                @if (_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote))
-                                {
-                                    <p class="js-seat-note">@_sampleNote</p>
-                                }
-                            }
-                            else
-                            {
-                                <div class="js-sample-choice js-no-print">
-                                    <button type="button" class="@(!_sampleRequired ? "on" : "")" disabled="@_savingSample" @onclick="() => SetSample(false)">لا</button>
-                                    <button type="button" class="@(_sampleRequired ? "on" : "")" disabled="@_savingSample" @onclick="() => SetSample(true)">نعم</button>
-                                </div>
-                                @if (_sampleRequired)
-                                {
-                                    <input class="js-sample-field" maxlength="500" @bind="_sampleNote" placeholder="وصف العينة" />
-                                }
-                                <div class="js-sample-save">
-                                    <button type="button" disabled="@_savingSample" @onclick="SaveSample">@(_savingSample ? "..." : "حفظ")</button>
-                                    @if (_sampleSaved)
-                                    {
-                                        <button type="button" disabled="@_savingSample" @onclick="CancelSampleEdit">إلغاء</button>
-                                    }
-                                </div>
-                            }
-                        </div>
-                        @if (_sampleSaved && !_sampleEditing)
-                        {
-                            <button type="button" class="js-no-print" @onclick="EditSample">تعديل</button>
-                        }
                     </article>
                 }
             </section>
@@ -358,6 +328,7 @@ else
             <button type="button" class="js-filter @(_priceFilter == "all" && _invoiceFilter == "all" ? "active" : "")" @onclick="ClearFilters">الكل @_cards.Count</button>
             <button type="button" class="js-filter @(_priceFilter == "priced" ? "active" : "")" @onclick='() => SetPriceFilter("priced")'>تم التسعير @PricedCount</button>
             <button type="button" class="js-filter @(_priceFilter == "unpriced" ? "active" : "")" @onclick='() => SetPriceFilter("unpriced")'>لم يتم التسعير @UnpricedCount</button>
+            <button type="button" class="js-filter @(_priceFilter == "refused" ? "active" : "")" @onclick='() => SetPriceFilter("refused")'>لا يمكن التسعير @RefusedCount</button>
             @if (_showInvoiceLinks)
             {
                 <button type="button" class="js-filter @(_invoiceFilter == "linked" ? "active" : "")" @onclick='() => SetInvoiceFilter("linked")'>مرتبطة بفاتورة @LinkedCount</button>
@@ -387,7 +358,11 @@ else
                         <button type="button" class="js-list-item @(OpenCard?.ProductId == item.ProductId ? "on" : "")" @onclick="() => PickProduct(item.ProductId)">
                             <strong>@item.Name</strong>
                             <em>@ListMeta(item)</em>
-                            <span class="js-badge-mini @(item.IsPriced ? "ok" : "wait")">@item.StatusName</span>
+                            <span class="js-badge-mini @(item.CannotPrice ? "refused" : item.IsPriced ? "ok" : "wait")">@item.StatusName</span>
+                            @if (item.Changes.Count > 0)
+                            {
+                                <span class="js-change-icon" title="فيه تغيّرات"><MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Small" /><span>@item.Changes.Count</span></span>
+                            }
                             @if (item.Invoices.Any(i => i.Late))
                             {
                                 <span class="js-badge-mini late">متأخر</span>
@@ -427,6 +402,22 @@ else
                             </div>
                         </header>
                         <div class="js-open-body">
+                                @if (card.CannotPrice)
+                                {
+                                    <div class="js-refuse">
+                                        <strong>لا يمكن التسعير</strong>
+                                        <p>@(string.IsNullOrWhiteSpace(card.RefusalReason) ? "المصنع امتنع عن التسعير." : card.RefusalReason)</p>
+                                        <span>@card.RefusalBy · @card.RefusalWhen</span>
+                                        @if (card.HadPreviousPrice)
+                                        {
+                                            <em>السعر السابق لا يسري</em>
+                                        }
+                                    </div>
+                                }
+                                else if (card.NeedsReply && !string.IsNullOrWhiteSpace(card.PastRefusal))
+                                {
+                                    <p class="js-none">امتناع سابق: @card.PastRefusal</p>
+                                }
                                 @if (!string.IsNullOrWhiteSpace(RealText(card.Specs)))
                                 {
                                     <p class="js-real">@RealText(card.Specs)</p>
@@ -472,6 +463,22 @@ else
                                         {
                                             <span>تاريخ التسليم @deliveredOn.ToString("yyyy/MM/dd")</span>
                                         }
+                                        @if (_invoiceSamples.TryGetValue(inv.TransactionId, out var orderSample) && orderSample.Found)
+                                        {
+                                            <span>عينة الأمر: @orderSample.StateText</span>
+                                            @if (!string.IsNullOrWhiteSpace(orderSample.Note))
+                                            {
+                                                <span>@orderSample.Note</span>
+                                            }
+                                            @if (!string.IsNullOrWhiteSpace(orderSample.ImagePath))
+                                            {
+                                                <img class="js-sample-thumb" src="@orderSample.ImagePath" alt="صورة العينة" />
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <span>عينة الأمر لم تُحدد بعد</span>
+                                        }
                                         <span class="js-invoice-actions">
                                             @if (_canSeeInvoices)
                                             {
@@ -516,7 +523,16 @@ else
                                             <div class="js-piece-photo empty">بدون صورة</div>
                                         }
                                         <div>
-                                            <h3>@part.Name <span>@QtyText(part.Quantity)</span></h3>
+                                            <h3>
+                                                @part.Name <span>@QtyText(part.Quantity)</span>
+                                                @if (PieceChangeCount(card, part.ComponentId) > 0)
+                                                {
+                                                    <button type="button" class="js-change-icon" title="سجل تغيّر القطعة" @onclick="() => OpenChanges(card.ProductId, part.ComponentId)">
+                                                        <MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Small" />
+                                                        <span>@PieceChangeCount(card, part.ComponentId)</span>
+                                                    </button>
+                                                }
+                                            </h3>
                                             @if (!string.IsNullOrWhiteSpace(part.LinkedName))
                                             {
                                                 <p class="js-none">منتج مرتبط: @part.LinkedName</p>
@@ -586,6 +602,13 @@ else
                         }
                         <div class="js-sheet-actions js-no-print">
                             <button type="button" class="js-reply-btn" @onclick="() => OpenProduct(card.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> عرض المنتج</button>
+                            @if (card.Changes.Count > 0)
+                            {
+                                <button type="button" class="js-change-icon" title="سجل التغيرات" @onclick="() => OpenChanges(card.ProductId, null)">
+                                    <MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Small" />
+                                    <span>@card.Changes.Count</span>
+                                </button>
+                            }
                             <button type="button" class="js-reply-btn" @onclick="() => OpenInquiries(card.ProductId)">
                                 استفسارات المنتج
                                 @if (card.Notes.Count > 0)
@@ -603,43 +626,23 @@ else
                             }
                             @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest))
                             {
-                                <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "price")'>تسعير</button>
-                                <button type="button" class="js-reply-btn" @onclick='() => OpenReply(card.ProductId, "alt")'>اقتراح بديل</button>
+                                <button type="button" class="js-reply-btn" @onclick="() => OpenJobPricing(card.ProductId)">تسعير</button>
+                                <button type="button" class="js-reply-btn" @onclick="() => OpenAlternative(card.ProductId)">اقتراح بديل</button>
+                            }
+                            @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest || card.CannotPrice))
+                            {
+                                <button type="button" class="js-reply-btn" @onclick="() => OpenNoPrice(card.ProductId)">لا يمكن التسعير</button>
                             }
                         </div>
                         @if (_replyProductId == card.ProductId)
                         {
                             <div class="js-reply-panel js-no-print">
                                 <div class="js-reply-form">
-                                    @if (_replyMode == "price" && (card.NeedsReply || card.HasOpenChangeRequest))
+                                    @if (_replyMode == "noprice")
                                     {
-                                        <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
-                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SavePricing">حفظ التسعير</MudButton>
-                                    }
-                                    else if (_replyMode == "alt" && (card.NeedsReply || card.HasOpenChangeRequest))
-                                    {
-                                        <MudTextField T="string" @bind-Value="_altName" Label="اسم البديل" Variant="Variant.Outlined" />
-                                        <MudTextField T="string" @bind-Value="_altSummary" Label="المواصفات" Variant="Variant.Outlined" Lines="2" />
-                                        <MudNumericField T="decimal?" @bind-Value="_costC" Label="تكلفة Standard" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudNumericField T="decimal?" @bind-Value="_costP" Label="تكلفة Premium" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudNumericField T="decimal?" @bind-Value="_costE" Label="تكلفة Elite" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <p class="js-hint">سعر البيع يتحدث تلقائيًا حسب نسب الربح، ولا يظهر على البطاقة.</p>
-                                        <MudNumericField T="int?" @bind-Value="_replyPeriod" Label="مدة التصنيع باليوم" Variant="Variant.Outlined" Margin="Margin.Dense" />
-                                        <MudTextField T="string" @bind-Value="_replyText" Label="ملاحظة التصنيع" Variant="Variant.Outlined" Lines="2" />
-                                        <SpecValueRows Title="متغيرات البديل" Questions="_questions" Drafts="_altSpecDrafts" VariableImages="_altVariableImages" />
-                                        <SpecFieldsEditor Questions="BasicSizes" Drafts="_altSpecDrafts" UseFormLabel="true" />
-                                        <label class="js-hint">صور البديل</label>
-                                        <InputFile OnChange="OnAltFiles" multiple accept="image/*" class="js-target" />
-                                        @if (_altFiles.Count > 0)
-                                        {
-                                            <p class="js-hint">@_altFiles.Count صورة مختارة. حد أقصى 6 صور، وكل صورة 5MB.</p>
-                                        }
-                                        <p class="js-hint">قيم البديل مستقلة عن المنتج. كل متغير يُكتب أو يُكتب لا يوجد، وتقدر تضيف صورة لكل قيمة.</p>
-                                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_savingReply" OnClick="SaveAlternative">حفظ البديل</MudButton>
+                                        <MudTextField T="string" @bind-Value="_replyText" Label="سبب الامتناع عن التسعير" Variant="Variant.Outlined" Lines="3" />
+                                        <p class="js-hint">السبب إجباري. لا يُكتب سعر بيع، والسعر السابق لا يسري.</p>
+                                        <MudButton Variant="Variant.Filled" Color="Color.Error" Disabled="_savingReply" OnClick="SaveNoPrice">حفظ الامتناع</MudButton>
                                     }
                                     else if (_replyMode == "note")
                                     {
@@ -672,6 +675,146 @@ else
             </section>
         </div>
     </div>
+    @if (_altOpen)
+    {
+        <div class="js-drawer-overlay js-no-print" @onclick="CloseAlternative">
+            <aside class="js-drawer js-price-drawer" dir="rtl" @onclick:stopPropagation="true">
+                <div class="js-drawer-head">
+                    <div>
+                        <span>اقتراح بديل</span>
+                        <h2>تكلفة الثلاث باقات</h2>
+                    </div>
+                    <button type="button" class="js-drawer-x" @onclick="CloseAlternative" aria-label="إغلاق">✕</button>
+                </div>
+                <div class="js-drawer-body">
+                    <p class="js-hint">التكلفة تتحسب من الشيت. سعر البيع يتحدث من نسب الربح ولا يظهر على البطاقة.</p>
+                    <label class="js-label" for="js-alt-name">اسم البديل</label>
+                    <input id="js-alt-name" class="js-target" maxlength="200" @bind="_altName" />
+                    <label class="js-label" for="js-alt-summary">المواصفات</label>
+                    <textarea id="js-alt-summary" class="js-target" rows="2" @bind="_altSummary"></textarea>
+                    <FactoryCostGrid Standard="AltSheet(FactoryCostMath.CClass)" Premium="AltSheet(FactoryCostMath.Premium)" Elite="AltSheet(FactoryCostMath.Elite)" Names="_jobNames" Changed="OnAltGridChanged" />
+                    <label class="js-label" for="js-alt-period">مدة التصنيع باليوم</label>
+                    <input id="js-alt-period" class="js-target" type="number" min="1" @bind="_replyPeriod" />
+                    <label class="js-label" for="js-alt-note">ملاحظة التصنيع</label>
+                    <textarea id="js-alt-note" class="js-target" rows="2" @bind="_replyText"></textarea>
+                    <SpecValueRows Title="متغيرات البديل" Questions="_questions" Drafts="_altSpecDrafts" VariableImages="_altVariableImages" />
+                    <SpecFieldsEditor Questions="BasicSizes" Drafts="_altSpecDrafts" UseFormLabel="true" />
+                    <label class="js-label" for="js-alt-files">صور البديل</label>
+                    <InputFile id="js-alt-files" OnChange="OnAltFiles" multiple accept="image/*" class="js-target" />
+                    @if (_altFiles.Count > 0)
+                    {
+                        <p class="js-hint">@_altFiles.Count صورة مختارة. حد أقصى 6 صور، وكل صورة 5MB.</p>
+                    }
+                    <div class="js-price-actions">
+                        <button type="button" class="solid" disabled="@_savingReply" @onclick="SaveAlternative">حفظ البديل</button>
+                    </div>
+                </div>
+            </aside>
+        </div>
+    }
+    @if (_jobPriceOpen && JobPriceCard is ProductCard priceCard)
+    {
+        <div class="js-drawer-overlay js-no-print" @onclick="CloseJobPricing">
+            <aside class="js-drawer js-price-drawer" dir="rtl" @onclick:stopPropagation="true">
+                <div class="js-drawer-head">
+                    <div>
+                        <span>تسعير الجوب أوردر</span>
+                        <h2>@priceCard.Name</h2>
+                    </div>
+                    <button type="button" class="js-drawer-x" @onclick="CloseJobPricing" aria-label="إغلاق">✕</button>
+                </div>
+                <div class="js-drawer-body">
+                    <p class="js-hint">الثلاث باقات في شاشة واحدة. سعر البيع يتحسب من نسب الربح بعد الحفظ، ولا يُكتب هنا.</p>
+                    @if (CanKeepJobCost(priceCard))
+                    {
+                        <p class="js-hint">لو التكلفة مش هتتغير: ستاندرد @priceCard.CostC.ToString("N2") · بريميوم @priceCard.CostP.ToString("N2") · إيليت @priceCard.CostE.ToString("N2")</p>
+                        <button type="button" class="js-reply-btn" disabled="@_savingReply" @onclick="ConfirmCostUnchanged">التكلفة كما هي</button>
+                    }
+                    else if (priceCard.PricingStatusId is 4 or 8 || priceCard.HasOpenChangeRequest)
+                    {
+                        <p class="js-hint">مفيش تكلفة محفوظة. لازم تدخل التفصيل، والتأكيد من غير رقم ممنوع.</p>
+                    }
+                    <div class="js-drawer-switch">
+                        <button type="button" class="js-filter @(_jobCostMode != "parts" ? "active" : "")" @onclick='() => SetJobCostMode("sheet")'>المنتج بالكامل</button>
+                        <button type="button" class="js-filter @(_jobCostMode == "parts" ? "active" : "")" @onclick='() => SetJobCostMode("parts")'>بالمكونات</button>
+                    </div>
+                    @if (_jobCostMode == "parts")
+                    {
+                        @foreach (var component in priceCard.Components.Where(c => c.ComponentId > 0))
+                        {
+                            <div class="js-price-part">
+                                <div>
+                                    <strong>@component.Name</strong>
+                                    <span>الكمية @(component.Quantity > 0 ? component.Quantity : 1)</span>
+                                </div>
+                                <button type="button" @onclick="() => ToggleJobPart(component.ComponentId)">@(_jobOpenComponentId == component.ComponentId ? "إخفاء" : "تفصيل")</button>
+                            </div>
+                            @if (_jobOpenComponentId == component.ComponentId)
+                            {
+                                <FactoryCostGrid Standard="JobPartSheet(component.ComponentId, FactoryCostMath.CClass)" Premium="JobPartSheet(component.ComponentId, FactoryCostMath.Premium)" Elite="JobPartSheet(component.ComponentId, FactoryCostMath.Elite)" Names="_jobNames" Changed="OnJobPartChanged" />
+                            }
+                        }
+                        @if (!priceCard.Components.Any(c => c.ComponentId > 0))
+                        {
+                            <p class="js-hint">مفيش مكوّنات محفوظة لهذا المنتج.</p>
+                        }
+                    }
+                    else
+                    {
+                        <FactoryCostGrid Standard="JobSheet(FactoryCostMath.CClass)" Premium="JobSheet(FactoryCostMath.Premium)" Elite="JobSheet(FactoryCostMath.Elite)" Names="_jobNames" Changed="OnJobProductChanged" />
+                    }
+                    <label class="js-label" for="js-price-period">مدة التصنيع باليوم</label>
+                    <input id="js-price-period" class="js-target" type="number" min="1" @bind="_jobPeriod" />
+                    <label class="js-label" for="js-price-note">ملاحظة التصنيع</label>
+                    <textarea id="js-price-note" class="js-target" rows="3" @bind="_jobNote"></textarea>
+                    <div class="js-price-actions">
+                        <button type="button" class="solid" disabled="@_savingReply" @onclick="SaveJobPricing">حفظ التسعير</button>
+                    </div>
+                </div>
+            </aside>
+        </div>
+    }
+    @if (_changeOpen && ChangeCard is ProductCard changeCard)
+    {
+        <div class="js-drawer-overlay js-no-print" @onclick="CloseChanges">
+            <aside class="js-drawer" @onclick:stopPropagation="true">
+                <div class="js-drawer-head">
+                    <div>
+                        <span>سجل التغيرات</span>
+                        <h2>@changeCard.Name</h2>
+                    </div>
+                    <button type="button" class="js-drawer-x" @onclick="CloseChanges" aria-label="إغلاق">✕</button>
+                </div>
+                <div class="js-drawer-body">
+                    @if (_changeComponentId is int focusId && PieceChangeCount(changeCard, focusId) > 0)
+                    {
+                        <div class="js-drawer-switch">
+                            <button type="button" class="js-filter active" @onclick="() => OpenChanges(changeCard.ProductId, focusId)">هذه القطعة</button>
+                            <button type="button" class="js-filter" @onclick="() => OpenChanges(changeCard.ProductId, null)">كل التغيرات @changeCard.Changes.Count</button>
+                        </div>
+                    }
+                    @foreach (var group in ChangeGroups(changeCard))
+                    {
+                        <section class="js-thread">
+                            <div class="js-thread-title">
+                                <strong>@ChangeGroupTitle(changeCard, group.Key)</strong>
+                            </div>
+                            <ul class="js-change-list">
+                                @foreach (var line in group.OrderByDescending(x => x.Latest))
+                                {
+                                    <li>
+                                        <span>@line.Text</span>
+                                        <em class="@(line.TouchesCost ? "cost" : "nocost")">@ChangeMark(changeCard, line, line.Latest)</em>
+                                        <time>@line.When</time>
+                                    </li>
+                                }
+                            </ul>
+                        </section>
+                    }
+                </div>
+            </aside>
+        </div>
+    }
     @if (_inquiryOpen)
     {
         <div class="js-drawer-overlay js-no-print" @onclick="CloseInquiries">
@@ -905,6 +1048,14 @@ else
     .js-pill.sales { background: #F4F6F9; color: #0A1628; border-color: #E2E8F0; }
     .js-drawer-overlay { position: fixed; inset: 0; z-index: 1320; display: flex; justify-content: flex-start; background: rgba(10, 22, 40, .45); }
     .js-drawer { width: min(520px, 94vw); height: 100%; background: var(--mud-palette-surface, #fff); color: var(--mud-palette-text-primary, #1E293B); box-shadow: 8px 0 36px rgba(10, 22, 40, .22); display: flex; flex-direction: column; animation: js-drawer-in .18s ease; }
+    .js-drawer.js-price-drawer { width: min(1180px, 98vw); }
+    .js-price-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .8rem; }
+    .js-price-actions button { min-height: 44px; border-radius: 12px; border: 1px solid var(--gold-border, #D4AF37); background: var(--gold-subtle, #fff8e6); color: var(--mud-palette-text-primary, #0A1628); font-weight: 800; padding: 0 .9rem; cursor: pointer; }
+    .js-price-actions button.solid { background: var(--mud-palette-drawer-background, #0A1628); color: var(--gold-light, #F6E7B4); border-color: var(--mud-palette-drawer-background, #0A1628); }
+    .js-price-actions button:disabled { opacity: .55; cursor: default; }
+    .js-price-part { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .65rem .75rem; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; margin-bottom: .4rem; }
+    .js-price-part span { display: block; color: var(--mud-palette-text-secondary, #64748b); font-size: .78rem; font-weight: 800; }
+    .js-price-part button { height: 40px; border: 1px solid var(--gold-border, #D4AF37); border-radius: 12px; background: var(--gold-subtle, #fff8e6); font-weight: 800; cursor: pointer; }
     .js-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: .9rem 1rem; background: #0A1628; color: #fff; border-bottom: 3px solid var(--gold, #D4AF37); }
     .js-drawer-head span { color: #F6E7B4; font-size: .75rem; font-weight: 800; }
     .js-drawer-head h2 { margin: .15rem 0 0; font-size: 1.05rem; color: #fff; }
@@ -960,7 +1111,7 @@ else
     .js-kicker.dark { color: #8a6a12; }
     .js-phone { display: flex; align-items: center; gap: .4rem; margin-top: .15rem; color: rgba(255,255,255,.84); font-size: .95rem; }
     .js-back { width: 36px; height: 36px; border-radius: 10px; border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.06); color: #fff; display: grid; place-items: center; cursor: pointer; flex: 0 0 auto; }
-    .js-people-line { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; margin: 0 0 .65rem; align-items: start; }
+    .js-people-line { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .65rem; margin: 0 0 .65rem; align-items: start; }
     .js-seat { display: flex; align-items: flex-start; gap: .7rem; min-width: 0; background: #fff; border: 1px solid #E2E8F0; border-right: 3px solid #D4AF37; border-radius: 14px; padding: .8rem .85rem; }
     .js-seat-note { margin: .2rem 0 0; color: #334155; font-size: .82rem; font-weight: 700; line-height: 1.55; white-space: pre-wrap; }
     .js-seat .js-sample-choice { margin-top: .2rem; }
@@ -983,6 +1134,7 @@ else
     .js-now-actions { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
     .js-now-more { width: 100%; }
     .js-sample-note { margin: -.25rem 0 .65rem; color: #334155; font-weight: 700; }
+    .js-sample-thumb { width: 64px; height: 64px; object-fit: cover; border-radius: 10px; }
     .js-work { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: .7rem; align-items: start; }
     .js-list, .js-sheet { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; min-width: 0; }
     .js-list { padding: .85rem; }
@@ -999,6 +1151,7 @@ else
     .js-badge-mini { display: inline-block; margin-top: .35rem; border-radius: 999px; padding: .12rem .5rem; font-size: .72rem; font-weight: 800; background: #f8fafc; color: #0A1628; }
     .js-badge-mini.ok { background: #e8f6ee; color: #166534; }
     .js-badge-mini.wait { background: #fff7ed; color: #9a3412; }
+    .js-badge-mini.refused { background: #fef2f2; color: #b91c1c; }
     .js-badge-mini.late { background: #fef2f2; color: #b91c1c; margin-inline-start: .3rem; }
     .js-open-banner { display: flex; align-items: center; gap: .9rem; padding: .9rem 1rem; background: linear-gradient(135deg, #0A1628, #1a2842 72%); color: #fff; }
     .js-open-banner h2, .js-open-banner p { margin: .1rem 0 0; color: #fff; }
@@ -1031,6 +1184,21 @@ else
     .js-piece-photo.empty { display: grid; place-items: center; color: #94a3b8; font-size: .72rem; font-weight: 800; text-align: center; cursor: default; }
     .js-piece-row h3 { margin: 0; font-size: 1.05rem; color: #0A1628; }
     .js-piece-row h3 span { color: #64748b; font-size: .82rem; font-weight: 700; margin-inline-start: .35rem; }
+    .js-change-icon { display: inline-flex; align-items: center; gap: .2rem; border: 1px solid var(--gold-border, #E8D48B); background: var(--gold-subtle, #FBF6E8); color: #0A1628; border-radius: 999px; padding: .15rem .45rem; cursor: pointer; font-weight: 800; }
+    .js-change-icon span { font-size: .72rem; }
+    .js-sheet-actions .js-change-icon { height: 36px; padding: 0 .65rem; }
+    .js-change-list { list-style: none; margin: .45rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .3rem; }
+    .js-change-list time { display: block; margin-top: .15rem; color: #94a3b8; font-size: .72rem; font-weight: 700; }
+    .js-change-list li { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; padding: .35rem .55rem; }
+    .js-change-list span { display: block; color: #0A1628; font-weight: 800; font-size: .86rem; }
+    .js-change-list em { font-style: normal; font-size: .72rem; font-weight: 800; }
+    .js-change-list em.cost { color: #9a3412; }
+    .js-change-list em.nocost { color: #64748b; }
+    .js-refuse { margin: .8rem 0; border: 1px solid #fecaca; background: #fffafa; border-radius: 14px; padding: .75rem .9rem; }
+    .js-refuse strong { color: #b91c1c; display: block; }
+    .js-refuse p { margin: .25rem 0 0; color: #0A1628; font-weight: 700; }
+    .js-refuse span, .js-refuse em { display: block; margin-top: .2rem; color: #9a3412; font-style: normal; font-weight: 800; font-size: .82rem; }
+    .js-older-btn { margin-top: .45rem; border: 0; background: transparent; color: #64748b; font-weight: 800; cursor: pointer; padding: 0; }
     .js-sheet-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .9rem; padding-top: .8rem; border-top: 1px solid #E2E8F0; }
     @@media (max-width: 860px) {
         .js-work, .js-people-line, .js-piece-row, .js-open-banner { grid-template-columns: 1fr; display: grid; }
@@ -1086,6 +1254,8 @@ else
     private string _invoiceFilter = "all";
     private bool _phoneCopied;
     private bool _printing;
+    private bool _exportingCost;
+    private bool CanExportCost => _user != null && (_user.IsInRole(SystemRoles.Admin) || _user.IsInRole(SystemRoles.AccountManager) || _user.IsInRole(SystemRoles.Account) || _user.IsInRole("factory"));
     private bool _inquiryOpen;
     private bool _focusScrolled;
     private int? _inquiryProductId;
@@ -1231,6 +1401,7 @@ else
             _cards.Add(await BuildCardAsync(product));
             await AttachInvoicesAsync();
             await AttachNotesAsync();
+            await AttachChangesAsync();
             return false;
         }
 
@@ -1254,6 +1425,7 @@ else
             _cards.Add(await BuildCardAsync(product));
         await AttachInvoicesAsync();
         await AttachNotesAsync();
+        await AttachChangesAsync();
         return false;
     }
 
@@ -1287,6 +1459,7 @@ else
             links.TryGetValue(component.ComponentId, out var linkedId);
             var part = new ComponentVm
             {
+                ComponentId = component.ComponentId,
                 Name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName,
                 Quantity = component.Quantity,
                 KindLabel = linkedId.HasValue ? "منتج مرتبط" : "قطعة مخصصة",
@@ -1335,7 +1508,15 @@ else
             CreatedText = product.CreatedAt.HasValue ? product.CreatedAt.Value.ToString("dd/MM/yyyy") : "بدون تاريخ",
             StatusName = TranslateStatus(product.PricingStatusId, _statusNames.TryGetValue(product.PricingStatusId, out var status) ? status : null),
             IsPriced = product.PricingStatusId is 3 or 5,
+            CannotPrice = product.PricingStatusId == 6,
+            HadPreviousPrice = (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0
+                || (product.SuggestedSalePrice ?? 0) > 0 || (product.SuggestedSalePriceCClass ?? 0) > 0 || (product.SuggestedSalePriceElite ?? 0) > 0,
             NeedsReply = product.PricingStatusId is 2 or 4 or 7 or 8,
+            PricingStatusId = product.PricingStatusId,
+            CostC = product.PurchasePriceCClass ?? 0,
+            CostP = product.PurchasePrice ?? 0,
+            CostE = product.PurchasePriceElite ?? 0,
+            PeriodValue = product.Period,
             CreatedBy = product.CreatedBy,
             Images = images.Select(i => i.ProductImagesId > 0 ? $"/api/product-image-by-id/{i.ProductImagesId}" : i.ImagePath)
                 .Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
@@ -1459,6 +1640,311 @@ else
         : _cards.Where(c => c.Notes.Count > 0).ToList();
     private string AllInquiryClass => _inquiryProductId == null ? "js-filter active" : "js-filter";
 
+    private bool _jobPriceOpen;
+    private int? _jobPriceProductId;
+    private string _jobCostMode = "sheet";
+    private int? _jobOpenComponentId;
+    private int? _jobPeriod;
+    private string _jobNote = "";
+    private Dictionary<string, FactoryCostTierSheet> _jobSheets = FactoryCostMath.CreateEmpty();
+    private Dictionary<int, Dictionary<string, FactoryCostTierSheet>> _jobParts = new();
+    private List<FactoryCostItemName> _jobNames = new();
+    private ProductCard? JobPriceCard => _cards.FirstOrDefault(c => c.ProductId == _jobPriceProductId);
+
+    private async Task OpenJobPricing(int productId)
+    {
+        if (!_canReply) return;
+        _jobPriceProductId = productId;
+        _jobPriceOpen = true;
+        _jobOpenComponentId = null;
+        _jobSheets = FactoryCostMath.CreateEmpty();
+        _jobParts = new();
+        _jobNames = FactoryCostCatalog.Defaults.Select(name => new FactoryCostItemName { Name = name }).ToList();
+        var card = JobPriceCard;
+        _jobPeriod = card?.PeriodValue;
+        _jobNote = card?.Manufacturing ?? "";
+        try
+        {
+            var rows = await Db.PriceHistories.AsNoTracking()
+                .Where(x => x.ProductId == productId && (x.PriceType == FactoryCostSheetStore.PriceType || x.PriceType == FactoryCostSheetStore.PartType))
+                .ToListAsync();
+            _jobSheets = FactoryCostSheetStore.Read(rows);
+            _jobParts = FactoryCostSheetStore.ReadParts(rows);
+            _jobCostMode = HasJobPartData() ? "parts" : "sheet";
+            _jobNames = (await CostNames.ListAsync()).ToList();
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تحميل تفصيل التكلفة. الأسماء الثابتة ظاهرة.", Severity.Warning);
+        }
+    }
+
+    private void CloseJobPricing() => _jobPriceOpen = false;
+
+    private void SetJobCostMode(string mode) => _jobCostMode = mode == "parts" ? "parts" : "sheet";
+
+    private void ToggleJobPart(int componentId) => _jobOpenComponentId = _jobOpenComponentId == componentId ? null : componentId;
+
+    private bool HasJobPartData() => _jobParts.Values.SelectMany(x => x.Values).Any(sheet => sheet.HasAmounts || sheet.LoadedWithData);
+
+    private bool CanKeepJobCost(ProductCard card)
+        => (card.CostC > 0 || card.CostP > 0 || card.CostE > 0)
+           && (card.PricingStatusId is 4 or 8 || card.HasOpenChangeRequest);
+
+    private FactoryCostTierSheet JobSheet(string tier)
+    {
+        if (!_jobSheets.TryGetValue(tier, out var sheet))
+        {
+            sheet = new FactoryCostTierSheet { Tier = tier };
+            _jobSheets[tier] = sheet;
+        }
+        return sheet;
+    }
+
+    private FactoryCostTierSheet JobPartSheet(int componentId, string tier)
+    {
+        if (!_jobParts.TryGetValue(componentId, out var tiers))
+        {
+            tiers = FactoryCostMath.CreateEmpty();
+            _jobParts[componentId] = tiers;
+        }
+        if (!tiers.TryGetValue(tier, out var sheet))
+        {
+            sheet = new FactoryCostTierSheet { Tier = tier };
+            tiers[tier] = sheet;
+        }
+        return sheet;
+    }
+
+    private void OnJobProductChanged()
+    {
+        _jobCostMode = "sheet";
+        foreach (var sheet in _jobSheets.Values) sheet.Touched = true;
+    }
+
+    private void OnJobPartChanged()
+    {
+        _jobCostMode = "parts";
+        foreach (var sheet in _jobParts.Values.SelectMany(x => x.Values)) sheet.Touched = true;
+    }
+
+    private decimal? JobTierTotal(string tier)
+    {
+        if (_jobCostMode == "parts")
+        {
+            if (!_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
+                return null;
+            var card = JobPriceCard;
+            if (card == null) return 0;
+            decimal sum = 0;
+            foreach (var component in card.Components.Where(c => c.ComponentId > 0))
+            {
+                var qty = component.Quantity > 0 ? component.Quantity : 1;
+                sum += FactoryCostMath.Total(JobPartSheet(component.ComponentId, tier)) * qty;
+            }
+            return FactoryCostMath.Round(sum);
+        }
+        var sheet = JobSheet(tier);
+        if (!sheet.Touched && !sheet.HasAmounts && !sheet.LoadedWithData) return null;
+        return FactoryCostMath.Total(sheet);
+    }
+
+    private async Task SaveJobPricing()
+    {
+        if (!_canReply || _savingReply || _jobPriceProductId is not int productId) return;
+        var costC = JobTierTotal(FactoryCostMath.CClass);
+        var costP = JobTierTotal(FactoryCostMath.Premium);
+        var costE = JobTierTotal(FactoryCostMath.Elite);
+        if ((costC ?? 0) <= 0 && (costP ?? 0) <= 0 && (costE ?? 0) <= 0 || _jobPeriod is not > 0)
+        {
+            Snackbar.Add("أدخل تكلفة واحدة على الأقل ومدة التصنيع.", Severity.Warning);
+            return;
+        }
+        _savingReply = true;
+        try
+        {
+            var margin = await Db.PricingMargins.AsNoTracking()
+                .Where(m => m.IsActive)
+                .OrderByDescending(m => m.MarginId)
+                .FirstOrDefaultAsync();
+            if (margin == null)
+            {
+                Snackbar.Add("لا توجد نسب ربح مفعلة، فسعر البيع ما اتحدثش.", Severity.Warning);
+                return;
+            }
+            var product = await Db.Products.FirstOrDefaultAsync(p => p.ProductId == productId);
+            if (product == null) return;
+            var customerId = _partyId > 0 ? _partyId : product.Customer;
+            var oldCostC = product.PurchasePriceCClass;
+            var oldSaleC = product.SuggestedSalePriceCClass;
+            var oldCostP = product.PurchasePrice;
+            var oldSaleP = product.SuggestedSalePrice;
+            var oldCostE = product.PurchasePriceElite;
+            var oldSaleE = product.SuggestedSalePriceElite;
+            var saleC = costC.HasValue ? SaleFromMargin(costC, margin.CClassMargin) : oldSaleC;
+            var saleP = costP.HasValue ? SaleFromMargin(costP, margin.PremiumMargin) : oldSaleP;
+            var saleE = costE.HasValue ? SaleFromMargin(costE, margin.EliteMargin) : oldSaleE;
+            await WriteJobSheetsAsync(productId, customerId);
+            if (costC.HasValue) product.PurchasePriceCClass = costC;
+            if (costP.HasValue) product.PurchasePrice = costP;
+            if (costE.HasValue) product.PurchasePriceElite = costE;
+            if (costC.HasValue) product.SuggestedSalePriceCClass = saleC;
+            if (costP.HasValue) product.SuggestedSalePrice = saleP;
+            if (costE.HasValue) product.SuggestedSalePriceElite = saleE;
+            if (costC.HasValue)
+            {
+                TrackJobPrice(product, "CClass_Cost", oldCostC, costC);
+                TrackJobPrice(product, "CClass_Sale", oldSaleC, saleC);
+            }
+            if (costP.HasValue)
+            {
+                TrackJobPrice(product, "Premium_Cost", oldCostP, costP);
+                TrackJobPrice(product, "Premium_Sale", oldSaleP, saleP);
+            }
+            if (costE.HasValue)
+            {
+                TrackJobPrice(product, "Elite_Cost", oldCostE, costE);
+                TrackJobPrice(product, "Elite_Sale", oldSaleE, saleE);
+            }
+            product.Period = _jobPeriod;
+            if (!string.IsNullOrWhiteSpace(_jobNote))
+                product.ManufacturingDescription = _jobNote.Trim();
+            product.PricingStatusId = 3;
+            await Db.SaveChangesAsync();
+            await NotifyJobSpec("تم تسعير منتج", $"سعّر {_userName} المنتج {product.ProductName}، وتحدّث سعر البيع حسب نسب الربح.", new[] { "Sales", "SalesManager", "Admin", "AccountManager" });
+            await CloseChangeRequestAsync(productId);
+            Snackbar.Add("تم حفظ التسعير وتحديث سعر البيع حسب نسب الربح.", Severity.Success);
+            CloseJobPricing();
+            await ReloadCurrent();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.InnerException?.Message ?? ex.Message, Severity.Error);
+        }
+        finally { _savingReply = false; }
+    }
+
+    private async Task ConfirmCostUnchanged()
+    {
+        if (!_canReply || _savingReply || _jobPriceProductId is not int productId) return;
+        var card = JobPriceCard;
+        if (card == null || !CanKeepJobCost(card))
+        {
+            Snackbar.Add("لا يمكن تأكيد التكلفة من غير رقم محفوظ.", Severity.Warning);
+            return;
+        }
+        _savingReply = true;
+        try
+        {
+            var product = await Db.Products.FirstOrDefaultAsync(p => p.ProductId == productId);
+            if (product == null) return;
+            var hasCost = (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0;
+            if (!hasCost)
+            {
+                Snackbar.Add("لا يمكن تأكيد التكلفة من غير رقم محفوظ.", Severity.Warning);
+                return;
+            }
+            var requester = await FindChangeRequesterAsync(productId, card);
+            product.PricingStatusId = 3;
+            var note = $"راجع {_userName} طلب التعديل. التكلفة كما هي ولم تتغير. الحالة: تم التسعير.";
+            Db.PriceHistories.Add(new PriceHistory
+            {
+                ProductId = productId,
+                PriceType = "FactoryInquiry",
+                OldPrice = 0,
+                NewPrice = 0,
+                ChangedBy = _userName,
+                ChangedAt = DateTime.Now,
+                ChangeReason = FormatInquiry("طلب تعديل", "المصنع", note),
+                CustomerId = _partyId > 0 ? _partyId : product.Customer
+            });
+            await Db.SaveChangesAsync();
+            var form = _partyId > 0
+                ? $"customers/{_partyId}/job-spec?product={productId}"
+                : $"products/{productId}/job-spec";
+            await NotifyPartiesAsync("تم اعتماد التكلفة كما هي", $"{product.ProductName}: {note}", form, requester, null, "Sales", "SalesManager", "Admin", "AccountManager");
+            Snackbar.Add("تم اعتماد التكلفة كما هي، والحالة تم التسعير.", Severity.Success);
+            CloseJobPricing();
+            await ReloadCurrent();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.InnerException?.Message ?? ex.Message, Severity.Error);
+        }
+        finally { _savingReply = false; }
+    }
+
+    private async Task<string?> FindChangeRequesterAsync(int productId, ProductCard card)
+    {
+        var reviewBy = await Db.PriceHistories.AsNoTracking()
+            .Where(h => h.ProductId == productId && h.PriceType == "Spec_Cost_Review")
+            .OrderByDescending(h => h.ChangedAt)
+            .Select(h => h.ChangedBy)
+            .FirstOrDefaultAsync();
+        if (!string.IsNullOrWhiteSpace(reviewBy))
+            return await ResolveOwnerUsernameAsync(reviewBy);
+        var inquiryBy = await Db.PriceHistories.AsNoTracking()
+            .Where(h => h.ProductId == productId && h.PriceType == "FactoryInquiry" && h.ChangeReason != null && h.ChangeReason.Contains("طلب تعديل") && h.ChangeReason.Contains("المبيعات"))
+            .OrderByDescending(h => h.ChangedAt)
+            .Select(h => h.ChangedBy)
+            .FirstOrDefaultAsync();
+        if (!string.IsNullOrWhiteSpace(inquiryBy))
+            return await ResolveOwnerUsernameAsync(inquiryBy);
+        return await ResolveOwnerUsernameAsync(card.CreatedBy);
+    }
+
+    private async Task WriteJobSheetsAsync(int productId, int? customerId)
+    {
+        var batchRows = await Db.PriceHistories
+            .Where(x => x.ProductId == productId && (x.PriceType == FactoryCostSheetStore.PriceType || x.PriceType == FactoryCostSheetStore.PartType))
+            .ToListAsync();
+        var batch = (batchRows.Count == 0 ? 0 : batchRows.Max(x => x.OldPrice ?? 0)) + 1;
+        Db.PriceHistories.RemoveRange(batchRows);
+        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildRows(productId, _userName, customerId, _jobSheets, batch));
+        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildPartRows(productId, _userName, customerId, _jobParts, batch));
+    }
+
+    private bool _altOpen;
+    private Dictionary<string, FactoryCostTierSheet> _altSheets = FactoryCostMath.CreateEmpty();
+
+    private async Task OpenAlternative(int productId)
+    {
+        if (!_canReply) return;
+        OpenReply(productId, "alt");
+        _altSheets = FactoryCostMath.CreateEmpty();
+        _altOpen = true;
+        if (_jobNames.Count == 0)
+        {
+            try { _jobNames = (await CostNames.ListAsync()).ToList(); }
+            catch { _jobNames = FactoryCostCatalog.Defaults.Select(name => new FactoryCostItemName { Name = name }).ToList(); }
+        }
+    }
+
+    private void CloseAlternative() => _altOpen = false;
+
+    private FactoryCostTierSheet AltSheet(string tier)
+    {
+        if (!_altSheets.TryGetValue(tier, out var sheet))
+        {
+            sheet = new FactoryCostTierSheet { Tier = tier };
+            _altSheets[tier] = sheet;
+        }
+        return sheet;
+    }
+
+    private void OnAltGridChanged()
+    {
+        foreach (var sheet in _altSheets.Values) sheet.Touched = true;
+    }
+
+    private decimal? AltTierTotal(string tier)
+    {
+        var sheet = AltSheet(tier);
+        if (!sheet.Touched && !sheet.HasAmounts && !sheet.LoadedWithData) return null;
+        var total = FactoryCostMath.Total(sheet);
+        return total > 0 ? total : null;
+    }
+
     private void OpenReply(int productId, string mode)
     {
         _replyProductId = productId;
@@ -1489,9 +1975,72 @@ else
     private void CloseInquiries() => _inquiryOpen = false;
 
     private void OpenChange(int productId)
+        => Navigation.NavigateTo($"/products/form/{productId}?tab=components&from=job");
+
+    private void OpenNoPrice(int productId)
     {
-        OpenReply(productId, "change");
-        _inquiryTarget = "طلب تعديل";
+        OpenReply(productId, "noprice");
+        var card = _cards.FirstOrDefault(c => c.ProductId == productId);
+        _replyText = card?.RefusalReason ?? "";
+    }
+
+    private async Task SaveNoPrice()
+    {
+        if (!_canReply || _savingReply) return;
+        if (_replyProductId is not int productId) return;
+        var reason = (_replyText ?? "").Trim();
+        if (reason.Length < 3)
+        {
+            Snackbar.Add("اكتب سبب الامتناع عن التسعير.", Severity.Warning);
+            return;
+        }
+        if (reason.Length > 255) reason = reason[..255];
+        _savingReply = true;
+        try
+        {
+            var product = await Db.Products.FirstOrDefaultAsync(p => p.ProductId == productId);
+            if (product == null)
+            {
+                Snackbar.Add("المنتج غير موجود.", Severity.Warning);
+                return;
+            }
+            var card = _cards.FirstOrDefault(c => c.ProductId == productId);
+            product.PricingStatusId = 6;
+            product.SuggestedSalePrice = 0;
+            product.SuggestedSalePriceCClass = 0;
+            product.SuggestedSalePriceElite = 0;
+            Db.PriceHistories.Add(new PriceHistory
+            {
+                ProductId = productId,
+                PriceType = JobSpecChangeLog.NoPriceType,
+                OldPrice = 0,
+                NewPrice = 0,
+                ChangedBy = _userName,
+                ChangedAt = DateTime.Now,
+                ChangeReason = reason,
+                CustomerId = _partyId > 0 ? _partyId : product.Customer
+            });
+            await Db.SaveChangesAsync();
+            var message = $"{product.ProductName}: لا يمكن التسعير. السبب: {reason}. السعر السابق لا يسري.";
+            var form = _partyId > 0
+                ? $"customers/{_partyId}/job-spec?product={productId}"
+                : $"products/{productId}/job-spec";
+            var owner = await ResolveOwnerUsernameAsync(card?.CreatedBy ?? product.CreatedBy);
+            var roles = new List<string> { SystemRoles.SalesManager, SystemRoles.GeneralManager, SystemRoles.Admin };
+            if (string.IsNullOrWhiteSpace(owner))
+                roles.Add(SystemRoles.Sales);
+            await NotifyPartiesAsync("لا يمكن التسعير", message, form, owner, null, roles.ToArray());
+            Snackbar.Add("تم تسجيل الامتناع عن التسعير.", Severity.Success);
+            await ReloadCurrent();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(ex.InnerException?.Message ?? ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _savingReply = false;
+        }
     }
 
     private async Task SavePricing()
@@ -1544,7 +2093,7 @@ else
                 product.ManufacturingDescription = _replyText.Trim();
             product.PricingStatusId = 3;
             await Db.SaveChangesAsync();
-            await NotifyJobSpec("تم تسعير منتج", $"تم تسعير {product.ProductName} وتحديث سعر البيع حسب نسب الربح.", new[] { "Sales", "SalesManager", "Admin", "AccountManager" });
+            await NotifyJobSpec("تم تسعير منتج", $"سعّر {_userName} المنتج {product.ProductName}، وتحدّث سعر البيع حسب نسب الربح.", new[] { "Sales", "SalesManager", "Admin", "AccountManager" });
             await CloseChangeRequestAsync(productId);
             Snackbar.Add("تم حفظ التسعير وتحديث سعر البيع حسب نسب الربح.", Severity.Success);
             await ReloadCurrent();
@@ -1585,8 +2134,10 @@ else
             Snackbar.Add("اسم البديل ومدة التصنيع مطلوبان.", Severity.Warning);
             return;
         }
-        var hasCost = (_costC ?? 0) > 0 || (_costP ?? 0) > 0 || (_costE ?? 0) > 0;
-        if (!hasCost)
+        var costC = AltTierTotal(FactoryCostMath.CClass);
+        var costP = AltTierTotal(FactoryCostMath.Premium);
+        var costE = AltTierTotal(FactoryCostMath.Elite);
+        if ((costC ?? 0) <= 0 && (costP ?? 0) <= 0 && (costE ?? 0) <= 0)
         {
             Snackbar.Add("أدخل تكلفة واحدة على الأقل للبديل.", Severity.Warning);
             return;
@@ -1611,9 +2162,9 @@ else
             }
 
             var name = _altName.Trim();
-            var saleC = SaleFromMargin(_costC, margin.CClassMargin);
-            var saleP = SaleFromMargin(_costP, margin.PremiumMargin);
-            var saleE = SaleFromMargin(_costE, margin.EliteMargin);
+            var saleC = SaleFromMargin(costC, margin.CClassMargin);
+            var saleP = SaleFromMargin(costP, margin.PremiumMargin);
+            var saleE = SaleFromMargin(costE, margin.EliteMargin);
             var alternative = new ProductFactoryAlternative
             {
                 ProductId = productId,
@@ -1621,9 +2172,9 @@ else
                 SpecificationSummary = string.IsNullOrWhiteSpace(_altSummary) ? null : _altSummary.Trim(),
                 ManufacturingDescription = string.IsNullOrWhiteSpace(_replyText) ? null : _replyText.Trim(),
                 Period = _replyPeriod,
-                PurchasePriceCClass = _costC is > 0 ? _costC : null,
-                PurchasePricePremium = _costP is > 0 ? _costP : null,
-                PurchasePriceElite = _costE is > 0 ? _costE : null,
+                PurchasePriceCClass = costC,
+                PurchasePricePremium = costP,
+                PurchasePriceElite = costE,
                 SuggestedSalePriceCClass = saleC,
                 SuggestedSalePricePremium = saleP,
                 SuggestedSalePriceElite = saleE,
@@ -1633,19 +2184,20 @@ else
             };
             Db.ProductFactoryAlternatives.Add(alternative);
             var reason = $"بديل من الجوب أوردر: {name}";
-            TrackJobPrice(productId, "Alt_CClass_Cost", null, _costC is > 0 ? _costC : null, reason);
+            TrackJobPrice(productId, "Alt_CClass_Cost", null, costC, reason);
             TrackJobPrice(productId, "Alt_CClass_Sale", null, saleC, reason);
-            TrackJobPrice(productId, "Alt_Premium_Cost", null, _costP is > 0 ? _costP : null, reason);
+            TrackJobPrice(productId, "Alt_Premium_Cost", null, costP, reason);
             TrackJobPrice(productId, "Alt_Premium_Sale", null, saleP, reason);
-            TrackJobPrice(productId, "Alt_Elite_Cost", null, _costE is > 0 ? _costE : null, reason);
+            TrackJobPrice(productId, "Alt_Elite_Cost", null, costE, reason);
             TrackJobPrice(productId, "Alt_Elite_Sale", null, saleE, reason);
             await Db.SaveChangesAsync();
             await SaveAltSpecsAsync(alternative.AlternativeId);
             await SaveAltImagesAsync(alternative);
             var productName = _cards.FirstOrDefault(c => c.ProductId == productId)?.Name ?? "المنتج";
-            await NotifyJobSpec("بديل من المصنع", $"تم اقتراح بديل للمنتج {productName} وتحديث سعر بيعه حسب نسب الربح.", new[] { "Sales", "SalesManager", "Admin", "AccountManager" });
+            await NotifyJobSpec("بديل من المصنع", $"اقترح {_userName} بديلًا للمنتج {productName}، وتحدّث سعر بيعه حسب نسب الربح.", new[] { "Sales", "SalesManager", "Admin", "AccountManager" });
             await CloseChangeRequestAsync(productId);
             Snackbar.Add("تم حفظ البديل وتحديث سعر بيعه حسب نسب الربح.", Severity.Success);
+            CloseAlternative();
             await ReloadCurrent();
         }
         finally { _savingReply = false; }
@@ -1852,6 +2404,93 @@ else
         finally { _savingReply = false; }
     }
 
+    private bool _changeOpen;
+    private int? _changeProductId;
+    private int? _changeComponentId;
+    private ProductCard? ChangeCard => _cards.FirstOrDefault(c => c.ProductId == _changeProductId);
+    private void OpenChanges(int productId, int? componentId)
+    {
+        _changeOpen = true;
+        _changeProductId = productId;
+        _changeComponentId = componentId;
+    }
+    private void CloseChanges() => _changeOpen = false;
+    private int PieceChangeCount(ProductCard card, int componentId)
+        => card.Changes.Count(c => c.ComponentId == componentId);
+    private IEnumerable<IGrouping<int, ChangeLine>> ChangeGroups(ProductCard card)
+    {
+        var lines = _changeComponentId is int id
+            ? card.Changes.Where(c => c.ComponentId == id)
+            : card.Changes;
+        return lines.GroupBy(c => c.ComponentId);
+    }
+    private static string ChangeGroupTitle(ProductCard card, int componentId)
+        => componentId == 0
+            ? "المنتج"
+            : card.Components.FirstOrDefault(c => c.ComponentId == componentId)?.Name ?? "قطعة";
+
+    private static string ChangeMark(ProductCard card, ChangeLine line, bool latest)
+    {
+        if (!line.TouchesCost) return "لا يمس التكلفة";
+        return latest && card.NeedsReply ? "يمس التكلفة · بانتظار المصنع" : "يمس التكلفة";
+    }
+
+    private async Task AttachChangesAsync()
+    {
+        var ids = _cards.Select(c => c.ProductId).ToList();
+        if (ids.Count == 0) return;
+        var types = new[] { JobSpecChangeLog.PieceType, JobSpecChangeLog.StructType, JobSpecChangeLog.NoPriceType };
+        var rows = await Db.PriceHistories.AsNoTracking()
+            .Where(h => ids.Contains(h.ProductId) && types.Contains(h.PriceType))
+            .OrderBy(h => h.ChangedAt)
+            .ToListAsync();
+        var users = await Db.Users.AsNoTracking()
+            .Where(u => u.Username != null)
+            .Select(u => new { u.Username, u.FullName })
+            .ToListAsync();
+        var names = users
+            .GroupBy(u => u.Username!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => string.IsNullOrWhiteSpace(g.First().FullName) ? g.Key : g.First().FullName!, StringComparer.OrdinalIgnoreCase);
+        foreach (var group in rows.GroupBy(h => h.ProductId))
+        {
+            var card = _cards.FirstOrDefault(c => c.ProductId == group.Key);
+            if (card == null) continue;
+            var latestAt = group.Where(h => h.PriceType != JobSpecChangeLog.NoPriceType).Select(h => h.ChangedAt).DefaultIfEmpty().Max();
+            foreach (var row in group)
+            {
+                if (row.PriceType == JobSpecChangeLog.NoPriceType)
+                {
+                    card.PastRefusal = row.ChangeReason;
+                    if (card.CannotPrice)
+                    {
+                        card.RefusalReason = row.ChangeReason;
+                        card.RefusalBy = names.TryGetValue(row.ChangedBy ?? "", out var full) ? full : (row.ChangedBy ?? "");
+                        card.RefusalWhen = row.ChangedAt.ToString("yyyy/MM/dd HH:mm");
+                    }
+                    continue;
+                }
+                var line = new ChangeLine { When = row.ChangedAt.ToString("yyyy/MM/dd HH:mm"), Latest = row.ChangedAt == latestAt };
+                if (row.PriceType == JobSpecChangeLog.PieceType && JobSpecChangeLog.TryParsePiece(row.ChangeReason, out var componentId, out var name, out var oldValue, out var newValue, out var touches))
+                {
+                    line.ComponentId = componentId;
+                    line.Text = JobSpecChangeLog.PieceText(name, oldValue, newValue);
+                    line.TouchesCost = touches;
+                    card.Changes.Add(line);
+                }
+                else if (row.PriceType == JobSpecChangeLog.StructType && JobSpecChangeLog.TryParseStruct(row.ChangeReason, out var text, out var structTouches))
+                {
+                    line.Text = text;
+                    line.TouchesCost = structTouches;
+                    if (!card.Components.Any())
+                        line.ComponentId = 0;
+                    card.Changes.Add(line);
+                }
+            }
+            foreach (var line in card.Changes.Where(c => c.ComponentId > 0 && card.Components.All(p => p.ComponentId != c.ComponentId)))
+                line.ComponentId = 0;
+        }
+    }
+
     private async Task AttachNotesAsync()
     {
         var ids = _cards.Select(c => c.ProductId).ToList();
@@ -2021,12 +2660,8 @@ else
     private string _reviewText = "";
     private bool _reviewAffectsCost;
     private bool _engineersReady;
-    private bool _sampleRequired;
-    private bool _sampleSaved;
-    private bool _sampleEditing;
-    private string _sampleNote = "";
+    private Dictionary<int, SampleSnapshot> _invoiceSamples = new();
     private string _salesName = "";
-    private bool _savingSample;
     private string? _designEngineerName;
     private string? _executionEngineerName;
     private bool _canTransferDesign;
@@ -2074,33 +2709,6 @@ else
         finally { _reviewSaving = false; }
     }
 
-    private void SetSample(bool required)
-    {
-        _sampleRequired = required;
-        if (!required) _sampleNote = "";
-    }
-
-    private void EditSample() => _sampleEditing = true;
-
-    private void CancelSampleEdit() => _sampleEditing = false;
-
-    private async Task SaveSample()
-    {
-        if (_savingSample) return;
-        _savingSample = true;
-        try
-        {
-            var result = await Samples.SaveRequestAsync(_partyId, _sampleRequired, _sampleNote, _userName);
-            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
-            if (result.Ok)
-            {
-                _sampleSaved = true;
-                _sampleEditing = false;
-            }
-        }
-        finally { _savingSample = false; }
-    }
-
     private async Task LoadSalesOwnerAsync()
     {
         _salesName = "";
@@ -2136,11 +2744,6 @@ else
             Snackbar.Add(claim.Note, Severity.Warning);
         var view = await Engineers.GetAsync(_partyId, _userName);
         _engineersReady = view.Ready;
-        var sample = await Samples.GetRequestAsync(_partyId);
-        _sampleSaved = sample.Saved;
-        _sampleEditing = !sample.Saved;
-        _sampleRequired = sample.Required;
-        _sampleNote = sample.Note ?? "";
         _designEngineerName = view.DesignName;
         _executionEngineerName = view.ExecutionName;
         _canTransferDesign = view.CanTransferDesign;
@@ -2221,9 +2824,15 @@ else
         _invoiceFilter = _invoiceFilter == value ? "all" : value;
     }
 
-    private IEnumerable<ProductCard> VisibleCards => _cards.Where(c =>
-        (_priceFilter == "all" || (_priceFilter == "priced" ? c.IsPriced : !c.IsPriced))
-        && InvoiceFilterMatches(c));
+    private IEnumerable<ProductCard> VisibleCards => _cards.Where(c => PriceFilterMatches(c) && InvoiceFilterMatches(c));
+
+    private bool PriceFilterMatches(ProductCard card) => _priceFilter switch
+    {
+        "priced" => card.IsPriced,
+        "unpriced" => !card.IsPriced && !card.CannotPrice,
+        "refused" => card.CannotPrice,
+        _ => true
+    };
 
     private bool InvoiceFilterMatches(ProductCard card) => _invoiceFilter switch
     {
@@ -2236,7 +2845,8 @@ else
     };
 
     private int PricedCount => _cards.Count(c => c.IsPriced);
-    private int UnpricedCount => _cards.Count(c => !c.IsPriced);
+    private int UnpricedCount => _cards.Count(c => !c.IsPriced && !c.CannotPrice);
+    private int RefusedCount => _cards.Count(c => c.CannotPrice);
     private int LinkedCount => _cards.Count(c => c.Invoices.Count > 0);
     private int UnlinkedCount => _cards.Count(c => c.Invoices.Count == 0);
     private int DeliveredCount => _cards.Count(c => c.Invoices.Any(i => i.DeliveryKnown && i.Delivered));
@@ -2250,7 +2860,7 @@ else
         3 => "تم التسعير",
         4 => "طلب تعديل سعر",
         5 => "السعر معتمد",
-        6 => "السعر مرفوض",
+        6 => "لا يمكن التسعير",
         7 => "طلب تعديل سعر البيع",
         8 => "طلب تعديل التكلفة",
         _ => string.IsNullOrWhiteSpace(name) ? "غير محدد" : name.Trim() switch
@@ -2259,7 +2869,7 @@ else
             "Draft" => "مسودة",
             "WaitingForPricing" => "انتظار التسعير",
             "PriceApproved" => "السعر معتمد",
-            "PriceRejected" => "السعر مرفوض",
+            "PriceRejected" => "لا يمكن التسعير",
             "PriceChangeRequested" => "طلب تعديل سعر",
             "SalePriceChangeRequested" => "طلب تعديل سعر البيع",
             "CostChangeRequested" => "طلب تعديل التكلفة",
@@ -2312,6 +2922,7 @@ else
                 DeliveredOn = mark.FinishedOn
             });
         }
+        _invoiceSamples = await Samples.GetByInvoicesAsync(invoiceIds);
     }
 
     private async Task<(bool Known, Dictionary<int, DeliverySnap> Marks)> LoadInvoiceDeliveryAsync(List<int> ids)
@@ -2654,6 +3265,29 @@ else
     }
 
 
+    private async Task ExportOrderCost()
+    {
+        if (!CanExportCost || _exportingCost) return;
+        _exportingCost = true;
+        try
+        {
+            var ids = _cards.Select(c => c.ProductId).ToList();
+            var bytes = await CostExport.BuildAsync(_partyId, _partyName, _partyPhone, ids);
+            var safe = string.Concat((_partyId > 0 ? _partyName : "بدون-عميل").Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+            if (string.IsNullOrWhiteSpace(safe)) safe = _partyId > 0 ? _partyId.ToString() : "product";
+            await JS.InvokeVoidAsync("downloadFile", $"تكاليف-أوردر-{safe}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Convert.ToBase64String(bytes));
+            Snackbar.Add("تم تنزيل ملف تكاليف الأوردر.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء ملف التكاليف." : ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _exportingCost = false;
+        }
+    }
+
     private async Task OpenOpinion()
     {
         if (_opinionOpen)
@@ -2821,7 +3455,19 @@ else
         public string CreatedText { get; set; } = "";
         public string StatusName { get; set; } = "";
         public bool IsPriced { get; set; }
+        public bool CannotPrice { get; set; }
+        public bool HadPreviousPrice { get; set; }
         public bool NeedsReply { get; set; }
+        public int PricingStatusId { get; set; }
+        public decimal CostC { get; set; }
+        public decimal CostP { get; set; }
+        public decimal CostE { get; set; }
+        public int? PeriodValue { get; set; }
+        public string? RefusalReason { get; set; }
+        public string? RefusalBy { get; set; }
+        public string? RefusalWhen { get; set; }
+        public string? PastRefusal { get; set; }
+        public List<ChangeLine> Changes { get; set; } = new();
         public bool HasOpenChangeRequest => Notes.LastOrDefault() is { Target: "طلب تعديل", FromFactory: false };
         public string? CreatedBy { get; set; }
         public List<NoteVm> Notes { get; set; } = new();
@@ -2851,6 +3497,14 @@ else
         public bool Finished { get; set; }
         public DateTime? FinishedOn { get; set; }
     }
+    private sealed class ChangeLine
+    {
+        public int ComponentId { get; set; }
+        public string Text { get; set; } = "";
+        public bool TouchesCost { get; set; }
+        public bool Latest { get; set; }
+        public string When { get; set; } = "";
+    }
     private sealed class NoteVm
     {
         public string Target { get; set; } = "المنتج كله";
@@ -2862,6 +3516,7 @@ else
     }
     private sealed class ComponentVm
     {
+        public int ComponentId { get; set; }
         public string Name { get; set; } = "";
         public int Quantity { get; set; }
         public string KindLabel { get; set; } = "";

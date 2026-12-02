@@ -8,6 +8,7 @@
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.EntityFrameworkCore
 @using System.Security.Claims
+@using Microsoft.AspNetCore.Hosting
 
 @inject db24804Context Db
 @inject AuthenticationStateProvider AuthProvider
@@ -17,6 +18,7 @@
 @inject ExecutionSampleService Samples
 @inject ProductionStageScheduleService Schedule
 @inject JobOrderReviewService Reviews
+@inject IWebHostEnvironment Env
 
 <PageTitle>خطة الإنتاج</PageTitle>
 
@@ -111,6 +113,10 @@ else
                     @if (!string.IsNullOrWhiteSpace(_sample.Note))
                     {
                         <p class="fpp-sample-note">@_sample.Note</p>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(_sample.ImagePath))
+                    {
+                        <img class="fpp-sample-img" src="@_sample.ImagePath" alt="صورة العينة" />
                     }
                     @if (_sample.Required && _sample.DeliveredAt == null && _canDeliverSample)
                     {
@@ -702,12 +708,24 @@ else
                         else
                         {
                             <p class="fpp-now">@SampleStatusText</p>
+                            @if (!string.IsNullOrWhiteSpace(_veneerImage))
+                            {
+                                <img class="fpp-sample-img" src="@_veneerImage" alt="عينة القشرة" />
+                            }
+                            @if (!string.IsNullOrWhiteSpace(_paintImage))
+                            {
+                                <img class="fpp-sample-img" src="@_paintImage" alt="عينة الدهان" />
+                            }
                         }
                         @if (_canPlan)
                         {
                             <div class="fpp-actions">
                                 @if (LatestBatch == null || LatestBatch.Status == "Rejected")
                                 {
+                                    <label class="fpp-quiet">صورة القشرة</label>
+                                    <InputFile OnChange="OnVeneerFile" accept="image/jpeg,image/png,image/webp" />
+                                    <label class="fpp-quiet">صورة الدهان</label>
+                                    <InputFile OnChange="OnPaintFile" accept="image/jpeg,image/png,image/webp" />
                                     <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || !CanSendSamples)" OnClick="SendSamples">إرسال العينتين معًا</MudButton>
                                 }
                                 @if (LatestBatch?.Status == "Pending")
@@ -987,6 +1005,7 @@ else
     .fpp-invite { border-right: 3px solid var(--gold, #d4af37); }
     .fpp-sample { border-right: 3px solid var(--gold, #d4af37); }
     .fpp-sample-note { margin: 0 0 .7rem; white-space: pre-wrap; line-height: 1.7; }
+    .fpp-sample-img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
     .fpp-products { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
     .fpp-products > span { font-size: .78rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
     .fpp-people { display: flex; flex-direction: column; }
@@ -1343,6 +1362,7 @@ else
             _newKind = _stages.Any(IsCarpentry) ? "Other" : "Carpentry";
             await LoadScheduleAsync();
             _sampleBatches = await Db.ProductionPlanSampleBatches.AsNoTracking().Where(b => b.ExecutionOrderId == OrderId).OrderByDescending(b => b.SentAt).ToListAsync();
+            await LoadPlanSampleImagesAsync();
             var ids = _stages.Select(s => s.StageId).ToList();
             _deps = ids.Count == 0 ? new() : await Db.ProductionStageDependencies.AsNoTracking().Where(d => ids.Contains(d.StageId)).ToListAsync();
             _issues = ids.Count == 0 ? new() : await Db.ProductionMaterialIssues.AsNoTracking().Where(i => ids.Contains(i.StageId)).ToListAsync();
@@ -2526,14 +2546,121 @@ else
         return LatestBatch?.Status is "Approved" or "Released";
     }
 
+    private IBrowserFile? _veneerFile;
+    private IBrowserFile? _paintFile;
+    private string? _veneerImage;
+    private string? _paintImage;
+    private void OnVeneerFile(InputFileChangeEventArgs e) => _veneerFile = e.File;
+    private void OnPaintFile(InputFileChangeEventArgs e) => _paintFile = e.File;
+
+    private string? SampleFileError(IBrowserFile? file, string label)
+    {
+        if (file == null) return $"أرفق {label}.";
+        var ext = Path.GetExtension(file.Name).ToLowerInvariant();
+        if (ext is not ".jpg" and not ".jpeg" and not ".png" and not ".webp") return $"{label} تكون JPG أو PNG أو WEBP.";
+        if (file.Size > 5 * 1024 * 1024) return $"{label} تتجاوز 5MB.";
+        return null;
+    }
+
+    private async Task<string?> SavePlanSampleImageAsync(string kind, IBrowserFile file)
+    {
+        var webRoot = Env.WebRootPath ?? "";
+        if (string.IsNullOrWhiteSpace(webRoot)) return null;
+        var folder = Path.Combine("uploads", "plan-samples", OrderId.ToString());
+        Directory.CreateDirectory(Path.Combine(webRoot, folder));
+        var stored = $"{kind}-{Guid.NewGuid():N}{Path.GetExtension(file.Name)}";
+        var absolute = Path.Combine(webRoot, folder, stored);
+        await using var source = file.OpenReadStream(5 * 1024 * 1024);
+        await using var target = new FileStream(absolute, FileMode.Create, FileAccess.Write, FileShare.None);
+        await source.CopyToAsync(target);
+        return "/" + folder.Replace('\\', '/') + "/" + stored;
+    }
+
+    private async Task SavePlanSamplePathsAsync(int batchId, string veneerPath, string paintPath)
+    {
+        var conn = Db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) await conn.OpenAsync();
+        try
+        {
+            await using var check = conn.CreateCommand();
+            check.CommandText = "SELECT COL_LENGTH('dbo.ProductionPlanSampleBatches', 'VeneerImagePath')";
+            if (await check.ExecuteScalarAsync() is null or DBNull)
+                throw new InvalidOperationException("شغّل سكربت صور عينتي القشرة والدهان مرة واحدة.");
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "UPDATE dbo.ProductionPlanSampleBatches SET VeneerImagePath = @veneer, PaintImagePath = @paint WHERE BatchId = @id";
+            var veneer = cmd.CreateParameter();
+            veneer.ParameterName = "@veneer";
+            veneer.Value = veneerPath;
+            cmd.Parameters.Add(veneer);
+            var paint = cmd.CreateParameter();
+            paint.ParameterName = "@paint";
+            paint.Value = paintPath;
+            cmd.Parameters.Add(paint);
+            var id = cmd.CreateParameter();
+            id.ParameterName = "@id";
+            id.Value = batchId;
+            cmd.Parameters.Add(id);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        finally { if (opened) await conn.CloseAsync(); }
+    }
+
+    private async Task LoadPlanSampleImagesAsync()
+    {
+        _veneerImage = _paintImage = null;
+        var batchId = LatestBatch?.BatchId ?? 0;
+        if (batchId <= 0) return;
+        try
+        {
+            var conn = Db.Database.GetDbConnection();
+            var opened = conn.State != System.Data.ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                await using var check = conn.CreateCommand();
+                check.CommandText = "SELECT COL_LENGTH('dbo.ProductionPlanSampleBatches', 'VeneerImagePath')";
+                if (await check.ExecuteScalarAsync() is null or DBNull) return;
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT VeneerImagePath, PaintImagePath FROM dbo.ProductionPlanSampleBatches WHERE BatchId = @id";
+                var id = cmd.CreateParameter();
+                id.ParameterName = "@id";
+                id.Value = batchId;
+                cmd.Parameters.Add(id);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                if (await reader.ReadAsync())
+                {
+                    _veneerImage = reader.IsDBNull(0) ? null : reader.GetString(0);
+                    _paintImage = reader.IsDBNull(1) ? null : reader.GetString(1);
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
+    }
+
     private async Task SendSamples()
     {
         if (!_canPlan || _saving || !CanSendSamples || SampleLocked) return;
+        var veneerError = SampleFileError(_veneerFile, "صورة القشرة");
+        var paintError = SampleFileError(_paintFile, "صورة الدهان");
+        if (veneerError != null || paintError != null)
+        {
+            Snackbar.Add(veneerError ?? paintError!, Severity.Warning);
+            return;
+        }
         _saving = true;
         try
         {
+            var veneerPath = await SavePlanSampleImageAsync("veneer", _veneerFile!);
+            var paintPath = await SavePlanSampleImageAsync("paint", _paintFile!);
+            if (string.IsNullOrWhiteSpace(veneerPath) || string.IsNullOrWhiteSpace(paintPath))
+            {
+                Snackbar.Add("تعذر حفظ صور العينتين.", Severity.Warning);
+                return;
+            }
             var sent = DateTime.Now;
-            Db.ProductionPlanSampleBatches.Add(new ProductionPlanSampleBatch
+            var batch = new ProductionPlanSampleBatch
             {
                 ExecutionOrderId = OrderId,
                 SentAt = sent,
@@ -2541,8 +2668,10 @@ else
                 Status = "Pending",
                 SentBy = _userName,
                 Note = "قشرة ودهان"
-            });
+            };
+            Db.ProductionPlanSampleBatches.Add(batch);
             await Db.SaveChangesAsync();
+            await SavePlanSamplePathsAsync(batch.BatchId, veneerPath, paintPath);
             Snackbar.Add("أُرسلت عينتا القشرة والدهان معًا. مهلة الرد 5 أيام.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -2555,7 +2684,7 @@ else
                 Snackbar.Add("تعذر إرسال العينة.", Severity.Error);
             }
             else
-                Snackbar.Add("تعذر إرسال العينات.", Severity.Error);
+                Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إرسال العينات." : ex.Message, Severity.Error);
         }
         finally { _saving = false; }
     }

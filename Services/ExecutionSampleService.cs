@@ -70,14 +70,18 @@ WHERE PartyId = @party",
         return (true, required ? "تم حفظ العينة المطلوبة." : "تم حفظ أن العينة غير مطلوبة.");
     }
 
-    public async Task<(bool Ok, string Message, SampleFreeze? Freeze)> PrepareApprovalAsync(int partyId)
+    public async Task<(bool Ok, string Message, SampleFreeze? Freeze)> PrepareChoiceAsync(int partyId, bool required, string? note, string? imagePath)
     {
-        var request = await GetRequestAsync(partyId);
-        if (!request.Ready)
-            return (true, "", new SampleFreeze());
-        if (!request.Required)
+        if (!required)
             return (true, "", new SampleFreeze { Known = true });
+        var text = note?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(text))
+            return (false, "اكتب وصف العينة المطلوبة.", null);
+        if (string.IsNullOrWhiteSpace(imagePath))
+            return (false, "أرفق صورة العينة.", null);
         await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnsReadyAsync(db, "ExecutionOrders", "SampleImagePath"))
+            return (false, "شغّل سكربت صورة العينة مرة واحدة.", null);
         var engineerId = await ScalarAsync<int?>(db, @"
 SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
         if (engineerId is not int id || id <= 0)
@@ -86,9 +90,20 @@ SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", (
         {
             Known = true,
             Required = true,
-            Note = request.Note,
+            Note = text.Length > 500 ? text[..500] : text,
+            ImagePath = imagePath,
             ResponsibleEmployeeId = id
         });
+    }
+
+    public async Task<(bool Ok, string Message, SampleFreeze? Freeze)> PrepareApprovalAsync(int partyId)
+    {
+        var request = await GetRequestAsync(partyId);
+        if (!request.Ready)
+            return (true, "", new SampleFreeze());
+        if (!request.Required)
+            return (true, "", new SampleFreeze { Known = true });
+        return await PrepareChoiceAsync(partyId, true, request.Note, null);
     }
 
     public async Task WriteSnapshotAsync(int orderId, SampleFreeze freeze, DateTime approvedAt)
@@ -102,18 +117,28 @@ SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", (
         if (orderId <= 0 || !freeze.Known) return;
         if (!await ColumnsReadyAsync(db, "ExecutionOrders", "SampleRequired")) return;
         var due = approvedAt.AddDays(5);
-        await ExecAsync(db, @"
+        var hasImage = await ColumnsReadyAsync(db, "ExecutionOrders", "SampleImagePath");
+        var args = new List<(string Name, object Value)>
+        {
+            ("@required", freeze.Required),
+            ("@note", freeze.Note ?? (object)DBNull.Value),
+            ("@due", freeze.Required ? due : DBNull.Value),
+            ("@employee", freeze.ResponsibleEmployeeId ?? (object)DBNull.Value),
+            ("@id", orderId)
+        };
+        var imageSet = "";
+        if (hasImage)
+        {
+            imageSet = ",\n    SampleImagePath = @image";
+            args.Add(("@image", freeze.ImagePath ?? (object)DBNull.Value));
+        }
+        await ExecAsync(db, $@"
 UPDATE dbo.ExecutionOrders
 SET SampleRequired = @required,
     SampleNote = @note,
     SampleDueAt = @due,
-    SampleResponsibleEmployeeId = @employee
-WHERE ExecutionOrderId = @id",
-            ("@required", freeze.Required),
-            ("@note", (object?)freeze.Note ?? DBNull.Value),
-            ("@due", freeze.Required ? due : DBNull.Value),
-            ("@employee", (object?)freeze.ResponsibleEmployeeId ?? DBNull.Value),
-            ("@id", orderId));
+    SampleResponsibleEmployeeId = @employee{imageSet}
+WHERE ExecutionOrderId = @id", args.ToArray());
     }
 
     public async Task<SampleSnapshot> GetByOrderAsync(int orderId)
@@ -128,6 +153,43 @@ WHERE ExecutionOrderId = @id",
         if (invoiceId <= 0) return new SampleSnapshot();
         await using var db = await _dbFactory.CreateDbContextAsync();
         return await ReadSnapshotAsync(db, "o.TransactionId = @id", ("@id", invoiceId));
+    }
+
+    public async Task<Dictionary<int, SampleSnapshot>> GetByInvoicesAsync(IEnumerable<int> invoiceIds)
+    {
+        var ids = invoiceIds.Where(id => id > 0).Distinct().Take(200).ToList();
+        var result = new Dictionary<int, SampleSnapshot>();
+        if (ids.Count == 0) return result;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnsReadyAsync(db, "ExecutionOrders", "SampleRequired")) return result;
+        var hasImage = await ColumnsReadyAsync(db, "ExecutionOrders", "SampleImagePath");
+        var names = ids.Select((_, index) => "@id" + index).ToList();
+        var args = ids.Select((id, index) => ("@id" + index, (object)id)).ToArray();
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $@"
+SELECT o.TransactionId, o.SampleRequired, o.SampleNote, o.SampleDueAt, o.SampleDeliveredAt, o.SampleResponsibleEmployeeId{(hasImage ? ", o.SampleImagePath" : "")}
+FROM dbo.ExecutionOrders o
+WHERE o.TransactionId IN ({string.Join(",", names)})";
+            foreach (var arg in args) Add(cmd, arg.Item1, arg.Item2);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                result[reader.GetInt32(0)] = new SampleSnapshot
+                {
+                    Ready = true,
+                    Found = true,
+                    Required = !reader.IsDBNull(1) && Convert.ToBoolean(reader.GetValue(1)),
+                    Note = reader.IsDBNull(2) ? null : reader.GetString(2),
+                    DueAt = reader.IsDBNull(3) ? null : reader.GetDateTime(3),
+                    DeliveredAt = reader.IsDBNull(4) ? null : reader.GetDateTime(4),
+                    ResponsibleEmployeeId = reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                    ImagePath = hasImage && !reader.IsDBNull(6) ? reader.GetString(6) : null
+                };
+            }
+            return result;
+        });
     }
 
     public async Task<(bool Ok, string Message)> MarkDeliveredAsync(int orderId, string? username, bool allowed)
@@ -236,8 +298,9 @@ WHERE ExecutionOrderId = @id AND SampleManagerPenaltyAt IS NULL AND SampleDelive
         return await WithConnectionAsync(db, async conn =>
         {
             await using var cmd = conn.CreateCommand();
+            var hasImage = await ColumnsReadyAsync(db, "ExecutionOrders", "SampleImagePath");
             cmd.CommandText = $@"
-SELECT o.SampleRequired, o.SampleNote, o.SampleDueAt, o.SampleDeliveredAt, o.SampleResponsibleEmployeeId
+SELECT o.SampleRequired, o.SampleNote, o.SampleDueAt, o.SampleDeliveredAt, o.SampleResponsibleEmployeeId{(hasImage ? ", o.SampleImagePath" : "")}
 FROM dbo.ExecutionOrders o WHERE {where}";
             Add(cmd, id.Item1, id.Item2);
             await using var reader = await cmd.ExecuteReaderAsync();
@@ -245,11 +308,13 @@ FROM dbo.ExecutionOrders o WHERE {where}";
             return new SampleSnapshot
             {
                 Ready = true,
+                Found = true,
                 Required = !reader.IsDBNull(0) && Convert.ToBoolean(reader.GetValue(0)),
                 Note = reader.IsDBNull(1) ? null : reader.GetString(1),
                 DueAt = reader.IsDBNull(2) ? null : reader.GetDateTime(2),
                 DeliveredAt = reader.IsDBNull(3) ? null : reader.GetDateTime(3),
-                ResponsibleEmployeeId = reader.IsDBNull(4) ? null : reader.GetInt32(4)
+                ResponsibleEmployeeId = reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                ImagePath = hasImage && !reader.IsDBNull(5) ? reader.GetString(5) : null
             };
         });
     }
@@ -368,14 +433,17 @@ public sealed class SampleFreeze
     public bool Known { get; init; }
     public bool Required { get; init; }
     public string? Note { get; init; }
+    public string? ImagePath { get; init; }
     public int? ResponsibleEmployeeId { get; init; }
 }
 
 public sealed class SampleSnapshot
 {
     public bool Ready { get; init; }
+    public bool Found { get; init; }
     public bool Required { get; init; }
     public string? Note { get; init; }
+    public string? ImagePath { get; init; }
     public DateTime? DueAt { get; init; }
     public DateTime? DeliveredAt { get; init; }
     public int? ResponsibleEmployeeId { get; init; }

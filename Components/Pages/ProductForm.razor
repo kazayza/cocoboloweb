@@ -20,6 +20,9 @@
 @inject ISnackbar Snackbar
 @inject IDbContextFactory<db24804Context> DbFactory
 @inject JobOrderReviewService Reviews
+@inject FactoryCostCatalog CostNames
+@inject FactoryCostOrderExport CostExport
+@inject IJSRuntime JS
 
 @if (_isLoading)
 {
@@ -329,6 +332,10 @@ else
                                                          Format="N2" Disabled="@(!CanEditCost)"
                                                          Margin="Margin.Dense" Class="pf-bare" />
                                     </div>
+                                    @if (CanEditCost)
+                                    {
+                                        <button type="button" class="fcs-open" style="margin-top:.35rem;border:0;background:transparent;color:var(--gold-dark, var(--gold));font-weight:800;cursor:pointer;padding:0;" @onclick="OpenCostWorkspace">تفصيل الثلاث باقات</button>
+                                    }
                                 </div>
                             }
                             @if (CanPriceAndCost && ShowSale)
@@ -387,6 +394,10 @@ else
                                                          Format="N2" Disabled="@(!CanEditCost)"
                                                          Margin="Margin.Dense" Class="pf-bare" />
                                     </div>
+                                    @if (CanEditCost)
+                                    {
+                                        <button type="button" class="fcs-open" style="margin-top:.35rem;border:0;background:transparent;color:var(--gold-dark, var(--gold));font-weight:800;cursor:pointer;padding:0;" @onclick="OpenCostWorkspace">تفصيل الثلاث باقات</button>
+                                    }
                                 </div>
                             }
                             @if (CanPriceAndCost && ShowSale)
@@ -445,6 +456,10 @@ else
                                                          Format="N2" Disabled="@(!CanEditCost)"
                                                          Margin="Margin.Dense" Class="pf-bare" />
                                     </div>
+                                    @if (CanEditCost)
+                                    {
+                                        <button type="button" class="fcs-open" style="margin-top:.35rem;border:0;background:transparent;color:var(--gold-dark, var(--gold));font-weight:800;cursor:pointer;padding:0;" @onclick="OpenCostWorkspace">تفصيل الثلاث باقات</button>
+                                    }
                                 </div>
                             }
                             @if (CanPriceAndCost && ShowSale)
@@ -477,7 +492,6 @@ else
                     </div>
                 </MudItem>
             }
-
             <!-- ==================== مدة التصنيع + ملاحظات التصنيع ==================== -->
             @if (IsFactory)
             {
@@ -905,6 +919,10 @@ else
                                     <span>إضافة مكون</span>
                                 </button>
                             </div>
+                            @if (FromJobOrder)
+                            {
+                                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">عدّل القطع ثم احفظ. التغيير يظهر على الجوب أوردر جنب القطعة، وإشعار التكلفة يصل للمصنع لو التعديل يمسها.</MudAlert>
+                            }
 
                             @if (!_componentLinksReady)
                             {
@@ -931,7 +949,7 @@ else
                                                 </div>
                                                 <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Medium" OnClick="@(() => RemoveComponent(component))" />
                                             </div>
-                                            <div class="component-fields">
+                                            <div class="component-fields @(ShowCost ? "with-cost" : "")">
                                                 <div class="form-field">
                                                     <label>@(kind == ComponentKinds.Product ? "المنتج" : "اسم المكون")</label>
                                                     <div class="pf-field-box">
@@ -956,6 +974,25 @@ else
                                                         <MudNumericField T="int" @bind-Value="component.Quantity" Variant="Variant.Outlined" Placeholder="1" Margin="Margin.Dense" Class="pf-bare" />
                                                     </div>
                                                 </div>
+                                                @if (ShowCost)
+                                                {
+                                                    <div class="form-field component-cost-field">
+                                                        <label>ستاندرد</label>
+                                                        <div class="pf-field-box"><span class="pf-cost-read">@PartUnit(component, FactoryCostMath.CClass).ToString("N2")</span></div>
+                                                    </div>
+                                                    <div class="form-field component-cost-field">
+                                                        <label>بريميوم</label>
+                                                        <div class="pf-field-box"><span class="pf-cost-read">@PartUnit(component, FactoryCostMath.Premium).ToString("N2")</span></div>
+                                                    </div>
+                                                    <div class="form-field component-cost-field">
+                                                        <label>إيليت</label>
+                                                        <div class="pf-field-box"><span class="pf-cost-read">@PartUnit(component, FactoryCostMath.Elite).ToString("N2")</span></div>
+                                                    </div>
+                                                    @if (CanEditCost)
+                                                    {
+                                                        <button type="button" class="pf-side-btn component-cost-open" title="تفصيل التكلفة" @onclick="() => OpenComponentCost(component)">تفصيل</button>
+                                                    }
+                                                }
                                             </div>
                                             <button type="button" class="component-toggle" @onclick="() => ToggleComponent(component)">
                                                 @(IsComponentOpen(component) ? "إخفاء التفاصيل" : "تفاصيل القطعة")
@@ -1776,6 +1813,85 @@ else
     </DialogActions>
 </MudDialog>
 
+@if (_costSheetOpen && ShowCost)
+{
+    <div class="fcs-overlay" @onclick="CloseCostSheet">
+        <aside class="fcs-drawer wide" dir="rtl" @onclick:stopPropagation="true">
+            <div class="fcs-drawer-head">
+                <div>
+                    <span>التسعير والمالية</span>
+                    <h2>الثلاث باقات في شاشة واحدة</h2>
+                </div>
+                <button type="button" class="fcs-dialog-x" @onclick="CloseCostSheet">إغلاق</button>
+            </div>
+            <div class="fcs-drawer-body">
+                <div class="fcs-tools">
+                    <button type="button" class="@(_costMode != "parts" ? "solid" : "")" @onclick='() => SetCostMode("sheet")'>المنتج بالكامل</button>
+                    <button type="button" class="@(_costMode == "parts" ? "solid" : "")" @onclick='() => SetCostMode("parts")'>بالمكونات</button>
+                    <button type="button" @onclick="ToggleCostNames">@(_costNamesManage ? "إخفاء إدارة البنود" : "إدارة البنود")</button>
+                    @if (ShowCost)
+                    {
+                        <button type="button" class="solid" disabled="@_exportingCost" @onclick="ExportProductCost">تصدير التكلفة</button>
+                    }
+                </div>
+                @if (_costNamesManage)
+                {
+                    <div class="fcs-manage">
+                        <input maxlength="40" @bind="_costNameDraft" placeholder="اسم بند يظهر في القائمة" />
+                        <button type="button" @onclick="SaveCostName">إضافة للقائمة</button>
+                        @foreach (var item in _costNames.Where(x => x.Id > 0))
+                        {
+                            <div class="fcs-manage-row">
+                                <input maxlength="40" value="@item.Name" @onchange="e => RenameCostName(item.Id, e)" />
+                                <button type="button" @onclick="() => HideCostName(item.Id)">إخفاء</button>
+                            </div>
+                        }
+                    </div>
+                }
+                @if (_costMode == "parts")
+                {
+                    <div class="fcs-roll-head"><span>المكوّن</span><span>ستاندرد</span><span>بريميوم</span><span>إيليت</span><span></span></div>
+                    @foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+                    {
+                        <div class="fcs-roll-row">
+                            <div>
+                                <strong>@ComponentDisplay(component)</strong>
+                                <span>الكمية @PartQty(component)</span>
+                            </div>
+                            <strong>@PartLine(component, FactoryCostMath.CClass).ToString("N2")</strong>
+                            <strong>@PartLine(component, FactoryCostMath.Premium).ToString("N2")</strong>
+                            <strong>@PartLine(component, FactoryCostMath.Elite).ToString("N2")</strong>
+                            <button type="button" @onclick="() => TogglePartDetail(component.ComponentId)">@(_openCostComponentId == component.ComponentId ? "إخفاء" : "تفصيل")</button>
+                        </div>
+                        @if (_openCostComponentId == component.ComponentId)
+                        {
+                            <FactoryCostGrid Standard="PartSheet(component.ComponentId, FactoryCostMath.CClass)" Premium="PartSheet(component.ComponentId, FactoryCostMath.Premium)" Elite="PartSheet(component.ComponentId, FactoryCostMath.Elite)" Names="_costNames" Changed="OnPartGridChanged" />
+                        }
+                    }
+                    @if (_model.ProductComponents.Any(c => c.ComponentId <= 0))
+                    {
+                        <p>المكوّنات الجديدة تظهر هنا بعد حفظ المنتج.</p>
+                    }
+                    <div class="fcs-roll-row fcs-roll-total">
+                        <span>تكلفة المنتج</span>
+                        <strong>@ComponentTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
+                        <strong>@ComponentTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
+                        <strong>@ComponentTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
+                        <span></span>
+                    </div>
+                }
+                else
+                {
+                    <FactoryCostGrid Standard="SheetOf(FactoryCostMath.CClass)" Premium="SheetOf(FactoryCostMath.Premium)" Elite="SheetOf(FactoryCostMath.Elite)" Names="_costNames" Changed="OnProductGridChanged" />
+                }
+                <button type="button" class="fcs-apply" @onclick="ApplyAllAndClose">تطبيق الثلاث باقات على خانات التكلفة</button>
+            </div>
+        </aside>
+    </div>
+}
+
+
+
 <style>
 
     /* ============================
@@ -2561,6 +2677,10 @@ else
         grid-template-columns: minmax(0, 2fr) minmax(140px, 1fr);
         gap: 1rem;
     }
+    .component-fields.with-cost { grid-template-columns: minmax(140px, 1fr) 108px repeat(3, minmax(96px, .55fr)) 48px; align-items: end; }
+    .component-cost-field { min-width: 0; }
+    .pf-cost-read { display: flex; align-items: center; min-height: 46px; font-weight: 800; color: var(--mud-palette-text-primary); }
+    .component-cost-open { align-self: end; }
 
     .component-fields .form-field { margin: 0; }
 
@@ -3486,6 +3606,44 @@ else
         border-width: 1px;
     }
     .product-form-page .mud-input-label.mud-input-label-mud-input-outlined.mud-focused { color: var(--gold-dark) !important; }
+    .fcs-overlay { position: fixed; inset: 0; z-index: 2000; display: flex; justify-content: flex-start; background: rgba(10, 22, 40, .45); }
+    .fcs-drawer { width: min(920px, 96vw); height: 100%; background: #fff; color: #0f172a; display: flex; flex-direction: column; box-shadow: 8px 0 36px rgba(10, 22, 40, .22); }
+    .fcs-drawer.wide { width: min(1180px, 98vw); }
+    .fcs-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; padding: .9rem 1rem; background: #0A1628; color: #fff; border-bottom: 3px solid #D4AF37; }
+    .fcs-drawer-head span { color: #F6E7B4; font-size: .75rem; font-weight: 800; }
+    .fcs-drawer-head h2 { margin: .15rem 0 0; font-size: 1.15rem; color: #fff; }
+    .fcs-dialog-x { border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: #fff; font-weight: 800; cursor: pointer; height: 36px; padding: 0 .8rem; }
+    .fcs-drawer-body { flex: 1; overflow: auto; padding: .9rem 1rem 1.2rem; }
+    .fcs-tools { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .8rem; }
+    .fcs-tools button, .fcs-apply, .fcs-manage button { border: 1px solid #D4AF37; background: #fff8e6; color: #0A1628; border-radius: 999px; padding: .45rem .8rem; font-weight: 800; cursor: pointer; }
+    .fcs-tools button.solid, .fcs-apply { background: #0A1628; color: #fff; border-color: #0A1628; }
+    .fcs-manage { display: flex; flex-direction: column; gap: .4rem; margin: 0 0 .8rem; padding: .7rem; border: 1px solid #E2E8F0; border-radius: 12px; background: #F8FAFC; }
+    .fcs-manage-row { display: grid; grid-template-columns: 1fr auto; gap: .4rem; }
+    .fcs-line { display: grid; grid-template-columns: 1.1fr 1.2fr 1fr 130px 64px; gap: .45rem; align-items: end; margin-bottom: .55rem; }
+    .fcs-line label { display: flex; flex-direction: column; gap: .25rem; font-size: .75rem; font-weight: 800; color: #334155; }
+    .fcs-line input, .fcs-calc input, .fcs-manage input { height: 48px; width: 100%; border: 1px solid var(--mud-palette-divider); border-radius: 12px; background: var(--mud-palette-background); color: var(--mud-palette-text-primary); padding: 0 .7rem; font-size: 1rem; }
+    .fcs-manage input:focus { outline: none; border-color: var(--gold); background: var(--mud-palette-surface); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .fcs-del { height: 42px; border: 0; background: transparent; color: #b42318; font-weight: 800; cursor: pointer; }
+    .fcs-calc, .fcs-grand { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .55rem .75rem; border-radius: 10px; background: #f8fafc; margin-top: .35rem; font-weight: 800; }
+    .fcs-calc input { width: 150px; text-align: end; }
+    .fcs-grand { background: #0A1628; color: #fff; }
+    .fcs-grand strong { color: #F6E7B4; }
+    .fcs-apply { display: block; width: 100%; border-radius: 12px; height: 44px; margin-top: .8rem; }
+    .fcs-roll { display: flex; flex-direction: column; gap: .45rem; }
+    .fcs-roll-head, .fcs-roll-row { display: grid; grid-template-columns: minmax(0, 1.3fr) 116px 116px 116px 72px; gap: .4rem; align-items: center; }
+    .fcs-roll-head { color: var(--mud-palette-text-secondary); font-size: .75rem; font-weight: 800; padding: .2rem .8rem; }
+    .fcs-roll-head span:nth-child(n+2):nth-child(-n+4) { text-align: center; color: var(--mud-palette-drawer-background, #0A1628); background: var(--gold-subtle); border: 1px solid var(--gold-border); border-radius: 10px; padding: .35rem .2rem; }
+    .fcs-roll-row { padding: .7rem .8rem; border: 1px solid var(--mud-palette-divider); border-radius: 12px; background: var(--mud-palette-surface); }
+    .fcs-roll-row > strong { text-align: end; color: var(--mud-palette-text-primary); }
+    .fcs-roll-row strong { display: block; }
+    .fcs-roll-row span { color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 800; }
+    .fcs-roll-row button { height: 40px; border: 1px solid var(--gold-border); border-radius: 12px; background: var(--gold-subtle); color: var(--mud-palette-text-primary); font-weight: 800; cursor: pointer; }
+    .fcs-roll-total { background: var(--mud-palette-drawer-background, #0A1628); color: #fff; }
+    .fcs-roll-total span, .fcs-roll-total strong { color: var(--gold-light, #F6E7B4); }
+    @@media (max-width: 800px) {
+        .fcs-line { grid-template-columns: 1fr; }
+        .fcs-drawer { width: 100%; }
+    }
 
 </style>
 
@@ -3594,6 +3752,9 @@ else
     [Parameter] public int? Id { get; set; }
     [SupplyParameterFromQuery(Name = "customer")] public int? CustomerFromQuery { get; set; }
     [SupplyParameterFromQuery(Name = "sent")] public int? SentFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "from")] public string? FromQuery { get; set; }
+    private bool FromJobOrder => string.Equals(FromQuery, "job", StringComparison.OrdinalIgnoreCase);
 
     // ============================
     // State
@@ -3819,6 +3980,399 @@ private List<AuditParsedField> _auditNewFields = new();
     // ============================
     // Computed Properties (Pricing)
     // ============================
+    private string _costTier = FactoryCostMath.CClass;
+    private string _costMode = "sheet";
+    private string _costSource = "sheet";
+    private int? _costComponentId;
+    private int? _openCostComponentId;
+    private bool _costSheetOpen;
+    private bool _costSheetDirty;
+    private bool _costNamesManage;
+    private bool _costNamesLoaded;
+    private string _costNameDraft = "";
+    private List<FactoryCostItemName> _costNames = FactoryCostCatalog.Defaults.Select(name => new FactoryCostItemName { Name = name }).ToList();
+    private Dictionary<string, FactoryCostTierSheet> _costSheets = FactoryCostMath.CreateEmpty();
+    private Dictionary<int, Dictionary<string, FactoryCostTierSheet>> _componentSheets = new();
+
+    private bool HasSavedComponents => _model.ProductComponents.Any(c => c.ComponentId > 0);
+    private string CostOpenLabel => HasSavedComponents ? "تجميع تكلفة المكونات" : "أدخل تفصيل التكلفة";
+    private string ProductCostTier => _model.PricingType is FactoryCostMath.Premium or FactoryCostMath.Elite or FactoryCostMath.CClass ? _model.PricingType! : FactoryCostMath.CClass;
+    private string ActorName => string.IsNullOrWhiteSpace(_currentUserName) ? "النظام" : _currentUserName;
+    private bool _exportingCost;
+    private string CostComponentName => _model.ProductComponents.FirstOrDefault(c => c.ComponentId == _costComponentId)?.ComponentName is { Length: > 0 } name ? name : "مكون";
+
+    private FactoryCostTierSheet CurrentCostSheet
+    {
+        get
+        {
+            if (_costComponentId is int id)
+                return PartSheet(id, _costTier);
+            if (!_costSheets.TryGetValue(_costTier, out var sheet))
+            {
+                sheet = new FactoryCostTierSheet { Tier = _costTier };
+                _costSheets[_costTier] = sheet;
+            }
+            return sheet;
+        }
+    }
+
+    private FactoryCostTierSheet PartSheet(int id, string tier)
+    {
+        if (!_componentSheets.TryGetValue(id, out var tiers))
+        {
+            tiers = FactoryCostMath.CreateEmpty();
+            _componentSheets[id] = tiers;
+        }
+        return tiers[tier];
+    }
+
+    private FactoryCostTierSheet SheetOf(string tier)
+    {
+        if (!_costSheets.TryGetValue(tier, out var sheet))
+        {
+            sheet = new FactoryCostTierSheet { Tier = tier };
+            _costSheets[tier] = sheet;
+        }
+        return sheet;
+    }
+
+    private async Task OpenCostWorkspace()
+    {
+        _costComponentId = null;
+        _costMode = HasSavedComponents ? "parts" : "sheet";
+        _costSource = _costMode == "parts" ? "parts" : "sheet";
+        _activeTab = 1;
+        _costSheetOpen = true;
+        if (!_costNamesLoaded)
+            await LoadCostNamesAsync();
+    }
+
+    private void SetCostMode(string mode)
+    {
+        _costMode = mode == "parts" ? "parts" : "sheet";
+        _costSource = _costMode;
+    }
+
+    private void TogglePartDetail(int componentId)
+        => _openCostComponentId = _openCostComponentId == componentId ? null : componentId;
+
+    private Task OnProductGridChanged()
+    {
+        foreach (var sheet in _costSheets.Values)
+            sheet.Touched = true;
+        _costSource = "sheet";
+        _costSheetDirty = true;
+        _isDirty = true;
+        ApplyCostSheetsToModel();
+        return Task.CompletedTask;
+    }
+
+    private Task OnPartGridChanged()
+    {
+        foreach (var sheet in _componentSheets.Values.SelectMany(x => x.Values))
+            sheet.Touched = true;
+        _costSource = "parts";
+        _costSheetDirty = true;
+        _isDirty = true;
+        ApplyComponentRollup();
+        return Task.CompletedTask;
+    }
+
+    private async Task ExportProductCost()
+    {
+        if (!ShowCost || _exportingCost) return;
+        if (_model.ProductId <= 0)
+        {
+            Snackbar.Add("احفظ المنتج أولاً، ثم صدّر التكلفة.", Severity.Warning);
+            return;
+        }
+        _exportingCost = true;
+        try
+        {
+            var bytes = await CostExport.BuildAsync(_model.Customer ?? 0, _selectedCustomer?.PartyName ?? "", _selectedCustomer?.Phone, new[] { _model.ProductId });
+            var safe = string.Concat((_model.ProductName ?? "منتج").Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+            if (string.IsNullOrWhiteSpace(safe)) safe = _model.ProductId.ToString();
+            await JS.InvokeVoidAsync("downloadFile", $"تكلفة-{safe}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Convert.ToBase64String(bytes));
+            Snackbar.Add("تم تنزيل ملف التكلفة.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء ملف التكلفة." : ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _exportingCost = false;
+        }
+    }
+
+    private void ApplyAllAndClose()
+    {
+        if (_costSource == "parts") ApplyComponentRollup();
+        else ApplyCostSheetsToModel();
+        _costSheetDirty = true;
+        _isDirty = true;
+        CloseCostSheet();
+    }
+
+    private async Task OpenCostSheet(string tier)
+    {
+        _costTier = string.IsNullOrWhiteSpace(tier) ? FactoryCostMath.CClass : tier;
+        _costComponentId = null;
+        _costMode = HasSavedComponents ? "rollup" : "sheet";
+        if (_costMode == "sheet" && CurrentCostSheet.Lines.Count == 0)
+            CurrentCostSheet.Lines.Add(new FactoryCostLine());
+        _activeTab = 1;
+        _costSheetOpen = true;
+        if (!_costNamesLoaded)
+            await LoadCostNamesAsync();
+    }
+
+    private async Task OpenComponentCost(ProductComponent component, bool keepTier = false)
+    {
+        if (component.ComponentId <= 0)
+        {
+            Snackbar.Add("احفظ المنتج الأول عشان المكوّن ياخد رقم، وبعدين افتح تفصيله.", Severity.Warning);
+            return;
+        }
+        _costComponentId = component.ComponentId;
+        _openCostComponentId = component.ComponentId;
+        _costMode = "parts";
+        _costSource = "parts";
+        _activeTab = 1;
+        _costSheetOpen = true;
+        if (!_costNamesLoaded)
+            await LoadCostNamesAsync();
+    }
+
+    private void BackToCostRollup()
+    {
+        _costComponentId = null;
+        _costMode = "rollup";
+    }
+
+    private void SwitchCostTier(string tier) => _costTier = tier;
+
+    private string ComponentDisplay(ProductComponent component)
+        => string.IsNullOrWhiteSpace(component.ComponentName) ? "مكون" : component.ComponentName.Trim();
+
+    private string ComponentUnitText(ProductComponent component)
+        => component.ComponentId <= 0 ? "بعد الحفظ" : PartUnit(component, ProductCostTier).ToString("N2");
+
+    private string ComponentLineText(ProductComponent component)
+        => component.ComponentId <= 0 ? "—" : PartLine(component, ProductCostTier).ToString("N2");
+
+    private int PartQty(ProductComponent component) => component.Quantity > 0 ? component.Quantity : 1;
+
+    private decimal PartUnit(ProductComponent component, string? tier = null)
+    {
+        var key = tier ?? _costTier;
+        if (component.ComponentId <= 0 || !_componentSheets.TryGetValue(component.ComponentId, out var tiers) || !tiers.TryGetValue(key, out var sheet))
+            return 0;
+        return FactoryCostMath.Total(sheet);
+    }
+
+    private decimal PartLine(ProductComponent component, string? tier = null)
+        => FactoryCostMath.Round(PartUnit(component, tier) * PartQty(component));
+
+    private decimal ComponentTierTotal(string tier)
+        => FactoryCostMath.Round(_model.ProductComponents.Where(c => c.ComponentId > 0).Sum(c => PartLine(c, tier)));
+
+    private bool HasComponentCostData()
+        => _componentSheets.Values.SelectMany(x => x.Values).Any(sheet => sheet.HasAmounts || sheet.LoadedWithData);
+
+    private void ApplyComponentRollup()
+    {
+        if (!HasComponentCostData()) return;
+        foreach (var tier in new[] { FactoryCostMath.CClass, FactoryCostMath.Premium, FactoryCostMath.Elite })
+        {
+            if (!_componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData)))
+                continue;
+            var total = ComponentTierTotal(tier);
+            if (tier == FactoryCostMath.Premium) PremiumCost = total;
+            else if (tier == FactoryCostMath.Elite) EliteCost = total;
+            else CClassCost = total;
+        }
+    }
+
+    private void ApplyRollupAndClose()
+    {
+        ApplyComponentRollup();
+        _costSheetDirty = true;
+        _isDirty = true;
+        CloseCostSheet();
+    }
+
+    private async Task LoadCostNamesAsync()
+    {
+        try
+        {
+            _costNames = (await CostNames.ListAsync()).ToList();
+        }
+        catch
+        {
+            _costNames = FactoryCostCatalog.Defaults.Select(name => new FactoryCostItemName { Name = name }).ToList();
+        }
+        _costNamesLoaded = true;
+    }
+
+    private void ToggleCostNames() => _costNamesManage = !_costNamesManage;
+
+    private async Task SaveCostName()
+    {
+        var (ok, message) = await CostNames.AddAsync(_costNameDraft, _currentUserName);
+        Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+        if (!ok) return;
+        _costNameDraft = "";
+        await LoadCostNamesAsync();
+    }
+
+    private async Task RenameCostName(int id, ChangeEventArgs e)
+    {
+        var (ok, message) = await CostNames.RenameAsync(id, e.Value?.ToString());
+        Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+        if (ok) await LoadCostNamesAsync();
+    }
+
+    private async Task HideCostName(int id)
+    {
+        var (ok, message) = await CostNames.HideAsync(id);
+        Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+        if (ok) await LoadCostNamesAsync();
+    }
+
+    private void AddCostLine(string? name)
+    {
+        CurrentCostSheet.Lines.Add(new FactoryCostLine { Name = name ?? "" });
+        _ = OnCostSheetChanged();
+    }
+
+    private void RemoveCostLine(FactoryCostLine line)
+    {
+        CurrentCostSheet.Lines.Remove(line);
+        _ = OnCostSheetChanged();
+    }
+
+    private void SetLineText(FactoryCostLine line, string field, ChangeEventArgs e)
+    {
+        var value = e.Value?.ToString() ?? "";
+        if (field == "name") line.Name = value;
+        else if (field == "statement") line.Statement = value;
+        else line.Notes = value;
+        _ = OnCostSheetChanged();
+    }
+
+    private void SetLineAmount(FactoryCostLine line, ChangeEventArgs e)
+    {
+        line.Amount = ParseCost(e.Value);
+        _ = OnCostSheetChanged();
+    }
+
+    private void SetPack(ChangeEventArgs e)
+    {
+        CurrentCostSheet.Packaging = ParseCost(e.Value);
+        _ = OnCostSheetChanged();
+    }
+
+    private void SetInternal(ChangeEventArgs e)
+    {
+        CurrentCostSheet.InternalTransport = ParseCost(e.Value);
+        _ = OnCostSheetChanged();
+    }
+
+    private void SetDelivery(ChangeEventArgs e)
+    {
+        CurrentCostSheet.Delivery = ParseCost(e.Value);
+        _ = OnCostSheetChanged();
+    }
+
+    private static decimal ParseCost(object? value)
+    {
+        var text = value?.ToString();
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        return decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.CurrentCulture, out var current)
+            || decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out current)
+            ? FactoryCostMath.NonNegative(current)
+            : 0;
+    }
+
+    private void CloseCostSheet() => _costSheetOpen = false;
+
+    private static string CostTierLabel(string tier) => tier switch
+    {
+        FactoryCostMath.Premium => "بريميوم",
+        FactoryCostMath.Elite => "إيليت",
+        _ => "ستاندرد"
+    };
+
+    private Task OnCostTierChanged(string tier)
+    {
+        _costTier = string.IsNullOrWhiteSpace(tier) ? FactoryCostMath.CClass : tier;
+        return Task.CompletedTask;
+    }
+
+    private Task OnCostSheetChanged()
+    {
+        CurrentCostSheet.Touched = true;
+        _costSheetDirty = true;
+        _isDirty = true;
+        if (_costComponentId != null)
+            ApplyComponentRollup();
+        else
+            ApplyCostSheetsToModel();
+        return Task.CompletedTask;
+    }
+
+    private void ApplyCostSheetsToModel()
+    {
+        ApplyTier(FactoryCostMath.CClass, value => CClassCost = value);
+        ApplyTier(FactoryCostMath.Premium, value => PremiumCost = value);
+        ApplyTier(FactoryCostMath.Elite, value => EliteCost = value);
+    }
+
+    private void ApplyTier(string tier, Action<decimal?> setCost)
+    {
+        if (!_costSheets.TryGetValue(tier, out var sheet)) return;
+        if (!sheet.Touched && !sheet.HasAmounts) return;
+        if (!sheet.HasAmounts && !sheet.LoadedWithData) return;
+        setCost(FactoryCostMath.Total(sheet));
+    }
+
+    private async Task LoadCostSheetsAsync(int productId)
+    {
+        var rows = await Db.PriceHistories.AsNoTracking()
+            .Where(x => x.ProductId == productId && (x.PriceType == FactoryCostSheetStore.PriceType || x.PriceType == FactoryCostSheetStore.PartType))
+            .ToListAsync();
+        _costSheets = FactoryCostSheetStore.Read(rows);
+        _componentSheets = FactoryCostSheetStore.ReadParts(rows);
+        _costSource = HasComponentCostData() ? "parts" : "sheet";
+        _costSheetDirty = false;
+    }
+
+    private async Task WriteCostSheetsAsync()
+    {
+        var batchRows = await Db.PriceHistories
+            .Where(x => x.ProductId == _model.ProductId && (x.PriceType == FactoryCostSheetStore.PriceType || x.PriceType == FactoryCostSheetStore.PartType))
+            .ToListAsync();
+        var batch = (batchRows.Count == 0 ? 0 : batchRows.Max(x => x.OldPrice ?? 0)) + 1;
+        Db.PriceHistories.RemoveRange(batchRows);
+        var customerId = _model.Customer is int customer && customer > 0 ? customer : (int?)null;
+        var user = _currentUserName ?? "System";
+        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildRows(_model.ProductId, user, customerId, _costSheets, batch));
+        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildPartRows(_model.ProductId, user, customerId, _componentSheets, batch));
+        await Db.SaveChangesAsync();
+        foreach (var sheet in _costSheets.Values.Concat(_componentSheets.Values.SelectMany(x => x.Values)))
+        {
+            sheet.Touched = false;
+            sheet.LoadedWithData = sheet.HasAmounts || sheet.Lines.Count > 0;
+        }
+        _costSheetDirty = false;
+    }
+
+    private IQueryable<PriceHistory> VisiblePriceHistory(int productId) =>
+        Db.PriceHistories.Where(ph => ph.ProductId == productId
+            && ph.PriceType != FactoryCostSheetStore.PriceType
+            && ph.PriceType != FactoryCostSheetStore.PartType);
+
     private decimal? CClassCost
     {
         get => _model.PurchasePriceCClass;
@@ -3874,6 +4428,8 @@ private List<AuditParsedField> _auditNewFields = new();
             }
             if (SentFromQuery == 1 && _model.ProductId > 0)
                 _showJobSpecChoices = true;
+            if (string.Equals(TabFromQuery, "components", StringComparison.OrdinalIgnoreCase))
+                _activeTab = 2;
         }
         catch (Exception ex)
         {
@@ -3927,11 +4483,9 @@ private List<AuditParsedField> _auditNewFields = new();
         UpdateMarginDisplay();
         await LoadFactoryAlternatives();
         await LoadComponentLinksAsync();
+        await LoadCostSheetsAsync(productId);
 
-        _priceHistories = await Db.PriceHistories
-            .Where(ph => ph.ProductId == productId)
-            .OrderByDescending(ph => ph.ChangedAt)
-            .ToListAsync();
+        _priceHistories = await VisiblePriceHistory(productId).OrderByDescending(ph => ph.ChangedAt).ToListAsync();
 
         // ✅ تحميل سجل المراجعة (Audit Trail)
         _auditLogs = await Db.AuditLogs
@@ -4331,7 +4885,7 @@ if (IsAdmin)
             StatusIds.Priced => "تم التسعير",
             StatusIds.PriceChangeRequested => "طلب تعديل السعر",
             StatusIds.PriceApproved => "السعر معتمد",
-            StatusIds.PriceRejected => "السعر مرفوض",
+            StatusIds.PriceRejected => "لا يمكن التسعير",
             StatusIds.SalePriceChangeRequested => "طلب تعديل سعر البيع",
             StatusIds.CostChangeRequested => "طلب تعديل التكلفة",
             _ => _statuses.FirstOrDefault(s => s.PricingStatusId == statusId)?.StatusName ?? "غير محدد"
@@ -4358,7 +4912,7 @@ if (IsAdmin)
             StatusIds.Priced => "التسعير مكتمل ويمكن استخدام المنتج.",
             StatusIds.PriceChangeRequested => "طُلب تعديل السعر قبل الاعتماد.",
             StatusIds.PriceApproved => "السعر معتمد.",
-            StatusIds.PriceRejected => "السعر مرفوض ويحتاج مراجعة.",
+            StatusIds.PriceRejected => "المصنع امتنع عن التسعير. السبب على الجوب أوردر، والسعر السابق لا يسري.",
             StatusIds.SalePriceChangeRequested => "طُلب تعديل سعر البيع بعد التسعير.",
             StatusIds.CostChangeRequested => "طُلب تعديل التكلفة.",
             _ => status.Description ?? ""
@@ -4734,7 +5288,7 @@ if (IsAdmin)
     // Navigation & Dialogs
     // ============================
     private void GoBack() => Navigation.NavigateTo("/products");
-    private bool CanOpenJobSpec => _model.ProductId > 0 && _model.PricingStatusId is StatusIds.WaitingForPricing or StatusIds.PriceChangeRequested or StatusIds.CostChangeRequested or StatusIds.SalePriceChangeRequested;
+    private bool CanOpenJobSpec => _model.ProductId > 0 && _model.PricingStatusId is StatusIds.WaitingForPricing or StatusIds.PriceChangeRequested or StatusIds.CostChangeRequested or StatusIds.SalePriceChangeRequested or StatusIds.PriceRejected;
     private string JobSpecUrl() => _model.Customer is int customerId && customerId > 0
         ? $"/customers/{customerId}/job-spec?product={_model.ProductId}"
         : $"/products/{_model.ProductId}/job-spec";
@@ -4769,10 +5323,7 @@ if (IsAdmin)
         {
             if (!IsNewProduct)
             {
-                _priceHistories = await Db.PriceHistories
-                    .Where(ph => ph.ProductId == _model.ProductId)
-                    .OrderByDescending(ph => ph.ChangedAt)
-                    .ToListAsync();
+                _priceHistories = await VisiblePriceHistory(_model.ProductId).OrderByDescending(ph => ph.ChangedAt).ToListAsync();
             }
             _showHistoryDialog = true;
         }
@@ -5258,6 +5809,16 @@ private void CloseAlternativeImagePreview()
             if (!ValidateProduct()) return;
 
             _model.Customer = _selectedCustomer?.PartyId;
+            if (CanEditCost)
+            {
+                if (_costSource == "parts" && HasComponentCostData()) ApplyComponentRollup();
+                else ApplyCostSheetsToModel();
+            }
+            if (!isDraft)
+            {
+                try { await SnapshotJobSpecAsync(); }
+                catch (Exception ex) { Console.WriteLine($"[ProductForm] Job spec snapshot: {ex.Message}"); }
+            }
 
             var ctx = new SaveContext
             {
@@ -5309,6 +5870,8 @@ private void CloseAlternativeImagePreview()
             }
             if (!isDraft && _model.ProductId > 0 && await ComponentChangeTouchesCostAsync())
                 ctx.SpecCostReview = true;
+            if (!isDraft && JobSpecMemoryTouchesCost())
+                ctx.SpecCostReview = true;
 
             // ─── الخطوة 4: إرسال الإشعارات (لو فشلت مش مشكلة) ───
             try
@@ -5324,13 +5887,25 @@ private void CloseAlternativeImagePreview()
                 await SaveSpecDraftsAsync(SpecOwners.Product, _model.ProductId, _productSpecDrafts);
             if (_model.ProductId > 0)
                 await SaveComponentExtrasAsync();
+            if (!isDraft)
+            {
+                try { await WriteJobSpecChangesAsync(); }
+                catch (Exception ex) { Console.WriteLine($"[ProductForm] Job spec log: {ex.Message}"); }
+            }
+            if (CanEditCost && _costSheetDirty && _model.ProductId > 0)
+            {
+                try { await WriteCostSheetsAsync(); }
+                catch (Exception ex) { Console.WriteLine($"[ProductForm] Cost sheet: {ex.Message}"); }
+            }
 
             _isDirty = false;
             Snackbar.Add(isDraft ? "تم حفظ المسودة بنجاح" : "تم الحفظ بنجاح", Severity.Success);
             var sentNow = !isDraft && !_saveDirect && _model.ProductId > 0
                 && _model.PricingStatusId == StatusIds.WaitingForPricing
                 && (ctx.IsNew || ctx.SentForPricing);
-            if (sentNow)
+            if (!isDraft && FromJobOrder && _model.ProductId > 0)
+                Navigation.NavigateTo(JobSpecUrl());
+            else if (sentNow)
                 Navigation.NavigateTo($"/products/form/{_model.ProductId}?sent=1", forceLoad: true);
             else
                 GoBack();
@@ -5632,7 +6207,7 @@ private void CloseAlternativeImagePreview()
             else
                 await NotifyRole(Roles.Factory,
                     "منتج جديد يحتاج تسعير",
-                    $"تم إضافة منتج جديد: {productInfo} للعميل: {customerInfo}. برجاء التسعير.");
+                    $"أضاف {ActorName} منتجاً جديداً: {productInfo} للعميل: {customerInfo}. برجاء التسعير.");
             await NotifyDesignReviewAsync(productInfo, customerInfo);
         }
 
@@ -5644,13 +6219,13 @@ private void CloseAlternativeImagePreview()
                 : "";
             foreach (var role in new[] { Roles.Sales, Roles.Admin, Roles.AccountManager, Roles.SalesManager })
                 await NotifyRole(role, "تم تسعير منتج",
-                    $"تم إدخال سعر بيع جديد للمنتج: {productInfo} للعميل: {customerInfo} {pricingInfo}{periodInfo}");
+                    $"سعّر {ActorName} المنتج: {productInfo} للعميل: {customerInfo} {pricingInfo}{periodInfo}");
         }
 
         if (ctx.SalePriceChanged && CanPriceAndCost)
             foreach (var role in new[] { Roles.Sales, Roles.SalesManager })
                 await NotifyRole(role, "تعديل سعر بيع",
-                    $"تم تعديل سعر بيع للمنتج: {productInfo} للعميل: {customerInfo}");
+                    $"عدّل {ActorName} سعر بيع المنتج: {productInfo} للعميل: {customerInfo}");
 
         if (ctx.SpecCostReview)
             await RaiseSpecCostReviewAsync(customerInfo);
@@ -5658,8 +6233,15 @@ private void CloseAlternativeImagePreview()
 
     private async Task RaiseSpecCostReviewAsync(string customerInfo)
     {
-        if (_model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved or StatusIds.CostChangeRequested))
+        if (_model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved or StatusIds.CostChangeRequested or StatusIds.PriceRejected))
             return;
+        var refusalReason = _model.PricingStatusId == StatusIds.PriceRejected
+            ? await Db.PriceHistories.AsNoTracking()
+                .Where(h => h.ProductId == _model.ProductId && h.PriceType == JobSpecChangeLog.NoPriceType)
+                .OrderByDescending(h => h.ChangedAt)
+                .Select(h => h.ChangeReason)
+                .FirstOrDefaultAsync()
+            : null;
         var was = _model.PricingStatusId;
         if (was != StatusIds.CostChangeRequested)
         {
@@ -5677,7 +6259,9 @@ private void CloseAlternativeImagePreview()
             ChangeReason = "تعديل مواصفات يمس التكلفة"
         });
         await Db.SaveChangesAsync();
-        var text = $"تغيّرت مواصفات المنتج {_model.ProductName} للعميل {customerInfo}. راجعوا التكلفة والمدة. سعر البيع لا يُكتب من المصنع، وأمر التنفيذ المعتمد لا يتغيّر.";
+        var text = $"عدّل {ActorName} مواصفات المنتج {_model.ProductName} للعميل {customerInfo}. راجعوا التكلفة والمدة. سعر البيع لا يُكتب من المصنع، وأمر التنفيذ المعتمد لا يتغيّر.";
+        if (!string.IsNullOrWhiteSpace(refusalReason))
+            text += $" سبب الامتناع السابق: {refusalReason.Trim()}";
         if (_model.Customer is int customerId && customerId > 0)
         {
             await using var reviewDb = await DbFactory.CreateDbContextAsync();
@@ -5688,9 +6272,185 @@ private void CloseAlternativeImagePreview()
             await NotifyRole(role, "مراجعة تكلفة المواصفات", text);
     }
 
+    private List<JobCompSnap> _jobCompSnap = new();
+    private Dictionary<int, List<SpecAnswerDto>> _jobAnswerSnap = new();
+    private bool _jobSnapReady;
+
+    private sealed class JobCompSnap
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = "";
+        public int Qty { get; set; }
+        public int? Linked { get; set; }
+    }
+
+    private async Task SnapshotJobSpecAsync()
+    {
+        _jobSnapReady = false;
+        _jobCompSnap = new();
+        _jobAnswerSnap = new();
+        if (IsNewProduct || _model.ProductId <= 0) return;
+        _jobCompSnap = await Db.ProductComponents.AsNoTracking()
+            .Where(c => c.ProductId == _model.ProductId)
+            .Select(c => new JobCompSnap
+            {
+                Id = c.ComponentId,
+                Name = c.ComponentName,
+                Qty = c.Quantity,
+                Linked = c.LinkedProductId
+            })
+            .ToListAsync();
+        foreach (var row in _jobCompSnap)
+            _jobAnswerSnap[row.Id] = await SpecService.GetAnswersAsync(SpecOwners.Component, row.Id);
+        _jobAnswerSnap[0] = await SpecService.GetAnswersAsync(SpecOwners.Product, _model.ProductId);
+        _jobSnapReady = true;
+    }
+
+    private bool JobSpecMemoryTouchesCost()
+    {
+        if (!_jobSnapReady || _model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved or StatusIds.PriceRejected))
+            return false;
+        var oldById = _jobCompSnap.ToDictionary(x => x.Id);
+        var currentIds = _model.ProductComponents.Where(c => c.ComponentId > 0).Select(c => c.ComponentId).ToHashSet();
+        if (_jobCompSnap.Any(x => !currentIds.Contains(x.Id)) || _model.ProductComponents.Any(c => c.ComponentId <= 0))
+            return true;
+        foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+        {
+            if (!oldById.TryGetValue(component.ComponentId, out var old)) return true;
+            if (old.Qty != component.Quantity || old.Linked != component.LinkedProductId) return true;
+            if (KindOf(component) != ComponentKinds.Piece) continue;
+            var drafts = ComponentDrafts(component);
+            _jobAnswerSnap.TryGetValue(component.ComponentId, out var oldAnswers);
+            oldAnswers ??= new();
+            var ids = oldAnswers.Select(a => a.QuestionId).Union(drafts.Keys).Distinct();
+            foreach (var questionId in ids)
+            {
+                var question = _specQuestions.FirstOrDefault(q => q.QuestionId == questionId);
+                if (question == null || !JobSpecChangeLog.TouchesCost(question)) continue;
+                var oldAnswer = oldAnswers.FirstOrDefault(a => a.QuestionId == questionId);
+                drafts.TryGetValue(questionId, out var next);
+                if (!JobSpecChangeLog.Same(oldAnswer, next)) return true;
+            }
+        }
+        return ProductSpecTouchesCost();
+    }
+
+    private bool ProductSpecTouchesCost()
+    {
+        _jobAnswerSnap.TryGetValue(0, out var oldAnswers);
+        oldAnswers ??= new();
+        foreach (var questionId in oldAnswers.Select(a => a.QuestionId).Union(_productSpecDrafts.Keys).Distinct())
+        {
+            var question = _specQuestions.FirstOrDefault(q => q.QuestionId == questionId);
+            if (question == null || !JobSpecChangeLog.TouchesCost(question)) continue;
+            var oldAnswer = oldAnswers.FirstOrDefault(a => a.QuestionId == questionId);
+            _productSpecDrafts.TryGetValue(questionId, out var next);
+            if (!JobSpecChangeLog.Same(oldAnswer, next)) return true;
+        }
+        return false;
+    }
+
+    private async Task WriteJobSpecChangesAsync()
+    {
+        if (!_jobSnapReady || _model.ProductId <= 0) return;
+        var now = DateTime.Now;
+        var by = _currentUserName ?? "System";
+        var customerId = _model.Customer is int customer && customer > 0 ? customer : (int?)null;
+        var questions = _specQuestions.ToDictionary(q => q.QuestionId);
+        var oldById = _jobCompSnap.ToDictionary(x => x.Id);
+        var current = _model.ProductComponents.Where(c => c.ComponentId > 0).ToList();
+        var currentIds = current.Select(c => c.ComponentId).ToHashSet();
+        var linkIds = _jobCompSnap.Where(x => x.Linked.HasValue).Select(x => x.Linked!.Value)
+            .Union(current.Where(c => c.LinkedProductId.HasValue).Select(c => c.LinkedProductId!.Value))
+            .Distinct()
+            .ToList();
+        var linkNames = linkIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await Db.Products.AsNoTracking().Where(p => linkIds.Contains(p.ProductId))
+                .ToDictionaryAsync(p => p.ProductId, p => p.ProductName);
+        var wrote = false;
+        void Add(string type, string reason)
+        {
+            Db.PriceHistories.Add(new PriceHistory
+            {
+                ProductId = _model.ProductId,
+                PriceType = type,
+                OldPrice = 0,
+                NewPrice = 0,
+                ChangedBy = by,
+                ChangedAt = now,
+                ChangeReason = reason.Length > 255 ? reason[..255] : reason,
+                CustomerId = customerId
+            });
+            wrote = true;
+        }
+        string LinkText(int? id) => id is int linked && linkNames.TryGetValue(linked, out var linkedName) && !string.IsNullOrWhiteSpace(linkedName)
+            ? linkedName
+            : "بدون";
+
+        foreach (var old in _jobCompSnap.Where(x => !currentIds.Contains(x.Id)))
+            Add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("remove", string.IsNullOrWhiteSpace(old.Name) ? "قطعة" : old.Name, true));
+        WriteOwnerSpecChanges(0, _productSpecDrafts, Add, questions);
+
+        foreach (var component in current)
+        {
+            var name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName.Trim();
+            if (!oldById.TryGetValue(component.ComponentId, out var old))
+                Add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("add", name, true));
+            else
+            {
+                if (old.Qty != component.Quantity)
+                    Add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("qty", $"{name}: {old.Qty} ← {component.Quantity}", true));
+                var oldName = (old.Name ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(oldName) && !string.Equals(oldName, name, StringComparison.Ordinal))
+                    Add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("name", $"{oldName} ← {name}", false));
+                if (old.Linked != component.LinkedProductId)
+                    Add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("link", $"{name}: {LinkText(old.Linked)} ← {LinkText(component.LinkedProductId)}", true));
+            }
+
+            if (KindOf(component) != ComponentKinds.Piece) continue;
+            var drafts = ComponentDrafts(component);
+            _jobAnswerSnap.TryGetValue(component.ComponentId, out var oldAnswers);
+            oldAnswers ??= new();
+            foreach (var questionId in oldAnswers.Select(a => a.QuestionId).Union(drafts.Keys).Distinct())
+            {
+                questions.TryGetValue(questionId, out var question);
+                var oldAnswer = oldAnswers.FirstOrDefault(a => a.QuestionId == questionId);
+                drafts.TryGetValue(questionId, out var next);
+                if (JobSpecChangeLog.Same(oldAnswer, next)) continue;
+                var questionName = question == null || string.IsNullOrWhiteSpace(question.QuestionNameAr) ? "متغير" : question.QuestionNameAr.Trim();
+                var touches = question != null && JobSpecChangeLog.TouchesCost(question);
+                Add(JobSpecChangeLog.PieceType, JobSpecChangeLog.PieceReason(component.ComponentId, questionName, JobSpecChangeLog.DisplayValue(oldAnswer), JobSpecChangeLog.DisplayValue(next), touches));
+            }
+        }
+
+        if (wrote)
+            await Db.SaveChangesAsync();
+    }
+
+    private void WriteOwnerSpecChanges(int componentId, Dictionary<int, SpecAnswerDto> drafts, Action<string, string> add, Dictionary<int, SpecQuestionDto> questions)
+    {
+        _jobAnswerSnap.TryGetValue(componentId, out var oldAnswers);
+        oldAnswers ??= new();
+        foreach (var questionId in oldAnswers.Select(a => a.QuestionId).Union(drafts.Keys).Distinct())
+        {
+            questions.TryGetValue(questionId, out var question);
+            var oldAnswer = oldAnswers.FirstOrDefault(a => a.QuestionId == questionId);
+            drafts.TryGetValue(questionId, out var next);
+            if (JobSpecChangeLog.Same(oldAnswer, next)) continue;
+            var questionName = question == null || string.IsNullOrWhiteSpace(question.QuestionNameAr) ? "متغير" : question.QuestionNameAr.Trim();
+            var touches = question != null && JobSpecChangeLog.TouchesCost(question);
+            var text = JobSpecChangeLog.PieceText(questionName, JobSpecChangeLog.DisplayValue(oldAnswer), JobSpecChangeLog.DisplayValue(next));
+            if (componentId > 0)
+                add(JobSpecChangeLog.PieceType, JobSpecChangeLog.PieceReason(componentId, questionName, JobSpecChangeLog.DisplayValue(oldAnswer), JobSpecChangeLog.DisplayValue(next), touches));
+            else
+                add(JobSpecChangeLog.StructType, JobSpecChangeLog.StructReason("spec", text, touches));
+        }
+    }
+
     private async Task<bool> SpecChangeTouchesCostAsync(string ownerType, int ownerId, Dictionary<int, SpecAnswerDto> drafts)
     {
-        if (ownerId <= 0 || _model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved))
+        if (ownerId <= 0 || _model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved or StatusIds.PriceRejected))
             return false;
         var current = await SpecService.GetAnswersAsync(ownerType, ownerId);
         var questions = _specQuestions.ToDictionary(q => q.QuestionId);
@@ -5708,7 +6468,7 @@ private void CloseAlternativeImagePreview()
 
     private async Task<bool> ComponentChangeTouchesCostAsync()
     {
-        if (_model.ProductId <= 0 || _model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved))
+        if (_model.ProductId <= 0 || _model.PricingStatusId is not (StatusIds.Priced or StatusIds.PriceApproved or StatusIds.PriceRejected))
             return false;
         var oldRows = await Db.ProductComponents.AsNoTracking()
             .Where(c => c.ProductId == _model.ProductId)
@@ -5757,7 +6517,7 @@ private void CloseAlternativeImagePreview()
         if (already) return;
         await NotificationService.NotifyRoleAsync(
             "جوب أوردر يحتاج تسعير",
-            $"العميل {customerName} لديه منتجات بانتظار رد المصنع.",
+            $"أضاف {ActorName} منتجات للعميل {customerName}، وهي بانتظار رد المصنع.",
             Roles.Factory,
             _currentUserName ?? "System",
             form,

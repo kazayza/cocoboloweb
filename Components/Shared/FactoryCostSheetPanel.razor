@@ -1,0 +1,235 @@
+@using COCOBOLOERPNEW.Services
+
+@if (Visible && Sheet != null)
+{
+    <section class="fcs">
+        <header class="fcs-head">
+            <div>
+                <h3>تفصيل التكلفة</h3>
+                <p>اسم البند تكتبه بإيدك، أو تضغط اقتراح زي قماش ونجارة. مش قائمة إجبارية. الإجمالي يتحفظ في تكلفة الباقة، وخانة التكلفة فوق لسه قابلة للكتابة.</p>
+            </div>
+            <div class="fcs-qty" title="الكمية ثابتة">
+                <span>الكمية</span>
+                <strong>1</strong>
+            </div>
+        </header>
+
+        <div class="fcs-tiers">
+            @foreach (var tier in Tiers)
+            {
+                var sheet = SheetOf(tier.Key);
+                <button type="button" class="fcs-tier @(Tier == tier.Key ? "on" : "")" @onclick="() => SelectTier(tier.Key)">
+                    <span>@tier.Label</span>
+                    <strong>@Money(FactoryCostMath.Total(sheet))</strong>
+                </button>
+            }
+        </div>
+
+        <div class="fcs-block">
+            <div class="fcs-block-head">
+                <div>
+                    <h4>تكاليف مباشرة</h4>
+                    <p>اسم البند، والبيان، والملاحظات. المجموع يطلع لوحده.</p>
+                </div>
+                @if (CanEdit)
+                {
+                    <button type="button" class="fcs-add" @onclick="AddLine">إضافة بند</button>
+                }
+            </div>
+            @if (CanEdit)
+            {
+                <div class="fcs-chips">
+                    @foreach (var name in Names)
+                    {
+                        <button type="button" @onclick="() => AddNamed(name)">@name</button>
+                    }
+                </div>
+            }
+            @if (Sheet.Lines.Count == 0)
+            {
+                <p class="fcs-empty">لا توجد بنود مباشرة بعد.</p>
+            }
+            else
+            {
+                <div class="fcs-table">
+                    <div class="fcs-row head">
+                        <span>اسم البند</span>
+                        <span>بيان توضيحي</span>
+                        <span>ملاحظات</span>
+                        <span>المبلغ</span>
+                        <span></span>
+                    </div>
+                    @foreach (var line in Sheet.Lines)
+                    {
+                        <div class="fcs-row">
+                            <input class="fcs-input" maxlength="40" disabled="@(!CanEdit)" @bind="line.Name" @bind:after="Notify" placeholder="قماش، دهان، نجارة" />
+                            <input class="fcs-input" maxlength="50" disabled="@(!CanEdit)" @bind="line.Statement" @bind:after="Notify" placeholder="البيان" />
+                            <input class="fcs-input" maxlength="50" disabled="@(!CanEdit)" @bind="line.Notes" @bind:after="Notify" placeholder="ملاحظة" />
+                            <input class="fcs-input num" type="number" min="0" step="0.01" disabled="@(!CanEdit)" value="@line.Amount" @onchange="e => SetAmount(line, e)" />
+                            @if (CanEdit)
+                            {
+                                <button type="button" class="fcs-remove" @onclick="() => RemoveLine(line)">حذف</button>
+                            }
+                            else
+                            {
+                                <span></span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="fcs-summary">
+            <div class="fcs-sum"><span>1. تكاليف مباشرة</span><strong>@Money(FactoryCostMath.Direct(Sheet))</strong></div>
+            <label class="fcs-sum edit">
+                <span>2. تغليف</span>
+                <input type="number" min="0" step="0.01" disabled="@(!CanEdit)" value="@Sheet.Packaging" @onchange="e => SetPack(e)" />
+            </label>
+            <label class="fcs-sum edit">
+                <span>3. نقل داخلي</span>
+                <input type="number" min="0" step="0.01" disabled="@(!CanEdit)" value="@Sheet.InternalTransport" @onchange="e => SetInternal(e)" />
+            </label>
+            <div class="fcs-sum calc"><span>4. تكاليف صناعية غير مباشرة <em>15%</em></span><strong>@Money(FactoryCostMath.Indirect(Sheet))</strong></div>
+            <div class="fcs-sum calc"><span>5. أرباح المصنع <em>5% من 1+2+3+4</em></span><strong>@Money(FactoryCostMath.Profit(Sheet))</strong></div>
+            <div class="fcs-sum calc"><span>6. انحراف معياري <em>2% من 1+2+3</em></span><strong>@Money(FactoryCostMath.Deviation(Sheet))</strong></div>
+            <label class="fcs-sum edit">
+                <span>7. نقل وتسليم</span>
+                <input type="number" min="0" step="0.01" disabled="@(!CanEdit)" value="@Sheet.Delivery" @onchange="e => SetDelivery(e)" />
+            </label>
+            <div class="fcs-total">
+                <span>إجمالي تكلفة الباقة</span>
+                <strong>@Money(FactoryCostMath.Total(Sheet))</strong>
+            </div>
+        </div>
+    </section>
+}
+
+@code {
+    private static readonly (string Key, string Label)[] Tiers =
+    {
+        (FactoryCostMath.CClass, "ستاندرد"),
+        (FactoryCostMath.Premium, "بريميوم"),
+        (FactoryCostMath.Elite, "إيليت")
+    };
+    private static readonly string[] Names = { "قماش", "دهان", "نجارة", "إسفنج", "خشب", "إكسسوار" };
+
+    [Parameter] public bool Visible { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public string Tier { get; set; } = FactoryCostMath.CClass;
+    [Parameter] public EventCallback<string> TierChanged { get; set; }
+    [Parameter] public Dictionary<string, FactoryCostTierSheet> Sheets { get; set; } = FactoryCostMath.CreateEmpty();
+    [Parameter] public EventCallback SheetChanged { get; set; }
+
+    private FactoryCostTierSheet? Sheet => Sheets.TryGetValue(Tier, out var sheet) ? sheet : null;
+
+    private FactoryCostTierSheet SheetOf(string tier)
+        => Sheets.TryGetValue(tier, out var sheet) ? sheet : new FactoryCostTierSheet { Tier = tier };
+
+    private static string Money(decimal value) => value.ToString("N2");
+
+    private async Task SelectTier(string tier)
+    {
+        if (TierChanged.HasDelegate)
+            await TierChanged.InvokeAsync(tier);
+    }
+
+    private void AddLine()
+    {
+        Sheet?.Lines.Add(new FactoryCostLine());
+        _ = Notify();
+    }
+
+    private void AddNamed(string name)
+    {
+        if (Sheet == null) return;
+        var empty = Sheet.Lines.LastOrDefault(x => string.IsNullOrWhiteSpace(x.Name) && x.Amount == 0);
+        if (empty == null)
+        {
+            empty = new FactoryCostLine();
+            Sheet.Lines.Add(empty);
+        }
+        empty.Name = name;
+        _ = Notify();
+    }
+
+    private void RemoveLine(FactoryCostLine line)
+    {
+        Sheet?.Lines.Remove(line);
+        _ = Notify();
+    }
+
+    private void SetAmount(FactoryCostLine line, ChangeEventArgs e)
+    {
+        line.Amount = Parse(e.Value);
+        _ = Notify();
+    }
+
+    private void SetPack(ChangeEventArgs e)
+    {
+        if (Sheet == null) return;
+        Sheet.Packaging = Parse(e.Value);
+        _ = Notify();
+    }
+
+    private void SetInternal(ChangeEventArgs e)
+    {
+        if (Sheet == null) return;
+        Sheet.InternalTransport = Parse(e.Value);
+        _ = Notify();
+    }
+
+    private void SetDelivery(ChangeEventArgs e)
+    {
+        if (Sheet == null) return;
+        Sheet.Delivery = Parse(e.Value);
+        _ = Notify();
+    }
+
+    private static decimal Parse(object? value)
+    {
+        var text = value?.ToString();
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        return decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.CurrentCulture, out var current)
+            || decimal.TryParse(text, System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out current)
+            ? FactoryCostMath.NonNegative(current)
+            : 0;
+    }
+
+    private Task Notify() => SheetChanged.HasDelegate ? SheetChanged.InvokeAsync() : Task.CompletedTask;
+}
+
+<style>
+    .fcs { margin: .4rem 0 1rem; padding: 1rem; border: 1px solid var(--mud-palette-divider); border-radius: 16px; background: var(--mud-palette-surface); }
+    .fcs-head, .fcs-block-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; }
+    .fcs-head h3, .fcs-block h4 { margin: 0; color: var(--mud-palette-text-primary); }
+    .fcs-head p, .fcs-block p, .fcs-empty { margin: .25rem 0 0; color: var(--mud-palette-text-secondary); font-size: .82rem; }
+    .fcs-qty { min-width: 74px; height: 54px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--gold-subtle); border: 1px solid var(--gold-border); }
+    .fcs-qty span { font-size: .68rem; font-weight: 700; color: var(--mud-palette-text-secondary); }
+    .fcs-qty strong { color: var(--gold-dark, var(--gold)); font-size: 1.15rem; }
+    .fcs-tiers { display: flex; gap: .5rem; flex-wrap: wrap; margin: .9rem 0; }
+    .fcs-tier { border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background); color: var(--mud-palette-text-primary); border-radius: 12px; padding: .45rem .7rem; cursor: pointer; display: flex; flex-direction: column; align-items: flex-start; min-width: 120px; }
+    .fcs-tier.on { border-color: var(--gold); background: var(--gold-subtle); }
+    .fcs-tier strong { font-size: .95rem; }
+    .fcs-chips { display: flex; gap: .35rem; flex-wrap: wrap; margin: .7rem 0; }
+    .fcs-chips button, .fcs-add { border: 1px solid var(--gold-border); background: var(--gold-subtle); color: var(--mud-palette-text-primary); border-radius: 999px; padding: .28rem .7rem; cursor: pointer; font-weight: 800; }
+    .fcs-add { border-radius: 10px; height: 36px; }
+    .fcs-table { display: flex; flex-direction: column; gap: .4rem; margin-top: .7rem; }
+    .fcs-row { display: grid; grid-template-columns: 1.1fr 1.2fr 1fr 140px 64px; gap: .4rem; align-items: center; }
+    .fcs-row.head { color: var(--mud-palette-text-secondary); font-size: .75rem; font-weight: 800; }
+    .fcs-input, .fcs-sum input { width: 100%; height: 42px; border: 1px solid var(--mud-palette-divider); border-radius: 12px; background: var(--mud-palette-background); color: var(--mud-palette-text-primary); padding: 0 .7rem; }
+    .fcs-input:focus, .fcs-sum input:focus { outline: none; border-color: var(--gold); background: var(--mud-palette-surface); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .fcs-input.num, .fcs-sum input { text-align: end; }
+    .fcs-remove { border: 0; background: transparent; color: var(--mud-palette-error); font-weight: 800; cursor: pointer; }
+    .fcs-summary { display: flex; flex-direction: column; gap: .35rem; margin-top: 1rem; }
+    .fcs-sum { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .55rem .75rem; border-radius: 12px; background: var(--mud-palette-background); }
+    .fcs-sum.calc { color: var(--mud-palette-text-secondary); }
+    .fcs-sum em { font-style: normal; color: var(--gold-dark, var(--gold)); font-weight: 800; margin-inline-start: .35rem; }
+    .fcs-sum input { max-width: 160px; }
+    .fcs-total { display: flex; align-items: center; justify-content: space-between; margin-top: .35rem; padding: .8rem .9rem; border-radius: 14px; background: var(--mud-palette-drawer-background, #0A1628); color: #fff; }
+    .fcs-total strong { color: var(--gold-light, var(--gold)); font-size: 1.15rem; }
+    @@media (max-width: 900px) {
+        .fcs-row, .fcs-row.head { grid-template-columns: 1fr; }
+        .fcs-row.head { display: none; }
+    }
+</style>

@@ -9,6 +9,7 @@
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.EntityFrameworkCore
 @using System.Security.Claims
+@using Microsoft.AspNetCore.Hosting
 
 @inject db24804Context Db
 @inject ISpecService SpecService
@@ -20,6 +21,7 @@
 @inject JobOrderReviewService Reviews
 @inject ExecutionSampleService Samples
 @inject IAuditService AuditService
+@inject IWebHostEnvironment Env
 @inject IJSRuntime JS
 
 <PageTitle>أمر التنفيذ</PageTitle>
@@ -265,6 +267,23 @@ else
         {
             <MudAlert Severity="Severity.Warning">يلزم تشغيل سكربت ExecutionOrder.sql مرة واحدة قبل حفظ الاعتماد.</MudAlert>
         }
+        @if (_order == null && _canApprove && !_deliveryFinished)
+        {
+            <section class="ex-sample">
+                <span>عينة هذا الأمر</span>
+                <button type="button" class="@(!_sampleRequired ? "on" : "")" @onclick="() => SetSampleChoice(false)">غير مطلوبة</button>
+                <button type="button" class="@(_sampleRequired ? "on" : "")" @onclick="() => SetSampleChoice(true)">مطلوبة</button>
+                @if (_sampleRequired)
+                {
+                    <input class="ex-sample-note" maxlength="500" @bind="_sampleNote" placeholder="وصف العينة" />
+                    <InputFile OnChange="OnSampleFile" accept="image/jpeg,image/png,image/webp" />
+                    @if (_sampleFile != null)
+                    {
+                        <small>@_sampleFile.Name</small>
+                    }
+                }
+            </section>
+        }
         @if (_order != null && _sample.Ready)
         {
             <section class="ex-sample">
@@ -273,6 +292,10 @@ else
                 @if (!string.IsNullOrWhiteSpace(_sample.Note))
                 {
                     <p>@_sample.Note</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_sample.ImagePath))
+                {
+                    <img class="ex-sample-img" src="@_sample.ImagePath" alt="صورة العينة" />
                 }
                 @if (_sample.Required)
                 {
@@ -397,7 +420,8 @@ else
         <section class="ex-modal-card">
             <span class="ex-badge">تأكيد الاعتماد</span>
             <h2>اعتماد أمر التنفيذ</h2>
-            <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات، وتحديث تاريخ التسليم تلقائيًا. يصل الإشعار لمدير المصنع ومدير الإنتاج ومدير التخطيط ومهندس التنفيذ المعيّن.</p>
+            <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات والعينة، وتحديث تاريخ التسليم تلقائيًا. يصل الإشعار لمدير المصنع ومدير الإنتاج ومدير التخطيط ومهندس التنفيذ المعيّن.</p>
+            <p>العينة: @(_sampleRequired ? "مطلوبة" : "غير مطلوبة")@(_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote) ? $" · {_sampleNote}" : "")</p>
             <div class="ex-alert">تاريخ التسليم بعد الاعتماد: <strong>@CalculatedDeliveryDate.ToString("yyyy/MM/dd")</strong>. يحسب من تاريخ الاعتماد زائد @_previewDays يوم، ويُكتب نفسه على الفاتورة وأمر التنفيذ. التاريخ القديم يبقى في سجل الفاتورة.</div>
             @if (HasSpecialLineDates)
             {
@@ -501,6 +525,10 @@ else
     .ex-sample span, .ex-sample small { color: #64748b; }
     .ex-sample strong { color: #1a2842; }
     .ex-sample p { margin: 0; flex-basis: 100%; color: #1a2842; white-space: pre-wrap; }
+    .ex-sample button { border: 1px solid #e7e1d1; border-radius: 999px; background: #fff; color: #1a2842; font-weight: 800; padding: .28rem .7rem; cursor: pointer; }
+    .ex-sample button.on { border-color: transparent; background: linear-gradient(180deg, #ffe9a3, #d4af37); }
+    .ex-sample-note { flex: 1 1 220px; min-height: 40px; border: 1px solid #e7e1d1; border-radius: 10px; padding: .4rem .6rem; }
+    .ex-sample-img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
     .ex-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .45rem; }
     .ex-metrics article { background: #fff; border: 1px solid #e7e1d1; border-right: 3px solid #d4af37; border-radius: 12px; padding: .5rem .7rem; }
     .ex-metrics strong { display: block; margin-top: .12rem; font-size: .98rem; color: #1a2842; }
@@ -608,6 +636,9 @@ else
     private DateTime CalculatedDeliveryDate => DateTime.Today.AddDays(Math.Max(0, _previewDays));
     private ExecutionOrder? _order;
     private SampleSnapshot _sample = new();
+    private bool _sampleRequired;
+    private string _sampleNote = "";
+    private IBrowserFile? _sampleFile;
     private bool _canDeliverSample;
     private bool _deliveryFinished;
     private DateTime? _lastDeliveryDate;
@@ -1048,9 +1079,54 @@ else
         finally { _saving = false; }
     }
 
+    private void SetSampleChoice(bool required)
+    {
+        _sampleRequired = required;
+        if (!required)
+        {
+            _sampleNote = "";
+            _sampleFile = null;
+        }
+    }
+
+    private void OnSampleFile(InputFileChangeEventArgs e) => _sampleFile = e.File;
+
+    private string? SampleChoiceError()
+    {
+        if (!_sampleRequired) return null;
+        if (string.IsNullOrWhiteSpace(_sampleNote)) return "اكتب وصف العينة المطلوبة.";
+        if (_sampleFile == null) return "أرفق صورة العينة.";
+        var ext = Path.GetExtension(_sampleFile.Name).ToLowerInvariant();
+        if (ext is not ".jpg" and not ".jpeg" and not ".png" and not ".webp") return "صورة العينة تكون JPG أو PNG أو WEBP.";
+        if (_sampleFile.Size > 5 * 1024 * 1024) return "صورة العينة تتجاوز 5MB.";
+        return null;
+    }
+
+    private async Task<string?> SaveSampleImageAsync(int invoiceId)
+    {
+        if (_sampleFile == null) return null;
+        var webRoot = Env.WebRootPath ?? "";
+        if (string.IsNullOrWhiteSpace(webRoot)) return null;
+        var ext = Path.GetExtension(_sampleFile.Name);
+        var folder = Path.Combine("uploads", "execution-samples", invoiceId.ToString());
+        Directory.CreateDirectory(Path.Combine(webRoot, folder));
+        var stored = $"{Guid.NewGuid():N}{ext}";
+        var absolute = Path.Combine(webRoot, folder, stored);
+        await using var source = _sampleFile.OpenReadStream(5 * 1024 * 1024);
+        await using var target = new FileStream(absolute, FileMode.Create, FileAccess.Write, FileShare.None);
+        await source.CopyToAsync(target);
+        return "/" + folder.Replace('\\', '/') + "/" + stored;
+    }
+
     private void OpenApprove()
     {
         if (_deliveryFinished || _order != null) return;
+        var error = SampleChoiceError();
+        if (error != null)
+        {
+            Snackbar.Add(error, Severity.Warning);
+            return;
+        }
         _showApprove = true;
     }
 
@@ -1105,7 +1181,13 @@ else
                     ComponentSnapshot = parts.Count == 0 ? null : string.Join("، ", parts.Select(p => $"{p.ComponentName} × {p.Quantity:0.##}"))
                 });
             }
-            var freeze = await Samples.PrepareApprovalAsync(_partyId);
+            var imagePath = _sampleRequired ? await SaveSampleImageAsync(InvoiceId) : null;
+            if (_sampleRequired && string.IsNullOrWhiteSpace(imagePath))
+            {
+                Snackbar.Add("تعذر حفظ صورة العينة.", Severity.Warning);
+                return;
+            }
+            var freeze = await Samples.PrepareChoiceAsync(_partyId, _sampleRequired, _sampleNote, imagePath);
             if (!freeze.Ok)
             {
                 Snackbar.Add(freeze.Message, Severity.Warning);

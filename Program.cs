@@ -206,6 +206,8 @@ builder.Services.AddScoped<IEmployeePenaltyService, EmployeePenaltyService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<JobOrderEngineerService>();
 builder.Services.AddScoped<JobOrderReviewService>();
+builder.Services.AddScoped<FactoryCostCatalog>();
+builder.Services.AddScoped<FactoryCostOrderExport>();
 builder.Services.AddSingleton<ShareTokenService>();
 builder.Services.AddScoped<IQuotationExportService, QuotationExportService>();
 builder.Services.AddScoped<ISalesDeliveryStatusService, SalesDeliveryStatusService>();
