@@ -89,6 +89,54 @@ public class JobOrderEngineerService
         return actor.HasDesign || actor.HasExecution;
     }
 
+    public async Task<List<int>> AssignedPartyIdsAsync(string? username, string seat)
+    {
+        if (string.IsNullOrWhiteSpace(username) || (seat != DesignSeat && seat != ExecutionSeat))
+            return new();
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return new();
+
+        var actor = await ActorAsync(db, username);
+        var allowed = seat == DesignSeat ? actor.HasDesign : actor.HasExecution;
+        if (!allowed || actor.EmployeeId is not int employeeId || employeeId <= 0)
+            return new();
+
+        var column = seat == DesignSeat ? "DesignEmployeeId" : "ExecutionEmployeeId";
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT PartyId FROM dbo.JobOrderEngineers WHERE {column} = @employee ORDER BY PartyId";
+            Add(cmd, "@employee", employeeId);
+            var ids = new List<int>();
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ids.Add(reader.GetInt32(0));
+            return ids;
+        });
+    }
+
+    public async Task<bool> IsAssignedToSeatAsync(int partyId, string? username, string seat)
+    {
+        if (partyId <= 0 || string.IsNullOrWhiteSpace(username) || (seat != DesignSeat && seat != ExecutionSeat))
+            return false;
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return false;
+
+        var actor = await ActorAsync(db, username);
+        var allowed = seat == DesignSeat ? actor.HasDesign : actor.HasExecution;
+        if (!allowed || actor.EmployeeId is not int employeeId || employeeId <= 0)
+            return false;
+
+        var row = await ReadRowAsync(db, partyId);
+        return seat == DesignSeat
+            ? row.DesignEmployeeId == employeeId
+            : row.ExecutionEmployeeId == employeeId;
+    }
+
     public async Task<JobEngineerClaim> ClaimOnOpenAsync(int partyId, string? username)
     {
         if (partyId <= 0 || string.IsNullOrWhiteSpace(username))

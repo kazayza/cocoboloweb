@@ -47,7 +47,7 @@ else if (_searchMode || (PartyId > 0 && InvoiceId == 0))
                             <h1>أمر التنفيذ</h1>
                             <span class="ex-badge">@SliceTitle</span>
                         </div>
-                        <p>القائمة تفتح على كل الأوامر. البحث والشرائح يضيّقان النتيجة.</p>
+                        <p>@(_engineerScoped ? "الأوامر المعتمدة المرتبطة بتكليفاتك فقط · عرض للقراءة فقط." : "القائمة تفتح على كل الأوامر. البحث والشرائح يضيّقان النتيجة.")</p>
                     </div>
                 </div>
                 <div class="ex-head-stat">
@@ -610,6 +610,8 @@ else
     private bool _canView;
     private bool _canApprove;
     private bool _canOpenSaleInvoice;
+    private bool _engineerScoped;
+    private readonly List<string> _engineerSeats = new();
     private bool _isAdmin;
     private bool _missing;
     private bool _needsScript;
@@ -661,8 +663,20 @@ else
         var production = user.IsInRole(SystemRoles.ProductionManager);
         var supplyViewer = factory || production;
         var jobOrders = user.HasClaim("Permission", "frm_JobOrders:View");
+        var unrestrictedRoleView = sales || factory || production;
+        var hasEngineerRole = user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer);
+        var engineerAccount = false;
+        try { engineerAccount = await Engineers.UserCanOpenJobAsync(_userName); }
+        catch { engineerAccount = false; }
+        _engineerScoped = !unrestrictedRoleView && (hasEngineerRole || engineerAccount);
+        if (_engineerScoped)
+        {
+            // The service validates the account's actual seat before returning assignments.
+            _engineerSeats.Add(JobOrderEngineerService.DesignSeat);
+            _engineerSeats.Add(JobOrderEngineerService.ExecutionSeat);
+        }
         _canApprove = sales;
-        _canView = sales || factory || production || jobOrders;
+        _canView = unrestrictedRoleView || jobOrders || _engineerScoped;
         _canOpenSaleInvoice = !supplyViewer && (_isAdmin || user.HasClaim("Permission", "frm_PartiesInvoices:View"));
         _authChecked = true;
     }
@@ -696,6 +710,11 @@ else
         _missing = false;
         _needsScript = false;
         _order = null;
+        _sample = new();
+        _sampleRequired = false;
+        _sampleNote = "";
+        _sampleFile = null;
+        _canDeliverSample = false;
         _deliveryFinished = false;
         _lastDeliveryDate = null;
         _lines = new();
@@ -727,6 +746,12 @@ else
 
     private async Task LoadQueueAsync()
     {
+        if (_engineerScoped)
+        {
+            await LoadEngineerQueueAsync();
+            return;
+        }
+
         List<int>? only = _canApprove ? null : await VisibleInvoiceIdsAsync();
         if (only != null && only.Count == 0)
         {
@@ -737,6 +762,67 @@ else
         _rows = await BuildRowsAsync(heads);
         if (!_canApprove)
             _rows = _rows.Where(r => r.Approved || r.Finished || r.Partial).ToList();
+    }
+
+    private async Task LoadEngineerQueueAsync()
+    {
+        _rows = new();
+        var parties = await AssignedEngineerPartyIdsAsync();
+        if (parties.Count == 0)
+            return;
+
+        var invoiceIds = new HashSet<int>();
+        try
+        {
+            for (var i = 0; i < parties.Count; i += 700)
+            {
+                var chunk = parties.Skip(i).Take(700).ToList();
+                var ids = await (from order in Db.ExecutionOrders.AsNoTracking()
+                                 join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+                                 where chunk.Contains(invoice.PartyId)
+                                     && invoice.TransactionType == TransactionTypes.Sale
+                                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+                                 select invoice.TransactionId).Distinct().ToListAsync();
+                invoiceIds.UnionWith(ids);
+            }
+        }
+        catch
+        {
+            _needsScript = true;
+            return;
+        }
+
+        if (invoiceIds.Count == 0)
+            return;
+        var heads = await LoadInvoiceHeadsAsync(invoiceIds.ToList(), null);
+        var assigned = parties.ToHashSet();
+        heads = heads.Where(head => assigned.Contains(head.PartyId)).ToList();
+        _rows = (await BuildRowsAsync(heads)).Where(row => row.Approved).ToList();
+    }
+
+    private async Task<List<int>> AssignedEngineerPartyIdsAsync()
+    {
+        try
+        {
+            var parties = new HashSet<int>();
+            foreach (var seat in _engineerSeats)
+                parties.UnionWith(await Engineers.AssignedPartyIdsAsync(_userName, seat));
+            return parties.ToList();
+        }
+        catch { return new(); }
+    }
+
+    private async Task<bool> EngineerAssignedToPartyAsync(int partyId)
+    {
+        if (!_engineerScoped) return true;
+        try
+        {
+            foreach (var seat in _engineerSeats)
+                if (await Engineers.IsAssignedToSeatAsync(partyId, _userName, seat))
+                    return true;
+        }
+        catch { return false; }
+        return false;
     }
 
     private async Task<List<int>> VisibleInvoiceIdsAsync()
@@ -926,6 +1012,12 @@ else
 
     private async Task LoadCustomerAsync()
     {
+        if (_engineerScoped && !await EngineerAssignedToPartyAsync(PartyId))
+        {
+            _missing = true;
+            return;
+        }
+
         var party = await Db.Parties.AsNoTracking().Where(p => p.PartyId == PartyId)
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
         _partyName = party?.PartyName ?? "عميل";
@@ -933,7 +1025,7 @@ else
         _partyId = PartyId;
         var heads = await LoadInvoiceHeadsAsync(null, PartyId);
         _rows = await BuildRowsAsync(heads);
-        _rows = _rows.Where(r => _canApprove || r.Approved || r.Finished || r.Partial).ToList();
+        _rows = _rows.Where(r => _engineerScoped ? r.Approved : _canApprove || r.Approved || r.Finished || r.Partial).ToList();
     }
 
     private async Task LoadOrderAsync()
@@ -943,6 +1035,15 @@ else
         {
             _missing = true;
             return;
+        }
+        if (_engineerScoped)
+        {
+            if (!await EngineerAssignedToPartyAsync(invoice.PartyId)
+                || !await Db.ExecutionOrders.AsNoTracking().AnyAsync(o => o.TransactionId == InvoiceId))
+            {
+                _missing = true;
+                return;
+            }
         }
         _partyId = invoice.PartyId;
         _invoiceDate = invoice.TransactionDate;
@@ -985,7 +1086,7 @@ else
                     .Where(u => u.Username == _userName)
                     .Select(u => u.EmployeeId)
                     .FirstOrDefaultAsync();
-                if (mine == ownerId) _canDeliverSample = true;
+                if (!_engineerScoped && mine == ownerId) _canDeliverSample = true;
             }
             ApplyFrozen();
         }
@@ -1068,7 +1169,7 @@ else
 
     private async Task DeliverSample()
     {
-        if (_order == null || _saving) return;
+        if (_engineerScoped || !_canDeliverSample || _order == null || _saving) return;
         _saving = true;
         try
         {
@@ -1081,6 +1182,7 @@ else
 
     private void SetSampleChoice(bool required)
     {
+        if (!_canApprove || _order != null || _deliveryFinished) return;
         _sampleRequired = required;
         if (!required)
         {
@@ -1120,7 +1222,7 @@ else
 
     private void OpenApprove()
     {
-        if (_deliveryFinished || _order != null) return;
+        if (!_canApprove || _saving || _deliveryFinished || _order != null) return;
         var error = SampleChoiceError();
         if (error != null)
         {
@@ -1134,7 +1236,7 @@ else
 
     private async Task ConfirmApprove()
     {
-        if (_saving || _order != null || _deliveryFinished) return;
+        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
         _showApprove = false;
         await ApproveOrder(DateTime.Today);
     }

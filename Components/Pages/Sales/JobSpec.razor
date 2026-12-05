@@ -40,7 +40,7 @@ else if (!_canView)
 }
 else if (_missing)
 {
-    <MudAlert Severity="Severity.Warning">@(_partyId > 0 ? "العميل غير موجود." : "المنتج غير موجود.")</MudAlert>
+    <MudAlert Severity="Severity.Warning">@(_scopeDenied ? "الملف غير موجود أو غير مسند إليك." : _partyId > 0 ? "العميل غير موجود." : "المنتج غير موجود.")</MudAlert>
 }
 else if (_searchMode)
 {
@@ -624,17 +624,17 @@ else
                             {
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenChange(card.ProductId)">طلب تعديل</button>
                             }
-                            @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest))
+                            @if (_canPrice && (card.NeedsReply || card.HasOpenChangeRequest))
                             {
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenJobPricing(card.ProductId)">تسعير</button>
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenAlternative(card.ProductId)">اقتراح بديل</button>
                             }
-                            @if (_canReply && (card.NeedsReply || card.HasOpenChangeRequest || card.CannotPrice))
+                            @if (_canPrice && (card.NeedsReply || card.HasOpenChangeRequest || card.CannotPrice))
                             {
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenNoPrice(card.ProductId)">لا يمكن التسعير</button>
                             }
                         </div>
-                        @if (_replyProductId == card.ProductId)
+                        @if (_replyProductId == card.ProductId && _replyMode != "alt")
                         {
                             <div class="js-reply-panel js-no-print">
                                 <div class="js-reply-form">
@@ -675,7 +675,7 @@ else
             </section>
         </div>
     </div>
-    @if (_altOpen)
+    @if (_altOpen && _canPrice)
     {
         <div class="js-drawer-overlay js-no-print" @onclick="CloseAlternative">
             <aside class="js-drawer js-price-drawer" dir="rtl" @onclick:stopPropagation="true">
@@ -712,7 +712,7 @@ else
             </aside>
         </div>
     }
-    @if (_jobPriceOpen && JobPriceCard is ProductCard priceCard)
+    @if (_jobPriceOpen && _canPrice && JobPriceCard is ProductCard priceCard)
     {
         <div class="js-drawer-overlay js-no-print" @onclick="CloseJobPricing">
             <aside class="js-drawer js-price-drawer" dir="rtl" @onclick:stopPropagation="true">
@@ -1219,6 +1219,10 @@ else
 
     private bool _loading = true;
     private bool _canView;
+    private bool _engineerScoped;
+    private bool _isEngineerAccount;
+    private bool _scopeDenied;
+    private readonly List<string> _engineerSeats = new();
     private bool _canSeeInvoices;
     private bool _canOpenExecution;
     private bool _reviewExpanded;
@@ -1226,6 +1230,7 @@ else
         _reviewExpanded || _review.Entries.Count <= 1 ? _review.Entries : _review.Entries.TakeLast(1);
     private bool _showInvoiceLinks => _canSeeInvoices || _canOpenExecution;
     private bool _canReply;
+    private bool _canPrice;
     private bool _canAsk;
     private bool _canAnswer;
     private bool _savingReply;
@@ -1286,18 +1291,29 @@ else
             || user.IsInRole(SystemRoles.FactoryManager) || user.IsInRole(SystemRoles.ProductionManager);
         _canAnswer = user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.Sales)
             || user.IsInRole(SystemRoles.SalesManager) || user.IsInRole(SystemRoles.GeneralManager);
+        _canPrice = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")
+            || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole("AccountManager")
+            || user.IsInRole("factory");
         _canReply = _canAsk;
-        _canView = user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.SalesManager)
-            || user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.AccountManager)
-            || user.IsInRole(SystemRoles.GeneralManager)
-            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.FactoryManager)
-            || user.IsInRole("factory")
-            || await Engineers.UserCanOpenJobAsync(_userName);
-        _canSeeInvoices = user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
-        _canOpenExecution = user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
+        var unrestrictedJobView = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")
+            || user.IsInRole(SystemRoles.SalesManager) || user.IsInRole(SystemRoles.Sales)
             || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole(SystemRoles.GeneralManager)
             || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.FactoryManager)
-            || user.IsInRole("factory") || user.HasClaim("Permission", "frm_JobOrders:View");
+            || user.IsInRole("factory");
+        try { _isEngineerAccount = await Engineers.UserCanOpenJobAsync(_userName); }
+        catch { _isEngineerAccount = false; }
+        var hasEngineerRole = user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer);
+        _engineerScoped = !unrestrictedJobView && (hasEngineerRole || _isEngineerAccount);
+        if (_engineerScoped)
+        {
+            // The service checks the account's actual seat and assignment; keeping both candidates here
+            // also fails closed if the role claim and the stored user role are temporarily out of sync.
+            _engineerSeats.Add(JobOrderEngineerService.DesignSeat);
+            _engineerSeats.Add(JobOrderEngineerService.ExecutionSeat);
+        }
+        _canView = unrestrictedJobView || _engineerScoped;
+        _canSeeInvoices = user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
+        _canOpenExecution = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || _engineerScoped;
         _authChecked = true;
     }
 
@@ -1369,6 +1385,7 @@ else
     private async Task<bool> LoadAsync()
     {
         _missing = false;
+        _scopeDenied = false;
         _searchMode = false;
         _cards.Clear();
         _partyId = 0;
@@ -1386,9 +1403,27 @@ else
 
         if (!customerRoute)
         {
+            if (_engineerScoped)
+            {
+                var assignedPartyId = await Db.Products.AsNoTracking()
+                    .Where(product => product.ProductId == ProductId)
+                    .Select(product => product.Customer)
+                    .FirstOrDefaultAsync();
+                if (assignedPartyId is not int authorizedCustomerId || authorizedCustomerId <= 0
+                    || !await EngineerAssignedToPartyAsync(authorizedCustomerId))
+                {
+                    _scopeDenied = true;
+                    _missing = true;
+                    return false;
+                }
+                Navigation.NavigateTo($"/customers/{authorizedCustomerId}/job-spec?product={ProductId}", replace: true);
+                return true;
+            }
+
             var product = await Db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == ProductId);
             if (product == null)
             {
+                _scopeDenied = _engineerScoped;
                 _missing = true;
                 return false;
             }
@@ -1402,6 +1437,13 @@ else
             await AttachInvoicesAsync();
             await AttachNotesAsync();
             await AttachChangesAsync();
+            return false;
+        }
+
+        if (_engineerScoped && !await EngineerAssignedToPartyAsync(PartyId))
+        {
+            _scopeDenied = true;
+            _missing = true;
             return false;
         }
 
@@ -1605,6 +1647,36 @@ else
 
     private async Task LoadCustomerChoicesAsync()
     {
+        if (_engineerScoped)
+        {
+            var assignedPartyIds = await AssignedEngineerPartyIdsAsync();
+            if (assignedPartyIds.Count == 0)
+            {
+                _customerChoices = new();
+                return;
+            }
+
+            var assignedChoices = new List<CustomerPick>();
+            for (var i = 0; i < assignedPartyIds.Count; i += 700)
+            {
+                var chunk = assignedPartyIds.Skip(i).Take(700).ToList();
+                assignedChoices.AddRange(await (from product in Db.Products.AsNoTracking()
+                                                where product.Customer.HasValue && chunk.Contains(product.Customer.Value)
+                                                join party in Db.Parties.AsNoTracking() on product.Customer equals party.PartyId
+                                                group product by new { party.PartyId, party.PartyName, party.Phone } into g
+                                                orderby g.Key.PartyName
+                                                select new CustomerPick
+                                                {
+                                                    PartyId = g.Key.PartyId,
+                                                    PartyName = g.Key.PartyName,
+                                                    Phone = g.Key.Phone,
+                                                    ProductCount = g.Count()
+                                                }).ToListAsync());
+            }
+            _customerChoices = assignedChoices.OrderBy(choice => choice.PartyName).ToList();
+            return;
+        }
+
         _customerChoices = await (from product in Db.Products.AsNoTracking()
                                   where product.Customer.HasValue
                                   join party in Db.Parties.AsNoTracking() on product.Customer equals party.PartyId
@@ -1617,6 +1689,31 @@ else
                                       Phone = g.Key.Phone,
                                       ProductCount = g.Count()
                                   }).ToListAsync();
+    }
+
+    private async Task<List<int>> AssignedEngineerPartyIdsAsync()
+    {
+        try
+        {
+            var partyIds = new HashSet<int>();
+            foreach (var seat in _engineerSeats)
+                partyIds.UnionWith(await Engineers.AssignedPartyIdsAsync(_userName, seat));
+            return partyIds.ToList();
+        }
+        catch { return new(); }
+    }
+
+    private async Task<bool> EngineerAssignedToPartyAsync(int partyId)
+    {
+        if (!_engineerScoped) return true;
+        try
+        {
+            foreach (var seat in _engineerSeats)
+                if (await Engineers.IsAssignedToSeatAsync(partyId, _userName, seat))
+                    return true;
+        }
+        catch { return false; }
+        return false;
     }
 
     private List<CustomerPick> FilteredCustomers
@@ -1653,7 +1750,7 @@ else
 
     private async Task OpenJobPricing(int productId)
     {
-        if (!_canReply) return;
+        if (!_canPrice) return;
         _jobPriceProductId = productId;
         _jobPriceOpen = true;
         _jobOpenComponentId = null;
@@ -1751,7 +1848,7 @@ else
 
     private async Task SaveJobPricing()
     {
-        if (!_canReply || _savingReply || _jobPriceProductId is not int productId) return;
+        if (!_canPrice || _savingReply || _jobPriceProductId is not int productId) return;
         var costC = JobTierTotal(FactoryCostMath.CClass);
         var costP = JobTierTotal(FactoryCostMath.Premium);
         var costE = JobTierTotal(FactoryCostMath.Elite);
@@ -1826,7 +1923,7 @@ else
 
     private async Task ConfirmCostUnchanged()
     {
-        if (!_canReply || _savingReply || _jobPriceProductId is not int productId) return;
+        if (!_canPrice || _savingReply || _jobPriceProductId is not int productId) return;
         var card = JobPriceCard;
         if (card == null || !CanKeepJobCost(card))
         {
@@ -1895,6 +1992,7 @@ else
 
     private async Task WriteJobSheetsAsync(int productId, int? customerId)
     {
+        if (!_canPrice) return;
         var batchRows = await Db.PriceHistories
             .Where(x => x.ProductId == productId && (x.PriceType == FactoryCostSheetStore.PriceType || x.PriceType == FactoryCostSheetStore.PartType))
             .ToListAsync();
@@ -1909,7 +2007,7 @@ else
 
     private async Task OpenAlternative(int productId)
     {
-        if (!_canReply) return;
+        if (!_canPrice) return;
         OpenReply(productId, "alt");
         _altSheets = FactoryCostMath.CreateEmpty();
         _altOpen = true;
@@ -1979,6 +2077,7 @@ else
 
     private void OpenNoPrice(int productId)
     {
+        if (!_canPrice) return;
         OpenReply(productId, "noprice");
         var card = _cards.FirstOrDefault(c => c.ProductId == productId);
         _replyText = card?.RefusalReason ?? "";
@@ -1986,7 +2085,7 @@ else
 
     private async Task SaveNoPrice()
     {
-        if (!_canReply || _savingReply) return;
+        if (!_canPrice || _savingReply) return;
         if (_replyProductId is not int productId) return;
         var reason = (_replyText ?? "").Trim();
         if (reason.Length < 3)
@@ -2045,7 +2144,7 @@ else
 
     private async Task SavePricing()
     {
-        if (_replyProductId is not int productId) return;
+        if (!_canPrice || _savingReply || _replyProductId is not int productId) return;
         var hasCost = (_costC ?? 0) > 0 || (_costP ?? 0) > 0 || (_costE ?? 0) > 0;
         if (!hasCost || _replyPeriod is not > 0)
         {
@@ -2106,7 +2205,7 @@ else
 
     private void TrackJobPrice(int productId, string priceType, decimal? oldValue, decimal? newValue, string reason)
     {
-        if (oldValue == newValue) return;
+        if (!_canPrice || oldValue == newValue) return;
         Db.PriceHistories.Add(new PriceHistory
         {
             ProductId = productId,
@@ -2128,7 +2227,7 @@ else
 
     private async Task SaveAlternative()
     {
-        if (_replyProductId is not int productId) return;
+        if (!_canPrice || _savingReply || _replyProductId is not int productId) return;
         if (string.IsNullOrWhiteSpace(_altName) || _replyPeriod is not > 0)
         {
             Snackbar.Add("اسم البديل ومدة التصنيع مطلوبان.", Severity.Warning);
@@ -2206,7 +2305,7 @@ else
 
     private async Task SaveAltSpecsAsync(int alternativeId)
     {
-        if (alternativeId <= 0) return;
+        if (!_canPrice || alternativeId <= 0) return;
         var answers = _altSpecDrafts.Values
             .Where(x => x.OptionId.HasValue || x.NumberValue.HasValue || !string.IsNullOrWhiteSpace(x.TextValue))
             .ToList();
@@ -2230,7 +2329,7 @@ else
 
     private async Task SaveAltImagesAsync(ProductFactoryAlternative alternative)
     {
-        if (_altFiles.Count == 0 || alternative.AlternativeId <= 0) return;
+        if (!_canPrice || _altFiles.Count == 0 || alternative.AlternativeId <= 0) return;
         var webRoot = Env.WebRootPath ?? "";
         if (string.IsNullOrWhiteSpace(webRoot))
         {
@@ -2327,6 +2426,7 @@ else
 
     private async Task CloseChangeRequestAsync(int productId)
     {
+        if (!_canPrice) return;
         var card = _cards.FirstOrDefault(c => c.ProductId == productId);
         if (card?.HasOpenChangeRequest != true) return;
         Db.PriceHistories.Add(new PriceHistory
@@ -2739,9 +2839,13 @@ else
 
     private async Task LoadEngineersAsync()
     {
-        var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
-        if (!string.IsNullOrWhiteSpace(claim.Note))
-            Snackbar.Add(claim.Note, Severity.Warning);
+        // Opening an assigned file must not silently claim another, unassigned engineer seat.
+        if (!_engineerScoped && !_isEngineerAccount)
+        {
+            var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
+            if (!string.IsNullOrWhiteSpace(claim.Note))
+                Snackbar.Add(claim.Note, Severity.Warning);
+        }
         var view = await Engineers.GetAsync(_partyId, _userName);
         _engineersReady = view.Ready;
         _designEngineerName = view.DesignName;
