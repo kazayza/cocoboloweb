@@ -147,7 +147,44 @@ else
                             <text>جاهزة للحفظ.</text>
                         }
                     </p>
+                    @if (!_saved)
+                    {
+                        <div class="fpp-sb-todo">
+                            @if (_attendees.Count == 0)
+                            {
+                                <span>لم تُرسل دعوة</span>
+                            }
+                            @if (_attendees.Count > 0 && !MeetingApproved)
+                            {
+                                <span>موافقات ناقصة: @(ArabicNum(_attendees.Count(a => a.Status != "Approved")))</span>
+                            }
+                            @if (_stages.Count == 0)
+                            {
+                                <span>لا توجد مراحل</span>
+                            }
+                            @if (_stages.Count(s => !s.PlannedStart.HasValue || !s.PlannedEnd.HasValue) > 0)
+                            {
+                                <span>مراحل بدون تواريخ: @(ArabicNum(_stages.Count(s => !s.PlannedStart.HasValue || !s.PlannedEnd.HasValue)))</span>
+                            }
+                            @if (_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName)) > 0)
+                            {
+                                <span>مراحل بدون مسؤول: @(ArabicNum(_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName))))</span>
+                            }
+                        </div>
+                    }
                 </div>
+                @if (_canPlan && !_saved && GuideStep <= 2)
+                {
+                    <button type="button" class="fpp-next" onclick="document.getElementById('fpp-s1')?.scrollIntoView({behavior:'smooth',block:'start'})">خطوتك الجاية: @(GuideStep == 1 ? "أرسل دعوة الاجتماع" : "انتظر موافقة المدعوين")</button>
+                }
+                @if (_canPlan && !_saved && GuideStep == 3)
+                {
+                    <button type="button" class="fpp-next" onclick="document.getElementById('fpp-s2')?.scrollIntoView({behavior:'smooth',block:'start'})">خطوتك الجاية: حدد مراحل الخطة ومواعيدها</button>
+                }
+                @if (_canPlan && !_saved && GuideStep == 4)
+                {
+                    <span class="fpp-next">خطوتك الجاية: اضغط حفظ الخطة</span>
+                }
                 @if (_canPlan && !_saved && _stages.Count > 0)
                 {
                     <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving || !MeetingApproved" OnClick="SavePlan">حفظ الخطة</MudButton>
@@ -176,7 +213,7 @@ else
                     <div class="fpp-lock-strip">هذه الخطوة مغلقة الآن: <b>تُفتح بعد موافقة كل المدعوين</b> على دعوة الاجتماع في الخطوة ١.</div>
                 }
 
-            <section class="fpp-card">
+            <section class="fpp-card" id="fpp-s2">
                 <div class="fpp-card-title">
                     <h2>مراحل التشغيل<MudTooltip Text="المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
                     <a class="fpp-hint" href="/factory/stage-follow">اعتماد الجودة والرجوع: متابعة المراحل</a>
@@ -187,6 +224,12 @@ else
                 }
                 else
                 {
+                    <div class="fpp-filters">
+                        <button type="button" class="fpp-fchip @(_stageFilter == "" ? "on" : "")" @onclick="@(() => { _stageFilter = ""; })">الكل (@(ArabicNum(_stages.Count)))</button>
+                        <button type="button" class="fpp-fchip @(_stageFilter == "late" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "late" ? "" : "late"; })">متأخرة (@(ArabicNum(_stages.Count(s => StageIsLate(s)))))</button>
+                        <button type="button" class="fpp-fchip @(_stageFilter == "unassigned" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "unassigned" ? "" : "unassigned"; })">بدون مسؤول (@(ArabicNum(_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName)))))</button>
+                        <button type="button" class="fpp-fchip @(_stageFilter == "approval" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "approval" ? "" : "approval"; })">بانتظار الاعتماد (@(ArabicNum(_stages.Count(s => s.Status == "Done" && !FullyClosed(s)))))</button>
+                    </div>
                     var gs = _stages.Where(k => k.PlannedStart.HasValue && k.PlannedEnd.HasValue).ToList();
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
                     <div class="fpp-gantt">
@@ -204,6 +247,7 @@ else
                                     var gMax = gs.Max(k => k.PlannedEnd.Value.Date);
                                     var gSpan = Math.Max(1, (gMax - gMin).Days + 1);
                                     var hasDates = gStage.PlannedStart.HasValue && gStage.PlannedEnd.HasValue;
+                                    var canBar = _saved || (gStage.WorkerUserId == _userId && MeetingApproved);
                                     var gr = hasDates ? ((gStage.PlannedStart.Value.Date - gMin).Days * 100.0 / gSpan).ToString("0.##", inv) : "0";
                                     var gw = hasDates ? Math.Max(2.0, ((gStage.PlannedEnd.Value.Date - gStage.PlannedStart.Value.Date).Days + 1) * 100.0 / gSpan).ToString("0.##", inv) : "0";
                                     var gp = gStage.Status == "Done" ? 100 : gStage.Status == "Started" ? StageProgress(gStage) : 0;
@@ -213,11 +257,25 @@ else
                                         <div class="fpp-g-track">
                                             @if (hasDates)
                                             {
-                                                <div class="fpp-g-bar @(gStage.Status == "Pending" ? "pend" : "") @(StageIsLate(gStage) ? "late" : "")" style="right:@(gr)%;width:@(gw)%"><span style="width:@(gp)%"></span></div>
+                                                @if (canBar)
+                                                {
+                                                    <div class="fpp-g-bar fpp-g-click @(gStage.Status == "Pending" ? "pend" : "") @(StageIsLate(gStage) ? "late" : "")" style="right:@(gr)%;width:@(gw)%" title="تعديل المواعيد" @onclick="@(() => OpenDate(gStage.StageId))"><span style="width:@(gp)%"></span></div>
+                                                }
+                                                else
+                                                {
+                                                    <div class="fpp-g-bar @(gStage.Status == "Pending" ? "pend" : "") @(StageIsLate(gStage) ? "late" : "")" style="right:@(gr)%;width:@(gw)%"><span style="width:@(gp)%"></span></div>
+                                                }
                                             }
                                             else
                                             {
-                                                <span class="fpp-g-undated">غير محدد</span>
+                                                @if (canBar)
+                                                {
+                                                    <span class="fpp-g-undated fpp-g-click" @onclick="@(() => OpenDate(gStage.StageId))">غير محدد، اضغط للتحديد</span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="fpp-g-undated">غير محدد</span>
+                                                }
                                             }
                                             @if (todayPct >= 0 && todayPct <= 100)
                                             {
@@ -233,6 +291,10 @@ else
                         @for (var i = 0; i < _stages.Count; i++)
                         {
                             var stage = _stages[i];
+                            if (!StageMatchesFilter(stage))
+                            {
+                                continue;
+                            }
                             var preds = PredecessorNames(stage.StageId);
                             var gate = GateText(stage.StageId);
                             var pendingDate = PendingDate(stage.StageId);
@@ -240,6 +302,10 @@ else
                             var hasActions = _saved || _canPlan
                                 || stage.WorkerUserId == _userId
                                 || (_canEditPlan && stage.Status == "Pending" && !HasDependents(stage.StageId));
+                            var hasMore = (_canMove && _saved && stage.Status == "Started")
+                                || (_saved && stage.Status == "Done" && !FullyClosed(stage) && stage.QualityStatus != "Approved" && _canSubstituteQuality)
+                                || _saved || _canPlan
+                                || (_canEditPlan && !_saved && stage.Status == "Pending" && !HasDependents(stage.StageId));
                             <article class="fpp-scard @(locked ? "locked" : "")">
                                 <div class="fpp-scard-head">
                                     <span class="fpp-sbadge">@ArabicNum(i + 1)</span>
@@ -358,17 +424,12 @@ else
                                         @if (_canMove && _saved && stage.Status == "Started")
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => FinishStage(stage.StageId))">إنهاء</MudButton>
-                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => { _issueStageId = stage.StageId; })">صرف خامة</MudButton>
                                         }
                                         @if (_saved && stage.Status == "Done" && !FullyClosed(stage))
                                         {
                                             @if (stage.QualityStatus != "Approved" && IsAssignedQuality(stage))
                                             {
                                                 <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(stage.StageId))">اعتماد الجودة</MudButton>
-                                            }
-                                            @if (stage.QualityStatus != "Approved" && _canSubstituteQuality)
-                                            {
-                                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => SubstituteQuality(stage.StageId))">اعتماد بدل الجودة</MudButton>
                                             }
                                             @if (QualityOpen(stage) && stage.ProductionApprovedAt == null && _canApproveProduction)
                                             {
@@ -387,22 +448,35 @@ else
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(stage.StageId))">@(stage.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
                                         }
-                                        @if (_saved)
+                                        @if (hasMore)
                                         {
-                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">طلب تغيير التاريخ</MudButton>
-                                        }
-                                        @if (_canPlan)
-                                        {
-                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-navy" Disabled="_saving" OnClick="@(() => OpenAssign(stage.StageId))">التعيين</MudButton>
-                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => OpenNotes(stage.StageId))">التعليمات</MudButton>
-                                        }
-                                        @if (_canMove && _saved)
-                                        {
-                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _excuseStageId = stage.StageId; })">إبلاغ بتعذر</MudButton>
-                                        }
-                                        @if (_canEditPlan && !_saved && stage.Status == "Pending" && !HasDependents(stage.StageId))
-                                        {
-                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => DeleteStage(stage.StageId))">حذف</MudButton>
+                                            <MudMenu Icon="@Icons.Material.Filled.MoreHoriz" Size="Size.Small" Dense="true" AnchorOrigin="Origin.BottomLeft" TransformOrigin="Origin.TopLeft" Class="fpp-more">
+                                                @if (_canMove && _saved && stage.Status == "Started")
+                                                {
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => { _issueStageId = stage.StageId; })">صرف خامة</MudMenuItem>
+                                                }
+                                                @if (_saved && stage.Status == "Done" && !FullyClosed(stage) && stage.QualityStatus != "Approved" && _canSubstituteQuality)
+                                                {
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => SubstituteQuality(stage.StageId))">اعتماد بدل الجودة</MudMenuItem>
+                                                }
+                                                @if (_saved)
+                                                {
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">طلب تغيير التاريخ</MudMenuItem>
+                                                }
+                                                @if (_canPlan)
+                                                {
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => OpenAssign(stage.StageId))">التعيين</MudMenuItem>
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => OpenNotes(stage.StageId))">التعليمات</MudMenuItem>
+                                                }
+                                                @if (_canMove && _saved)
+                                                {
+                                                    <MudMenuItem Disabled="_saving" OnClick="@(() => { _excuseStageId = stage.StageId; })">إبلاغ بتعذر</MudMenuItem>
+                                                }
+                                                @if (_canEditPlan && !_saved && stage.Status == "Pending" && !HasDependents(stage.StageId))
+                                                {
+                                                    <MudMenuItem Class="fpp-mi-del" Disabled="_saving" OnClick="@(() => DeleteStage(stage.StageId))">حذف</MudMenuItem>
+                                                }
+                                            </MudMenu>
                                         }
                                     </div>
                                 }
@@ -1003,7 +1077,7 @@ else
                 </section>
             }
 
-            <section class="fpp-card fpp-stepcard">
+            <section class="fpp-card fpp-stepcard" id="fpp-s1">
                 <div class="fpp-step-head">
                     <span class="fpp-num">1</span>
                     <div>
@@ -1193,7 +1267,9 @@ else
 }
 
 <style>
-    @@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
+    @@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700&display=swap');
+    /* Change the font in ONE place: edit --fpp-font below. */
+    .fpp-page, .mud-dialog, .mud-popover { --fpp-font: 'Cairo', Tahoma, 'Segoe UI', Arial, sans-serif; }
     .fpp-loading { min-height: 420px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .fpp-page { padding: .85rem 1.15rem 1.6rem; max-width: none; width: 100%; margin: 0; direction: rtl; display: flex; flex-direction: column; gap: .75rem; color: var(--mud-palette-text-primary); --fpp-border: #E2E6EC; --fpp-border-strong: #CBD3DD; --fpp-ink: #1B2733; --fpp-ink2: #43536A; --fpp-muted: #75859A; --fpp-accent: #2563EB; --fpp-accent-dark: #1D4FD0; --fpp-accent-soft: #EAF0FE; --fpp-panel: #F7F9FC; --fpp-amber: #A96A00; --fpp-amber-bg: #FBF0D7; --fpp-green: #1F8A4C; --fpp-green-bg: #E5F4EC; --fpp-gray: #5B6B7C; --fpp-gray-bg: #EDF1F5; }
     .fpp-head { display: flex; justify-content: space-between; gap: .9rem; align-items: center; background: #fff; color: var(--fpp-ink); border: 1px solid var(--fpp-border); border-radius: 14px; padding: 1rem 1.25rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
@@ -1450,7 +1526,7 @@ else
     .fpp-ovl { position: fixed; inset: 0; z-index: 1300; background: rgba(6,15,30,.55); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
     .fpp-page .fpp-ovl .fpp-card.fpp-editor { width: min(780px, 100%); max-height: 88vh; overflow: auto; border: 1px solid rgba(154,116,32,.55); box-shadow: 0 24px 60px rgba(0,0,0,.4); margin: 0; }
     /* ===== Font (loaded inside the page) ===== */
-    .fpp-page, .fpp-page *:not(.material-icons):not(.mud-icon-root):not(svg):not(path), .mud-dialog .mud-typography, .mud-dialog .mud-button-root, .mud-popover .mud-list-item, .mud-popover .mud-typography { font-family: 'Cairo', Tahoma, 'Segoe UI', Arial, sans-serif !important; }
+    .fpp-page, .fpp-page *:not(.material-icons):not(.mud-icon-root):not(svg):not(path), .mud-dialog .mud-typography, .mud-dialog .mud-button-root, .mud-popover .mud-list-item, .mud-popover .mud-typography { font-family: var(--fpp-font) !important; }
     /* ===== Form fields ===== */
     .fpp-page .fpp-fields { gap: 1.1rem 1.2rem; }
     .fpp-page .fpp-cap { font-size: .82rem; font-weight: 700; color: #14243C; margin-bottom: .4rem; }
@@ -1493,6 +1569,50 @@ else
     .fpp-page .fpp-savebar { position: sticky; top: .5rem; bottom: auto; z-index: 20; margin: 0; padding: .6rem 1.1rem; border-radius: 12px; border: 1px solid rgba(227,200,120,.4); box-shadow: 0 6px 18px rgba(15,29,51,.25); }
     .fpp-page .fpp-sb-st > b { font-size: .88rem; }
     .fpp-page .fpp-sb-st p { font-size: .76rem; margin: 0; }
+    /* ===== Smaller, lighter type + new controls ===== */
+    .fpp-page { font-size: 13px; line-height: 1.5; }
+    .fpp-page .fpp-head h1 { font-size: 1.05rem; font-weight: 700; }
+    .fpp-page .fpp-head p { font-size: .72rem; }
+    .fpp-page .fpp-head .fpp-now { font-size: .76rem; font-weight: 600 !important; }
+    .fpp-page .fpp-kpi b { font-size: 1rem; font-weight: 700; }
+    .fpp-page .fpp-kpi span { font-size: .62rem; }
+    .fpp-page .fpp-pill { font-size: .66rem; font-weight: 600; }
+    .fpp-page .fpp-card-title h2, .fpp-page .fpp-step-head h2 { font-size: .95rem; font-weight: 700; }
+    .fpp-page .fpp-card-title p, .fpp-page .fpp-quiet, .fpp-page .fpp-step-desc { font-size: .72rem; }
+    .fpp-page b, .fpp-page strong { font-weight: 600; }
+    .fpp-page .fpp-scard-head strong { font-size: .88rem; font-weight: 700; }
+    .fpp-page .fpp-srows { font-size: .76rem; gap: .4rem 1rem; }
+    .fpp-page .fpp-srow b { font-size: .64rem; font-weight: 500; }
+    .fpp-page .fpp-sbadge { width: 30px; height: 30px; font-size: .82rem; font-weight: 700; }
+    .fpp-page .fpp-scard { padding: .75rem .9rem; gap: .45rem; }
+    .fpp-page .mud-button-root { font-size: .72rem; font-weight: 600 !important; }
+    .fpp-page .mud-chip { font-size: .66rem; height: 22px; }
+    .fpp-page .fpp-cap { font-size: .72rem; font-weight: 600; }
+    .fpp-page .mud-input-slot.mud-input-root-outlined { font-size: .8rem; padding: 9px 12px; }
+    .fpp-page .mud-input.mud-input-outlined { min-height: 38px; }
+    .fpp-page .mud-input-label { font-size: .76rem; font-weight: 500; }
+    .fpp-page .fpp-gate { font-size: .72rem; font-weight: 500; }
+    .fpp-page .fpp-p-chip, .fpp-page .fpp-dchip { font-size: .68rem; }
+    .fpp-page .fpp-stp-t { font-size: .8rem; font-weight: 600; }
+    .fpp-page .fpp-stp-s, .fpp-page .fpp-lock-note { font-size: .66rem; }
+    .fpp-page .fpp-stp-ball { width: 30px; height: 30px; font-size: .82rem; }
+    .fpp-page .fpp-stp { grid-template-columns: 30px 1fr; }
+    .fpp-page .fpp-mat, .fpp-page .fpp-line, .fpp-page .fpp-person { font-size: .76rem; }
+    .fpp-page .fpp-gantt { font-size: .72rem; }
+    .fpp-g-row { font-size: .72rem; font-weight: 500; }
+    .fpp-page .fpp-sb-st > b { font-size: .8rem; font-weight: 600; }
+    .fpp-page .fpp-sb-st p { font-size: .7rem; }
+    .fpp-filters { display: flex; gap: .4rem; flex-wrap: wrap; margin: .1rem 0 .7rem; }
+    .fpp-fchip { font-family: var(--fpp-font); font-size: .7rem; font-weight: 600; border: 1px solid rgba(154,116,32,.4); background: #FFFDF8; color: #46556C; border-radius: 99px; padding: .2rem .8rem; cursor: pointer; }
+    .fpp-fchip.on { background: #14243C; color: #F2DFA6; border-color: #14243C; }
+    .fpp-g-click { cursor: pointer; }
+    .fpp-g-click:hover { filter: brightness(1.08); }
+    .fpp-next { font-family: var(--fpp-font); font-size: .72rem; font-weight: 600; color: #F2DFA6; background: rgba(227,200,120,.12); border: 1px solid rgba(227,200,120,.45); border-radius: 99px; padding: .3rem .9rem; cursor: pointer; white-space: nowrap; }
+    .fpp-sb-todo { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
+    .fpp-sb-todo span { font-size: .64rem; color: #FFC96B; border: 1px solid rgba(255,201,107,.4); border-radius: 99px; padding: 0 .55rem; }
+    .fpp-more .mud-icon-button { color: #9A7420; border: 1px solid rgba(154,116,32,.4); border-radius: 8px; }
+    .fpp-mi-del { color: #B33A3A; }
+    .mud-popover .mud-list-item { font-size: .8rem; }
     @@media (max-width: 1100px) {
         .fpp-grid { grid-template-columns: 1fr; }
         .fpp-page .fpp-srows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1601,6 +1721,14 @@ else
     private bool DurationMode => DateStage is { DurationDays: > 0 } dateStage && !dateStage.PlannedStart.HasValue && !dateStage.PlannedEnd.HasValue;
     private int CarpentryStageDuration => _stages.FirstOrDefault(IsCarpentry)?.DurationDays ?? 0;
     private string PlanStateText => _saved ? "محفوظة" : _plan == null ? "لم تُنشأ" : "مسودة";
+    private string _stageFilter = "";
+    private bool StageMatchesFilter(ProductionStage stage) => _stageFilter switch
+    {
+        "late" => StageIsLate(stage),
+        "unassigned" => string.IsNullOrWhiteSpace(stage.WorkerName),
+        "approval" => stage.Status == "Done" && !FullyClosed(stage),
+        _ => true
+    };
     private int GuideStep
     {
         get
