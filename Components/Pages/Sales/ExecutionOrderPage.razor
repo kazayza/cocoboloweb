@@ -207,7 +207,7 @@ else
                 <div>
                     <div class="ex-title-line">
                         <h1>أمر التنفيذ — @_invoiceNo</h1>
-                        <span class="ex-badge @(_order == null && !_deliveryFinished ? "wait" : "ok")">@OrderStateText</span>
+                        <span class="ex-badge @(_deliveryFinished ? "ok" : _order == null || _changePending ? "wait" : "ok")">@OrderStateText</span>
                     </div>
                     <strong class="ex-head-customer">@_partyName</strong>
                     @if (!string.IsNullOrWhiteSpace(_partyPhone))
@@ -338,6 +338,14 @@ else
                 {
                     <p class="ex-note">طلب تعديل: @_order.ChangeNote</p>
                 }
+                @if (_changePending)
+                {
+                    <p class="ex-note">طلب التعديل بانتظار المعالجة@(string.IsNullOrWhiteSpace(ChangeRequestMeta) ? "" : $" — {ChangeRequestMeta}"). تُعالج التعديلات في بيانات الفاتورة ومواصفاتها من شاشاتها، ثم يُعاد الاعتماد من هنا فتُثبَّت البيانات الحالية على الأمر نفسه من جديد.</p>
+                    @if (_canApprove)
+                    {
+                        <button type="button" class="ex-gold" disabled="@_saving" @onclick="OpenApprove"><MudIcon Icon="@Icons.Material.Filled.Verified" Size="Size.Small" /> معالجة الطلب وإعادة الاعتماد</button>
+                    }
+                }
                 @if (_isAdmin && _order.Status != "ChangeRequested")
                 {
                     <label class="ex-label" for="ex-change-note">سبب طلب التعديل</label>
@@ -421,7 +429,15 @@ else
             <span class="ex-badge">تأكيد الاعتماد</span>
             <h2>اعتماد أمر التنفيذ</h2>
             <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات والعينة، وتحديث تاريخ التسليم تلقائيًا. يصل الإشعار لمدير المصنع ومدير الإنتاج ومدير التخطيط ومهندس التنفيذ المعيّن.</p>
-            <p>العينة: @(_sampleRequired ? "مطلوبة" : "غير مطلوبة")@(_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote) ? $" · {_sampleNote}" : "")</p>
+            @if (_changePending)
+            {
+                <p>إعادة اعتماد بعد طلب تعديل: تُعاد قراءة بيانات الفاتورة والمواصفات الحالية وتثبيتها على الأمر نفسه، ويصل إشعار إلى طالب التعديل عند إتمام الاعتماد.</p>
+                <p>العينة: @(_sample.Required ? "مطلوبة" : "غير مطلوبة")@(_sample.Required && !string.IsNullOrWhiteSpace(_sample.Note) ? $" · {_sample.Note}" : "") — تبقى العينة كما هي مثبّتة على الأمر.</p>
+            }
+            else
+            {
+                <p>العينة: @(_sampleRequired ? "مطلوبة" : "غير مطلوبة")@(_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote) ? $" · {_sampleNote}" : "")</p>
+            }
             <div class="ex-alert">تاريخ التسليم بعد الاعتماد: <strong>@CalculatedDeliveryDate.ToString("yyyy/MM/dd")</strong>. يحسب من تاريخ الاعتماد زائد @_previewDays يوم، ويُكتب نفسه على الفاتورة وأمر التنفيذ. التاريخ القديم يبقى في سجل الفاتورة.</div>
             @if (HasSpecialLineDates)
             {
@@ -644,7 +660,13 @@ else
     private bool _canDeliverSample;
     private bool _deliveryFinished;
     private DateTime? _lastDeliveryDate;
-    private string OrderStateText => _deliveryFinished ? "معتمد ومنتهى" : _order == null ? "بانتظار الاعتماد" : "أمر معتمد";
+    private bool _changePending => _order?.Status == "ChangeRequested";
+    private string OrderStateText => _deliveryFinished ? "معتمد ومنتهى" : _order == null ? "بانتظار الاعتماد" : _changePending ? "طلب تعديل" : "أمر معتمد";
+    private string ChangeRequestMeta => _order == null ? "" : string.Join(" ", new[]
+    {
+        string.IsNullOrWhiteSpace(_order.ChangeRequestedBy) ? null : $"طلبه {_order.ChangeRequestedBy}",
+        _order.ChangeRequestedAt is DateTime at ? $"في {at:yyyy/MM/dd}" : null
+    }.Where(x => x != null));
     private List<ExecutionOrderLine> _lines = new();
     private List<DisplayLine> _display = new();
     private List<InvoiceRow> _rows = new();
@@ -1222,12 +1244,16 @@ else
 
     private void OpenApprove()
     {
-        if (!_canApprove || _saving || _deliveryFinished || _order != null) return;
-        var error = SampleChoiceError();
-        if (error != null)
+        if (!_canApprove || _saving || _deliveryFinished) return;
+        if (_order != null && !_changePending) return;
+        if (!_changePending)
         {
-            Snackbar.Add(error, Severity.Warning);
-            return;
+            var error = SampleChoiceError();
+            if (error != null)
+            {
+                Snackbar.Add(error, Severity.Warning);
+                return;
+            }
         }
         _showApprove = true;
     }
@@ -1236,14 +1262,18 @@ else
 
     private async Task ConfirmApprove()
     {
-        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
+        if (!_canApprove || _saving || _deliveryFinished) return;
+        if (_order != null && !_changePending) return;
         _showApprove = false;
         await ApproveOrder(DateTime.Today);
     }
 
     private async Task ApproveOrder(DateTime approvalDate)
     {
-        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
+        if (!_canApprove || _saving || _deliveryFinished) return;
+        if (_order != null && !_changePending) return;
+        var reapprove = _changePending;
+        var changeRequester = _order?.ChangeRequestedBy;
         if ((await LoadFinishedDeliveriesAsync(new[] { InvoiceId })).ContainsKey(InvoiceId))
         {
             _deliveryFinished = true;
@@ -1283,32 +1313,52 @@ else
                     ComponentSnapshot = parts.Count == 0 ? null : string.Join("، ", parts.Select(p => $"{p.ComponentName} × {p.Quantity:0.##}"))
                 });
             }
-            var imagePath = _sampleRequired ? await SaveSampleImageAsync(InvoiceId) : null;
-            if (_sampleRequired && string.IsNullOrWhiteSpace(imagePath))
+            (bool Ok, string Message, SampleFreeze? Freeze) freeze = (true, "", null);
+            if (!reapprove)
             {
-                Snackbar.Add("تعذر حفظ صورة العينة.", Severity.Warning);
-                return;
-            }
-            var freeze = await Samples.PrepareChoiceAsync(_partyId, _sampleRequired, _sampleNote, imagePath);
-            if (!freeze.Ok)
-            {
-                Snackbar.Add(freeze.Message, Severity.Warning);
-                return;
+                var imagePath = _sampleRequired ? await SaveSampleImageAsync(InvoiceId) : null;
+                if (_sampleRequired && string.IsNullOrWhiteSpace(imagePath))
+                {
+                    Snackbar.Add("تعذر حفظ صورة العينة.", Severity.Warning);
+                    return;
+                }
+                freeze = await Samples.PrepareChoiceAsync(_partyId, _sampleRequired, _sampleNote, imagePath);
+                if (!freeze.Ok)
+                {
+                    Snackbar.Add(freeze.Message, Severity.Warning);
+                    return;
+                }
             }
             var days = lines.Select(l => l.PeriodDays ?? 0).DefaultIfEmpty(0).Max();
             var due = approvalDate.Date.AddDays(Math.Max(0, days));
             var delivered = await LoadDeliveredQtyAsync();
             await using var tx = await Db.Database.BeginTransactionAsync();
-            var order = new ExecutionOrder
+            ExecutionOrder order;
+            if (reapprove)
             {
-                TransactionId = InvoiceId,
-                Status = "Approved",
-                CreatedBy = _userName,
-                CreatedAt = DateTime.Now,
-                PeriodDays = days,
-                DueDate = due
-            };
-            Db.ExecutionOrders.Add(order);
+                order = await Db.ExecutionOrders.FirstAsync(o => o.ExecutionOrderId == _order!.ExecutionOrderId);
+                var oldLines = await Db.ExecutionOrderLines.Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
+                Db.ExecutionOrderLines.RemoveRange(oldLines);
+                order.Status = "Approved";
+                order.PeriodDays = days;
+                order.DueDate = due;
+                order.ChangeNote = null;
+                order.ChangeRequestedBy = null;
+                order.ChangeRequestedAt = null;
+            }
+            else
+            {
+                order = new ExecutionOrder
+                {
+                    TransactionId = InvoiceId,
+                    Status = "Approved",
+                    CreatedBy = _userName,
+                    CreatedAt = DateTime.Now,
+                    PeriodDays = days,
+                    DueDate = due
+                };
+                Db.ExecutionOrders.Add(order);
+            }
             await Db.SaveChangesAsync();
             foreach (var line in lines)
             {
@@ -1323,7 +1373,16 @@ else
                 await Samples.WriteSnapshotAsync(order.ExecutionOrderId, freeze.Freeze, order.CreatedAt);
             await AuditService.LogAsync("Transactions", "ExecutionApprovalDate", InvoiceId.ToString(), _deliveryAuditOld, _deliveryAuditNew, _userName);
             await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName);
-            Snackbar.Add($"تم الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}", Severity.Success);
+            if (reapprove && !string.IsNullOrWhiteSpace(changeRequester)
+                && !string.Equals(changeRequester, _userName, StringComparison.OrdinalIgnoreCase))
+            {
+                await NotificationService.AddAsync("إعادة اعتماد أمر التنفيذ",
+                    $"تمت معالجة طلب التعديل وإعادة اعتماد أمر التنفيذ للعميل {_partyName} (فاتورة {_invoiceNo}). تاريخ التسليم {order.DueDate:yyyy/MM/dd}.",
+                    changeRequester, _userName, $"sales/invoices/{InvoiceId}/execution", "Transactions", InvoiceId);
+            }
+            Snackbar.Add(reapprove
+                ? $"تمت معالجة طلب التعديل وإعادة الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}"
+                : $"تم الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}", Severity.Success);
             await LoadOrderAsync();
         }
         catch

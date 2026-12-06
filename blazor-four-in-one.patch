@@ -1,0 +1,892 @@
+diff --git a/Components/Pages/Sales/ExecutionOrderPage.razor b/Components/Pages/Sales/ExecutionOrderPage.razor
+index fa8b3d4..70e207a 100644
+--- a/Components/Pages/Sales/ExecutionOrderPage.razor
++++ b/Components/Pages/Sales/ExecutionOrderPage.razor
+@@ -207,7 +207,7 @@ else
+                 <div>
+                     <div class="ex-title-line">
+                         <h1>أمر التنفيذ — @_invoiceNo</h1>
+-                        <span class="ex-badge @(_order == null && !_deliveryFinished ? "wait" : "ok")">@OrderStateText</span>
++                        <span class="ex-badge @(_deliveryFinished ? "ok" : _order == null || _changePending ? "wait" : "ok")">@OrderStateText</span>
+                     </div>
+                     <strong class="ex-head-customer">@_partyName</strong>
+                     @if (!string.IsNullOrWhiteSpace(_partyPhone))
+@@ -338,6 +338,14 @@ else
+                 {
+                     <p class="ex-note">طلب تعديل: @_order.ChangeNote</p>
+                 }
++                @if (_changePending)
++                {
++                    <p class="ex-note">طلب التعديل بانتظار المعالجة@(string.IsNullOrWhiteSpace(ChangeRequestMeta) ? "" : $" — {ChangeRequestMeta}"). تُعالج التعديلات في بيانات الفاتورة ومواصفاتها من شاشاتها، ثم يُعاد الاعتماد من هنا فتُثبَّت البيانات الحالية على الأمر نفسه من جديد.</p>
++                    @if (_canApprove)
++                    {
++                        <button type="button" class="ex-gold" disabled="@_saving" @onclick="OpenApprove"><MudIcon Icon="@Icons.Material.Filled.Verified" Size="Size.Small" /> معالجة الطلب وإعادة الاعتماد</button>
++                    }
++                }
+                 @if (_isAdmin && _order.Status != "ChangeRequested")
+                 {
+                     <label class="ex-label" for="ex-change-note">سبب طلب التعديل</label>
+@@ -421,7 +429,15 @@ else
+             <span class="ex-badge">تأكيد الاعتماد</span>
+             <h2>اعتماد أمر التنفيذ</h2>
+             <p>سيتم اعتماد أمر التنفيذ، وتثبيت المواصفات والعينة، وتحديث تاريخ التسليم تلقائيًا. يصل الإشعار لمدير المصنع ومدير الإنتاج ومدير التخطيط ومهندس التنفيذ المعيّن.</p>
+-            <p>العينة: @(_sampleRequired ? "مطلوبة" : "غير مطلوبة")@(_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote) ? $" · {_sampleNote}" : "")</p>
++            @if (_changePending)
++            {
++                <p>إعادة اعتماد بعد طلب تعديل: تُعاد قراءة بيانات الفاتورة والمواصفات الحالية وتثبيتها على الأمر نفسه، ويصل إشعار إلى طالب التعديل عند إتمام الاعتماد.</p>
++                <p>العينة: @(_sample.Required ? "مطلوبة" : "غير مطلوبة")@(_sample.Required && !string.IsNullOrWhiteSpace(_sample.Note) ? $" · {_sample.Note}" : "") — تبقى العينة كما هي مثبّتة على الأمر.</p>
++            }
++            else
++            {
++                <p>العينة: @(_sampleRequired ? "مطلوبة" : "غير مطلوبة")@(_sampleRequired && !string.IsNullOrWhiteSpace(_sampleNote) ? $" · {_sampleNote}" : "")</p>
++            }
+             <div class="ex-alert">تاريخ التسليم بعد الاعتماد: <strong>@CalculatedDeliveryDate.ToString("yyyy/MM/dd")</strong>. يحسب من تاريخ الاعتماد زائد @_previewDays يوم، ويُكتب نفسه على الفاتورة وأمر التنفيذ. التاريخ القديم يبقى في سجل الفاتورة.</div>
+             @if (HasSpecialLineDates)
+             {
+@@ -644,7 +660,13 @@ else
+     private bool _canDeliverSample;
+     private bool _deliveryFinished;
+     private DateTime? _lastDeliveryDate;
+-    private string OrderStateText => _deliveryFinished ? "معتمد ومنتهى" : _order == null ? "بانتظار الاعتماد" : "أمر معتمد";
++    private bool _changePending => _order?.Status == "ChangeRequested";
++    private string OrderStateText => _deliveryFinished ? "معتمد ومنتهى" : _order == null ? "بانتظار الاعتماد" : _changePending ? "طلب تعديل" : "أمر معتمد";
++    private string ChangeRequestMeta => _order == null ? "" : string.Join(" ", new[]
++    {
++        string.IsNullOrWhiteSpace(_order.ChangeRequestedBy) ? null : $"طلبه {_order.ChangeRequestedBy}",
++        _order.ChangeRequestedAt is DateTime at ? $"في {at:yyyy/MM/dd}" : null
++    }.Where(x => x != null));
+     private List<ExecutionOrderLine> _lines = new();
+     private List<DisplayLine> _display = new();
+     private List<InvoiceRow> _rows = new();
+@@ -1222,12 +1244,16 @@ else
+ 
+     private void OpenApprove()
+     {
+-        if (!_canApprove || _saving || _deliveryFinished || _order != null) return;
+-        var error = SampleChoiceError();
+-        if (error != null)
++        if (!_canApprove || _saving || _deliveryFinished) return;
++        if (_order != null && !_changePending) return;
++        if (!_changePending)
+         {
+-            Snackbar.Add(error, Severity.Warning);
+-            return;
++            var error = SampleChoiceError();
++            if (error != null)
++            {
++                Snackbar.Add(error, Severity.Warning);
++                return;
++            }
+         }
+         _showApprove = true;
+     }
+@@ -1236,14 +1262,18 @@ else
+ 
+     private async Task ConfirmApprove()
+     {
+-        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
++        if (!_canApprove || _saving || _deliveryFinished) return;
++        if (_order != null && !_changePending) return;
+         _showApprove = false;
+         await ApproveOrder(DateTime.Today);
+     }
+ 
+     private async Task ApproveOrder(DateTime approvalDate)
+     {
+-        if (!_canApprove || _saving || _order != null || _deliveryFinished) return;
++        if (!_canApprove || _saving || _deliveryFinished) return;
++        if (_order != null && !_changePending) return;
++        var reapprove = _changePending;
++        var changeRequester = _order?.ChangeRequestedBy;
+         if ((await LoadFinishedDeliveriesAsync(new[] { InvoiceId })).ContainsKey(InvoiceId))
+         {
+             _deliveryFinished = true;
+@@ -1283,32 +1313,52 @@ else
+                     ComponentSnapshot = parts.Count == 0 ? null : string.Join("، ", parts.Select(p => $"{p.ComponentName} × {p.Quantity:0.##}"))
+                 });
+             }
+-            var imagePath = _sampleRequired ? await SaveSampleImageAsync(InvoiceId) : null;
+-            if (_sampleRequired && string.IsNullOrWhiteSpace(imagePath))
+-            {
+-                Snackbar.Add("تعذر حفظ صورة العينة.", Severity.Warning);
+-                return;
+-            }
+-            var freeze = await Samples.PrepareChoiceAsync(_partyId, _sampleRequired, _sampleNote, imagePath);
+-            if (!freeze.Ok)
++            (bool Ok, string Message, SampleFreeze? Freeze) freeze = (true, "", null);
++            if (!reapprove)
+             {
+-                Snackbar.Add(freeze.Message, Severity.Warning);
+-                return;
++                var imagePath = _sampleRequired ? await SaveSampleImageAsync(InvoiceId) : null;
++                if (_sampleRequired && string.IsNullOrWhiteSpace(imagePath))
++                {
++                    Snackbar.Add("تعذر حفظ صورة العينة.", Severity.Warning);
++                    return;
++                }
++                freeze = await Samples.PrepareChoiceAsync(_partyId, _sampleRequired, _sampleNote, imagePath);
++                if (!freeze.Ok)
++                {
++                    Snackbar.Add(freeze.Message, Severity.Warning);
++                    return;
++                }
+             }
+             var days = lines.Select(l => l.PeriodDays ?? 0).DefaultIfEmpty(0).Max();
+             var due = approvalDate.Date.AddDays(Math.Max(0, days));
+             var delivered = await LoadDeliveredQtyAsync();
+             await using var tx = await Db.Database.BeginTransactionAsync();
+-            var order = new ExecutionOrder
++            ExecutionOrder order;
++            if (reapprove)
+             {
+-                TransactionId = InvoiceId,
+-                Status = "Approved",
+-                CreatedBy = _userName,
+-                CreatedAt = DateTime.Now,
+-                PeriodDays = days,
+-                DueDate = due
+-            };
+-            Db.ExecutionOrders.Add(order);
++                order = await Db.ExecutionOrders.FirstAsync(o => o.ExecutionOrderId == _order!.ExecutionOrderId);
++                var oldLines = await Db.ExecutionOrderLines.Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
++                Db.ExecutionOrderLines.RemoveRange(oldLines);
++                order.Status = "Approved";
++                order.PeriodDays = days;
++                order.DueDate = due;
++                order.ChangeNote = null;
++                order.ChangeRequestedBy = null;
++                order.ChangeRequestedAt = null;
++            }
++            else
++            {
++                order = new ExecutionOrder
++                {
++                    TransactionId = InvoiceId,
++                    Status = "Approved",
++                    CreatedBy = _userName,
++                    CreatedAt = DateTime.Now,
++                    PeriodDays = days,
++                    DueDate = due
++                };
++                Db.ExecutionOrders.Add(order);
++            }
+             await Db.SaveChangesAsync();
+             foreach (var line in lines)
+             {
+@@ -1323,7 +1373,16 @@ else
+                 await Samples.WriteSnapshotAsync(order.ExecutionOrderId, freeze.Freeze, order.CreatedAt);
+             await AuditService.LogAsync("Transactions", "ExecutionApprovalDate", InvoiceId.ToString(), _deliveryAuditOld, _deliveryAuditNew, _userName);
+             await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName);
+-            Snackbar.Add($"تم الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}", Severity.Success);
++            if (reapprove && !string.IsNullOrWhiteSpace(changeRequester)
++                && !string.Equals(changeRequester, _userName, StringComparison.OrdinalIgnoreCase))
++            {
++                await NotificationService.AddAsync("إعادة اعتماد أمر التنفيذ",
++                    $"تمت معالجة طلب التعديل وإعادة اعتماد أمر التنفيذ للعميل {_partyName} (فاتورة {_invoiceNo}). تاريخ التسليم {order.DueDate:yyyy/MM/dd}.",
++                    changeRequester, _userName, $"sales/invoices/{InvoiceId}/execution", "Transactions", InvoiceId);
++            }
++            Snackbar.Add(reapprove
++                ? $"تمت معالجة طلب التعديل وإعادة الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}"
++                : $"تم الاعتماد. تاريخ التسليم {order.DueDate:yyyy/MM/dd} على الأمر والفاتورة.{shiftNote}", Severity.Success);
+             await LoadOrderAsync();
+         }
+         catch
+diff --git a/Components/Pages/Production/ProductionDashboard.razor b/Components/Pages/Production/ProductionDashboard.razor
+index 164be99..0a2b8cd 100644
+--- a/Components/Pages/Production/ProductionDashboard.razor
++++ b/Components/Pages/Production/ProductionDashboard.razor
+@@ -33,7 +33,7 @@ else
+                     <div class="fpd-badge"><MudIcon Icon="@Icons.Material.Filled.Schedule" /></div>
+                     <div>
+                         <h1>متابعة التصنيع</h1>
+-                        <p>كل أمر: مرحلته الآن، اللي عدّى، الباقي، والتأخير. مرّر على المرحلة للتفاصيل.</p>
++                        <p>كل أمر: مرحلته الحالية، وما اكتمل منها، وما تبقّى، والتأخير. مرّر على المرحلة لعرض التفاصيل.</p>
+                     </div>
+                 </div>
+                 <div class="fpd-today-plate">
+@@ -44,15 +44,15 @@ else
+             <div class="fpd-stats">
+                 <MudTooltip Text="أوامر فيها مرحلة بدأت ولم تنته بعد." Placement="Placement.Bottom" Arrow="true">
+                     <button type="button" class="fpd-stat @On("running")" @onclick='() => Set("running")'>
+-                        <strong>@Count("قيد التشغيل")</strong><em>شغال الآن</em>
++                        <strong>@Count("قيد التشغيل")</strong><em>قيد التشغيل الآن</em>
+                     </button>
+                 </MudTooltip>
+-                <MudTooltip Text="مرحلة انتهت، ومسؤول الجودة المعيّن لسه ما اعتمدهاش. اللي بعدها ما يبدأش." Placement="Placement.Bottom" Arrow="true">
++                <MudTooltip Text="مرحلة انتهت، ومسؤول الجودة المعيّن لم يعتمدها بعد. والمرحلة التالية لا تبدأ قبل اعتمادها." Placement="Placement.Bottom" Arrow="true">
+                     <button type="button" class="fpd-stat @On("quality")" @onclick='() => Set("quality")'>
+                         <strong>@Count("بانتظار الجودة")</strong><em>بانتظار الجودة</em>
+                     </button>
+                 </MudTooltip>
+-                <MudTooltip Text="متأخر عن نهاية مرحلة لسه شغالة، أو عن تاريخ التنفيذ والأمر لم يكتمل." Placement="Placement.Bottom" Arrow="true">
++                <MudTooltip Text="متأخر عن نهاية مرحلة ما زالت قيد التشغيل، أو عن تاريخ التنفيذ ولم يكتمل الأمر بعد." Placement="Placement.Bottom" Arrow="true">
+                     <button type="button" class="fpd-stat late @On("late")" @onclick='() => Set("late")'>
+                         <strong>@_rows.Count(r => r.Late)</strong><em>متأخر</em>
+                     </button>
+@@ -89,7 +89,7 @@ else
+                 <button type="button" class="fpd-reset" @onclick="Reset"><MudIcon Icon="@Icons.Material.Filled.Refresh" Size="Size.Small" /></button>
+             </MudTooltip>
+             <div class="fpd-legend">
+-                <span><i class="done"></i>عدّى</span>
++                <span><i class="done"></i>اكتملت</span>
+                 <span><i class="live"></i>الآن</span>
+                 <span><i class="wait"></i>جودة</span>
+                 <span><i class="pending"></i>لم تبدأ</span>
+@@ -103,16 +103,16 @@ else
+             <section class="fpd-ops">
+                 @if (!string.IsNullOrWhiteSpace(Bottleneck))
+                 {
+-                    <MudTooltip Text="اسم المرحلة اللي متأخرة في أكبر عدد من الأوامر الشغالة." Placement="Placement.Top" Arrow="true">
++                    <MudTooltip Text="اسم المرحلة المتأخرة في أكبر عدد من الأوامر قيد التشغيل." Placement="Placement.Top" Arrow="true">
+                         <div class="fpd-op warn"><span>عنق الزجاجة</span><strong>@Bottleneck</strong></div>
+                     </MudTooltip>
+                 }
+-                <MudTooltip Text="طلبات تعذر لسه مفتوحة. التاريخ ما بيتغيرش بسببها." Placement="Placement.Top" Arrow="true">
++                <MudTooltip Text="طلبات تعذر ما زالت مفتوحة. ولا يتغيّر التاريخ بسببها." Placement="Placement.Top" Arrow="true">
+                     <div class="fpd-op"><span>تعذر مفتوح</span><strong>@_rows.Sum(r => r.ExcuseCount)</strong></div>
+                 </MudTooltip>
+                 @foreach (var load in Loads)
+                 {
+-                    <MudTooltip Text="@($"{load.Name} عليه {load.Count} مرحلة شغالة الآن. الضغط يبحث باسمه.")" Placement="Placement.Top" Arrow="true">
++                    <MudTooltip Text="@($"{load.Name} لديه {load.Count} مرحلة قيد التشغيل الآن. النقر عليه يبحث باسمه.")" Placement="Placement.Top" Arrow="true">
+                         <button type="button" class="fpd-op" @onclick="() => _search = load.Name"><span>حمل الموظف</span><strong>@load.Name</strong><em>@load.Count</em></button>
+                     </MudTooltip>
+                 }
+@@ -176,7 +176,7 @@ else
+                                 <strong>@row.CurrentStage</strong>
+                             </div>
+                             <div>
+-                                <span>عدّى</span>
++                                <span>اكتملت</span>
+                                 <strong>@row.Passed <small>من @row.StageCount</small></strong>
+                             </div>
+                             <div>
+@@ -223,7 +223,7 @@ else
+                                 }
+                                 @if (row.Parallel)
+                                 {
+-                                    <MudTooltip Text="أكتر من مرحلة شغالة في نفس الوقت. مدة المسار هي الأطول، مش مجموع الأيام." Placement="Placement.Top" Arrow="true">
++                                    <MudTooltip Text="أكثر من مرحلة قيد التشغيل في الوقت نفسه. ومدة المسار هي الأطول، لا مجموع الأيام." Placement="Placement.Top" Arrow="true">
+                                         <span class="fpd-node parallel"><i>∥</i><b>متوازي</b><small>بالأطول</small></span>
+                                     </MudTooltip>
+                                 }
+@@ -249,7 +249,7 @@ else
+                                                 <div class="fpd-tip" dir="rtl">
+                                                     <strong>@bar.Name</strong>
+                                                     <span>@bar.StartText → @bar.EndText · @bar.Days يوم</span>
+-                                                    <span>@bar.StateText · التعبئة = الأيام اللي عدّت من المرحلة</span>
++                                                    <span>@bar.StateText · التعبئة = الأيام المنقضية من المرحلة</span>
+                                                     <span>الموظف: @bar.Worker · الجودة: @bar.Quality</span>
+                                                     @if (!string.IsNullOrWhiteSpace(bar.LateText))
+                                                     {
+@@ -509,6 +509,9 @@ else
+         }
+     }
+ 
++    private static bool FullyClosed(ProductionStage stage) =>
++        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue;
++
+     private static DashRow BuildRow(int orderId, string? partyName, DateTime due, List<ProductionPlan> plans, List<ProductionStage> stages, DateTime today)
+     {
+         var name = string.IsNullOrWhiteSpace(partyName) ? "عميل" : partyName;
+@@ -516,11 +519,12 @@ else
+         var mine = plan == null ? new List<ProductionStage>() : stages.Where(s => s.PlanId == plan.PlanId).OrderBy(s => s.SortOrder).ThenBy(s => s.PlannedStart ?? DateTime.MaxValue).ToList();
+         var running = mine.Where(s => s.Status == "Started").ToList();
+         var waiting = mine.Where(s => s.Status == "Done" && s.QualityStatus != "Approved").ToList();
+-        var passed = mine.Count(s => s.Status == "Done" && s.QualityStatus == "Approved");
++        var closing = mine.Where(s => s.Status == "Done" && s.QualityStatus == "Approved" && !FullyClosed(s)).ToList();
++        var passed = mine.Count(s => FullyClosed(s));
+         var complete = mine.Count > 0 && passed == mine.Count;
+-        var shown = running.Count > 0 ? running : waiting.Count > 0 ? waiting : mine.Where(s => s.Status == "Pending").Take(1).ToList();
++        var shown = running.Count > 0 ? running : waiting.Count > 0 ? waiting : closing.Count > 0 ? closing : mine.Where(s => s.Status == "Pending").Take(1).ToList();
+         var overdue = running.Where(s => s.PlannedEnd.HasValue && today > s.PlannedEnd.Value.Date).ToList();
+-        var state = running.Count > 0 ? "قيد التشغيل" : waiting.Count > 0 ? "بانتظار الجودة" : complete ? "مكتمل" : plan?.Status == "Saved" ? "لم تبدأ" : "بدون خطة";
++        var state = running.Count > 0 ? "قيد التشغيل" : waiting.Count > 0 ? "بانتظار الجودة" : closing.Count > 0 ? "بانتظار الاعتماد" : complete ? "مكتمل" : plan?.Status == "Saved" ? "لم تبدأ" : "بدون خطة";
+         var current = shown.Count > 0 ? string.Join("، ", shown.Select(s => s.StageName)) : "لا توجد مرحلة";
+         var dueLate = !complete && today > due.Date ? (today - due.Date).Days : 0;
+         var stageLate = overdue.Count == 0 ? 0 : overdue.Max(s => (today - s.PlannedEnd!.Value.Date).Days);
+@@ -530,9 +534,10 @@ else
+         {
+             "قيد التشغيل" => $"الآن في مرحلة {current}",
+             "بانتظار الجودة" => $"بانتظار اعتماد جودة {current}",
++            "بانتظار الاعتماد" => $"بانتظار اعتماد الإدارة {current}",
+             "مكتمل" => "اكتملت كل مراحله",
+             "لم تبدأ" => "خطته محفوظة ولم تبدأ مرحلة",
+-            _ => mine.Count == 0 ? "من غير خطة إنتاج" : "خطته لم تُحفظ"
++            _ => mine.Count == 0 ? "بدون خطة إنتاج" : "خطته لم تُحفظ"
+         };
+         var time = complete ? "والمراحل كلها معتمدة"
+             : due.Date == today ? "والتنفيذ اليوم"
+@@ -547,8 +552,8 @@ else
+             : complete ? "مكتمل"
+             : $"باقي {(due.Date - today).Days} يوم";
+         var alerts = new List<string>();
+-        if (stageLate > 0) alerts.Add($"مرحلة شغالة عدّت نهايتها بـ {stageLate} يوم");
+-        if (dueLate > 0) alerts.Add($"تاريخ التنفيذ عدّى من {dueLate} يوم");
++        if (stageLate > 0) alerts.Add($"مرحلة قيد التشغيل تجاوزت نهايتها بـ {stageLate} يوم");
++        if (dueLate > 0) alerts.Add($"انقضى تاريخ التنفيذ منذ {dueLate} يوم");
+         var row = new DashRow
+         {
+             OrderId = orderId,
+@@ -565,10 +570,10 @@ else
+             RemainText = remain,
+             Alert = string.Join(" · ", alerts),
+             Sentence = mine.Count == 0
+-                ? $"أمر {name} من غير خطة. تاريخ التنفيذ {due:yyyy/MM/dd}."
+-                : $"أمر {name} {where}، عدّى {passed} من {mine.Count}، {time}.{stageBit}",
+-            RingTip = mine.Count == 0 ? "لا توجد مراحل." : $"اعتمد {passed} من {mine.Count} مرحلة.",
+-            RemainTip = dueLate > 0 ? $"تاريخ التنفيذ {due:yyyy/MM/dd} عدّى من {dueLate} يوم." : stageLate > 0 ? "مرحلة شغالة عدّت نهايتها." : "المتبقي حتى تاريخ التنفيذ، أو حتى نهاية المرحلة الحالية.",
++                ? $"أمر {name} بدون خطة. تاريخ التنفيذ {due:yyyy/MM/dd}."
++                : $"أمر {name} {where}، اكتمل {passed} من {mine.Count} من المراحل، {time}.{stageBit}",
++            RingTip = mine.Count == 0 ? "لا توجد مراحل." : $"أُغلقت {passed} من {mine.Count} مرحلة بالكامل.",
++            RemainTip = dueLate > 0 ? $"انقضى تاريخ التنفيذ {due:yyyy/MM/dd} منذ {dueLate} يوم." : stageLate > 0 ? "مرحلة قيد التشغيل تجاوزت نهايتها." : "المتبقي حتى تاريخ التنفيذ، أو حتى نهاية المرحلة الحالية.",
+             WorkerLine = focus == null ? "" : $"الموظف: {(string.IsNullOrWhiteSpace(focus.WorkerName) ? "غير معيّن" : focus.WorkerName)} · الجودة: {(string.IsNullOrWhiteSpace(focus.QualityUserName) ? "غير معيّن" : focus.QualityUserName)}",
+             People = string.Join(" ", mine.Select(s => $"{s.WorkerName} {s.QualityUserName}")),
+             RunningWorkers = running.Select(s => s.WorkerName).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!).ToList(),
+@@ -599,7 +604,7 @@ else
+             if (barLeft + width > 100) width = 100 - barLeft;
+             if (width < 1.8) width = 1.8;
+             var late = stage.Status == "Started" && today > stage.PlannedEnd!.Value.Date;
+-            var css = late ? "late" : stage.Status == "Started" ? "live" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "done" : stage.Status == "Done" ? "wait" : "pending";
++            var css = late ? "late" : stage.Status == "Started" ? "live" : FullyClosed(stage) ? "done" : stage.Status == "Done" ? "wait" : "pending";
+             var duration = Math.Max(1, (stage.PlannedEnd.Value.Date - stage.PlannedStart!.Value.Date).Days + 1);
+             var fill = stage.Status == "Pending" ? 0
+                 : late || stage.Status == "Done" ? 100
+@@ -615,7 +620,7 @@ else
+                 StartText = stage.PlannedStart!.Value.ToString("yyyy/MM/dd"),
+                 EndText = stage.PlannedEnd!.Value.ToString("yyyy/MM/dd"),
+                 Days = duration,
+-                StateText = late ? "متأخرة وهي لسه شغالة" : stage.Status == "Started" ? "المرحلة الحالية" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "عدّت واعتمدت" : stage.Status == "Done" ? "بانتظار الجودة" : "لم تبدأ",
++                StateText = late ? "متأخرة وما زالت قيد التشغيل" : stage.Status == "Started" ? "المرحلة الحالية" : FullyClosed(stage) ? "اكتملت واعتُمدت" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "بانتظار الاعتماد" : stage.Status == "Done" ? "بانتظار الجودة" : "لم تبدأ",
+                 Worker = string.IsNullOrWhiteSpace(stage.WorkerName) ? "غير معيّن" : stage.WorkerName,
+                 Quality = string.IsNullOrWhiteSpace(stage.QualityUserName) ? "غير معيّن" : stage.QualityUserName,
+                 LateText = late ? $"متأخرة {(today - stage.PlannedEnd!.Value.Date).Days} يوم عن نهايتها" : ""
+diff --git a/Components/Pages/Sales/JobSpec.razor b/Components/Pages/Sales/JobSpec.razor
+index bed7506..206f0c6 100644
+--- a/Components/Pages/Sales/JobSpec.razor
++++ b/Components/Pages/Sales/JobSpec.razor
+@@ -727,7 +727,7 @@ else
+                     <p class="js-hint">الثلاث باقات في شاشة واحدة. سعر البيع يتحسب من نسب الربح بعد الحفظ، ولا يُكتب هنا.</p>
+                     @if (CanKeepJobCost(priceCard))
+                     {
+-                        <p class="js-hint">لو التكلفة مش هتتغير: ستاندرد @priceCard.CostC.ToString("N2") · بريميوم @priceCard.CostP.ToString("N2") · إيليت @priceCard.CostE.ToString("N2")</p>
++                        <p class="js-hint">إذا لم تتغيّر التكلفة: ستاندرد @priceCard.CostC.ToString("N2") · بريميوم @priceCard.CostP.ToString("N2") · إيليت @priceCard.CostE.ToString("N2")</p>
+                         <button type="button" class="js-reply-btn" disabled="@_savingReply" @onclick="ConfirmCostUnchanged">التكلفة كما هي</button>
+                     }
+                     else if (priceCard.PricingStatusId is 4 or 8 || priceCard.HasOpenChangeRequest)
+@@ -1910,7 +1910,7 @@ else
+                 .FirstOrDefaultAsync();
+             if (margin == null)
+             {
+-                Snackbar.Add("لا توجد نسب ربح مفعلة، فسعر البيع ما اتحدثش.", Severity.Warning);
++                Snackbar.Add("لا توجد نسب ربح مفعلة، فلم يُحدّث سعر البيع.", Severity.Warning);
+                 return;
+             }
+             var product = await Db.Products.FirstOrDefaultAsync(p => p.ProductId == productId);
+@@ -2216,7 +2216,7 @@ else
+                 .FirstOrDefaultAsync();
+             if (margin == null)
+             {
+-                Snackbar.Add("لا توجد نسب ربح مفعلة، فسعر البيع ما اتحدثش.", Severity.Warning);
++                Snackbar.Add("لا توجد نسب ربح مفعلة، فلم يُحدّث سعر البيع.", Severity.Warning);
+                 return;
+             }
+ 
+@@ -2312,7 +2312,7 @@ else
+                 .FirstOrDefaultAsync();
+             if (margin == null)
+             {
+-                Snackbar.Add("لا توجد نسب ربح مفعلة، فسعر بيع البديل ما اتسجلش.", Severity.Warning);
++                Snackbar.Add("لا توجد نسب ربح مفعلة، فلم يُسجّل سعر بيع البديل.", Severity.Warning);
+                 return;
+             }
+ 
+diff --git a/Services/ExecutionSampleService.cs b/Services/ExecutionSampleService.cs
+index 49ab45b..8c6693f 100644
+--- a/Services/ExecutionSampleService.cs
++++ b/Services/ExecutionSampleService.cs
+@@ -330,8 +330,8 @@ SELECT o.ExecutionOrderId, o.TransactionId, o.SampleNote, o.SampleDueAt, o.Sampl
+        o.SampleResponsibleEmployeeId, o.SampleReminderAt, o.SampleOwnerPenaltyAt, o.SampleManagerPenaltyAt,
+        p.PartyName, t.ReferenceNumber
+ FROM dbo.ExecutionOrders o
+-JOIN dbo.Transactions t ON t.TransactionId = o.TransactionId
+-JOIN dbo.Parties p ON p.PartyId = t.PartyId
++JOIN dbo.Transactions t ON t.TransactionID = o.TransactionId
++JOIN dbo.Parties p ON p.PartyID = t.PartyID
+ WHERE o.SampleRequired = 1 AND o.SampleDeliveredAt IS NULL AND o.SampleDueAt IS NOT NULL";
+             await using var reader = await cmd.ExecuteReaderAsync();
+             while (await reader.ReadAsync())
+diff --git a/Services/ProductionStageScheduleService.cs b/Services/ProductionStageScheduleService.cs
+index 0153734..ae13162 100644
+--- a/Services/ProductionStageScheduleService.cs
++++ b/Services/ProductionStageScheduleService.cs
+@@ -777,6 +777,35 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+         }
+     }
+ 
++    public async Task<bool> MaterialStagesReadyAsync()
++    {
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        return await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "StageId")
++            && await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "SourceKey");
++    }
++
++    public async Task<(bool Ok, string Message)> UpdateMaterialQuantityAsync(int requestId, decimal quantity, string? unit, int userId, bool canManage)
++    {
++        if (quantity < 0) return (false, "يجب ألا تقل الكمية عن صفر.");
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        if (!await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "StageId")
++            || !await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "SourceKey"))
++            return (false, "شغّل سكربت ProductionMaterialStages.sql مرة واحدة.");
++        var row = await db.ProductionPlanMaterialRequests.FirstOrDefaultAsync(m => m.RequestId == requestId);
++        if (row == null) return (false, "طلب الخامة غير موجود.");
++        if (!canManage)
++        {
++            if (row.StageId is not int stageId) return (false, "هذا الطلب غير مرتبط بمرحلة.");
++            var stage = await db.ProductionStages.AsNoTracking().FirstOrDefaultAsync(s => s.StageId == stageId);
++            if (stage == null || stage.WorkerUserId != userId)
++                return (false, "تعديل الكمية والوحدة لصاحب المرحلة المرتبطة بالطلب، أو لمدير الإنتاج، أو للأدمن.");
++        }
++        row.Quantity = quantity;
++        row.Unit = string.IsNullOrWhiteSpace(unit) ? null : unit.Trim();
++        await db.SaveChangesAsync();
++        return (true, "تم تحديث كمية الخامة ووحدتها.");
++    }
++
+     private sealed class DueStage
+     {
+         public int StageId { get; set; }
+diff --git a/Models/ProductionPlan.cs b/Models/ProductionPlan.cs
+index a52b087..34ad501 100644
+--- a/Models/ProductionPlan.cs
++++ b/Models/ProductionPlan.cs
+@@ -178,6 +178,9 @@ public class ProductionPlanMaterialRequest
+     public string OwnerName { get; set; } = "";
+     [MaxLength(500)]
+     public string? Note { get; set; }
++    public int? StageId { get; set; }
++    [MaxLength(200)]
++    public string? SourceKey { get; set; }
+     public string CreatedBy { get; set; } = "";
+     public DateTime CreatedAt { get; set; }
+ }
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index 59792f0..018d13c 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -602,7 +602,7 @@ else
+                     </section>
+                 }
+ 
+-                @if (_canEditPlan || MyInvite?.Status == "Approved")
++                @if (CanSeeMaterials)
+                 {
+                     <section class="fpx-panel">
+                         <div class="fpx-panel-head">
+@@ -611,6 +611,10 @@ else
+                             {
+                                 <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => _matFormOpen = !_matFormOpen)">إضافة خامة</MudButton>
+                             }
++                            @if (_canEditPlan && !_saved && _meeting != null)
++                            {
++                                <MudButton Variant="Variant.Outlined" Class="fpx-outline" Disabled="_saving" OnClick="GenerateMaterialsFromSpecs">توليد من مواصفات المنتجات</MudButton>
++                            }
+                         </div>
+                         @if (_materials.Count == 0)
+                         {
+@@ -622,11 +626,36 @@ else
+                             @foreach (var item in _materials)
+                             {
+                                 <div class="fpx-mat">
+-                                    <strong>@item.MaterialName</strong>
+-                                    <span>@item.Quantity.ToString("0.###")</span>
+-                                    <span>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</span>
++                                    <div>
++                                        <strong>@item.MaterialName</strong>
++                                        @if (item.StageId is int matStageId)
++                                        {
++                                            <small class="fpx-mat-stage">مرحلة: @StageNameOf(matStageId)</small>
++                                        }
++                                    </div>
++                                    @if (_editMatId == item.RequestId)
++                                    {
++                                        <MudTextField T="string" @bind-Value="_editMatQty" Label="" Placeholder="الكمية" Variant="Variant.Outlined" Margin="Margin.Dense" />
++                                        <MudTextField T="string" @bind-Value="_editMatUnit" Label="" Placeholder="الوحدة" Variant="Variant.Outlined" Margin="Margin.Dense" />
++                                    }
++                                    else
++                                    {
++                                        <span>@item.Quantity.ToString("0.###")</span>
++                                        <span>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</span>
++                                    }
+                                     <span>@item.OwnerName</span>
+-                                    <span>@(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)</span>
++                                    <span>
++                                        @(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)
++                                        @if (_editMatId == item.RequestId)
++                                        {
++                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => SaveMaterialEdit(item.RequestId))">حفظ</MudButton>
++                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => _editMatId = null)">إلغاء</MudButton>
++                                        }
++                                        else if (CanEditMaterial(item))
++                                        {
++                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => BeginEditMaterial(item))">تعديل الكمية</MudButton>
++                                        }
++                                    </span>
+                                 </div>
+                             }
+                         }
+@@ -726,6 +755,44 @@ else
+                     </div>
+                 </section>
+ 
++                <section class="fpx-panel">
++                    <div class="fpx-panel-head">
++                        <h2><MudIcon Icon="@Icons.Material.Filled.SupervisorAccount" Class="fpx-h-ic" /> مسؤولو الخطة</h2>
++                    </div>
++                    <div class="fpx-people">
++                        <div class="fpx-person">
++                            <span class="fpx-avatar">@(ProductionManagerPerson == null || string.IsNullOrWhiteSpace(ProductionManagerPerson.FullName) ? "؟" : ProductionManagerPerson.FullName.Trim()[0].ToString())</span>
++                            <div>
++                                <strong>@(ProductionManagerPerson?.FullName ?? "غير مُسند")</strong>
++                                <small>مدير الإنتاج</small>
++                            </div>
++                        </div>
++                        @if (_officers.Count == 0)
++                        {
++                            <div class="fpx-person">
++                                <span class="fpx-avatar">؟</span>
++                                <div>
++                                    <strong>غير مُسند</strong>
++                                    <small>مسؤول الإنتاج</small>
++                                </div>
++                            </div>
++                        }
++                        else
++                        {
++                            @foreach (var officer in _officers)
++                            {
++                                <div class="fpx-person">
++                                    <span class="fpx-avatar">@(string.IsNullOrWhiteSpace(officer.FullName) ? "؟" : officer.FullName.Trim()[0].ToString())</span>
++                                    <div>
++                                        <strong>@officer.FullName</strong>
++                                        <small>مسؤول الإنتاج</small>
++                                    </div>
++                                </div>
++                            }
++                        }
++                    </div>
++                </section>
++
+                 @if (MyInvite != null)
+                 {
+                     <section class="fpx-panel">
+@@ -1398,6 +1465,7 @@ else
+     .fpx-mat { display: grid; grid-template-columns: 1.4fr .45fr .55fr 1fr 1.3fr; gap: .45rem .7rem; align-items: center; border-top: 1px solid var(--fpx-border); padding: .65rem 0; }
+     .fpx-mat.head { border-top: 0; padding: .45rem .15rem; font-size: .75rem; font-weight: 800; color: var(--fpx-muted); background: var(--fpx-panel2); border-radius: 8px; }
+     .fpx-mat span { color: var(--fpx-ink2); font-size: .85rem; }
++    .fpx-mat-stage { display: block; color: var(--fpx-gold); font-size: .72rem; font-weight: 700; }
+     .fpx-empty { min-height: 120px; display: grid; place-items: center; color: var(--fpx-muted); }
+ 
+     /* Rail: vertical stepper */
+@@ -1605,6 +1673,7 @@ else
+     private List<StaffOption> InviteOptions => _inviteStaff.Where(s => _attendees.All(a => a.UserId != s.UserId)).ToList();
+ 
+     private string InviteLabel(StaffOption person) => person.IsProductionManager ? person.Label + " — مدير الإنتاج" : person.Label;
++    private StaffOption? ProductionManagerPerson => _inviteStaff.FirstOrDefault(s => s.IsProductionManager);
+ 
+     private bool StepOpen(int step) => step switch
+     {
+@@ -1729,6 +1798,7 @@ else
+     private List<ProductionStageDateRequest> _dateRequests = new();
+     private List<StaffOption> _staff = new();
+     private List<StaffOption> _inviteStaff = new();
++    private List<StaffOption> _officers = new();
+     private ProductionPlanMeeting? _meeting;
+     private List<ProductionPlanAttendee> _attendees = new();
+     private List<ProductionPlanMaterialRequest> _materials = new();
+@@ -1739,6 +1809,9 @@ else
+     private string _materialUnit = "";
+     private int _materialOwnerId;
+     private string _materialNote = "";
++    private int? _editMatId;
++    private string _editMatQty = "";
++    private string _editMatUnit = "";
+     private int _factoryBranchId;
+     private bool _factoryBranchMissing;
+     private List<string> _products = new();
+@@ -1929,6 +2002,7 @@ else
+     {
+         _staff = new();
+         _inviteStaff = new();
++        _officers = new();
+         _factoryBranchMissing = false;
+         try
+         {
+@@ -1967,8 +2041,21 @@ else
+                     .ToListAsync())
+                     .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
+                     .ToList();
++            var officerIds = users
++                .Where(u => string.Equals(u.Role, SystemRoles.ProductionOfficer, StringComparison.OrdinalIgnoreCase))
++                .Select(u => u.EmployeeId!.Value).Distinct().ToList();
++            var officerEmployees = officerIds.Count == 0
++                ? new List<(int Id, string Name, string? Department, string? Job)>()
++                : (await Db.Employees.AsNoTracking()
++                    .Where(e => officerIds.Contains(e.EmployeeId)
++                        && (e.Status == EmployeeStatuses.Active || e.Status == EmployeeStatuses.OnLeave))
++                    .Select(e => new { e.EmployeeId, e.FullName, e.Department, e.JobTitle })
++                    .ToListAsync())
++                    .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
++                    .ToList();
+             var employeeLookup = employees
+                 .Concat(pmEmployees.Where(p => employees.All(e => e.Id != p.Id)))
++                .Concat(officerEmployees.Where(p => employees.All(e => e.Id != p.Id) && pmEmployees.All(e => e.Id != p.Id)))
+                 .ToList();
+             _staff = users
+                 .Select(u => new { u, Emp = employees.FirstOrDefault(e => e.Id == u.EmployeeId) })
+@@ -1986,11 +2073,19 @@ else
+                 .Concat(pmStaff.Where(p => _staff.All(s => s.UserId != p.UserId)))
+                 .OrderBy(s => s.FullName)
+                 .ToList();
++            _officers = users
++                .Where(u => string.Equals(u.Role, SystemRoles.ProductionOfficer, StringComparison.OrdinalIgnoreCase))
++                .Select(u => new { u, Emp = employeeLookup.FirstOrDefault(e => e.Id == u.EmployeeId) })
++                .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
++                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = false })
++                .OrderBy(s => s.FullName)
++                .ToList();
+         }
+         catch
+         {
+             _staff = new();
+             _inviteStaff = new();
++            _officers = new();
+             _factoryBranchMissing = true;
+         }
+     }
+@@ -2774,6 +2869,188 @@ else
+         finally { _saving = false; }
+     }
+ 
++    private bool CanSeeMaterials => _canEditPlan || MyInvite?.Status == "Approved" || _stages.Any(s => s.WorkerUserId == _userId);
++
++    private string StageNameOf(int stageId) => _stages.FirstOrDefault(s => s.StageId == stageId)?.StageName ?? "مرحلة";
++
++    private bool CanEditMaterial(ProductionPlanMaterialRequest item) =>
++        _canPlan || (_saved && item.StageId is int sid && _stages.Any(s => s.StageId == sid && s.WorkerUserId == _userId));
++
++    private void BeginEditMaterial(ProductionPlanMaterialRequest item)
++    {
++        _editMatId = item.RequestId;
++        _editMatQty = item.Quantity.ToString("0.###");
++        _editMatUnit = item.Unit ?? "";
++    }
++
++    private async Task SaveMaterialEdit(int requestId)
++    {
++        if (_saving) return;
++        if (!decimal.TryParse(_editMatQty, out var qty) || qty < 0)
++        {
++            Snackbar.Add("أدخل كمية صحيحة لا تقل عن صفر.", Severity.Warning);
++            return;
++        }
++        _saving = true;
++        try
++        {
++            var result = await Schedule.UpdateMaterialQuantityAsync(requestId, qty, _editMatUnit, _userId, _canPlan);
++            if (!result.Ok)
++            {
++                Snackbar.Add(result.Message, Severity.Warning);
++                return;
++            }
++            Snackbar.Add(result.Message, Severity.Success);
++            _editMatId = null;
++            _seen = -1;
++            await LoadAsync();
++        }
++        finally { _saving = false; }
++    }
++
++    private static readonly string[] MaterialListCodes = { "WOOD", "VENEER", "FABRIC", "MARBLE", "ACCESSORY" };
++
++    private async Task GenerateMaterialsFromSpecs()
++    {
++        if (_saving || _saved || _meeting == null || !_canEditPlan) return;
++        if (!await Schedule.MaterialStagesReadyAsync())
++        {
++            Snackbar.Add("شغّل سكربت ProductionMaterialStages.sql مرة واحدة قبل التوليد.", Severity.Warning);
++            return;
++        }
++        _saving = true;
++        try
++        {
++            var productIds = _orderProducts.Select(p => p.ProductId).Distinct().ToList();
++            if (productIds.Count == 0)
++            {
++                Snackbar.Add("لا توجد منتجات في هذا الأمر.", Severity.Warning);
++                return;
++            }
++            var productNames = await Db.Products.AsNoTracking()
++                .Where(p => productIds.Contains(p.ProductId))
++                .ToDictionaryAsync(p => p.ProductId, p => p.ProductName);
++            var components = await Db.ProductComponents.AsNoTracking()
++                .Where(c => productIds.Contains(c.ProductId))
++                .OrderBy(c => c.ComponentId)
++                .ToListAsync();
++            var componentIds = components.Select(c => c.ComponentId).ToList();
++
++            var carpStage = _stages.FirstOrDefault(IsCarpentry);
++            var distributed = new HashSet<int>();
++            if (carpStage != null)
++            {
++                var lineIds = await Db.ProductionCarpentryLines.AsNoTracking()
++                    .Where(l => l.StageId == carpStage.StageId)
++                    .Select(l => l.LineId)
++                    .ToListAsync();
++                if (lineIds.Count > 0)
++                    distributed = (await Db.ProductionCarpentryLineComponents.AsNoTracking()
++                        .Where(c => lineIds.Contains(c.LineId))
++                        .Select(c => c.ComponentId)
++                        .ToListAsync()).ToHashSet();
++            }
++
++            var existing = _materials
++                .Where(m => !string.IsNullOrWhiteSpace(m.SourceKey))
++                .Select(m => m.SourceKey!)
++                .ToHashSet(StringComparer.OrdinalIgnoreCase);
++            var added = new List<ProductionPlanMaterialRequest>();
++            void AddRow(string key, string name, decimal qty, int? stageId, string sourceTag)
++            {
++                var clean = name.Trim();
++                if (clean.Length == 0 || !existing.Add(key)) return;
++                if (clean.Length > 200) clean = clean[..200];
++                added.Add(new ProductionPlanMaterialRequest
++                {
++                    MeetingId = _meeting!.MeetingId,
++                    MaterialName = clean,
++                    Quantity = qty,
++                    Unit = null,
++                    OwnerUserId = _userId,
++                    OwnerName = _userName,
++                    Note = sourceTag,
++                    StageId = stageId,
++                    SourceKey = key,
++                    CreatedBy = _userName,
++                    CreatedAt = DateTime.Now
++                });
++            }
++
++            var listIds = await Db.SpecLists.AsNoTracking()
++                .Where(l => MaterialListCodes.Contains(l.ListCode))
++                .Select(l => l.ListId)
++                .ToListAsync();
++            if (listIds.Count > 0)
++            {
++                var questionIds = await Db.SpecQuestions.AsNoTracking()
++                    .Where(q => q.ListId != null && listIds.Contains(q.ListId.Value))
++                    .Select(q => q.QuestionId)
++                    .ToListAsync();
++                if (questionIds.Count > 0)
++                {
++                    var answers = await Db.SpecAnswers.AsNoTracking()
++                        .Where(a => questionIds.Contains(a.QuestionId)
++                            && ((a.OwnerType == SpecOwners.Product && productIds.Contains(a.OwnerId))
++                                || (a.OwnerType == SpecOwners.Component && componentIds.Contains(a.OwnerId))))
++                        .OrderBy(a => a.AnswerId)
++                        .ToListAsync();
++                    var optionIds = answers.Where(a => a.OptionId != null).Select(a => a.OptionId!.Value).Distinct().ToList();
++                    var options = optionIds.Count == 0
++                        ? new Dictionary<int, string>()
++                        : await Db.SpecOptions.AsNoTracking()
++                            .Where(o => optionIds.Contains(o.OptionId))
++                            .ToDictionaryAsync(o => o.OptionId, o => o.OptionNameAr);
++                    foreach (var answer in answers)
++                    {
++                        var text = !string.IsNullOrWhiteSpace(answer.TextValue)
++                            ? answer.TextValue!.Trim()
++                            : answer.OptionId is int oid && options.TryGetValue(oid, out var optionName) ? optionName.Trim() : "";
++                        if (string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNone(text)) continue;
++                        if (answer.OwnerType == SpecOwners.Product)
++                        {
++                            var pname = productNames.TryGetValue(answer.OwnerId, out var pn) ? pn : $"منتج {answer.OwnerId}";
++                            AddRow($"SPEC:P{answer.OwnerId}:Q{answer.QuestionId}", text, 0m, null, $"المصدر: مواصفات المنتج {pname}");
++                        }
++                        else
++                        {
++                            var comp = components.FirstOrDefault(c => c.ComponentId == answer.OwnerId);
++                            if (comp == null) continue;
++                            var pname = productNames.TryGetValue(comp.ProductId, out var pn) ? pn : $"منتج {comp.ProductId}";
++                            AddRow($"SPEC:C{comp.ComponentId}:Q{answer.QuestionId}", text, 0m,
++                                distributed.Contains(comp.ComponentId) ? carpStage?.StageId : null,
++                                $"المصدر: مواصفات المكوّن {comp.ComponentName} — {pname}");
++                        }
++                    }
++                }
++            }
++
++            foreach (var comp in components.Where(c => string.Equals(c.ComponentKind, ComponentKinds.Material, StringComparison.OrdinalIgnoreCase)))
++            {
++                var pname = productNames.TryGetValue(comp.ProductId, out var pn) ? pn : $"منتج {comp.ProductId}";
++                AddRow($"COMP:C{comp.ComponentId}", comp.ComponentName, comp.Quantity,
++                    distributed.Contains(comp.ComponentId) ? carpStage?.StageId : null,
++                    $"المصدر: مكوّنات المنتج {pname}");
++            }
++
++            if (added.Count == 0)
++            {
++                Snackbar.Add("لا توجد خامات جديدة للتوليد من المواصفات.", Severity.Info);
++                return;
++            }
++            Db.ProductionPlanMaterialRequests.AddRange(added);
++            await Db.SaveChangesAsync();
++            Snackbar.Add($"تم توليد {added.Count} خامة من المواصفات. حدّد الكميات والوحدات من قائمة الخامات.", Severity.Success);
++            _seen = -1;
++            await LoadAsync();
++        }
++        catch
++        {
++            Snackbar.Add("تعذر توليد الخامات من المواصفات.", Severity.Error);
++        }
++        finally { _saving = false; }
++    }
++
+     private async Task RequestDateChange(int stageId)
+     {
+         if (_saving || !_saved) return;
+diff --git a/ProductionMaterialStages.sql b/ProductionMaterialStages.sql
+new file mode 100644
+index 0000000..9736c74
+--- /dev/null
++++ b/ProductionMaterialStages.sql
+@@ -0,0 +1,31 @@
++-- ============================================================
++-- ProductionMaterialStages.sql — ربط طلبات الخامات المتوقعة بالمراحل ومصدر التوليد
++-- سكربت idempotent: يُنفَّذ أكثر من مرة بأمان (يفحص قبل كل خطوة).
++-- يُشغَّل يدويًا على قاعدة البيانات — المشروع بلا Migrations.
++-- 1) StageId: المرحلة المرتبطة بطلب الخامة (اختياري، بلا قيم افتراضية).
++-- 2) SourceKey: مفتاح مصدر التوليد التلقائي من مواصفات المنتجات
++--    ومكوّناتها (اختياري)، ويمنع تكرار التوليد عند إعادة التشغيل.
++-- الصفوف اليدوية القائمة لا تتأثر: يبقى العمودان فارغين عليها.
++-- ============================================================
++SET QUOTED_IDENTIFIER ON;
++SET ANSI_NULLS ON;
++
++PRINT 'ProductionMaterialStages: start';
++
++IF COL_LENGTH(N'dbo.ProductionPlanMaterialRequests', N'StageId') IS NULL
++BEGIN
++    ALTER TABLE dbo.ProductionPlanMaterialRequests ADD StageId INT NULL;
++    PRINT '  StageId: added';
++END
++ELSE
++    PRINT '  StageId: already exists';
++
++IF COL_LENGTH(N'dbo.ProductionPlanMaterialRequests', N'SourceKey') IS NULL
++BEGIN
++    ALTER TABLE dbo.ProductionPlanMaterialRequests ADD SourceKey NVARCHAR(200) NULL;
++    PRINT '  SourceKey: added';
++END
++ELSE
++    PRINT '  SourceKey: already exists';
++
++PRINT 'ProductionMaterialStages: done';

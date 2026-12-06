@@ -178,6 +178,9 @@ public class ProductionPlanMaterialRequest
     public string OwnerName { get; set; } = "";
     [MaxLength(500)]
     public string? Note { get; set; }
+    public int? StageId { get; set; }
+    [MaxLength(200)]
+    public string? SourceKey { get; set; }
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAt { get; set; }
 }

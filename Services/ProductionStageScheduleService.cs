@@ -88,6 +88,8 @@ public class ProductionStageScheduleService
         var clean = name?.Trim() ?? "";
         if (clean.Length == 0) return (false, "اكتب اسم المرحلة أولًا.");
         if (clean.Length > 120) return (false, "اسم المرحلة أطول من 120 حرفًا.");
+        if (string.Equals(clean, "نجارة", StringComparison.Ordinal))
+            return (false, "اسم «نجارة» محجوز لمرحلة النجارة: تُضاف من أول قائمة الإضافة مباشرة، ولا يدخل قائمة الأسماء.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames"))
             return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
@@ -111,6 +113,8 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود.");
         if (clean.Length == 0) return (false, "اكتب اسم المرحلة أولًا.");
         if (clean.Length > 120) return (false, "اسم المرحلة أطول من 120 حرفًا.");
+        if (string.Equals(clean, "نجارة", StringComparison.Ordinal))
+            return (false, "اسم «نجارة» محجوز لمرحلة النجارة: تُضاف من أول قائمة الإضافة مباشرة، ولا يدخل قائمة الأسماء.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames"))
             return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
@@ -771,6 +775,35 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         {
             if (opened) await connection.CloseAsync();
         }
+    }
+
+    public async Task<bool> MaterialStagesReadyAsync()
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "StageId")
+            && await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "SourceKey");
+    }
+
+    public async Task<(bool Ok, string Message)> UpdateMaterialQuantityAsync(int requestId, decimal quantity, string? unit, int userId, bool canManage)
+    {
+        if (quantity < 0) return (false, "يجب ألا تقل الكمية عن صفر.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "StageId")
+            || !await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "SourceKey"))
+            return (false, "شغّل سكربت ProductionMaterialStages.sql مرة واحدة.");
+        var row = await db.ProductionPlanMaterialRequests.FirstOrDefaultAsync(m => m.RequestId == requestId);
+        if (row == null) return (false, "طلب الخامة غير موجود.");
+        if (!canManage)
+        {
+            if (row.StageId is not int stageId) return (false, "هذا الطلب غير مرتبط بمرحلة.");
+            var stage = await db.ProductionStages.AsNoTracking().FirstOrDefaultAsync(s => s.StageId == stageId);
+            if (stage == null || stage.WorkerUserId != userId)
+                return (false, "تعديل الكمية والوحدة لصاحب المرحلة المرتبطة بالطلب، أو لمدير الإنتاج، أو للأدمن.");
+        }
+        row.Quantity = quantity;
+        row.Unit = string.IsNullOrWhiteSpace(unit) ? null : unit.Trim();
+        await db.SaveChangesAsync();
+        return (true, "تم تحديث كمية الخامة ووحدتها.");
     }
 
     private sealed class DueStage
