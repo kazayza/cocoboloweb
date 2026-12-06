@@ -46,8 +46,8 @@ else if (OrderId <= 0)
                 <div>
                     <div class="fpp-title-line">
                         <h1>خطط الإنتاج</h1>
+                        <MudTooltip Text="اختر أمر تنفيذ معتمدًا لترتيب الدعوة إلى الاجتماع والمراحل والخامات المتوقعة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip>
                     </div>
-                    <p>اختر أمر تنفيذ معتمد لترتيب الدعوة والمراحل والخامات المتوقعة.</p>
                 </div>
             </div>
             <div class="fpp-count"><strong>@_orders.Count</strong><span>أمر معتمد</span></div>
@@ -89,33 +89,27 @@ else
                     <div>
                         <div class="fpp-title-line">
                             <h1>خطة إنتاج — <span class="fpp-cust">@_customer</span></h1>
+                            <MudTooltip Text="@GuideTipText"><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip>
                             <span class="fpp-pill @(_saved ? "ok" : "warn")">@PlanStateText@(!_saved && _attendees.Count > 0 && !MeetingApproved ? " — بانتظار اكتمال الموافقات" : "")</span>
                         </div>
-                        <p>أمر التنفيذ: <b>@_number</b> · تاريخ التسليم المتفق عليه: <b>@_due.ToString("yyyy/MM/dd")</b>@(_plan != null && !string.IsNullOrWhiteSpace(_plan.CreatedBy) ? $" · أُنشئت بواسطة: {_plan.CreatedBy}" : "")</p>
+                        <p>أمر التنفيذ: <b>@_number</b> · تاريخ التنفيذ: <b>@_due.ToString("yyyy/MM/dd")</b>@(_plan != null && !string.IsNullOrWhiteSpace(_plan.CreatedBy) ? $" · أُنشئت بواسطة: {_plan.CreatedBy}" : "")</p>
                     </div>
+                </div>
+                <div class="fpp-kpis">
+                    <div class="fpp-kpi"><b>@ArabicNum(_stages.Count)</b><span>مراحل</span></div>
+                    <div class="fpp-kpi"><b>@(_stages.Count == 0 ? 0 : (int)_stages.Average(k => k.Status == "Done" ? 100 : k.Status == "Started" ? StageProgress(k) : 0))٪</b><span>مُنجز</span></div>
+                    <div class="fpp-kpi"><b>@Math.Max(0, (_due.Date - DateTime.Today).Days)</b><span>يوم متبقٍ</span></div>
                 </div>
                 <div class="fpp-actions">
                     <MudButton Variant="Variant.Outlined" Class="fpp-ghost" OnClick="OpenOrder">تفاصيل الأمر</MudButton>
                     <MudButton Variant="Variant.Outlined" Class="fpp-ghost" OnClick="GoList">كل الخطط</MudButton>
                 </div>
             </div>
-            <div class="fpp-facts">
-                <article>
-                    <span>تاريخ التنفيذ</span>
-                    <strong>@_due.ToString("yyyy/MM/dd")</strong>
-                    <small>الحد الأقصى. لا تتجاوزه نهاية أي مرحلة.</small>
-                </article>
-                <article>
-                    <span>نهاية أطول مسار</span>
-                    <strong>@(_pathEnd?.ToString("yyyy/MM/dd") ?? "غير محدد")</strong>
-                    <small>عند توازي المراحل يُعتمد أطول مسار، لا مجموع الأيام.</small>
-                </article>
-                <article>
-                    <span>المراحل</span>
-                    <strong>@_stages.Count</strong>
-                    <small>@(MeetingApproved ? "اكتملت الموافقة. يحدد مسؤول المرحلة المواعيد." : "تبقى المواعيد مغلقة حتى موافقة جميع المدعوين.")</small>
-                </article>
-            </div>
+            <p class="fpp-now">@NowText</p>
+            @if (!string.IsNullOrEmpty(OpenFormText))
+            {
+                <p class="fpp-now wait">@OpenFormText</p>
+            }
             @if (_products.Count > 0)
             {
                 <div class="fpp-products">
@@ -126,93 +120,819 @@ else
                     }
                 </div>
             }
+            <div class="fpp-deco"><i></i><u></u><i></i></div>
         </header>
 
-            @if (_sample.Ready && OrderId > 0)
-            {
-                <section class="fpp-card fpp-sample">
-                    <div class="fpp-card-title">
-                        <h2>عينة أمر التنفيذ</h2>
-                        <p>@_sample.StateText@(_sample.Required && _sample.DueAt is DateTime due ? $" · الموعد {due:yyyy/MM/dd}" : "")@(_sample.DeliveredAt is DateTime done ? $" · سُلّمت {done:yyyy/MM/dd}" : "")</p>
-                    </div>
-                    @if (!string.IsNullOrWhiteSpace(_sample.Note))
-                    {
-                        <p class="fpp-sample-note">@_sample.Note</p>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(_sample.ImagePath))
-                    {
-                        <img class="fpp-sample-img" src="@_sample.ImagePath" alt="صورة العينة" />
-                    }
-                    @if (_sample.Required && _sample.DeliveredAt == null && _canDeliverSample)
-                    {
-                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="DeliverSample">تم تسليم العينة</MudButton>
-                    }
-                </section>
-            }
+            <div class="fpp-savebar">
+                <div class="fpp-sb-st">
+                    <b>حالة الخطة: @PlanStateText</b>
+                    <p>
+                        @if (_saved)
+                        {
+                            <text>الخطة محفوظة ومعتمدة.</text>
+                        }
+                        else if (!MeetingApproved)
+                        {
+                            if (_attendees.Count == 0)
+                            {
+                                <text>للحفظ: أرسل الدعوة إلى المدعوين أولًا، ثم انتظر موافقتهم.</text>
+                            }
+                            else
+                            {
+                                <text>للحفظ: تبقّى موافقة <b>@string.Join("، ", _attendees.Where(a => a.Status != "Approved").Select(a => a.EmployeeName))</b> — يُفتح زر الحفظ بعد اكتمال موافقات كل المدعوين.</text>
+                            }
+                        }
+                        else
+                        {
+                            <text>جاهزة للحفظ.</text>
+                        }
+                    </p>
+                </div>
+                @if (_canPlan && !_saved && _stages.Count > 0)
+                {
+                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving || !MeetingApproved" OnClick="SavePlan">حفظ الخطة</MudButton>
+                }
+            </div>
+
             @if (OrderIsLate)
             {
                 <MudAlert Severity="Severity.Error" Dense="true">تجاوز الأمر تاريخ التنفيذ @_due.ToString("yyyy/MM/dd")، ولا تزال هناك مرحلة لم تكتمل.</MudAlert>
             }
 
-            <section class="fpp-guide">
-                <div>
-                    <h2>وظيفة الشاشة</h2>
-                    @if (_canPlan && _canInvite)
-                    {
-                        <p>من هنا تُرسل الدعوة، ثم تُضاف المراحل بعد موافقة المدعوين، ثم تُحفظ الخطة. لا تُخصم الخامات من المخزون.</p>
-                    }
-                    else if (_canInvite)
-                    {
-                        <p>الدعوة من خانة المدعوين: تاريخ الاجتماع، الساعة، ثم الموظف، ثم إرسال الدعوة. إضافة المراحل وحفظ الخطة لمدير الإنتاج.</p>
-                    }
-                    else if (_canPlan)
-                    {
-                        <p>إضافة المراحل وحفظ الخطة من هنا. الدعوة يرسلها مهندس التصميم، والمواعيد تُفتح بعد موافقة كل المدعوين.</p>
-                    }
-                    else if (MyInvite != null)
-                    {
-                        <p>دعوة للاجتماع بشأن خطة إنتاج @_customer. المطلوب الموافقة أو الرفض. لا يُطلب التخطيط ولا تسجيل الخامات قبل الموافقة.</p>
-                    }
-                    else
-                    {
-                        <p>الدعوة يرسلها مهندس التصميم. إضافة المراحل وحفظ الخطة لمدير الإنتاج. الشاشة تعرض المراحل بعد إضافتها.</p>
-                    }
+            <div class="fpp-grid">
+            <div class="fpp-main">
+            <section class="fpp-card fpp-stepcard fpp-step2">
+                <div class="fpp-step-head">
+                    <span class="fpp-num @(MeetingApproved ? "" : "locked")">2</span>
+                    <div>
+                        <h2>المراحل والنجارة<MudTooltip Text="أضف مراحل التصنيع بالترتيب، وحدّد مسؤول كل مرحلة ومسؤول جودتها. لا تُدخل المواعيد هنا؛ يحددها مسؤول المرحلة بعد موافقة الاجتماع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    <MudIconButton Icon="@(StepOpen(2) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Class="fpp-fold-btn" OnClick="@(() => ToggleStep(2))" />
                 </div>
-                <p class="fpp-now">@NowText</p>
-                @if (!string.IsNullOrEmpty(OpenFormText))
+                @if (StepOpen(2))
                 {
-                    <p class="fpp-now wait">@OpenFormText</p>
+                @if (!MeetingApproved)
+                {
+                    <div class="fpp-lock-strip">هذه الخطوة مغلقة الآن: <b>تُفتح بعد موافقة كل المدعوين</b> على دعوة الاجتماع في الخطوة ١.</div>
+                }
+
+            <section class="fpp-card">
+                <div class="fpp-card-title">
+                    <h2>مراحل التشغيل<MudTooltip Text="المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    <a class="fpp-hint" href="/factory/stage-follow">اعتماد الجودة والرجوع: متابعة المراحل</a>
+                </div>
+                @if (_stages.Count == 0)
+                {
+                    <div class="fpp-empty"><p>لا توجد مراحل بعد.</p></div>
+                }
+                else
+                {
+                    var gs = _stages.Where(k => k.PlannedStart.HasValue && k.PlannedEnd.HasValue).ToList();
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    <div class="fpp-gantt">
+                        @if (gs.Count == 0)
+                        {
+                            <div class="fpp-g-empty">حدد تواريخ المراحل لعرض الشريط الزمني</div>
+                        }
+                        else
+                        {
+                            <div class="fpp-g-body">
+                                <div class="fpp-g-scale"><span>@(gs.Min(k => k.PlannedStart.Value.Date).ToString("yyyy/MM/dd"))</span><span>@(gs.Max(k => k.PlannedEnd.Value.Date).ToString("yyyy/MM/dd"))</span></div>
+                                @foreach (var gStage in _stages)
+                                {
+                                    var gMin = gs.Min(k => k.PlannedStart.Value.Date);
+                                    var gMax = gs.Max(k => k.PlannedEnd.Value.Date);
+                                    var gSpan = Math.Max(1, (gMax - gMin).Days + 1);
+                                    var hasDates = gStage.PlannedStart.HasValue && gStage.PlannedEnd.HasValue;
+                                    var gr = hasDates ? ((gStage.PlannedStart.Value.Date - gMin).Days * 100.0 / gSpan).ToString("0.##", inv) : "0";
+                                    var gw = hasDates ? Math.Max(2.0, ((gStage.PlannedEnd.Value.Date - gStage.PlannedStart.Value.Date).Days + 1) * 100.0 / gSpan).ToString("0.##", inv) : "0";
+                                    var gp = gStage.Status == "Done" ? 100 : gStage.Status == "Started" ? StageProgress(gStage) : 0;
+                                    var todayPct = (DateTime.Today - gMin).Days * 100.0 / gSpan;
+                                    <div class="fpp-g-row">
+                                        <span class="fpp-g-name">@gStage.StageName</span>
+                                        <div class="fpp-g-track">
+                                            @if (hasDates)
+                                            {
+                                                <div class="fpp-g-bar @(gStage.Status == "Pending" ? "pend" : "") @(StageIsLate(gStage) ? "late" : "")" style="right:@(gr)%;width:@(gw)%"><span style="width:@(gp)%"></span></div>
+                                            }
+                                            else
+                                            {
+                                                <span class="fpp-g-undated">غير محدد</span>
+                                            }
+                                            @if (todayPct >= 0 && todayPct <= 100)
+                                            {
+                                                <div class="fpp-g-today" style="right:@(todayPct.ToString("0.##", inv))%"></div>
+                                            }
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                    <div class="fpp-stage-cards">
+                        @for (var i = 0; i < _stages.Count; i++)
+                        {
+                            var stage = _stages[i];
+                            var preds = PredecessorNames(stage.StageId);
+                            var gate = GateText(stage.StageId);
+                            var pendingDate = PendingDate(stage.StageId);
+                            var locked = !_saved && !MeetingApproved;
+                            var hasActions = _saved || _canPlan
+                                || stage.WorkerUserId == _userId
+                                || (_canEditPlan && stage.Status == "Pending" && !HasDependents(stage.StageId));
+                            <article class="fpp-scard @(locked ? "locked" : "")">
+                                <div class="fpp-scard-head">
+                                    <span class="fpp-sbadge">@ArabicNum(i + 1)</span>
+                                    <strong>@stage.StageName</strong>
+                                    <div class="fpp-schips">
+                                        @if (preds.Count > 0)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">بعد: @string.Join("، ", preds)</MudChip>
+                                        }
+                                        <MudChip T="string" Size="Size.Small" Color="@StageColor(stage.Status)">@StageText(stage.Status)</MudChip>
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(stage.QualityStatus == "Approved" ? Color.Success : Color.Default)">@QualityText(stage.QualityStatus)</MudChip>
+                                        @if (StageIsLate(stage))
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Error">متأخر عن نهاية المرحلة</MudChip>
+                                        }
+                                    </div>
+                                </div>
+                                @if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue && (stage.Status == "Started" || stage.Status == "Done"))
+                                {
+                                    var pct = StageProgress(stage);
+                                    <div class="fpp-prog-row">
+                                        <div class="fpp-prog"><span style="width:@(pct)%"></span></div>
+                                        <span class="fpp-pct">أُنجز @pct٪</span>
+                                    </div>
+                                }
+                                <div class="fpp-srows">
+                                    <div class="fpp-srow">
+                                        <b>المسؤول</b>
+                                        @if (!string.IsNullOrWhiteSpace(stage.WorkerName))
+                                        {
+                                            <span>@stage.WorkerName</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="fpp-unassigned"><MudIcon Icon="@Icons.Material.Filled.WarningAmber" Size="Size.Small" />غير مُسند</span>
+                                        }
+                                    </div>
+                                    @if (!string.IsNullOrWhiteSpace(stage.QualityUserName))
+                                    {
+                                        <div class="fpp-srow"><b>الجودة</b><span>@stage.QualityUserName</span></div>
+                                    }
+                                    @if (stage.PlannedStart.HasValue || stage.PlannedEnd.HasValue)
+                                    {
+                                        <div class="fpp-srow"><b>التواريخ</b><span class="num">@(stage.PlannedStart?.ToString("yyyy/MM/dd") ?? "—") → @(stage.PlannedEnd?.ToString("yyyy/MM/dd") ?? "—")</span></div>
+                                    }
+                                    @if (stage.ActualStart.HasValue)
+                                    {
+                                        <div class="fpp-srow"><b>الفعلي</b><span class="num">@stage.ActualStart.Value.ToString("yyyy/MM/dd") → @(stage.ActualEnd.HasValue ? stage.ActualEnd.Value.ToString("yyyy/MM/dd") : "لم تنتهِ")@(stage.ActualEnd.HasValue ? $" · {InclusiveDays(stage.ActualStart.Value, stage.ActualEnd.Value)} يوم" : "")</span></div>
+                                    }
+                                    @if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue)
+                                    {
+                                        <div class="fpp-srow"><b>المدة</b><span>@InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value) يوم</span></div>
+                                    }
+                                    else if (stage.DurationDays > 0)
+                                    {
+                                        <div class="fpp-srow"><b>المدة</b><span>@stage.DurationDays يوم</span></div>
+                                    }
+                                    @if (stage.QualityStatus == "Approved")
+                                    {
+                                        <div class="fpp-srow"><b>اعتماد الجودة</b><span>@(string.IsNullOrWhiteSpace(stage.QualitySubstituteBy) ? stage.QualityBy : stage.QualitySubstituteBy + " (بدل الجودة)")</span></div>
+                                        <div class="fpp-srow"><b>مدير الإنتاج</b><span>@(stage.ProductionApprovedAt.HasValue ? stage.ProductionApprovedBy : "بانتظار الاعتماد")</span></div>
+                                        <div class="fpp-srow"><b>مدير المصنع</b><span>@(stage.FactoryApprovedAt.HasValue ? stage.FactoryApprovedBy : "بانتظار الاعتماد")</span></div>
+                                    }
+                                </div>
+                                @if (IsCarpentry(stage) && _carpentryLines.Count > 0)
+                                {
+                                    <div class="fpp-sdist">
+                                        <span class="fpp-sdist-lbl">التوزيع</span>
+                                        @foreach (var line in _carpentryLines)
+                                        {
+                                            <span class="fpp-dchip"><b>@TypeName(line.TypeCode):</b>&nbsp;@line.ProductName — @LineScopeShort(line)</span>
+                                        }
+                                    </div>
+                                }
+                                @if (locked && !stage.PlannedStart.HasValue)
+                                {
+                                    <div class="fpp-lockline"><MudIcon Icon="@Icons.Material.Filled.Lock" Size="Size.Small" />تُحدد المواعيد بعد الموافقة</div>
+                                }
+                                else if (!stage.PlannedStart.HasValue && !stage.PlannedEnd.HasValue)
+                                {
+                                    <div class="fpp-undated">غير محدد</div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(gate))
+                                {
+                                    <span class="fpp-gate">@gate</span>
+                                }
+                                @if (pendingDate != null)
+                                {
+                                    <span class="fpp-gate">طلب تغيير بانتظار الموافقة: @pendingDate.NewStart.ToString("yyyy/MM/dd") → @pendingDate.NewEnd.ToString("yyyy/MM/dd"). التاريخ الحالي ساري.</span>
+                                }
+                                @foreach (var issue in IssuesOf(stage.StageId))
+                                {
+                                    <span>صرف @issue.MaterialName · @issue.Quantity.ToString("0.###")@(string.IsNullOrWhiteSpace(issue.Unit) ? "" : " " + issue.Unit) · @issue.IssuedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                                }
+                                @foreach (var excuse in ExcusesOf(stage.StageId))
+                                {
+                                    <span class="fpp-gate">
+                                        تعذر: @excuse.Note · @excuse.RequestedBy
+                                        @if (excuse.Status == "Closed")
+                                        {
+                                            <text> — أُغلق @(excuse.ClosedBy ?? "") ولم يتغير تاريخ التنفيذ.</text>
+                                        }
+                                        else if (_canApproveDate)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => CloseExcuse(excuse.ExcuseId))">إغلاق</MudButton>
+                                        }
+                                    </span>
+                                }
+                                @if (hasActions)
+                                {
+                                    <div class="fpp-sfoot">
+                                        @if (_canMove && _saved && stage.Status == "Pending" && CanStart(stage.StageId))
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => StartStage(stage.StageId))">بدء</MudButton>
+                                        }
+                                        @if (_canMove && _saved && stage.Status == "Started")
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => FinishStage(stage.StageId))">إنهاء</MudButton>
+                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => { _issueStageId = stage.StageId; })">صرف خامة</MudButton>
+                                        }
+                                        @if (_saved && stage.Status == "Done" && !FullyClosed(stage))
+                                        {
+                                            @if (stage.QualityStatus != "Approved" && IsAssignedQuality(stage))
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(stage.StageId))">اعتماد الجودة</MudButton>
+                                            }
+                                            @if (stage.QualityStatus != "Approved" && _canSubstituteQuality)
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => SubstituteQuality(stage.StageId))">اعتماد بدل الجودة</MudButton>
+                                            }
+                                            @if (QualityOpen(stage) && stage.ProductionApprovedAt == null && _canApproveProduction)
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, true))">اعتماد مدير الإنتاج</MudButton>
+                                            }
+                                            @if (QualityOpen(stage) && stage.FactoryApprovedAt == null && _canApproveFactory)
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, false))">اعتماد مدير المصنع</MudButton>
+                                            }
+                                            @if (stage.QualityStatus != "Approved" && !IsAssignedQuality(stage) && !_canSubstituteQuality)
+                                            {
+                                                <span class="fpp-gate">بانتظار @(string.IsNullOrWhiteSpace(stage.QualityUserName) ? "مسؤول الجودة" : stage.QualityUserName)</span>
+                                            }
+                                        }
+                                        @if (!_saved && stage.WorkerUserId == _userId)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(stage.StageId))">@(stage.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
+                                        }
+                                        @if (_saved)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">طلب تغيير التاريخ</MudButton>
+                                        }
+                                        @if (_canPlan)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-navy" Disabled="_saving" OnClick="@(() => OpenAssign(stage.StageId))">التعيين</MudButton>
+                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => OpenNotes(stage.StageId))">التعليمات</MudButton>
+                                        }
+                                        @if (_canMove && _saved)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _excuseStageId = stage.StageId; })">إبلاغ بتعذر</MudButton>
+                                        }
+                                        @if (_canEditPlan && !_saved && stage.Status == "Pending" && !HasDependents(stage.StageId))
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => DeleteStage(stage.StageId))">حذف</MudButton>
+                                        }
+                                    </div>
+                                }
+                            </article>
+                        }
+                    </div>
                 }
             </section>
 
-            @if (MyInvite != null)
+            @if (_canApproveDate && PendingDates.Count > 0)
             {
-                <section class="fpp-card fpp-invite">
+                <section class="fpp-card">
                     <div class="fpp-card-title">
-                        <h2>دعوة للاجتماع</h2>
-                        <p>يُرجى الموافقة على خطة @_number أو رفضها.</p>
+                        <h2>طلبات تغيير التاريخ<MudTooltip Text="الموافقة لمدير الإنتاج أو الأدمن. يبقى التاريخ الظاهر على المرحلة ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
                     </div>
-                    <p><strong>@_meetingWhen</strong></p>
-                    @if (MyInvite.Status == "Approved")
+                    @foreach (var req in PendingDates)
                     {
-                        <MudAlert Severity="Severity.Success" Dense="true">تم تسجيل الموافقة.</MudAlert>
-                    }
-                    else if (MyInvite.Status == "Rejected")
-                    {
-                        <MudAlert Severity="Severity.Error" Dense="true">تم تسجيل الرفض. لن تُطلب مدد العمل إلا بعد الموافقة.</MudAlert>
-                        <div class="fpp-choice">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, true))">موافقة</MudButton>
-                        </div>
-                    }
-                    else
-                    {
-                        <div class="fpp-choice">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, true))">موافقة</MudButton>
-                            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, false))">رفض</MudButton>
+                        var requestId = req.RequestId;
+                        var stageName = _stages.FirstOrDefault(s => s.StageId == req.StageId)?.StageName ?? "مرحلة";
+                        <div class="fpp-req">
+                            <strong>@stageName</strong>
+                            <span>الحالي @req.OldStart.ToString("yyyy/MM/dd") → @req.OldEnd.ToString("yyyy/MM/dd")</span>
+                            <span>المطلوب @req.NewStart.ToString("yyyy/MM/dd") → @req.NewEnd.ToString("yyyy/MM/dd") · @InclusiveDays(req.NewStart, req.NewEnd) يوم</span>
+                            <span>@req.Reason · @req.RequestedBy</span>
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, true))">موافقة</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, false))">رفض</MudButton>
                         </div>
                     }
                 </section>
             }
+
+            @if (_carpentryBusyUntil.HasValue)
+            {
+                <section class="fpp-alert">
+                    <MudIcon Icon="@Icons.Material.Filled.WarningAmber" Class="fpp-alert-ic" />
+                    <div>
+                        <h2>تنبيه: نجارة أوامر أخرى في نفس الفترة<MudTooltip Text="النظام لا يحجز بداية النجارة. عند تحديد موعد النجارة يظهر هذا التنبيه، ويمكن اختيار البداية بعد آخر أمر أو تاريخًا في الفترة نفسها."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        <p>@CarpentryQueueText()</p>
+                    </div>
+                </section>
+            }
+            @if (!HasCarpentry && _canEditPlan && !_saved)
+            {
+                <section class="fpp-card fpp-panel">
+                    <div class="fpp-card-title">
+                        <h2>مرحلة النجارة — توزيع المنتجات على الأنواع</h2>
+                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddCarpentryStage">إضافة مرحلة النجارة</MudButton>
+                    </div>
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-4">
+                                <div class="fpp-cap">موظف المرحلة (المسؤول)</div>
+                                <MudSelect T="int" @bind-Value="_workerId" Label="" Variant="Variant.Outlined" Placeholder="اختر الموظف">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            <div class="fpp-col-4">
+                                <div class="fpp-cap">مسؤول الجودة</div>
+                                <MudSelect T="int" @bind-Value="_qualityId" Label="" Variant="Variant.Outlined" Placeholder="اختر مسؤول الجودة">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            <div class="fpp-col-4">
+                                <div class="fpp-cap">المدة (يوم)<MudTooltip Text="مدة مرحلة النجارة كاملة. يعمل كل نوع داخل هذه المدة ولا يتجاوزها."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                <MudNumericField T="int?" @bind-Value="_newDurationDays" Label="" Variant="Variant.Outlined" Min="0" Placeholder="اختياري" />
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            }
+            @if (HasCarpentry && !_needsScheduleScript)
+            {
+                <section class="fpp-card fpp-panel">
+                    <div class="fpp-card-title">
+                        <h2>مرحلة النجارة — توزيع المنتجات على الأنواع<MudTooltip Text="كل صف: منتج ونوع نجارة. تعمل الصفوف بالتوازي داخل مدة مرحلة النجارة، ونهاية المرحلة هي نهاية أطول صف. تعديل المدة يحرّك المراحل التالية في الأمر نفسه فقط."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    @if (_canEditCatalog)
+                    {
+                        <div class="fpp-form">
+                            <div class="fpp-fields">
+                                @foreach (var type in _carpentryTypes)
+                                {
+                                    <div class="fpp-col-3">
+                                        <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)<MudTooltip Text="أيام ثابتة تُطبق على كل صف جديد من هذا النوع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                        <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" />
+                                    </div>
+                                }
+                                <div class="fpp-col-3">
+                                    <div class="fpp-cap">&nbsp;</div>
+                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
+                                </div>
+                            </div>
+                            @if (CarpentryStageDuration > 0 && _carpentryTypes.Any(t => (TypeDays(t.TypeCode) ?? 0) > CarpentryStageDuration))
+                            {
+                                <p class="fpp-quiet">مدة النوع أكبر من مدة مرحلة النجارة — سيعمل النوع داخل مدة المرحلة.</p>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <p class="fpp-quiet">@CatalogText()</p>
+                    }
+                    @if (_carpentryLines.Count > 0)
+                    {
+                        <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
+                        @foreach (var line in _carpentryLines)
+                        {
+                            <div class="fpp-line">
+                                <strong>@line.ProductName</strong>
+                                <span>@TypeName(line.TypeCode)</span>
+                                <span>@LineScopeText(line)</span>
+                                <span>@line.DurationDays يوم</span>
+                                <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
+                            </div>
+                        }
+                    }
+                    @if (_canEditPlan && !_saved)
+                    {
+                        <div class="fpp-form">
+                            <div class="fpp-fields">
+                                <div class="fpp-col-6">
+                                    <div class="fpp-cap">المنتج</div>
+                                    <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
+                                        @foreach (var product in _orderProducts)
+                                        {
+                                            <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                                <div class="fpp-col-6">
+                                    <div class="fpp-cap">نوع النجارة</div>
+                                    <MudSelect T="string" @bind-Value="_lineTypeCode" Label="" Variant="Variant.Outlined">
+                                        @foreach (var type in _carpentryTypes)
+                                        {
+                                            <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                            @if (_pickerComponents.Count > 0)
+                            {
+                                <div class="fpp-comp-block">
+                                    <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)<MudTooltip Text="المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط، ولا يؤثر في الخامات أو التكلفة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                    <div class="fpp-comp-list">
+                                        @foreach (var component in _pickerComponents)
+                                        {
+                                            var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
+                                            <div class="fpp-comp-item">
+                                                <MudCheckBox T="bool" Value="@_pickedComponentIds.Contains(component.ComponentId)" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
+                                                @if (takenElsewhere)
+                                                {
+                                                    <small class="fpp-quiet">مختار في النوع الآخر</small>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            <div class="fpp-actions">
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
+                            </div>
+                        </div>
+                    }
+                </section>
+            }
+
+            @if (_canEditPlan && !_saved)
+            {
+                <section class="fpp-card">
+                    <div class="fpp-card-title">
+                        <h2>إضافة مرحلة<MudTooltip Text="اختر اسم المرحلة من قائمة الأسماء أو أضف اسمًا جديدًا إليها، وحدّد مدة المرحلة بالأيام. المواعيد لا تُدخل هنا؛ يحددها مسؤول المرحلة بعد موافقة الاجتماع. مرحلة النجارة تُضاف من زر «إضافة مرحلة النجارة» في قسم النجارة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    @if (_factoryBranchMissing)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">فرع المصنع غير موجود. راجع كود الفرع قبل إضافة مرحلة.</MudAlert>
+                    }
+                    else if (_staff.Count == 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">لا يوجد موظف مصنع مرتبط بحساب نشط. يُربط الحساب قبل إضافة المرحلة.</MudAlert>
+                    }
+                    <div class="fpp-form">
+                        <div class="fpp-group-label">المرحلة</div>
+                        <div class="fpp-fields">
+                            <div class="fpp-col-6">
+                                <div class="fpp-cap">اسم المرحلة<MudTooltip Text="أسماء المراحل من قائمة يديرها صاحب النظام: يمكن إضافة اسم جديد وحفظه في القائمة، وتعديل أي اسم أو حذفه من «إدارة الأسماء». تعديل القائمة لا يغيّر أسماء المراحل المسجلة سابقًا."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                <MudSelect T="string" @bind-Value="_stageName" Label="" Variant="Variant.Outlined" Placeholder="اختر اسم المرحلة">
+                                    @foreach (var row in _stageNames)
+                                    {
+                                        <MudSelectItem T="string" Value="@row.Name">@row.Name</MudSelectItem>
+                                    }
+                                </MudSelect>
+                                @if (!_stageNamesReady)
+                                {
+                                    <p class="fpp-hint">شغّل سكربت ProductionStageNames.sql لإتاحة قائمة أسماء المراحل.</p>
+                                }
+                                else if (_canPlan)
+                                {
+                                    <div class="fpp-name-add">
+                                        <MudTextField T="string" @bind-Value="_newCatalogName" Label="" Placeholder="اسم جديد" Variant="Variant.Outlined" />
+                                        <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="AddCatalogName">إضافة</MudButton>
+                                        <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="@(() => _namesDialogOpen = true)">إدارة الأسماء</MudButton>
+                                    </div>
+                                }
+                            </div>
+                            <div class="fpp-col-3">
+                                <div class="fpp-cap">المدة (يوم)<MudTooltip Text="مدة المرحلة بالأيام. عند تحديدها تُحسب النهاية من البداية تلقائيًا، ويعمل مسؤول المرحلة داخل هذه المدة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                <MudNumericField T="int?" @bind-Value="_newDurationDays" Label="" Variant="Variant.Outlined" Min="0" Placeholder="اختياري" />
+                            </div>
+                        </div>
+                        <div class="fpp-group-label">التنفيذ</div>
+                        <div class="fpp-fields">
+                            <div class="fpp-col-4">
+                                <div class="fpp-cap">موظف المرحلة (المسؤول)</div>
+                                <MudSelect T="int" @bind-Value="_workerId" Label="" Variant="Variant.Outlined" Placeholder="اختر الموظف">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            <div class="fpp-col-4">
+                                <div class="fpp-cap">مسؤول الجودة</div>
+                                <MudSelect T="int" @bind-Value="_qualityId" Label="" Variant="Variant.Outlined" Placeholder="اختر مسؤول الجودة">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            @if (_stages.Count > 0)
+                            {
+                                <div class="fpp-col-4">
+                                    <div class="fpp-cap">المراحل السابقة — لا تبدأ إلا بعد انتهاء</div>
+                                    <div class="fpp-preds">
+                                        @foreach (var stage in _stages)
+                                        {
+                                            <MudCheckBox T="bool" Value="_selectedPreds.Contains(stage.StageId)" ValueChanged="@((bool _) => TogglePred(stage.StageId))" Label="@stage.StageName" Dense="true" Color="Color.Primary" />
+                                        }
+                                    </div>
+                                </div>
+                            }
+                            <div class="fpp-col-6">
+                                <div class="fpp-cap">تعليمات المرحلة</div>
+                                <MudTextField T="string" @bind-Value="_newInstructions" Label="" Placeholder="ما المطلوب تنفيذه" Variant="Variant.Outlined" Lines="2" />
+                            </div>
+                            <div class="fpp-col-6">
+                                <div class="fpp-cap">ملاحظات (اختياري)</div>
+                                <MudTextField T="string" @bind-Value="_newNote" Label="" Placeholder="ملاحظة داخلية على المرحلة" Variant="Variant.Outlined" Lines="2" />
+                            </div>
+                        </div>
+                        <div class="fpp-actions">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddStage">إضافة المرحلة</MudButton>
+                        </div>
+                    </div>
+                </section>
+            }
+
+            @if (_assignStageId.HasValue)
+            {
+                <div class="fpp-ovl"><section class="fpp-card fpp-editor">
+                    <div class="fpp-card-title">
+                        <h2>تعيين — @(_stages.FirstOrDefault(s => s.StageId == _assignStageId.Value)?.StageName)<MudTooltip Text="تغيير موظف المرحلة أو مسؤول الجودة. لا يُغيّر هذا التعيين تاريخ المرحلة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-6">
+                                <MudSelect T="int" @bind-Value="_workerId" Label="موظف المرحلة" Variant="Variant.Outlined">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            <div class="fpp-col-6">
+                                <MudSelect T="int" @bind-Value="_qualityId" Label="مسؤول الجودة" Variant="Variant.Outlined">
+                                    @foreach (var person in _staff)
+                                    {
+                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                        </div>
+                        <div class="fpp-actions">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveAssignment(_assignStageId.Value))">حفظ التعيين</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _assignStageId = null; })">إلغاء</MudButton>
+                        </div>
+                    </div>
+                </section></div>
+            }
+
+            @if (_noteStageId.HasValue)
+            {
+                <div class="fpp-ovl"><section class="fpp-card fpp-editor">
+                    <div class="fpp-card-title">
+                        <h2>تعليمات وملاحظات — @(_stages.FirstOrDefault(s => s.StageId == _noteStageId.Value)?.StageName)<MudTooltip Text="تظهر التعليمات لمسؤول المرحلة. لا تغيّر هذه الخانة مواعيد المرحلة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-6">
+                                <MudTextField T="string" @bind-Value="_editInstructions" Label="تعليمات المرحلة" Variant="Variant.Outlined" Lines="3" />
+                            </div>
+                            <div class="fpp-col-6">
+                                <MudTextField T="string" @bind-Value="_editNote" Label="ملاحظات" Variant="Variant.Outlined" Lines="3" />
+                            </div>
+                        </div>
+                        <div class="fpp-actions">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveStageNotes(_noteStageId.Value))">حفظ</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _noteStageId = null; })">إلغاء</MudButton>
+                        </div>
+                    </div>
+                </section></div>
+            }
+
+            @if (_dateStageId.HasValue)
+            {
+                <div class="fpp-ovl"><section class="fpp-card fpp-editor">
+                    <div class="fpp-card-title">
+                        <h2>@(_saved ? "طلب تغيير التاريخ" : "مواعيد المرحلة") — @(_stages.FirstOrDefault(s => s.StageId == _dateStageId.Value)?.StageName)<MudTooltip Text="@(_saved ? "بعد حفظ الخطة، يعدّل مدير المصنع أو مدير الإنتاج التاريخ مباشرة مع كتابة السبب. غيرهما يرسل طلبًا، ويبقى التاريخ الحالي ساريًا حتى الموافقة." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل التاريخين. اليومان شاملان.")"><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        <p>@ScheduleHint(_dateStageId.Value)</p>
+                    </div>
+                    @if (_overlaps.Count > 0)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true">نجارة أمر آخر في نفس الفترة. اختر البداية بعد آخر نهاية، أو احفظ التداخل عن قصد.</MudAlert>
+                        @foreach (var hit in _overlaps)
+                        {
+                            <p>@hit.Number · @hit.Customer · @hit.Start.ToString("yyyy/MM/dd") إلى @hit.End.ToString("yyyy/MM/dd")@(hit.Started ? " · شغالة" : "")</p>
+                        }
+                    }
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-4">
+                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart(_dateStageId.Value)" MaxDate="@_due" />
+                            </div>
+                            <div class="fpp-col-2">
+                                <MudNumericField T="int?" Value="_changeDays" ValueChanged="OnDaysChanged" Label="عدد الأيام" Variant="Variant.Outlined" Min="1" ReadOnly="@DurationMode" />
+                            </div>
+                            <div class="fpp-col-4">
+                                @if (DurationMode)
+                                {
+                                    <MudTextField T="string" Value="@(_changeEnd.HasValue ? _changeEnd.Value.ToString("yyyy/MM/dd") : "—")" Label="تاريخ النهاية" Variant="Variant.Outlined" ReadOnly="true" />
+                                }
+                                else
+                                {
+                                    <MudDatePicker Date="_changeEnd" DateChanged="OnEndChanged" Label="تاريخ النهاية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@_changeStart" MaxDate="@_due" />
+                                }
+                            </div>
+                            <div class="fpp-col-2">
+                                <div class="fpp-live">
+                                    <span>النتيجة</span>
+                                    <strong>@ChangeDays</strong>
+                                    <small>ناتج التاريخين</small>
+                                </div>
+                            </div>
+                            @if (_saved)
+                            {
+                                <div class="fpp-col-12">
+                                    <MudTextField T="string" @bind-Value="_changeReason" Label="سبب التغيير" Variant="Variant.Outlined" />
+                                </div>
+                            }
+                        </div>
+                        <div class="fpp-actions">
+                            @if (_overlaps.Count > 0)
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, false))">ابدأ بعد آخر أمر</MudButton>
+                                <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, true))">احفظ في نفس الفترة</MudButton>
+                            }
+                            else if (_saved && _canEditDuration)
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApplyDirectDates(_dateStageId.Value))">حفظ وتحديث التواريخ</MudButton>
+                            }
+                            else if (_saved)
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => RequestDateChange(_dateStageId.Value))">إرسال الطلب</MudButton>
+                            }
+                            else
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || UndatedPreds(_dateStageId.Value).Count > 0)" OnClick="@(() => SetStageDates(_dateStageId.Value))">حفظ المواعيد</MudButton>
+                            }
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _dateStageId = null; _overlaps.Clear(); })">إلغاء</MudButton>
+                        </div>
+                    </div>
+                </section></div>
+            }
+
+            @if (_issueStageId.HasValue)
+            {
+                <div class="fpp-ovl"><section class="fpp-card fpp-editor">
+                    <div class="fpp-card-title">
+                        <h2>صرف خامة — @(_stages.FirstOrDefault(s => s.StageId == _issueStageId.Value)?.StageName)<MudTooltip Text="يُسجَّل اسم الخامة والكمية المصروفة على هذه المرحلة أثناء تشغيلها. لا يُخصم من مخزون المعرض، وهو مستقل عن خامات التخطيط."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-4">
+                                <MudTextField T="string" @bind-Value="_issueName" Label="اسم الخامة" Variant="Variant.Outlined" />
+                            </div>
+                            <div class="fpp-col-2">
+                                <MudTextField T="string" @bind-Value="_issueQty" Label="الكمية" Placeholder="رقم فقط" Variant="Variant.Outlined" />
+                            </div>
+                            <div class="fpp-col-2">
+                                <MudTextField T="string" @bind-Value="_issueUnit" Label="الوحدة" Placeholder="متر" Variant="Variant.Outlined" />
+                            </div>
+                            <div class="fpp-col-4">
+                                <MudTextField T="string" @bind-Value="_issueNote" Label="ملاحظة" Variant="Variant.Outlined" />
+                            </div>
+                        </div>
+                        <div class="fpp-actions">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => IssueMaterial(_issueStageId.Value))">تسجيل الصرف</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _issueStageId = null; })">إلغاء</MudButton>
+                        </div>
+                    </div>
+                    @if (Suggestions(_issueStageId.Value).Count > 0)
+                    {
+                        <div class="fpp-preds">
+                            <span>من الخامات المتوقعة</span>
+                            @foreach (var name in Suggestions(_issueStageId.Value))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => PickIssue(name))">@name</MudButton>
+                            }
+                        </div>
+                    }
+                </section></div>
+            }
+
+            @if (_excuseStageId.HasValue)
+            {
+                <div class="fpp-ovl"><section class="fpp-card fpp-editor">
+                    <div class="fpp-card-title">
+                        <h2>تعذر — @(_stages.FirstOrDefault(s => s.StageId == _excuseStageId.Value)?.StageName)<MudTooltip Text="يُذكر سبب التوقف أو نقص الخامة. تصل الرسالة إلى مدير الإنتاج، ولا يتغير تاريخ التنفيذ تلقائيًا."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                    </div>
+                    <div class="fpp-form">
+                        <div class="fpp-fields">
+                            <div class="fpp-col-12">
+                                <MudTextField T="string" @bind-Value="_excuseNote" Label="سبب التعذر أو نقص الخامة" Variant="Variant.Outlined" Lines="3" />
+                            </div>
+                        </div>
+                        <div class="fpp-actions">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SendExcuse(_excuseStageId.Value))">إرسال</MudButton>
+                            <MudButton Variant="Variant.Text" OnClick="@(() => { _excuseStageId = null; })">إلغاء</MudButton>
+                        </div>
+                    </div>
+                </section></div>
+            }
+
+                }
+            </section>
+
+            @if (_canEditPlan || MyInvite?.Status == "Approved")
+            {
+                <section class="fpp-card fpp-stepcard">
+                    <div class="fpp-step-head">
+                        <span class="fpp-num @(_meeting == null ? "locked" : "")">3</span>
+                        <div>
+                            <h2>الخامات المتوقعة<MudTooltip Text="سجّل الخامات المتوقع أن تحتاجها الخطة بالكمية والوحدة وباسم صاحب الطلب. مثال: قماش كتان، الكمية 12، الوحدة متر. هذا السجل للتخطيط فقط: لا يُخصم من المخزون، ولا يوقف البيع، وليس صرف المرحلة. يُسجَّل الصرف الفعلي لاحقًا من إجراء «صرف خامة» بعد بدء المرحلة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        </div>
+                        <MudIconButton Icon="@(StepOpen(3) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Class="fpp-fold-btn" OnClick="@(() => ToggleStep(3))" />
+                    </div>
+                    @if (StepOpen(3))
+                    {
+                    @if (_materials.Count == 0)
+                    {
+                        <p class="fpp-quiet">لا توجد خامات متوقعة.</p>
+                    }
+                    else
+                    {
+                        <div class="fpp-mat head"><span>الخامة</span><span>الكمية</span><span>الوحدة</span><span>صاحب الطلب</span><span>ملاحظة</span></div>
+                        @foreach (var item in _materials)
+                        {
+                            <div class="fpp-mat">
+                                <strong>@item.MaterialName</strong>
+                                <span>@item.Quantity.ToString("0.###")</span>
+                                <span>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</span>
+                                <span>@item.OwnerName</span>
+                                <span>@(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)</span>
+                            </div>
+                        }
+                    }
+                    @if ((_canEditPlan || IsAttendee) && !_saved && _meeting != null)
+                    {
+                        @if (_attendees.Count == 0)
+                        {
+                            <p class="fpp-quiet">يلزم وجود مدعو واحد على الأقل قبل تسجيل الخامة، لأن كل طلب يُحفظ باسم صاحبه.</p>
+                        }
+                        else
+                        {
+                            <div class="fpp-form">
+                                <div class="fpp-group-label">إضافة خامة</div>
+                                <div class="fpp-fields">
+                                    <div class="fpp-col-4">
+                                        <div class="fpp-cap">اسم الخامة</div>
+                                        <MudTextField T="string" @bind-Value="_materialName" Label="" Placeholder="قماش كتان" Variant="Variant.Outlined" />
+                                    </div>
+                                    <div class="fpp-col-2">
+                                        <div class="fpp-cap">الكمية</div>
+                                        <MudTextField T="string" @bind-Value="_materialQty" Label="" Placeholder="12" Variant="Variant.Outlined" />
+                                    </div>
+                                    <div class="fpp-col-2">
+                                        <div class="fpp-cap">الوحدة</div>
+                                        <MudTextField T="string" @bind-Value="_materialUnit" Label="" Placeholder="متر" Variant="Variant.Outlined" />
+                                    </div>
+                                    <div class="fpp-col-4">
+                                        <div class="fpp-cap">صاحب الطلب</div>
+                                        <MudSelect T="int" @bind-Value="_materialOwnerId" Label="" Variant="Variant.Outlined">
+                                            @foreach (var person in _attendees)
+                                            {
+                                                <MudSelectItem T="int" Value="@person.UserId">@person.EmployeeName</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                    <div class="fpp-col-12">
+                                        <div class="fpp-cap">ملاحظة (اختياري)</div>
+                                        <MudTextField T="string" @bind-Value="_materialNote" Label="" Placeholder="لون أو مقاس، إن وجد" Variant="Variant.Outlined" />
+                                    </div>
+                                </div>
+                                <div class="fpp-actions">
+                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddMaterialRequest">إضافة الخامة</MudButton>
+                                </div>
+                            </div>
+                        }
+                    }
+                    }
+                </section>
+            }
+            </div>
+            <aside class="fpp-side">
             @if (_canPlan)
             {
                 <nav class="fpp-stepper">
@@ -254,14 +974,49 @@ else
                 </nav>
             }
 
+            @if (MyInvite != null)
+            {
+                <section class="fpp-card fpp-invite">
+                    <div class="fpp-card-title">
+                        <h2>دعوة للاجتماع</h2>
+                        <p>يُرجى الموافقة على خطة @_number أو رفضها.</p>
+                    </div>
+                    <p><strong>@_meetingWhen</strong></p>
+                    @if (MyInvite.Status == "Approved")
+                    {
+                        <MudAlert Severity="Severity.Success" Dense="true">تم تسجيل الموافقة.</MudAlert>
+                    }
+                    else if (MyInvite.Status == "Rejected")
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true">تم تسجيل الرفض. لن تُطلب مدد العمل إلا بعد الموافقة.</MudAlert>
+                        <div class="fpp-choice">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, true))">موافقة</MudButton>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="fpp-choice">
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, true))">موافقة</MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, false))">رفض</MudButton>
+                        </div>
+                    }
+                </section>
+            }
+
             <section class="fpp-card fpp-stepcard">
                 <div class="fpp-step-head">
                     <span class="fpp-num">1</span>
                     <div>
-                        <h2>الدعوة للاجتماع</h2>
-                        <p class="fpp-step-desc">حدّد موعد الاجتماع واختر من يجب أن يراجع الخطة ويوافق عليها. لن تُفتح مواعيد المراحل قبل موافقة كل المدعوين.</p>
+                        <h2>الدعوة للاجتماع<MudTooltip Text="حدّد موعد الاجتماع واختر من يجب أن يراجع الخطة ويوافق عليها. لن تُفتح مواعيد المراحل قبل موافقة كل المدعوين."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        @if (!StepOpen(1) && _attendees.Count > 0)
+                        {
+                            <p class="fpp-step-desc">وافق @_attendees.Count(a => a.Status == "Approved") من @_attendees.Count</p>
+                        }
                     </div>
+                    <MudIconButton Icon="@(StepOpen(1) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Class="fpp-fold-btn" OnClick="@(() => ToggleStep(1))" />
                 </div>
+                @if (StepOpen(1))
+                {
                 <p class="fpp-quiet">@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
                 @if (_attendees.Count == 0)
                 {
@@ -311,794 +1066,134 @@ else
                         </div>
                         <div class="fpp-actions">
                             <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="Invite">إرسال الدعوة</MudButton>
-                            <span class="fpp-hint">تصل الدعوة لكل مختار، ويردّ كلٌّ منهم بالموافقة أو الرفض من حسابه.</span>
+                            <MudTooltip Text="تصل الدعوة إلى كل مختار، ويردّ كلٌّ منهم بالموافقة أو الرفض من حسابه."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip>
                         </div>
                     </div>
                 }
-            </section>
-
-            <section class="fpp-card fpp-stepcard">
-                <div class="fpp-step-head">
-                    <span class="fpp-num @(MeetingApproved ? "" : "locked")">2</span>
-                    <div>
-                        <h2>المراحل والنجارة</h2>
-                        <p class="fpp-step-desc">أضف مراحل التصنيع بالترتيب، وحدّد مسؤول كل مرحلة ومسؤول جودتها. لا تُدخل المواعيد هنا — يحددها مسؤول المرحلة بعد موافقة الاجتماع.</p>
-                    </div>
-                </div>
-                @if (!MeetingApproved)
-                {
-                    <div class="fpp-lock-strip">هذه الخطوة مغلقة الآن: <b>تُفتح بعد موافقة كل المدعوين</b> على دعوة الاجتماع في الخطوة ١.</div>
                 }
-
-            <section class="fpp-card">
-                <div class="fpp-card-title">
-                    <h2>نجارة الأوامر الأخرى</h2>
-                    <p>@CarpentryQueueText()</p>
-                </div>
-                <p class="fpp-quiet">النظام لا يحجز البداية. عند تحديد موعد النجارة يظهر التنبيه، وتختار البداية بعد آخر أمر أو تاريخًا في نفس الفترة.</p>
             </section>
-            @if (HasCarpentry && !_needsScheduleScript)
+
+            @if (_sample.Ready && OrderId > 0)
             {
-                <section class="fpp-card fpp-panel">
+                <section class="fpp-card fpp-sample">
                     <div class="fpp-card-title">
-                        <h2>النجارة — توزيع المنتجات على الأنواع</h2>
-                        <p>كل صف منتج ونوع. الصفوف تشتغل مع بعض، ونهاية المرحلة هي أطول صف. تعديل المدة يزحلق المراحل التالية في نفس الأمر فقط.</p>
+                        <h2>عينة أمر التنفيذ</h2>
+                        <p>@_sample.StateText@(_sample.Required && _sample.DueAt is DateTime due ? $" · الموعد {due:yyyy/MM/dd}" : "")@(_sample.DeliveredAt is DateTime done ? $" · سُلّمت {done:yyyy/MM/dd}" : "")</p>
                     </div>
-                    @if (_canEditCatalog)
+                    @if (!string.IsNullOrWhiteSpace(_sample.Note))
                     {
-                        <div class="fpp-form">
-                            <div class="fpp-fields">
-                                @foreach (var type in _carpentryTypes)
-                                {
-                                    <div class="fpp-col-6">
-                                        <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)</div>
-                                        <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" HelperText="أيام ثابتة. فاضية حتى تُحدد." />
-                                    </div>
-                                }
-                            </div>
-                            <div class="fpp-actions">
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
-                            </div>
-                        </div>
+                        <p class="fpp-sample-note">@_sample.Note</p>
                     }
-                    else
+                    @if (!string.IsNullOrWhiteSpace(_sample.ImagePath))
                     {
-                        <p class="fpp-quiet">@CatalogText()</p>
+                        <img class="fpp-sample-img" src="@_sample.ImagePath" alt="صورة العينة" />
                     }
-                    @if (_carpentryLines.Count > 0)
+                    @if (_sample.Required && _sample.DeliveredAt == null && _canDeliverSample)
                     {
-                        <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
-                        @foreach (var line in _carpentryLines)
-                        {
-                            <div class="fpp-line">
-                                <strong>@line.ProductName</strong>
-                                <span>@TypeName(line.TypeCode)</span>
-                                <span>@LineScopeText(line)</span>
-                                <span>@line.DurationDays يوم</span>
-                                <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
-                            </div>
-                        }
-                    }
-                    @if (_canPlan && !_saved)
-                    {
-                        <div class="fpp-form">
-                            <div class="fpp-fields">
-                                <div class="fpp-col-4">
-                                    <div class="fpp-cap">المنتج</div>
-                                    <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
-                                        @foreach (var product in _orderProducts)
-                                        {
-                                            <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
-                                        }
-                                    </MudSelect>
-                                </div>
-                                <div class="fpp-col-4">
-                                    <div class="fpp-cap">نوع النجارة</div>
-                                    <MudSelect T="string" @bind-Value="_lineTypeCode" Label="" Variant="Variant.Outlined">
-                                        @foreach (var type in _carpentryTypes)
-                                        {
-                                            <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
-                                        }
-                                    </MudSelect>
-                                </div>
-                                @if (_pickerComponents.Count > 0)
-                                {
-                                    <div class="fpp-col-4">
-                                        <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)</div>
-                                        @foreach (var component in _pickerComponents)
-                                        {
-                                            var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
-                                            <div>
-                                                <MudCheckBox T="bool" Value="@_pickedComponentIds.Contains(component.ComponentId)" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
-                                                @if (takenElsewhere)
-                                                {
-                                                    <small class="fpp-quiet">مختار في النوع الآخر</small>
-                                                }
-                                            </div>
-                                        }
-                                    </div>
-                                }
-                            </div>
-                            @if (_pickerComponents.Count > 0)
-                            {
-                                <p class="fpp-quiet">المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط — لا يؤثر في الخامات أو التكلفة.</p>
-                            }
-                            <div class="fpp-actions">
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
-                            </div>
-                        </div>
+                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="DeliverSample">تم تسليم العينة</MudButton>
                     }
                 </section>
             }
 
-            @if (_canPlan && !_saved)
+            @if (_canPlan || _sampleBatches.Count > 0)
             {
                 <section class="fpp-card">
                     <div class="fpp-card-title">
-                        <h2>إضافة مرحلة</h2>
-                        <p>النجارة مرحلة ثابتة، وبدايتها من الطابور بعد موافقة الاجتماع. أي مرحلة أخرى يُكتب اسمها. لا تُدخل المواعيد هنا.</p>
+                        <h2>عينات العميل<MudTooltip Text="عينة القشرة وعينة الدهان تُرسلان معًا في إرسال واحد، بصورة لكل نوع، ومهلة رد العميل 5 أيام من تاريخ الإرسال. العينتان على مستوى الخطة، ولا ترتبطان بمرحلة بعينها."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
                     </div>
-                    @if (_factoryBranchMissing)
+                    @if (LatestBatch == null)
                     {
-                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">فرع المصنع غير موجود. راجع كود الفرع قبل إضافة مرحلة.</MudAlert>
-                    }
-                    else if (_staff.Count == 0)
-                    {
-                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">لا يوجد موظف مصنع مرتبط بحساب نشط. يُربط الحساب قبل إضافة المرحلة.</MudAlert>
-                    }
-                    <div class="fpp-form">
-                        <div class="fpp-group-label">المرحلة</div>
-                        <div class="fpp-fields">
-                            <div class="fpp-col-4">
-                                <div class="fpp-cap">اسم المرحلة</div>
-                                <MudTextField T="string" @bind-Value="_newName" Label="" Placeholder="مثال: قشرة" Variant="Variant.Outlined" Disabled="@(_newKind == "Carpentry")" />
-                            </div>
-                            <div class="fpp-col-4">
-                                <div class="fpp-cap">نوع المرحلة</div>
-                                <MudSelect T="string" @bind-Value="_newKind" Label="" Variant="Variant.Outlined" Disabled="@HasCarpentry">
-                                    @if (!HasCarpentry)
-                                    {
-                                        <MudSelectItem T="string" Value="@("Carpentry")">نجارة</MudSelectItem>
-                                    }
-                                    <MudSelectItem T="string" Value="@("Other")">مرحلة أخرى</MudSelectItem>
-                                </MudSelect>
-                            </div>
-                            <div class="fpp-col-4">
-                                <div class="fpp-cap">عينة العميل</div>
-                                <MudSelect T="string" @bind-Value="_newSample" Label="" Variant="Variant.Outlined">
-                                    <MudSelectItem T="string" Value="@("None")">لا تستلزم عينة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Veneer")">قشرة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Paint")">دهان</MudSelectItem>
-                                </MudSelect>
-                            </div>
-                        </div>
-                        <div class="fpp-group-label">التنفيذ</div>
-                        <div class="fpp-fields">
-                            <div class="fpp-col-4">
-                                <div class="fpp-cap">موظف المرحلة (المسؤول)</div>
-                                <MudSelect T="int" @bind-Value="_workerId" Label="" Variant="Variant.Outlined" Placeholder="اختر الموظف">
-                                    @foreach (var person in _staff)
-                                    {
-                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </div>
-                            <div class="fpp-col-4">
-                                <div class="fpp-cap">مسؤول الجودة</div>
-                                <MudSelect T="int" @bind-Value="_qualityId" Label="" Variant="Variant.Outlined" Placeholder="اختر مسؤول الجودة">
-                                    @foreach (var person in _staff)
-                                    {
-                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </div>
-                            @if (_stages.Count > 0)
-                            {
-                                <div class="fpp-col-4">
-                                    <div class="fpp-cap">المراحل السابقة — لا تبدأ إلا بعد انتهاء</div>
-                                    <div class="fpp-preds">
-                                        @foreach (var stage in _stages)
-                                        {
-                                            <MudCheckBox T="bool" Value="_selectedPreds.Contains(stage.StageId)" ValueChanged="@((bool _) => TogglePred(stage.StageId))" Label="@stage.StageName" Dense="true" Color="Color.Primary" />
-                                        }
-                                    </div>
-                                </div>
-                            }
-                            <div class="fpp-col-6">
-                                <div class="fpp-cap">تعليمات المرحلة</div>
-                                <MudTextField T="string" @bind-Value="_newInstructions" Label="" Placeholder="ما المطلوب تنفيذه" Variant="Variant.Outlined" Lines="2" />
-                            </div>
-                            <div class="fpp-col-6">
-                                <div class="fpp-cap">ملاحظات (اختياري)</div>
-                                <MudTextField T="string" @bind-Value="_newNote" Label="" Placeholder="ملاحظة داخلية على المرحلة" Variant="Variant.Outlined" Lines="2" />
-                            </div>
-                        </div>
-                        <div class="fpp-actions">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddStage">إضافة المرحلة</MudButton>
-                            <span class="fpp-hint">النجارة مرحلة ثابتة تُضاف مرة واحدة، وبدايتها من طابور نجارة الأوامر الأخرى.</span>
-                        </div>
-                    </div>
-                </section>
-            }
-
-            @if (_assignStageId.HasValue)
-            {
-                <section class="fpp-card fpp-editor">
-                    <div class="fpp-card-title">
-                        <h2>تعيين — @(_stages.FirstOrDefault(s => s.StageId == _assignStageId.Value)?.StageName)</h2>
-                        <p>تغيير موظف المرحلة أو مسؤول الجودة. لا يُغيّر هذا التعيين تاريخ المرحلة.</p>
-                    </div>
-                    <div class="fpp-form">
-                        <div class="fpp-fields">
-                            <div class="fpp-col-6">
-                                <MudSelect T="int" @bind-Value="_workerId" Label="موظف المرحلة" Variant="Variant.Outlined">
-                                    @foreach (var person in _staff)
-                                    {
-                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </div>
-                            <div class="fpp-col-6">
-                                <MudSelect T="int" @bind-Value="_qualityId" Label="مسؤول الجودة" Variant="Variant.Outlined">
-                                    @foreach (var person in _staff)
-                                    {
-                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </div>
-                        </div>
-                        <div class="fpp-actions">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveAssignment(_assignStageId.Value))">حفظ التعيين</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _assignStageId = null; })">إلغاء</MudButton>
-                        </div>
-                    </div>
-                </section>
-            }
-
-            @if (_noteStageId.HasValue)
-            {
-                <section class="fpp-card fpp-editor">
-                    <div class="fpp-card-title">
-                        <h2>تعليمات وملاحظات — @(_stages.FirstOrDefault(s => s.StageId == _noteStageId.Value)?.StageName)</h2>
-                        <p>تظهر لمسؤول المرحلة. لا تغيّر مواعيد المرحلة.</p>
-                    </div>
-                    <div class="fpp-form">
-                        <div class="fpp-fields">
-                            <div class="fpp-col-6">
-                                <MudTextField T="string" @bind-Value="_editInstructions" Label="تعليمات المرحلة" Variant="Variant.Outlined" Lines="3" />
-                            </div>
-                            <div class="fpp-col-6">
-                                <MudTextField T="string" @bind-Value="_editNote" Label="ملاحظات" Variant="Variant.Outlined" Lines="3" />
-                            </div>
-                            <div class="fpp-col-4">
-                                <MudSelect T="string" @bind-Value="_editSample" Label="عينة العميل" Variant="Variant.Outlined" Disabled="@SampleLocked">
-                                    <MudSelectItem T="string" Value="@("None")">لا تستلزم عينة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Veneer")">قشرة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Paint")">دهان</MudSelectItem>
-                                </MudSelect>
-                            </div>
-                        </div>
-                        <div class="fpp-actions">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveStageNotes(_noteStageId.Value))">حفظ</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _noteStageId = null; })">إلغاء</MudButton>
-                        </div>
-                    </div>
-                </section>
-            }
-
-            @if (_dateStageId.HasValue)
-            {
-                <section class="fpp-card fpp-editor">
-                    <div class="fpp-card-title">
-                        <h2>@(_saved ? "طلب تغيير التاريخ" : "مواعيد المرحلة") — @(_stages.FirstOrDefault(s => s.StageId == _dateStageId.Value)?.StageName)</h2>
-                        <p>@ScheduleHint(_dateStageId.Value)</p>
-                    </div>
-                    <p class="fpp-quiet">@(_saved ? "بعد الحفظ، مدير المصنع أو مدير الإنتاج يحفظ التعديل بسبب مكتوب. غيرهم يرسل طلبًا، والتاريخ الحالي ساري حتى الموافقة." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل التاريخين. اليومان شاملان.")</p>
-                    @if (_overlaps.Count > 0)
-                    {
-                        <MudAlert Severity="Severity.Warning" Dense="true">نجارة أمر آخر في نفس الفترة. اختر البداية بعد آخر نهاية، أو احفظ التداخل عن قصد.</MudAlert>
-                        @foreach (var hit in _overlaps)
-                        {
-                            <p>@hit.Number · @hit.Customer · @hit.Start.ToString("yyyy/MM/dd") إلى @hit.End.ToString("yyyy/MM/dd")@(hit.Started ? " · شغالة" : "")</p>
-                        }
-                    }
-                    <div class="fpp-form">
-                        <div class="fpp-fields">
-                            <div class="fpp-col-4">
-                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart(_dateStageId.Value)" MaxDate="@_due" />
-                            </div>
-                            <div class="fpp-col-2">
-                                <MudNumericField T="int?" Value="_changeDays" ValueChanged="OnDaysChanged" Label="عدد الأيام" Variant="Variant.Outlined" Min="1" />
-                            </div>
-                            <div class="fpp-col-4">
-                                <MudDatePicker Date="_changeEnd" DateChanged="OnEndChanged" Label="تاريخ النهاية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@_changeStart" MaxDate="@_due" />
-                            </div>
-                            <div class="fpp-col-2">
-                                <div class="fpp-live">
-                                    <span>النتيجة</span>
-                                    <strong>@ChangeDays</strong>
-                                    <small>ناتج التاريخين</small>
-                                </div>
-                            </div>
-                            @if (_saved)
-                            {
-                                <div class="fpp-col-12">
-                                    <MudTextField T="string" @bind-Value="_changeReason" Label="سبب التغيير" Variant="Variant.Outlined" />
-                                </div>
-                            }
-                        </div>
-                        <div class="fpp-actions">
-                            @if (_overlaps.Count > 0)
-                            {
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, false))">ابدأ بعد آخر أمر</MudButton>
-                                <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, true))">احفظ في نفس الفترة</MudButton>
-                            }
-                            else if (_saved && _canEditDuration)
-                            {
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApplyDirectDates(_dateStageId.Value))">حفظ وتحديث التواريخ</MudButton>
-                            }
-                            else if (_saved)
-                            {
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => RequestDateChange(_dateStageId.Value))">إرسال الطلب</MudButton>
-                            }
-                            else
-                            {
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || UndatedPreds(_dateStageId.Value).Count > 0)" OnClick="@(() => SetStageDates(_dateStageId.Value))">حفظ المواعيد</MudButton>
-                            }
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _dateStageId = null; _overlaps.Clear(); })">إلغاء</MudButton>
-                        </div>
-                    </div>
-                </section>
-            }
-
-            @if (_issueStageId.HasValue)
-            {
-                <section class="fpp-card fpp-editor">
-                    <div class="fpp-card-title">
-                        <h2>صرف خامة — @(_stages.FirstOrDefault(s => s.StageId == _issueStageId.Value)?.StageName)</h2>
-                        <p>يُسجل اسم الخامة والكمية المصروفة على هذه المرحلة أثناء تشغيلها. لا يُخصم من مخزون المعرض، وهو مستقل عن خامات التخطيط.</p>
-                    </div>
-                    <div class="fpp-form">
-                        <div class="fpp-fields">
-                            <div class="fpp-col-4">
-                                <MudTextField T="string" @bind-Value="_issueName" Label="اسم الخامة" Variant="Variant.Outlined" />
-                            </div>
-                            <div class="fpp-col-2">
-                                <MudTextField T="string" @bind-Value="_issueQty" Label="الكمية" Placeholder="رقم فقط" Variant="Variant.Outlined" />
-                            </div>
-                            <div class="fpp-col-2">
-                                <MudTextField T="string" @bind-Value="_issueUnit" Label="الوحدة" Placeholder="متر" Variant="Variant.Outlined" />
-                            </div>
-                            <div class="fpp-col-4">
-                                <MudTextField T="string" @bind-Value="_issueNote" Label="ملاحظة" Variant="Variant.Outlined" />
-                            </div>
-                        </div>
-                        <div class="fpp-actions">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => IssueMaterial(_issueStageId.Value))">تسجيل الصرف</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _issueStageId = null; })">إلغاء</MudButton>
-                        </div>
-                    </div>
-                    @if (Suggestions(_issueStageId.Value).Count > 0)
-                    {
-                        <div class="fpp-preds">
-                            <span>من الخامات المتوقعة</span>
-                            @foreach (var name in Suggestions(_issueStageId.Value))
-                            {
-                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => PickIssue(name))">@name</MudButton>
-                            }
-                        </div>
-                    }
-                </section>
-            }
-
-            @if (_excuseStageId.HasValue)
-            {
-                <section class="fpp-card fpp-editor">
-                    <div class="fpp-card-title">
-                        <h2>تعذر — @(_stages.FirstOrDefault(s => s.StageId == _excuseStageId.Value)?.StageName)</h2>
-                        <p>يُذكر سبب التوقف أو نقص الخامة. تصل الرسالة إلى مدير الإنتاج، ولا يتغير تاريخ التنفيذ تلقائيًا.</p>
-                    </div>
-                    <div class="fpp-form">
-                        <div class="fpp-fields">
-                            <div class="fpp-col-12">
-                                <MudTextField T="string" @bind-Value="_excuseNote" Label="سبب التعذر أو نقص الخامة" Variant="Variant.Outlined" Lines="3" />
-                            </div>
-                        </div>
-                        <div class="fpp-actions">
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SendExcuse(_excuseStageId.Value))">إرسال</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => { _excuseStageId = null; })">إلغاء</MudButton>
-                        </div>
-                    </div>
-                </section>
-            }
-
-            @if (SampleStages.Count > 0 || _canPlan)
-            {
-                <section class="fpp-card">
-                    <div class="fpp-card-title">
-                        <h2>عينات العميل</h2>
-                        <p>عينة القشرة وعينة الدهان تُرسلان معًا في إرسال واحد، ومهلة الرد 5 أيام من تاريخ الإرسال. المهلة تُحسب مرة واحدة، لا على كل مرحلة.</p>
-                    </div>
-                    @if (SampleStages.Count == 0)
-                    {
-                        <p class="fpp-quiet">لا توجد مرحلة تستلزم عينة. عند إضافة المرحلة اختر قشرة أو دهان إن كان اعتماد العميل لازمًا.</p>
+                        <p class="fpp-quiet">لم تُرسل العينات بعد.</p>
                     }
                     else
                     {
-                        <p class="fpp-quiet">قشرة: @SampleStageNames("Veneer") · دهان: @SampleStageNames("Paint")</p>
-                        @if (!CanSendSamples && (LatestBatch == null || LatestBatch.Status == "Rejected"))
+                        <p class="fpp-now">@SampleStatusText</p>
+                        @if (!string.IsNullOrWhiteSpace(_veneerImage))
                         {
-                            <p class="fpp-quiet">لا يُرسل نوع واحد. عيّن مرحلة للقشرة ومرحلة للدهان، ثم يُرسلان معًا.</p>
+                            <img class="fpp-sample-img" src="@_veneerImage" alt="عينة القشرة" />
                         }
-                        @if (LatestBatch == null)
+                        @if (!string.IsNullOrWhiteSpace(_paintImage))
                         {
-                            <p class="fpp-quiet">لم تُرسل العينات بعد. لا تبدأ المرحلة المرتبطة بالعينة قبل اعتماد العميل أو انتهاء المهلة وقرار المتابعة.</p>
-                        }
-                        else
-                        {
-                            <p class="fpp-now">@SampleStatusText</p>
-                            @if (!string.IsNullOrWhiteSpace(_veneerImage))
-                            {
-                                <img class="fpp-sample-img" src="@_veneerImage" alt="عينة القشرة" />
-                            }
-                            @if (!string.IsNullOrWhiteSpace(_paintImage))
-                            {
-                                <img class="fpp-sample-img" src="@_paintImage" alt="عينة الدهان" />
-                            }
-                        }
-                        @if (_canPlan)
-                        {
-                            <div class="fpp-actions">
-                                @if (LatestBatch == null || LatestBatch.Status == "Rejected")
-                                {
-                                    <label class="fpp-quiet">صورة القشرة</label>
-                                    <InputFile OnChange="OnVeneerFile" accept="image/jpeg,image/png,image/webp" />
-                                    <label class="fpp-quiet">صورة الدهان</label>
-                                    <InputFile OnChange="OnPaintFile" accept="image/jpeg,image/png,image/webp" />
-                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || !CanSendSamples)" OnClick="SendSamples">إرسال العينتين معًا</MudButton>
-                                }
-                                @if (LatestBatch?.Status == "Pending")
-                                {
-                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideSample("Approved"))">اعتماد العميل</MudButton>
-                                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideSample("Rejected"))">رفض العميل</MudButton>
-                                    @if (SampleExpired)
-                                    {
-                                        <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => DecideSample("Released"))">متابعة بعد انتهاء المهلة</MudButton>
-                                    }
-                                }
-                            </div>
+                            <img class="fpp-sample-img" src="@_paintImage" alt="عينة الدهان" />
                         }
                     }
-                </section>
-            }
-
-            <section class="fpp-card fpp-table-card">
-                <div class="fpp-card-title">
-                    <h2>مراحل التشغيل</h2>
-                    <p>المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة. اعتماد الجودة والمديرين، والرفض ورجوع الشغل، من <a href="/factory/stage-follow">متابعة المراحل</a>.</p>
-                </div>
-                @if (_stages.Count > 0)
-                {
-                    <div class="fpp-flow">
-                        @foreach (var stage in _stages)
-                        {
-                            <span class="fpp-node @stage.Status.ToLowerInvariant()">
-                                <b>@stage.StageName</b>
-                                <small>@WhenText(stage.PlannedStart) → @WhenText(stage.PlannedEnd)</small>
-                            </span>
-                        }
-                    </div>
-                }
-                <MudTable T="ProductionStage" Items="_stages" Hover="true" Striped="true" Dense="false" Class="fpp-stages">
-                    <HeaderContent>
-                        <MudTh>المرحلة</MudTh>
-                        <MudTh>تاريخ البداية</MudTh>
-                        <MudTh>تاريخ النهاية</MudTh>
-                        <MudTh>الأيام</MudTh>
-                        <MudTh>الحالة</MudTh>
-                        <MudTh>إجراءات</MudTh>
-                    </HeaderContent>
-                    <RowTemplate>
-                        <MudTd>
-                            <div class="fpp-name">
-                                <strong>@context.StageName</strong>
-                                <div class="fpp-track" title="موقع المرحلة بين بداية الأمر وتاريخ التنفيذ"><span class="@BarClass(context)" style="@BarStyle(context)"></span></div>
-                                @{
-                                    var preds = PredecessorNames(context.StageId);
-                                    var gate = GateText(context.StageId);
-                                }
-                                <span>الموظف: @(string.IsNullOrWhiteSpace(context.WorkerName) ? "غير معيّن" : context.WorkerName)</span>
-                                <span>مسؤول الجودة: @(string.IsNullOrWhiteSpace(context.QualityUserName) ? "غير معيّن" : context.QualityUserName)</span>
-                                <span>@RelationText(context.StageId)</span>
-                                @if (NeedsSample(context))
-                                {
-                                    <span>عينة العميل: @SampleLabel(context.SampleType)</span>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(context.Instructions))
-                                {
-                                    <span>تعليمات: @context.Instructions</span>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(context.Note))
-                                {
-                                    <span>ملاحظات: @context.Note</span>
-                                }
-                                @if (!string.IsNullOrWhiteSpace(gate))
-                                {
-                                    <span class="fpp-gate">@gate</span>
-                                }
-                                @if (context.QualityStatus == "Approved")
-                                {
-                                    <span>الجودة: @(string.IsNullOrWhiteSpace(context.QualitySubstituteBy) ? context.QualityBy : context.QualitySubstituteBy + " بدل الجودة")</span>
-                                }
-                                <span>مدير الإنتاج: @(context.ProductionApprovedAt.HasValue ? context.ProductionApprovedBy : "بانتظار الاعتماد")</span>
-                                <span>مدير المصنع: @(context.FactoryApprovedAt.HasValue ? context.FactoryApprovedBy : "بانتظار الاعتماد")</span>
-                                @{
-                                    var pendingDate = PendingDate(context.StageId);
-                                }
-                                @if (pendingDate != null)
-                                {
-                                    <span class="fpp-gate">طلب تغيير بانتظار الموافقة: @pendingDate.NewStart.ToString("yyyy/MM/dd") → @pendingDate.NewEnd.ToString("yyyy/MM/dd"). التاريخ الحالي ساري.</span>
-                                }
-                                @foreach (var issue in IssuesOf(context.StageId))
-                                {
-                                    <span>صرف @issue.MaterialName · @issue.Quantity.ToString("0.###")@(string.IsNullOrWhiteSpace(issue.Unit) ? "" : " " + issue.Unit) · @issue.IssuedAt.ToString("yyyy/MM/dd HH:mm")</span>
-                                }
-                                @foreach (var excuse in ExcusesOf(context.StageId))
-                                {
-                                    <span class="fpp-gate">
-                                        تعذر: @excuse.Note · @excuse.RequestedBy
-                                        @if (excuse.Status == "Closed")
-                                        {
-                                            <text> — أُغلق @(excuse.ClosedBy ?? "") ولم يتغير تاريخ التنفيذ.</text>
-                                        }
-                                        else if (_canApproveDate)
-                                        {
-                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => CloseExcuse(excuse.ExcuseId))">إغلاق</MudButton>
-                                        }
-                                    </span>
-                                }
-                            </div>
-                        </MudTd>
-                        <MudTd>
-                            <div class="fpp-date-cell">
-                                <span class="fpp-when">@WhenText(context.PlannedStart)</span>
-                                @if (context.ActualStart.HasValue)
-                                {
-                                    <span class="fpp-actual">فعلي @context.ActualStart.Value.ToString("yyyy/MM/dd")</span>
-                                }
-                            </div>
-                        </MudTd>
-                        <MudTd>
-                            <div class="fpp-date-cell">
-                                <span class="fpp-when">@WhenText(context.PlannedEnd)</span>
-                                @if (context.ActualStart.HasValue)
-                                {
-                                    <span class="fpp-actual">@(context.ActualEnd.HasValue ? "فعلي " + context.ActualEnd.Value.ToString("yyyy/MM/dd") : "لم تنته")</span>
-                                }
-                            </div>
-                        </MudTd>
-                        <MudTd>
-                            <div class="fpp-days-plain">
-                                <strong>@(context.PlannedStart.HasValue && context.PlannedEnd.HasValue ? InclusiveDays(context.PlannedStart.Value, context.PlannedEnd.Value) + " يوم" : "—")</strong>
-                                <small>ناتج التاريخين</small>
-                            </div>
-                            @if (context.ActualEnd.HasValue && context.ActualStart.HasValue)
-                            {
-                                <span class="fpp-actual">فعلي @InclusiveDays(context.ActualStart.Value, context.ActualEnd.Value) يوم</span>
-                            }
-                        </MudTd>
-                        <MudTd>
-                            <div class="fpp-chips">
-                                <MudChip T="string" Size="Size.Small" Color="@StageColor(context.Status)">@StageText(context.Status)</MudChip>
-                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(context.QualityStatus == "Approved" ? Color.Success : Color.Default)">@QualityText(context.QualityStatus)</MudChip>
-                                @if (StageIsLate(context))
-                                {
-                                    <MudChip T="string" Size="Size.Small" Color="Color.Error">متأخر عن نهاية المرحلة</MudChip>
-                                }
-                            </div>
-                        </MudTd>
-                        <MudTd>
-                            <div class="fpp-row-actions">
-                                @if (_canMove && _saved && context.Status == "Pending" && CanStart(context.StageId))
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => StartStage(context.StageId))">بدء</MudButton>
-                                }
-                                @if (_canMove && _saved && context.Status == "Started")
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => FinishStage(context.StageId))">إنهاء</MudButton>
-                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => { _issueStageId = context.StageId; })">صرف خامة</MudButton>
-                                }
-                                @if (_saved && context.Status == "Done" && !FullyClosed(context))
-                                {
-                                    @if (context.QualityStatus != "Approved" && IsAssignedQuality(context))
-                                    {
-                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(context.StageId))">اعتماد الجودة</MudButton>
-                                    }
-                                    @if (context.QualityStatus != "Approved" && _canSubstituteQuality)
-                                    {
-                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => SubstituteQuality(context.StageId))">اعتماد بدل الجودة</MudButton>
-                                    }
-                                    @if (QualityOpen(context) && context.ProductionApprovedAt == null && _canApproveProduction)
-                                    {
-                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(context.StageId, true))">اعتماد مدير الإنتاج</MudButton>
-                                    }
-                                    @if (QualityOpen(context) && context.FactoryApprovedAt == null && _canApproveFactory)
-                                    {
-                                        <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(context.StageId, false))">اعتماد مدير المصنع</MudButton>
-                                    }
-                                    @if (context.QualityStatus != "Approved" && !IsAssignedQuality(context) && !_canSubstituteQuality)
-                                    {
-                                        <span class="fpp-gate">بانتظار @(string.IsNullOrWhiteSpace(context.QualityUserName) ? "مسؤول الجودة" : context.QualityUserName)</span>
-                                    }
-                                }
-                                @if (!_saved && context.WorkerUserId == _userId)
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(context.StageId))">@(context.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
-                                }
-                                else if (!_saved && !MeetingApproved)
-                                {
-                                    <span class="fpp-gate">تُحدد المواعيد بعد موافقة الاجتماع</span>
-                                }
-                                @if (_saved)
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenDate(context.StageId))">طلب تغيير التاريخ</MudButton>
-                                }
-                                @if (_canPlan)
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenAssign(context.StageId))">التعيين</MudButton>
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenNotes(context.StageId))">التعليمات</MudButton>
-                                }
-                                @if (_canMove && _saved)
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _excuseStageId = context.StageId; })">إبلاغ بتعذر</MudButton>
-                                }
-                                @if (_canPlan && !_saved && context.Status == "Pending" && !HasDependents(context.StageId))
-                                {
-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => DeleteStage(context.StageId))">حذف</MudButton>
-                                }
-                            </div>
-                        </MudTd>
-                    </RowTemplate>
-                    <NoRecordsContent>
-                        <div class="fpp-empty"><p>لا توجد مراحل. أضف المرحلة بالاسم والموظف ومسؤول الجودة. تُحدد المواعيد بعد موافقة الاجتماع.</p></div>
-                    </NoRecordsContent>
-                </MudTable>
-            </section>
-
-            @if (_canApproveDate && PendingDates.Count > 0)
-            {
-                <section class="fpp-card">
-                    <div class="fpp-card-title">
-                        <h2>طلبات تغيير التاريخ</h2>
-                        <p>الموافقة لمدير الإنتاج أو الأدمن. يبقى التاريخ الظاهر على المرحلة ساريًا حتى الموافقة.</p>
-                    </div>
-                    @foreach (var req in PendingDates)
+                    @if (_canPlan)
                     {
-                        var requestId = req.RequestId;
-                        var stageName = _stages.FirstOrDefault(s => s.StageId == req.StageId)?.StageName ?? "مرحلة";
-                        <div class="fpp-req">
-                            <strong>@stageName</strong>
-                            <span>الحالي @req.OldStart.ToString("yyyy/MM/dd") → @req.OldEnd.ToString("yyyy/MM/dd")</span>
-                            <span>المطلوب @req.NewStart.ToString("yyyy/MM/dd") → @req.NewEnd.ToString("yyyy/MM/dd") · @InclusiveDays(req.NewStart, req.NewEnd) يوم</span>
-                            <span>@req.Reason · @req.RequestedBy</span>
-                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, true))">موافقة</MudButton>
-                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, false))">رفض</MudButton>
+                        <div class="fpp-actions">
+                            @if (LatestBatch == null || LatestBatch.Status == "Rejected")
+                            {
+                                <label class="fpp-quiet">صورة القشرة</label>
+                                <InputFile OnChange="OnVeneerFile" accept="image/jpeg,image/png,image/webp" />
+                                <label class="fpp-quiet">صورة الدهان</label>
+                                <InputFile OnChange="OnPaintFile" accept="image/jpeg,image/png,image/webp" />
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SendSamples">إرسال العينتين معًا</MudButton>
+                            }
+                            @if (LatestBatch?.Status == "Pending")
+                            {
+                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => DecideSample("Approved"))">اعتماد العميل</MudButton>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideSample("Rejected"))">رفض العميل</MudButton>
+                                @if (SampleExpired)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => DecideSample("Released"))">متابعة بعد انتهاء المهلة</MudButton>
+                                }
+                            }
                         </div>
                     }
                 </section>
             }
-            </section>
-
-            @if (_canPlan || MyInvite?.Status == "Approved")
-            {
-                <section class="fpp-card fpp-stepcard">
-                    <div class="fpp-step-head">
-                        <span class="fpp-num @(_meeting == null ? "locked" : "")">3</span>
-                        <div>
-                            <h2>الخامات المتوقعة</h2>
-                            <p class="fpp-step-desc">سجّل الخامات المتوقع أن تحتاجها الخطة بالكمية والوحدة وباسم صاحب الطلب. مثال: قماش كتان، الكمية 12، الوحدة متر.</p>
-                        </div>
-                    </div>
-                    <p class="fpp-quiet">هذا السجل للتخطيط فقط. لا يُخصم من المخزون، ولا يوقف البيع، وليس صرف المرحلة. يُسجل الصرف الفعلي لاحقًا من إجراء «صرف خامة» بعد بدء المرحلة.</p>
-                    @if (_materials.Count == 0)
-                    {
-                        <p class="fpp-quiet">لا توجد خامات متوقعة.</p>
-                    }
-                    else
-                    {
-                        <div class="fpp-mat head"><span>الخامة</span><span>الكمية</span><span>الوحدة</span><span>صاحب الطلب</span><span>ملاحظة</span></div>
-                        @foreach (var item in _materials)
-                        {
-                            <div class="fpp-mat">
-                                <strong>@item.MaterialName</strong>
-                                <span>@item.Quantity.ToString("0.###")</span>
-                                <span>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</span>
-                                <span>@item.OwnerName</span>
-                                <span>@(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)</span>
-                            </div>
-                        }
-                    }
-                    @if ((_canPlan || IsAttendee) && !_saved && _meeting != null)
-                    {
-                        @if (_attendees.Count == 0)
-                        {
-                            <p class="fpp-quiet">يلزم وجود مدعو واحد على الأقل قبل تسجيل الخامة، لأن كل طلب يُحفظ باسم صاحبه.</p>
-                        }
-                        else
-                        {
-                            <div class="fpp-form">
-                                <div class="fpp-group-label">إضافة خامة</div>
-                                <div class="fpp-fields">
-                                    <div class="fpp-col-4">
-                                        <div class="fpp-cap">اسم الخامة</div>
-                                        <MudTextField T="string" @bind-Value="_materialName" Label="" Placeholder="قماش كتان" Variant="Variant.Outlined" />
-                                    </div>
-                                    <div class="fpp-col-2">
-                                        <div class="fpp-cap">الكمية</div>
-                                        <MudTextField T="string" @bind-Value="_materialQty" Label="" Placeholder="12" Variant="Variant.Outlined" />
-                                    </div>
-                                    <div class="fpp-col-2">
-                                        <div class="fpp-cap">الوحدة</div>
-                                        <MudTextField T="string" @bind-Value="_materialUnit" Label="" Placeholder="متر" Variant="Variant.Outlined" />
-                                    </div>
-                                    <div class="fpp-col-4">
-                                        <div class="fpp-cap">صاحب الطلب</div>
-                                        <MudSelect T="int" @bind-Value="_materialOwnerId" Label="" Variant="Variant.Outlined">
-                                            @foreach (var person in _attendees)
-                                            {
-                                                <MudSelectItem T="int" Value="@person.UserId">@person.EmployeeName</MudSelectItem>
-                                            }
-                                        </MudSelect>
-                                    </div>
-                                    <div class="fpp-col-12">
-                                        <div class="fpp-cap">ملاحظة (اختياري)</div>
-                                        <MudTextField T="string" @bind-Value="_materialNote" Label="" Placeholder="لون أو مقاس، إن وجد" Variant="Variant.Outlined" />
-                                    </div>
-                                </div>
-                                <div class="fpp-actions">
-                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddMaterialRequest">إضافة الخامة</MudButton>
-                                </div>
-                            </div>
-                        }
-                    }
-                </section>
-            }
-
-            <div class="fpp-savebar">
-                <div class="fpp-sb-st">
-                    <b>حالة الخطة: @PlanStateText</b>
-                    <p>
-                        @if (_saved)
-                        {
-                            <text>الخطة محفوظة ومعتمدة.</text>
-                        }
-                        else if (!MeetingApproved)
-                        {
-                            if (_attendees.Count == 0)
-                            {
-                                <text>للحفظ: أرسل الدعوة إلى المدعوين أولًا، ثم انتظر موافقتهم.</text>
-                            }
-                            else
-                            {
-                                <text>للحفظ: تبقّى موافقة <b>@string.Join("، ", _attendees.Where(a => a.Status != "Approved").Select(a => a.EmployeeName))</b> — يُفتح زر الحفظ بعد اكتمال موافقات كل المدعوين.</text>
-                            }
-                        }
-                        else
-                        {
-                            <text>جاهزة للحفظ.</text>
-                        }
-                    </p>
-                </div>
-                @if (_canPlan && !_saved && _stages.Count > 0)
-                {
-                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SavePlan">حفظ الخطة</MudButton>
-                }
+            </aside>
             </div>
+
+            <MudDialog @bind-Visible="_namesDialogOpen" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true })">
+                <TitleContent>
+                    <MudText Typo="Typo.h6">إدارة أسماء المراحل</MudText>
+                </TitleContent>
+                <DialogContent>
+                    @if (!_stageNamesReady)
+                    {
+                        <p class="fpp-quiet">شغّل سكربت ProductionStageNames.sql لإتاحة قائمة أسماء المراحل.</p>
+                    }
+                    else if (_stageNames.Count == 0)
+                    {
+                        <p class="fpp-quiet">لا توجد أسماء في القائمة بعد.</p>
+                    }
+                    @foreach (var row in _stageNames)
+                    {
+                        <div class="fpp-name-row">
+                            @if (_editNameId == row.Id)
+                            {
+                                <MudTextField T="string" @bind-Value="_editNameText" Label="" Variant="Variant.Outlined" />
+                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveRename(row.Id))">حفظ</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _editNameId = null)">إلغاء</MudButton>
+                            }
+                            else
+                            {
+                                <span class="fpp-name-txt">@row.Name</span>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => BeginRename(row))">تعديل</MudButton>
+                                @if (_confirmDeleteId == row.Id)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Error" Disabled="_saving" OnClick="@(() => DeleteCatalogName(row.Id))">تأكيد الحذف</MudButton>
+                                }
+                                else
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => _confirmDeleteId = row.Id)">حذف</MudButton>
+                                }
+                            }
+                        </div>
+                    }
+                    <p class="fpp-quiet">تعديل اسم أو حذفه يغيّر القائمة فقط. المراحل المسجلة سابقًا تحتفظ باسمها كما هو.</p>
+                </DialogContent>
+                <DialogActions>
+                    <MudButton OnClick="@(() => { _namesDialogOpen = false; _editNameId = null; _confirmDeleteId = null; })">إغلاق</MudButton>
+                </DialogActions>
+            </MudDialog>
+
 
     </div>
 }
 
 <style>
+    @@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap');
     .fpp-loading { min-height: 420px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .fpp-page { padding: .85rem 1.15rem 1.6rem; max-width: none; width: 100%; margin: 0; direction: rtl; display: flex; flex-direction: column; gap: .75rem; color: var(--mud-palette-text-primary); --fpp-border: #E2E6EC; --fpp-border-strong: #CBD3DD; --fpp-ink: #1B2733; --fpp-ink2: #43536A; --fpp-muted: #75859A; --fpp-accent: #2563EB; --fpp-accent-dark: #1D4FD0; --fpp-accent-soft: #EAF0FE; --fpp-panel: #F7F9FC; --fpp-amber: #A96A00; --fpp-amber-bg: #FBF0D7; --fpp-green: #1F8A4C; --fpp-green-bg: #E5F4EC; --fpp-gray: #5B6B7C; --fpp-gray-bg: #EDF1F5; }
     .fpp-head { display: flex; justify-content: space-between; gap: .9rem; align-items: center; background: #fff; color: var(--fpp-ink); border: 1px solid var(--fpp-border); border-radius: 14px; padding: 1rem 1.25rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
@@ -1120,9 +1215,17 @@ else
     .fpp-choice { margin-top: .75rem; }
     .fpp-gold { background: linear-gradient(180deg, #ffe9a3 0%, #f0d060 42%, #d4af37 100%) !important; color: #1a2842 !important; font-weight: 800 !important; border-radius: 999px !important; }
     .fpp-head .fpp-ghost { color: var(--fpp-ink2) !important; border-color: var(--fpp-border-strong) !important; border-radius: 9px !important; background: #fff !important; }
-    .fpp-guide { display: flex; flex-direction: column; gap: .45rem; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-right: 3px solid var(--gold, #d4af37); border-radius: 16px; padding: .9rem 1rem; }
-    .fpp-guide h2 { margin: 0; font-size: 1rem; font-weight: 800; }
-    .fpp-guide p, .fpp-quiet { margin: .2rem 0 0; color: var(--mud-palette-text-secondary); font-size: .86rem; line-height: 1.7; }
+    .fpp-quiet { margin: .2rem 0 0; color: var(--mud-palette-text-secondary); font-size: .86rem; line-height: 1.7; }
+    .fpp-info { color: #9AA9BC; vertical-align: -.18em; margin-inline-start: .35rem; cursor: help; }
+    .fpp-alert { display: flex; gap: .6rem; align-items: flex-start; background: var(--fpp-amber-bg); border: 1px solid #F0DCA8; border-radius: 12px; padding: .8rem .95rem; margin-top: 1rem; }
+    .fpp-alert-ic { color: var(--fpp-amber); flex: 0 0 auto; margin-top: .1rem; }
+    .fpp-alert h2 { margin: 0; font-size: .98rem; font-weight: 800; color: #7A5200; }
+    .fpp-alert p { margin: .15rem 0 0; color: #7A5200; font-size: .84rem; line-height: 1.6; }
+    .fpp-name-add { display: flex; gap: .5rem; align-items: flex-start; margin-top: .55rem; }
+    .fpp-name-add .mud-input-control { flex: 1; margin-top: 0; }
+    .fpp-name-row { display: flex; align-items: center; gap: .5rem; padding: .5rem 0; border-top: 1px solid var(--mud-palette-divider); }
+    .fpp-name-row .mud-input-control { flex: 1; margin-top: 0; }
+    .fpp-name-txt { flex: 1; font-weight: 700; }
     .fpp-now { margin: 0 !important; color: var(--mud-palette-text-primary) !important; font-weight: 800; background: rgba(212,175,55,.1); border-radius: 12px; padding: .55rem .75rem; }
     .fpp-now.wait { background: rgba(245,158,11,.12); }
     .fpp-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; }
@@ -1133,16 +1236,10 @@ else
     .fpp-steps small { color: var(--mud-palette-text-secondary); font-size: .72rem; }
     .fpp-steps li.on { border-color: var(--gold, #d4af37); background: rgba(212,175,55,.1); }
     .fpp-steps li.on b, .fpp-steps li.done b { background: var(--gold, #d4af37); color: #1a2842; }
-    .fpp-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
-    .fpp-facts article { background: var(--fpp-panel); border: 1px solid var(--fpp-border); border-radius: 10px; padding: .6rem .85rem; }
-    .fpp-facts span, .fpp-facts small { display: block; color: var(--mud-palette-text-secondary); }
-    .fpp-facts span { font-size: .72rem; font-weight: 800; }
-    .fpp-facts strong { display: block; margin: .12rem 0; font-size: 1rem; }
-    .fpp-facts small { font-size: .74rem; line-height: 1.45; }
     .fpp-card { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: 1rem 1.05rem; }
     .fpp-card-title { display: flex; justify-content: space-between; gap: .8rem; align-items: baseline; flex-wrap: wrap; margin-bottom: .55rem; }
     .fpp-card-title h2 { margin: 0; font-size: 1.02rem; font-weight: 800; }
-    .fpp-card-title p, .fpp-name span, .fpp-actual { color: var(--mud-palette-text-secondary); font-size: .78rem; }
+    .fpp-card-title p, .fpp-actual { color: var(--mud-palette-text-secondary); font-size: .78rem; }
     .fpp-card-title p { margin: 0; line-height: 1.6; }
     .fpp-invite { border-right: 3px solid var(--gold, #d4af37); }
     .fpp-sample { border-right: 3px solid var(--gold, #d4af37); }
@@ -1153,7 +1250,8 @@ else
     .fpp-p-chip { border: 1px solid var(--fpp-border-strong); background: #fff; border-radius: 999px; padding: .18rem .7rem; font-size: .8rem; color: var(--fpp-ink2); }
     .fpp-people { display: flex; flex-direction: column; }
     .fpp-person, .fpp-mat { display: grid; gap: .45rem .7rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .65rem 0; }
-    .fpp-person { grid-template-columns: 1fr auto auto; }
+    .fpp-person { display: flex; flex-wrap: wrap; }
+    .fpp-person > .mud-button-root { margin-inline-start: auto; }
     .fpp-person small, .fpp-mat span, .fpp-req span { color: var(--mud-palette-text-secondary); font-size: .82rem; }
     .fpp-person small { display: block; margin-top: .1rem; }
     .fpp-mat { grid-template-columns: 1.4fr .45fr .55fr 1fr 1.3fr; }
@@ -1172,34 +1270,45 @@ else
     .fpp-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .85rem; padding-top: .75rem; border-top: 1px solid var(--mud-palette-divider); }
     .fpp-editor { border-right: 3px solid #f59e0b; }
     .fpp-live { min-height: 56px; height: 100%; border-radius: 12px; padding: .55rem .8rem; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); display: flex; flex-direction: column; justify-content: center; }
-    .fpp-live span, .fpp-live small, .fpp-days-plain small { display: block; font-size: .68rem; color: var(--mud-palette-text-secondary); font-weight: 700; }
-    .fpp-live strong, .fpp-days-plain strong { display: block; font-size: 1rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+    .fpp-live span, .fpp-live small { display: block; font-size: .68rem; color: var(--mud-palette-text-secondary); font-weight: 700; }
+    .fpp-live strong { display: block; font-size: 1rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
     .fpp-preds { display: flex; flex-wrap: wrap; gap: .35rem .8rem; align-items: center; margin-top: .8rem; }
     .fpp-preds > span { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
     .fpp-table-card { padding: .35rem .35rem .6rem; overflow: auto; }
     .fpp-table-card .fpp-card-title { padding: .75rem .8rem 0; }
-    .fpp-stages { width: 100%; min-width: 1080px; }
-    .fpp-name { display: flex; flex-direction: column; gap: .2rem; min-width: 180px; }
-    .fpp-name strong { font-size: .95rem; }
-    .fpp-track { position: relative; height: 6px; border-radius: 99px; background: rgba(127,127,127,.16); overflow: hidden; margin: .2rem 0; }
-    .fpp-track span { position: absolute; top: 0; bottom: 0; border-radius: 99px; background: #94a3b8; }
-    .fpp-track span.live { background: #f59e0b; }
-    .fpp-track span.done { background: #059669; }
-    .fpp-date-cell { display: flex; flex-direction: column; gap: .15rem; }
     .fpp-when { font-weight: 800; font-size: .95rem; font-variant-numeric: tabular-nums; color: var(--mud-palette-text-primary); }
-    .fpp-days-plain { display: flex; flex-direction: column; min-width: 72px; }
-    .fpp-chips, .fpp-row-actions { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
-    .fpp-flow { display: flex; gap: .4rem; overflow-x: auto; padding: .2rem .8rem .7rem; }
-    .fpp-node { min-width: 140px; display: flex; flex-direction: column; border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: .4rem .55rem; background: var(--mud-palette-background); }
-    .fpp-node small { color: var(--mud-palette-text-secondary); }
-    .fpp-node.started { border-color: var(--gold, #d4af37); }
     .fpp-gate { color: var(--mud-palette-warning) !important; font-weight: 700; }
+    .fpp-stage-cards { display: flex; flex-direction: column; gap: .9rem; margin-top: .55rem; }
+    .fpp-scard { background: #fff; border: 1px solid var(--fpp-border); border-radius: 14px; padding: .8rem .95rem; display: flex; flex-direction: column; gap: .45rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
+    .fpp-scard.locked { border-inline-start: 3px solid #f59e0b; background: #FCFAF6; }
+    .fpp-scard-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+    .fpp-scard-head strong { font-size: 1rem; color: var(--fpp-ink); }
+    .fpp-sbadge { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: 0 0 auto; font-size: .8rem; font-weight: 800; background: var(--fpp-accent-soft); color: var(--fpp-accent-dark); border: 1px solid #C9D8F8; }
+    .fpp-schips { margin-inline-start: auto; display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
+    .fpp-prog-row { display: flex; align-items: center; gap: .55rem; }
+    .fpp-prog { flex: 1; height: 6px; border-radius: 99px; background: rgba(127,127,127,.16); overflow: hidden; }
+    .fpp-prog span { display: block; height: 100%; background: #f59e0b; border-radius: 99px; }
+    .fpp-pct { font-size: .74rem; font-weight: 700; color: var(--fpp-amber); white-space: nowrap; }
+    .fpp-srows { display: flex; flex-direction: column; gap: .3rem; }
+    .fpp-srow { display: flex; gap: .6rem; font-size: .84rem; align-items: baseline; }
+    .fpp-srow b { flex: 0 0 58px; color: var(--fpp-muted); font-size: .76rem; font-weight: 700; }
+    .fpp-srow span { color: var(--fpp-ink); line-height: 1.55; }
+    .fpp-srow span.num { font-variant-numeric: tabular-nums; font-weight: 700; }
+    .fpp-sdist { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
+    .fpp-sdist-lbl { font-size: .76rem; font-weight: 700; color: var(--fpp-muted); flex: 0 0 58px; }
+    .fpp-dchip { display: inline-flex; align-items: center; background: var(--fpp-panel); border: 1px solid var(--fpp-border); border-radius: 999px; padding: .18rem .65rem; font-size: .78rem; color: var(--fpp-ink2); white-space: nowrap; }
+    .fpp-dchip b { color: var(--fpp-ink); font-weight: 700; }
+    .fpp-lockline { display: flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 700; color: var(--fpp-amber); }
+    .fpp-undated { display: flex; align-items: center; gap: .4rem; font-size: .84rem; color: var(--fpp-muted); }
+    .fpp-unassigned { color: var(--fpp-amber) !important; font-weight: 700; display: inline-flex; align-items: center; gap: .3rem; }
+    .fpp-sfoot { padding-top: .55rem; border-top: 1px solid var(--fpp-border); display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
+    .fpp-navy { background: #16233B !important; color: #fff !important; font-weight: 700 !important; border-radius: 9px !important; }
     .fpp-req { display: flex; flex-wrap: wrap; gap: .45rem .8rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .7rem 0; }
     .fpp-no { display: inline-block; background: rgba(212,175,55,.12); color: var(--gold-dark, #b8860b); border: 1px solid rgba(212,175,55,.28); border-radius: 8px; padding: .15rem .55rem; font-weight: 800; }
     .fpp-empty { min-height: 140px; display: grid; place-items: center; color: var(--mud-palette-text-secondary); }
     @@media (max-width: 980px) {
         .fpp-page { padding: .75rem; }
-        .fpp-steps, .fpp-facts, .fpp-mat, .fpp-person { grid-template-columns: 1fr; }
+        .fpp-steps, .fpp-mat, .fpp-person { grid-template-columns: 1fr; }
         .fpp-col-2, .fpp-col-3, .fpp-col-4, .fpp-col-5, .fpp-col-6, .fpp-col-12 { grid-column: span 12; }
         .fpp-head { align-items: flex-start; flex-direction: column; }
     }
@@ -1216,6 +1325,7 @@ else
     .fpp-conn { flex: 1; height: 2px; background: var(--fpp-border-strong); border-radius: 2px; margin-top: 19px; }
     .fpp-stepcard { border-radius: 14px; border-color: var(--fpp-border); padding: 1.35rem 1.45rem 1.45rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
     .fpp-step-head { display: flex; align-items: flex-start; gap: .8rem; margin-bottom: .35rem; }
+    .fpp-fold-btn { margin-inline-start: auto; flex: 0 0 auto; color: var(--fpp-muted); }
     .fpp-step-head h2 { margin: 0; font-size: 1.12rem; font-weight: 800; }
     .fpp-num { width: 34px; height: 34px; border-radius: 10px; background: var(--fpp-accent); color: #fff; display: grid; place-items: center; font-size: 1rem; font-weight: 700; flex: 0 0 auto; }
     .fpp-num.locked { background: #fff; border: 2px solid var(--fpp-border-strong); color: var(--fpp-muted); }
@@ -1234,6 +1344,9 @@ else
     .fpp-line { display: grid; grid-template-columns: 1.2fr .9fr 1.5fr .5fr .7fr; gap: .45rem .7rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .6rem 0; }
     .fpp-line.head { border-top: 0; padding: .45rem .15rem; font-size: .75rem; font-weight: 800; color: var(--mud-palette-text-secondary); background: var(--mud-palette-background); border-radius: 8px; }
     .fpp-line span { color: var(--mud-palette-text-secondary); font-size: .85rem; }
+    .fpp-comp-block { margin-top: .9rem; }
+    .fpp-comp-list { display: flex; flex-wrap: wrap; gap: .3rem .75rem; align-items: center; }
+    .fpp-comp-item { display: inline-flex; align-items: center; gap: .4rem; }
     .fpp-savebar { position: sticky; bottom: 0; z-index: 5; background: #16233B; color: #E8EDF5; border-radius: 14px 14px 0 0; padding: .9rem 1.4rem; display: flex; align-items: center; gap: 1rem; box-shadow: 0 -4px 18px rgba(16,24,40,.18); }
     .fpp-sb-st { flex: 1; min-width: 0; }
     .fpp-sb-st > b { font-size: .95rem; }
@@ -1246,6 +1359,144 @@ else
         .fpp-head-top { flex-direction: column; }
         .fpp-line { grid-template-columns: 1fr; }
         .fpp-savebar { flex-wrap: wrap; }
+    }
+    /* ===== COCOBOLO redesign: layout + identity (scoped under .fpp-page to win over base rules) ===== */
+    .fpp-page { --fpp-border: rgba(20,36,60,.10); --fpp-border-strong: rgba(154,116,32,.35); --fpp-ink: #14243C; --fpp-ink2: #46556C; --fpp-muted: #7B8799; --fpp-accent: #9A7420; --fpp-accent-dark: #9A7420; --fpp-accent-soft: #F8EBCB; --fpp-panel: #FBF6EA; --fpp-amber: #A56A00; --fpp-amber-bg: #F8EBCB; --fpp-green: #2F7A56; --fpp-green-bg: #E3F0E8; font-family: 'Cairo', sans-serif; background: #F6F0E3; border-radius: 14px; padding: 1.4rem 2rem 0; gap: 1rem; }
+    .fpp-page .fpp-head { background: #0F1D33; color: #F3EAD3; border: 1px solid rgba(154,116,32,.5); border-radius: 18px; position: relative; padding: 1.5rem 1.9rem; box-shadow: none; }
+    .fpp-page .fpp-head::before { content: ''; position: absolute; inset: 6px; border: 1px solid rgba(227,200,120,.22); border-radius: 13px; pointer-events: none; }
+    .fpp-page .fpp-head h1 { color: #F3EAD3; font-size: 1.9rem; font-weight: 800; }
+    .fpp-page .fpp-head .fpp-cust { color: #E9CE84; }
+    .fpp-page .fpp-head p { color: #A9B5C8; }
+    .fpp-page .fpp-head p b { color: #F3EAD3; font-weight: 600; }
+    .fpp-page .fpp-head .fpp-mark { background: rgba(227,200,120,.12); color: #E3C878; border: 1px solid rgba(227,200,120,.4); }
+    .fpp-page .fpp-head .fpp-info { color: #D9BC6B; }
+    .fpp-page .fpp-head .fpp-ghost { background: transparent !important; color: #E3C878 !important; border-color: rgba(227,200,120,.5) !important; border-radius: 10px !important; }
+    .fpp-page .fpp-head .fpp-now { background: rgba(227,200,120,.09); border-right: 3px solid #E3C878; color: #F2DFA6 !important; border-radius: 8px; margin-top: .9rem !important; }
+    .fpp-page .fpp-head .fpp-now.wait { background: rgba(235,207,134,.16); }
+    .fpp-page .fpp-head .fpp-pill.warn { background: rgba(235,207,134,.16); color: #EBCF86; border: 1px solid rgba(235,207,134,.4); }
+    .fpp-page .fpp-head .fpp-pill.ok { background: rgba(127,211,164,.14); color: #7FD3A4; }
+    .fpp-page .fpp-head .fpp-p-chip { border: 1px solid rgba(227,200,120,.4); color: #EBD9A2; background: transparent; }
+    .fpp-page .fpp-head .fpp-products { margin-top: .9rem; }
+    .fpp-page .fpp-head .fpp-products-lbl { color: #A9B5C8; }
+    .fpp-kpis { display: flex; gap: 2rem; margin-inline-start: auto; }
+    .fpp-kpi { text-align: center; min-width: 4.5rem; }
+    .fpp-kpi b { display: block; font-size: 1.9rem; font-weight: 800; color: #EBCF86; line-height: 1.1; }
+    .fpp-kpi span { font-size: .75rem; color: #A9B5C8; }
+    .fpp-deco { display: flex; align-items: center; gap: .6rem; width: 60%; margin: 1rem auto 0; }
+    .fpp-deco i { flex: 1; height: 3px; border-top: 1px solid rgba(227,200,120,.45); border-bottom: 1px solid rgba(227,200,120,.45); }
+    .fpp-deco u { width: 8px; height: 8px; background: #E3C878; transform: rotate(45deg); }
+    .fpp-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 1.4rem; align-items: start; }
+    .fpp-main, .fpp-side { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+    .fpp-page .fpp-card { background: #FFFDF8; border: 1px solid rgba(20,36,60,.10); border-radius: 16px; position: relative; box-shadow: none; padding: 1.25rem 1.4rem; margin: 0; }
+    .fpp-page .fpp-card::before { content: ''; position: absolute; top: -1px; right: 22px; left: 22px; height: 2px; background: linear-gradient(90deg, transparent, #B8923A, transparent); opacity: .7; pointer-events: none; }
+    .fpp-page .fpp-card-title h2, .fpp-page .fpp-step-head h2 { font-weight: 800; color: #14243C; font-size: 1.12rem; }
+    .fpp-page .fpp-invite, .fpp-page .fpp-sample { border-right: 1px solid rgba(20,36,60,.10); }
+    .fpp-page .fpp-gold.mud-button-root { background: #14243C !important; color: #F2DFA6 !important; border-radius: 10px !important; box-shadow: none !important; font-family: 'Cairo', sans-serif; font-weight: 700 !important; }
+    .fpp-page .fpp-navy.mud-button-root { background: #14243C !important; color: #F2DFA6 !important; border-radius: 10px !important; }
+    .fpp-page .mud-button-outlined { border-color: rgba(154,116,32,.4); color: #9A7420; border-radius: 9px; }
+    .fpp-page .mud-button-outlined.mud-button-outlined-error { border-color: #B33A3A; color: #B33A3A; }
+    .fpp-page .fpp-sfoot .mud-button-text { color: #7B8799; }
+    /* steps rail (vertical) */
+    .fpp-page .fpp-stepper { display: flex; flex-direction: column; align-items: stretch; background: #FFFDF8; border: 1px solid rgba(20,36,60,.10); border-radius: 16px; box-shadow: none; padding: 1.2rem 1.4rem; gap: 0; }
+    .fpp-page .fpp-stp { width: auto; text-align: right; display: grid; grid-template-columns: 38px 1fr; column-gap: .8rem; align-items: center; }
+    .fpp-page .fpp-stp-ball { grid-row: span 3; align-self: start; border: 1.5px solid #9A7420; color: #9A7420; background: #FFFDF8; }
+    .fpp-page .fpp-stp.on .fpp-stp-ball { background: #9A7420; border-color: #9A7420; color: #FFFDF8; box-shadow: 0 0 0 4px rgba(184,146,58,.18); }
+    .fpp-page .fpp-stp.done .fpp-stp-ball { background: #9A7420; color: #FFFDF8; }
+    .fpp-page .fpp-stp-t { margin-top: 0; font-size: .95rem; }
+    .fpp-page .fpp-conn { width: 0; height: 18px; flex: none; background: none; border-right: 1px solid rgba(154,116,32,.4); margin: 2px 18px 2px 0; }
+    /* step cards */
+    .fpp-page .fpp-stepcard { padding: 1.25rem 1.4rem; }
+    .fpp-page .fpp-num { border-radius: 50%; background: #9A7420; color: #FFFDF8; width: 32px; height: 32px; font-size: .95rem; }
+    .fpp-page .fpp-num.locked { background: #FFFDF8; border: 1.5px solid #7B8799; color: #7B8799; }
+    .fpp-page .fpp-card.fpp-step2 { background: transparent; border: 0; padding: 0; }
+    .fpp-page .fpp-card.fpp-step2::before { display: none; }
+    .fpp-page .fpp-step2 > .fpp-step-head { margin: 0 .2rem .3rem; }
+    .fpp-page .fpp-step2 > .fpp-lock-strip { margin-bottom: .6rem; }
+    .fpp-page .fpp-step2 .fpp-card { margin-top: 1.25rem; background: #FFFDF8; border-radius: 16px; }
+    .fpp-page .fpp-stepcard .fpp-card.fpp-panel { background: #FFFDF8; border-color: rgba(154,116,32,.35); }
+    .fpp-page .fpp-form { background: #FBF6EA; border: 1px solid rgba(154,116,32,.3); border-radius: 12px; }
+    .fpp-page .fpp-form .mud-input-outlined { background: #FFFDF8; }
+    .fpp-page .fpp-lock-strip, .fpp-page .fpp-alert { background: #F8EBCB; border: 1px solid rgba(165,106,0,.35); }
+    .fpp-page .fpp-mat.head, .fpp-page .fpp-line.head { background: transparent; color: #7B8799; }
+    .fpp-page .fpp-savebar { background: #0F1D33; border-top: 1px solid rgba(227,200,120,.4); color: #F3EAD3; border-radius: 14px 14px 0 0; margin: 0 -2rem; padding: 1rem 2rem; }
+    .fpp-page .fpp-savebar .fpp-gold.mud-button-root { background: linear-gradient(135deg, #F2DFA6, #D9B45F) !important; color: #0A1A2E !important; }
+    /* Gantt */
+    .fpp-gantt { background: #FBF6EA; border: 1px solid rgba(20,36,60,.10); border-radius: 12px; padding: .8rem 1rem; margin: .3rem 0 1rem; }
+    .fpp-g-scale { display: flex; justify-content: space-between; font-size: .72rem; color: #7B8799; border-bottom: 1px solid rgba(20,36,60,.10); padding-bottom: .35rem; margin-bottom: .2rem; margin-inline-start: 130px; }
+    .fpp-g-row { display: grid; grid-template-columns: 130px 1fr; align-items: center; min-height: 32px; font-size: .8rem; font-weight: 600; }
+    .fpp-g-track { position: relative; height: 32px; }
+    .fpp-g-bar { position: absolute; top: 8px; height: 16px; border-radius: 8px; border: 1px solid #9A7420; background: rgba(184,146,58,.14); overflow: hidden; }
+    .fpp-g-bar span { position: absolute; top: 0; bottom: 0; right: 0; background: linear-gradient(270deg, #B8923A, #9A7420); }
+    .fpp-g-bar.pend { border-style: dashed; background: transparent; }
+    .fpp-g-bar.late { border-color: #B33A3A; }
+    .fpp-g-today { position: absolute; top: 0; bottom: 0; width: 0; border-right: 1.5px dashed #B33A3A; }
+    /* Stage cards */
+    .fpp-page .fpp-stage-cards { gap: .8rem; }
+    .fpp-page .fpp-scard { border: 1px solid rgba(20,36,60,.10); border-radius: 14px; background: #FFFDF8; padding: 1rem 1.15rem; box-shadow: none; gap: .6rem; }
+    .fpp-page .fpp-scard.locked { background: #FBF6EA; border-inline-start: 1px solid rgba(20,36,60,.10); }
+    .fpp-page .fpp-scard-head { gap: .8rem; }
+    .fpp-page .fpp-scard-head strong { font-size: 1.05rem; font-weight: 800; }
+    .fpp-page .fpp-sbadge { width: 38px; height: 38px; border: 1.5px solid #9A7420; color: #9A7420; background: #FBF6EA; font-size: 1rem; }
+    .fpp-page .fpp-srows { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem 1.25rem; flex-direction: unset; }
+    .fpp-page .fpp-srow { display: block; }
+    .fpp-page .fpp-srow b { display: block; flex: none; font-size: .7rem; color: #7B8799; font-weight: 600; }
+    .fpp-page .fpp-prog { background: rgba(20,36,60,.10); height: 5px; }
+    .fpp-page .fpp-prog span { background: linear-gradient(90deg, #B8923A, #9A7420); }
+    .fpp-page .fpp-pct { color: #46556C; }
+    .fpp-page .fpp-gate { display: block; background: #F8EBCB; color: #A56A00 !important; border-radius: 9px; padding: .4rem .75rem; font-size: .8rem; }
+    .fpp-page .fpp-sfoot { border-top: 1px solid rgba(20,36,60,.10); }
+    .fpp-page .fpp-unassigned { color: #B33A3A !important; }
+    /* Forms as modals: overlay wrapper added around each editor card */
+    .fpp-ovl { position: fixed; inset: 0; z-index: 1300; background: rgba(6,15,30,.55); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
+    .fpp-page .fpp-ovl .fpp-card.fpp-editor { width: min(780px, 100%); max-height: 88vh; overflow: auto; border: 1px solid rgba(154,116,32,.55); box-shadow: 0 24px 60px rgba(0,0,0,.4); margin: 0; }
+    /* ===== Font (loaded inside the page) ===== */
+    .fpp-page, .fpp-page *:not(.material-icons):not(.mud-icon-root):not(svg):not(path), .mud-dialog .mud-typography, .mud-dialog .mud-button-root, .mud-popover .mud-list-item, .mud-popover .mud-typography { font-family: 'Cairo', Tahoma, 'Segoe UI', Arial, sans-serif !important; }
+    /* ===== Form fields ===== */
+    .fpp-page .fpp-fields { gap: 1.1rem 1.2rem; }
+    .fpp-page .fpp-cap { font-size: .82rem; font-weight: 700; color: #14243C; margin-bottom: .4rem; }
+    .fpp-page .fpp-group-label { color: #9A7420; font-weight: 800; }
+    .fpp-page .mud-input-control { margin: 0; }
+    .fpp-page .mud-input.mud-input-outlined { background: #FFFDF8; border-radius: 10px; min-height: 46px; direction: rtl; }
+    .fpp-page .mud-input-outlined .mud-input-outlined-border { border-color: rgba(154,116,32,.42) !important; border-width: 1px; border-radius: 10px; transition: border-color .15s, box-shadow .15s; }
+    .fpp-page .mud-input-outlined:hover:not(.mud-disabled):not(.mud-focused) .mud-input-outlined-border { border-color: #9A7420 !important; }
+    .fpp-page .mud-input-outlined.mud-focused .mud-input-outlined-border { border-color: #9A7420 !important; border-width: 1.5px; }
+    .fpp-page .mud-input.mud-input-outlined.mud-focused { box-shadow: 0 0 0 3px rgba(184,146,58,.25); }
+    .fpp-page .mud-input-slot.mud-input-root-outlined { padding: 11px 14px; text-align: right; font-size: .92rem; color: #14243C; height: auto; min-height: 24px; }
+    .fpp-page .mud-input-slot::placeholder, .fpp-page textarea::placeholder { color: #9AA3B2; opacity: 1; }
+    .fpp-page textarea.mud-input-root-outlined { line-height: 1.7; }
+    .fpp-page .mud-input-label { color: #7B8799; font-weight: 600; font-size: .85rem; }
+    .fpp-page .mud-input-label.mud-focused, .fpp-page .mud-input-outlined.mud-focused ~ .mud-input-label { color: #9A7420; }
+    .fpp-page .mud-input-adornment, .fpp-page .mud-select .mud-icon-root, .fpp-page .mud-input-control .mud-icon-root { color: #9A7420; }
+    .fpp-page .mud-select-input .mud-input-slot { text-align: right; }
+    .fpp-page input[type=file] { width: 100%; background: #FFFDF8; border: 1px dashed rgba(154,116,32,.55); border-radius: 10px; padding: .55rem .7rem; font-size: .85rem; color: #46556C; }
+    .fpp-page input[type=file]::file-selector-button { margin-inline-end: .7rem; background: #14243C; color: #F2DFA6; border: 0; border-radius: 8px; padding: .35rem .9rem; font-weight: 700; cursor: pointer; font-family: inherit; }
+    .fpp-page .fpp-ovl .fpp-form { border: 0; background: transparent; padding: 0; margin-top: .4rem; }
+    .fpp-page .fpp-actions { border-top: 1px solid rgba(20,36,60,.10); margin-top: 1.1rem; padding-top: 1rem; gap: .6rem; }
+    .fpp-g-empty { text-align: center; color: #7B8799; font-size: .88rem; padding: 1.1rem .5rem; border: 1px dashed rgba(154,116,32,.4); border-radius: 10px; }
+    .fpp-g-undated { color: #9AA3B2; font-size: .72rem; line-height: 32px; }
+    /* ===== Compact header + top save bar ===== */
+    .fpp-page { gap: .75rem; padding-top: 1rem; }
+    .fpp-page .fpp-head { padding: .75rem 1.25rem; border-radius: 14px; }
+    .fpp-page .fpp-head::before { inset: 4px; border-radius: 10px; }
+    .fpp-page .fpp-head h1 { font-size: 1.3rem; margin: 0; }
+    .fpp-page .fpp-head p { margin: .1rem 0 0; font-size: .8rem; }
+    .fpp-page .fpp-head .fpp-mark { width: 34px; height: 34px; border-radius: 9px; }
+    .fpp-page .fpp-head .fpp-now { margin-top: .5rem !important; padding: .35rem .7rem; font-size: .85rem; }
+    .fpp-page .fpp-head .fpp-products { margin-top: .5rem; gap: .35rem; }
+    .fpp-page .fpp-head .fpp-p-chip { padding: .08rem .6rem; font-size: .75rem; }
+    .fpp-page .fpp-head-top { gap: 1rem; }
+    .fpp-page .fpp-kpis { gap: 1.2rem; align-self: center; }
+    .fpp-page .fpp-kpi { min-width: 3.2rem; }
+    .fpp-page .fpp-kpi b { font-size: 1.25rem; display: inline; }
+    .fpp-page .fpp-kpi span { display: block; font-size: .68rem; }
+    .fpp-page .fpp-deco { display: none; }
+    .fpp-page .fpp-savebar { position: sticky; top: .5rem; bottom: auto; z-index: 20; margin: 0; padding: .6rem 1.1rem; border-radius: 12px; border: 1px solid rgba(227,200,120,.4); box-shadow: 0 6px 18px rgba(15,29,51,.25); }
+    .fpp-page .fpp-sb-st > b { font-size: .88rem; }
+    .fpp-page .fpp-sb-st p { font-size: .76rem; margin: 0; }
+    @@media (max-width: 1100px) {
+        .fpp-grid { grid-template-columns: 1fr; }
+        .fpp-page .fpp-srows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .fpp-kpis { margin-inline-start: 0; }
     }
 </style>
 
@@ -1260,6 +1511,7 @@ else
     private bool _isDesign;
     private bool _canInvite;
     private bool _canPlan;
+    private bool _canEditPlan;
     private bool _canMove;
     private bool _canApproveDate;
     private bool _canEditCatalog;
@@ -1295,12 +1547,20 @@ else
     private string _userName = "System";
     private string _number = "";
     private string _customer = "";
-    private string _newName = "";
-    private string _newKind = "Carpentry";
+    private string _stageName = "";
+    private List<StageNameRow> _stageNames = new();
+    private bool _stageNamesReady;
+    private string _newCatalogName = "";
+    private bool _namesDialogOpen;
+    private int? _editNameId;
+    private string _editNameText = "";
+    private int? _confirmDeleteId;
+    private int? _newDurationDays;
+    private bool? _step1Open;
+    private bool? _step2Open;
+    private bool? _step3Open;
     private DateTime _carpentryStart;
     private DateTime? _carpentryBusyUntil;
-    private string _newSample = "None";
-    private string _editSample = "None";
     private string _newInstructions = "";
     private string _newNote = "";
     private int? _changeDays;
@@ -1321,6 +1581,25 @@ else
     private List<StaffOption> InviteOptions => _inviteStaff.Where(s => _attendees.All(a => a.UserId != s.UserId)).ToList();
 
     private string InviteLabel(StaffOption person) => person.IsProductionManager ? person.Label + " — مدير الإنتاج" : person.Label;
+
+    private bool StepOpen(int step) => step switch
+    {
+        1 => _step1Open ?? !MeetingApproved,
+        2 => _step2Open ?? true,
+        _ => _step3Open ?? true
+    };
+
+    private void ToggleStep(int step)
+    {
+        var open = !StepOpen(step);
+        if (step == 1) _step1Open = open;
+        else if (step == 2) _step2Open = open;
+        else _step3Open = open;
+    }
+
+    private ProductionStage? DateStage => _dateStageId.HasValue ? _stages.FirstOrDefault(s => s.StageId == _dateStageId.Value) : null;
+    private bool DurationMode => DateStage is { DurationDays: > 0 } dateStage && !dateStage.PlannedStart.HasValue && !dateStage.PlannedEnd.HasValue;
+    private int CarpentryStageDuration => _stages.FirstOrDefault(IsCarpentry)?.DurationDays ?? 0;
     private string PlanStateText => _saved ? "محفوظة" : _plan == null ? "لم تُنشأ" : "مسودة";
     private int GuideStep
     {
@@ -1372,7 +1651,21 @@ else
             return "";
         }
     }
-    private static string WhenText(DateTime? value) => value.HasValue ? value.Value.ToString("yyyy/MM/dd") : "بانتظار المسؤول";
+    private string GuideTipText
+    {
+        get
+        {
+            if (_canPlan && _canInvite)
+                return "من هنا تُرسل الدعوة إلى الاجتماع، ثم تُضاف المراحل بعد موافقة المدعوين، ثم تُحفظ الخطة. الخامات المتوقعة للتخطيط فقط ولا تُخصم من المخزون.";
+            if (_canInvite)
+                return "الدعوة من خانة المدعوين: تاريخ الاجتماع، ثم الساعة، ثم اختيار الموظفين، ثم إرسال الدعوة. إضافة المراحل وحفظ الخطة لمدير الإنتاج.";
+            if (_canPlan)
+                return "إضافة المراحل وحفظ الخطة من هنا. الدعوة يرسلها مهندس التصميم، وتُفتح المواعيد بعد موافقة كل المدعوين.";
+            if (MyInvite != null)
+                return $"دعوة للاجتماع بشأن خطة إنتاج {_customer}. المطلوب الموافقة أو الرفض. لا يُطلب التخطيط ولا تسجيل الخامات قبل الموافقة.";
+            return "الدعوة يرسلها مهندس التصميم. إضافة المراحل وحفظ الخطة لمدير الإنتاج. تعرض الشاشة المراحل بعد إضافتها.";
+        }
+    }
     private bool OrderIsLate => _saved && _stages.Count > 0
         && !_stages.All(s => s.Status == "Done" && s.QualityStatus == "Approved")
         && DateTime.Today > _due.Date;
@@ -1393,7 +1686,6 @@ else
     private string _changeReason = "";
     private DateTime _anchor;
     private DateTime _due;
-    private DateTime? _pathEnd;
     private ProductionPlan? _plan;
     private ExecutionOrder? _order;
     private SampleSnapshot _sample = new();
@@ -1437,6 +1729,7 @@ else
         _canView = admin || factory || production || planning || officer;
         _canInvite = admin;
         _canPlan = admin || production;
+        _canEditPlan = _canPlan || officer;
         _canDeliverSample = admin || production || factory;
         _canMove = admin || factory || production;
         _canApproveDate = admin || production;
@@ -1491,7 +1784,6 @@ else
         _componentHints = new();
         _plan = null;
         _saved = false;
-        _pathEnd = null;
         _assignStageId = null;
         _dateStageId = null;
         _issueStageId = null;
@@ -1528,6 +1820,7 @@ else
         _carpentryStart = DateTime.Today.AddDays(1);
         await LoadCarpentryQueueAsync();
         await LoadStaffAsync();
+        await LoadStageNamesAsync();
         var lines = await Db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == OrderId)
             .Select(l => new { l.ProductId, l.ProductName, l.Quantity, l.ComponentSnapshot }).ToListAsync();
         _orderProducts = lines.Select(l => new OrderProduct { ProductId = l.ProductId, Label = $"{l.ProductName} × {l.Quantity:0.##}" }).ToList();
@@ -1553,7 +1846,6 @@ else
                 return;
             }
             _stages = await Db.ProductionStages.AsNoTracking().Where(s => s.PlanId == _plan.PlanId).OrderBy(s => s.SortOrder).ToListAsync();
-            _newKind = _stages.Any(IsCarpentry) ? "Other" : "Carpentry";
             await LoadScheduleAsync();
             _sampleBatches = await Db.ProductionPlanSampleBatches.AsNoTracking().Where(b => b.ExecutionOrderId == OrderId).OrderByDescending(b => b.SentAt).ToListAsync();
             await LoadPlanSampleImagesAsync();
@@ -1573,9 +1865,6 @@ else
                 }
                 _assignedViewer = true;
             }
-            var dated = _stages.Where(s => s.PlannedEnd.HasValue).Select(s => s.PlannedEnd!.Value).ToList();
-            if (dated.Count > 0)
-                _pathEnd = dated.Max();
         }
         catch (Exception ex)
         {
@@ -1737,18 +2026,72 @@ else
         return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
     }
 
+    private async Task LoadStageNamesAsync()
+    {
+        try
+        {
+            _stageNamesReady = await Schedule.StageNamesReadyAsync();
+            _stageNames = _stageNamesReady ? await Schedule.StageNamesAsync() : new();
+        }
+        catch
+        {
+            _stageNamesReady = false;
+            _stageNames = new();
+        }
+    }
+
+    private async Task AddCatalogName()
+    {
+        if (!_canPlan || _saving) return;
+        var result = await Schedule.AddStageNameAsync(_newCatalogName);
+        Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+        if (!result.Ok) return;
+        _stageName = _newCatalogName.Trim();
+        _newCatalogName = "";
+        await LoadStageNamesAsync();
+    }
+
+    private void BeginRename(StageNameRow row)
+    {
+        _editNameId = row.Id;
+        _editNameText = row.Name;
+        _confirmDeleteId = null;
+    }
+
+    private async Task SaveRename(int id)
+    {
+        if (!_canPlan || _saving) return;
+        var result = await Schedule.RenameStageNameAsync(id, _editNameText);
+        Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+        if (!result.Ok) return;
+        _editNameId = null;
+        await LoadStageNamesAsync();
+    }
+
+    private async Task DeleteCatalogName(int id)
+    {
+        if (!_canPlan || _saving) return;
+        var result = await Schedule.DeleteStageNameAsync(id);
+        Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+        if (!result.Ok) return;
+        _confirmDeleteId = null;
+        if (_editNameId == id) _editNameId = null;
+        await LoadStageNamesAsync();
+    }
+
     private async Task AddStage()
     {
-        if (!_canPlan || _saved || _saving || _order == null) return;
-        var carpentry = _newKind == "Carpentry" || string.Equals(_newName.Trim(), "نجارة", StringComparison.Ordinal);
+        if (!_canEditPlan || _saved || _saving || _order == null) return;
+        var effectiveName = _stageName?.Trim() ?? "";
+        var carpentry = string.Equals(effectiveName, "نجارة", StringComparison.Ordinal);
         if (carpentry && HasCarpentry)
         {
             Snackbar.Add("مرحلة النجارة موجودة مرة واحدة في الأمر.", Severity.Warning);
             return;
         }
-        if (!carpentry && string.IsNullOrWhiteSpace(_newName))
+        if (!carpentry && string.IsNullOrWhiteSpace(effectiveName))
         {
-            Snackbar.Add("أدخل اسم المرحلة.", Severity.Warning);
+            Snackbar.Add("اختر اسم المرحلة من القائمة أو أضف اسمًا جديدًا إليها.", Severity.Warning);
             return;
         }
         if (!TryPeople(out var worker, out var quality, out var peopleError))
@@ -1768,9 +2111,9 @@ else
             var stage = new ProductionStage
             {
                 PlanId = plan.PlanId,
-                StageName = carpentry ? "نجارة" : _newName.Trim(),
+                StageName = carpentry ? "نجارة" : effectiveName,
                 StageKind = carpentry ? "Carpentry" : null,
-                DurationDays = 0,
+                DurationDays = _newDurationDays is > 0 ? _newDurationDays.Value : 0,
                 Status = "Pending",
                 QualityStatus = "Pending",
                 WorkerUserId = worker!.UserId,
@@ -1779,7 +2122,6 @@ else
                 QualityUserName = quality.FullName,
                 Instructions = string.IsNullOrWhiteSpace(_newInstructions) ? null : _newInstructions.Trim(),
                 Note = string.IsNullOrWhiteSpace(_newNote) ? null : _newNote.Trim(),
-                SampleType = _newSample == "None" ? null : _newSample,
                 SortOrder = _stages.Count + 1
             };
             if (plan.PlanId == 0)
@@ -1792,9 +2134,8 @@ else
             await Db.SaveChangesAsync();
             if (MeetingApproved)
                 await NotifyUserAsync(worker.UserId, "تحديد مدد المرحلة", $"{_number}: مرحلة {stage.StageName}. اكتب تاريخ البداية وتاريخ النهاية. السقف {_due:yyyy/MM/dd}.");
-            _newName = "";
-            _newKind = HasCarpentry ? "Other" : "Carpentry";
-            _newSample = "None";
+            _stageName = "";
+            _newDurationDays = null;
             _newInstructions = "";
             _newNote = "";
             _newStart = null;
@@ -1803,6 +2144,72 @@ else
             _qualityId = 0;
             _selectedPreds.Clear();
             Snackbar.Add("تمت إضافة المرحلة.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            if (MissingExtra(ex))
+            {
+                _needsExtraScript = true;
+                Snackbar.Add("تعذر حفظ المرحلة.", Severity.Error);
+            }
+            else
+            {
+                _needsScript = true;
+                Snackbar.Add("تعذر حفظ المرحلة.", Severity.Error);
+            }
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task AddCarpentryStage()
+    {
+        if (!_canEditPlan || _saved || _saving || _order == null) return;
+        if (HasCarpentry)
+        {
+            Snackbar.Add("مرحلة النجارة موجودة مرة واحدة في الأمر.", Severity.Warning);
+            return;
+        }
+        if (!TryPeople(out var worker, out var quality, out var peopleError))
+        {
+            Snackbar.Add(peopleError, Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var plan = _plan == null
+                ? new ProductionPlan { ExecutionOrderId = OrderId, Status = "Draft", CreatedBy = _userName, CreatedAt = DateTime.Now }
+                : await Db.ProductionPlans.FirstAsync(p => p.PlanId == _plan.PlanId);
+            if (_plan == null)
+                Db.ProductionPlans.Add(plan);
+            if (plan.Status == "Saved") return;
+            var stage = new ProductionStage
+            {
+                PlanId = plan.PlanId,
+                StageName = "نجارة",
+                StageKind = "Carpentry",
+                DurationDays = _newDurationDays is > 0 ? _newDurationDays.Value : 0,
+                Status = "Pending",
+                QualityStatus = "Pending",
+                WorkerUserId = worker!.UserId,
+                WorkerName = worker.FullName,
+                QualityUserId = quality!.UserId,
+                QualityUserName = quality.FullName,
+                SortOrder = _stages.Count + 1
+            };
+            if (plan.PlanId == 0)
+                await Db.SaveChangesAsync();
+            stage.PlanId = plan.PlanId;
+            Db.ProductionStages.Add(stage);
+            await Db.SaveChangesAsync();
+            if (MeetingApproved)
+                await NotifyUserAsync(worker.UserId, "تحديد مدد المرحلة", $"{_number}: مرحلة {stage.StageName}. اكتب تاريخ البداية وتاريخ النهاية. السقف {_due:yyyy/MM/dd}.");
+            _newDurationDays = null;
+            _workerId = 0;
+            _qualityId = 0;
+            Snackbar.Add("تمت إضافة مرحلة النجارة.", Severity.Success);
             _seen = -1;
             await LoadAsync();
         }
@@ -1890,11 +2297,6 @@ else
                 || _staff.All(p => p.UserId != stage.WorkerUserId) || _staff.All(p => p.UserId != stage.QualityUserId))
             {
                 Snackbar.Add("حدد موظف المرحلة ومسؤول الجودة قبل البدء.", Severity.Warning);
-                return;
-            }
-            if (!SampleClear(stage))
-            {
-                Snackbar.Add("لا تبدأ المرحلة قبل اعتماد عينة العميل. العينتان تُرسلان معًا، ومهلة الرد 5 أيام.", Severity.Warning);
                 return;
             }
             stage.Status = "Started";
@@ -2020,7 +2422,7 @@ else
 
     private async Task DeleteStage(int stageId)
     {
-        if (!_canPlan || _saved || _saving || HasDependents(stageId)) return;
+        if (!_canEditPlan || _saved || _saving || HasDependents(stageId)) return;
         _saving = true;
         try
         {
@@ -2102,7 +2504,8 @@ else
         _changeEnd = stage.PlannedEnd;
         _changeDays = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
             ? InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value)
-            : null;
+            : stage.DurationDays > 0 ? stage.DurationDays : null;
+        RecalcEndFromDays();
         _changeReason = "";
         await RefreshOverlapsAsync();
     }
@@ -2311,6 +2714,17 @@ else
             attendee.DecidedAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await LoadMeetingAsync();
+            if (_meeting != null && !string.IsNullOrWhiteSpace(_meeting.CreatedBy))
+            {
+                var creator = await Db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == _meeting.CreatedBy);
+                if (creator != null && creator.UserId != _userId)
+                {
+                    if (approve)
+                        await NotifyUserAsync(creator.UserId, "موافقة على الدعوة", $"{attendee.EmployeeName} وافق على دعوة اجتماع خطة {_customer}.");
+                    else
+                        await NotifyUserAsync(creator.UserId, "رفض الدعوة", $"{attendee.EmployeeName} رفض دعوة اجتماع خطة {_customer}.");
+                }
+            }
             if (!wasApproved && MeetingApproved)
             {
                 foreach (var stage in _stages.Where(s => s.WorkerUserId is > 0))
@@ -2341,7 +2755,7 @@ else
 
     private async Task AddMaterialRequest()
     {
-        if (_saving || _saved || _meeting == null || (!_canPlan && !IsAttendee)) return;
+        if (_saving || _saved || _meeting == null || (!_canEditPlan && !IsAttendee)) return;
         if (string.IsNullOrWhiteSpace(_materialName) || !decimal.TryParse(_materialQty, out var qty) || qty <= 0 || string.IsNullOrWhiteSpace(_materialUnit))
         {
             Snackbar.Add("أدخل اسم الخامة وكمية أكبر من صفر والوحدة.", Severity.Warning);
@@ -2691,7 +3105,6 @@ else
         _assignStageId = null;
         _editInstructions = stage.Instructions ?? "";
         _editNote = stage.Note ?? "";
-        _editSample = string.IsNullOrWhiteSpace(stage.SampleType) ? "None" : stage.SampleType;
     }
 
     private async Task SaveStageNotes(int stageId)
@@ -2704,8 +3117,6 @@ else
             if (stage == null) return;
             stage.Instructions = string.IsNullOrWhiteSpace(_editInstructions) ? null : _editInstructions.Trim();
             stage.Note = string.IsNullOrWhiteSpace(_editNote) ? null : _editNote.Trim();
-            if (!SampleLocked)
-                stage.SampleType = _editSample == "None" ? null : _editSample;
             await Db.SaveChangesAsync();
             _noteStageId = null;
             Snackbar.Add("تم حفظ التعليمات والملاحظات.", Severity.Success);
@@ -2738,8 +3149,6 @@ else
         var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (stage == null || stage.Status != "Pending" || CanStart(stageId))
             return null;
-        if (!SampleClear(stage))
-            return "لا تبدأ هذه المرحلة قبل اعتماد عينة " + SampleLabel(stage.SampleType) + ". العينتان تُرسلان معًا، ومهلة الرد 5 أيام.";
         var blocked = _deps.Where(d => d.StageId == stageId)
             .Select(d => _stages.FirstOrDefault(s => s.StageId == d.DependsOnStageId))
             .Where(s => s != null && !FullyClosed(s!))
@@ -2753,9 +3162,6 @@ else
     private bool CanStart(int stageId)
     {
         var preds = _deps.Where(d => d.StageId == stageId).Select(d => d.DependsOnStageId).ToList();
-        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
-        if (stage != null && !SampleClear(stage))
-            return false;
         return preds.All(id =>
         {
             var pred = _stages.FirstOrDefault(s => s.StageId == id);
@@ -2765,17 +3171,8 @@ else
 
     private const int SampleReplyDays = 5;
     private ProductionPlanSampleBatch? LatestBatch => _sampleBatches.FirstOrDefault();
-    private List<ProductionStage> SampleStages => _stages.Where(NeedsSample).ToList();
     private bool SampleLocked => LatestBatch?.Status is "Pending" or "Approved";
     private bool SampleExpired => LatestBatch?.Status == "Pending" && DateTime.Today > LatestBatch.DueAt.Date;
-    private bool CanSendSamples => SampleStages.Any(s => s.SampleType == "Veneer") && SampleStages.Any(s => s.SampleType == "Paint");
-    private bool NeedsSample(ProductionStage stage) => stage.SampleType is "Veneer" or "Paint";
-    private static string SampleLabel(string? type) => type == "Veneer" ? "القشرة" : type == "Paint" ? "الدهان" : "لا تستلزم";
-    private string SampleStageNames(string type)
-    {
-        var names = _stages.Where(s => s.SampleType == type).Select(s => s.StageName).ToList();
-        return names.Count == 0 ? "لا توجد" : string.Join("، ", names);
-    }
     private string SampleStatusText
     {
         get
@@ -2784,7 +3181,7 @@ else
             if (batch == null) return "لم تُرسل العينات.";
             return batch.Status switch
             {
-                "Approved" => $"اعتمد العميل العينتين في {batch.DecidedAt:yyyy/MM/dd}. يمكن بدء المراحل المرتبطة.",
+                "Approved" => $"اعتمد العميل العينتين في {batch.DecidedAt:yyyy/MM/dd}.",
                 "Rejected" => $"رفض العميل العينتين في {batch.DecidedAt:yyyy/MM/dd}. يلزم إرسال جديد للعينتين معًا.",
                 "Released" => $"انتهت مهلة الرد، وتقررت المتابعة في {batch.DecidedAt:yyyy/MM/dd}.",
                 _ => SampleExpired
@@ -2792,11 +3189,6 @@ else
                     : $"أُرسلت العينتان معًا في {batch.SentAt:yyyy/MM/dd}. آخر موعد للرد {batch.DueAt:yyyy/MM/dd}."
             };
         }
-    }
-    private bool SampleClear(ProductionStage stage)
-    {
-        if (!NeedsSample(stage)) return true;
-        return LatestBatch?.Status is "Approved" or "Released";
     }
 
     private IBrowserFile? _veneerFile;
@@ -2894,7 +3286,7 @@ else
 
     private async Task SendSamples()
     {
-        if (!_canPlan || _saving || !CanSendSamples || SampleLocked) return;
+        if (!_canPlan || _saving || SampleLocked) return;
         var veneerError = SampleFileError(_veneerFile, "صورة القشرة");
         var paintError = SampleFileError(_paintFile, "صورة الدهان");
         if (veneerError != null || paintError != null)
@@ -2981,23 +3373,6 @@ else
             _selectedPreds.Remove(id);
     }
 
-    private string BarStyle(ProductionStage stage)
-    {
-        if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue)
-            return "inset-inline-start:0%;width:0%;";
-        var span = Math.Max(1, (_due.Date - _anchor.Date).Days);
-        var startOff = (stage.PlannedStart.Value.Date - _anchor.Date).Days;
-        if (startOff < 0) startOff = 0;
-        if (startOff > span) startOff = span;
-        var left = startOff * 100.0 / span;
-        var width = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value) * 100.0 / span;
-        if (left > 98) left = 98;
-        if (left + width > 100) width = 100 - left;
-        if (width < 2) width = 2;
-        return $"inset-inline-start:{left:0.##}%;width:{width:0.##}%;";
-    }
-
-    private static string BarClass(ProductionStage stage) => stage.Status switch { "Started" => "live", "Done" => "done", _ => "" };
     private static Color StageColor(string status) => status switch { "Started" => Color.Warning, "Done" => Color.Success, _ => Color.Default };
     private static string StageText(string status) => status switch { "Started" => "بدأت", "Done" => "انتهت", _ => "لم تبدأ" };
     private static string QualityText(string status) => status == "Approved" ? "معتمدة" : "بانتظار الاعتماد";
@@ -3147,7 +3522,7 @@ else
 
     private async Task SaveCarpentryLine()
     {
-        if (!_canPlan || _saved || _saving) return;
+        if (!_canEditPlan || _saved || _saving) return;
         var product = _orderProducts.FirstOrDefault(p => p.ProductId == _lineProductId);
         var stage = _stages.FirstOrDefault(IsCarpentry);
         if (product == null || stage == null)
@@ -3193,6 +3568,32 @@ else
         return otherLineIds.Count > 0
             && _lineComponents.Any(pair => otherLineIds.Contains(pair.Key) && pair.Value.Any(c => c.ComponentId == componentId));
     }
+
+    private static string ArabicNum(int value)
+    {
+        var digits = new[] { "٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩" };
+        var result = "";
+        foreach (var ch in value.ToString())
+            result += digits[ch - '0'];
+        return result;
+    }
+
+    private int StageProgress(ProductionStage stage)
+    {
+        if (stage.Status == "Done") return 100;
+        if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue) return 0;
+        var total = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
+        if (total <= 0) return 0;
+        var elapsed = (DateTime.Today - stage.PlannedStart.Value.Date).Days + 1;
+        if (elapsed < 0) elapsed = 0;
+        if (elapsed > total) elapsed = total;
+        return (int)Math.Round(elapsed * 100.0 / total);
+    }
+
+    private string LineScopeShort(ProductionCarpentryLine line)
+        => _lineComponents.TryGetValue(line.LineId, out var components) && components.Count > 0
+            ? string.Join("، ", components.Select(c => c.ComponentName))
+            : "المنتج بالكامل";
 
     private string LineScopeText(ProductionCarpentryLine line)
         => _lineComponents.TryGetValue(line.LineId, out var components) && components.Count > 0

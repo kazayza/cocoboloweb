@@ -54,6 +54,126 @@ public class ProductionStageScheduleService
         return (true, "تم حفظ مدة النوع.");
     }
 
+    public async Task<bool> StageNamesReadyAsync()
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await TableReadyAsync(db, "ProductionStageNames");
+    }
+
+    public async Task<List<StageNameRow>> StageNamesAsync()
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return new();
+        var rows = new List<StageNameRow>();
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                rows.Add(new StageNameRow { Id = reader.GetInt32(0), Name = reader.GetString(1) });
+        }
+        finally
+        {
+            if (opened) await connection.CloseAsync();
+        }
+        return rows;
+    }
+
+    public async Task<(bool Ok, string Message)> AddStageNameAsync(string? name)
+    {
+        var clean = name?.Trim() ?? "";
+        if (clean.Length == 0) return (false, "اكتب اسم المرحلة أولًا.");
+        if (clean.Length > 120) return (false, "اسم المرحلة أطول من 120 حرفًا.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames"))
+            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        var exists = await ScalarIntAsync(db,
+            "SELECT COUNT(*) FROM dbo.ProductionStageNames WHERE Name = @name", ("@name", clean));
+        if (exists > 0) return (false, "هذا الاسم موجود في القائمة بالفعل.");
+        try
+        {
+            await ExecAsync(db, "INSERT INTO dbo.ProductionStageNames (Name) VALUES (@name)", ("@name", clean));
+        }
+        catch (Exception ex) when (IsDuplicateNameError(ex))
+        {
+            return (false, "هذا الاسم موجود في القائمة بالفعل.");
+        }
+        return (true, "تمت إضافة الاسم إلى قائمة أسماء المراحل.");
+    }
+
+    public async Task<(bool Ok, string Message)> RenameStageNameAsync(int id, string? name)
+    {
+        var clean = name?.Trim() ?? "";
+        if (id <= 0) return (false, "الاسم غير موجود.");
+        if (clean.Length == 0) return (false, "اكتب اسم المرحلة أولًا.");
+        if (clean.Length > 120) return (false, "اسم المرحلة أطول من 120 حرفًا.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames"))
+            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        var exists = await ScalarIntAsync(db,
+            "SELECT COUNT(*) FROM dbo.ProductionStageNames WHERE Name = @name AND Id <> @id",
+            ("@name", clean), ("@id", id));
+        if (exists > 0) return (false, "هذا الاسم موجود في القائمة بالفعل.");
+        try
+        {
+            var changed = await ExecAsync(db,
+                "UPDATE dbo.ProductionStageNames SET Name = @name WHERE Id = @id",
+                ("@name", clean), ("@id", id));
+            if (changed == 0) return (false, "الاسم غير موجود.");
+        }
+        catch (Exception ex) when (IsDuplicateNameError(ex))
+        {
+            return (false, "هذا الاسم موجود في القائمة بالفعل.");
+        }
+        return (true, "تم تعديل الاسم. المراحل المسجلة سابقًا تحتفظ باسمها كما هو.");
+    }
+
+    public async Task<(bool Ok, string Message)> DeleteStageNameAsync(int id)
+    {
+        if (id <= 0) return (false, "الاسم غير موجود.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames"))
+            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        var changed = await ExecAsync(db,
+            "DELETE FROM dbo.ProductionStageNames WHERE Id = @id", ("@id", id));
+        return changed == 0
+            ? (false, "الاسم غير موجود.")
+            : (true, "تم حذف الاسم من القائمة. المراحل المسجلة سابقًا تحتفظ باسمها كما هو.");
+    }
+
+    private static bool IsDuplicateNameError(Exception ex) =>
+        ex.ToString().Contains("2601") || ex.ToString().Contains("2627")
+        || ex.ToString().Contains("UNIQUE", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<int> ScalarIntAsync(db24804Context db, string sql, params (string Name, object Value)[] parameters)
+    {
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            foreach (var parameter in parameters)
+            {
+                var p = cmd.CreateParameter();
+                p.ParameterName = parameter.Name;
+                p.Value = parameter.Value;
+                cmd.Parameters.Add(p);
+            }
+            var value = await cmd.ExecuteScalarAsync();
+            return value == null || value is DBNull ? 0 : Convert.ToInt32(value);
+        }
+        finally
+        {
+            if (opened) await connection.CloseAsync();
+        }
+    }
+
     public async Task<List<ProductionCarpentryLine>> LinesAsync(int stageId)
     {
         if (stageId <= 0) return new();
@@ -302,6 +422,19 @@ public class ProductionStageScheduleService
     {
         if (!stage.PlannedStart.HasValue || lines.Count == 0) return;
         var start = stage.PlannedStart.Value.Date;
+        if (stage.DurationDays > 0)
+        {
+            var stageEnd = start.AddDays(stage.DurationDays - 1);
+            foreach (var line in lines)
+            {
+                line.PlannedStart = start;
+                var effectiveDays = Math.Min(Math.Max(1, line.DurationDays), stage.DurationDays);
+                var lineEnd = start.AddDays(effectiveDays - 1);
+                line.PlannedEnd = lineEnd > stageEnd ? stageEnd : lineEnd;
+            }
+            stage.PlannedEnd = stageEnd;
+            return;
+        }
         foreach (var line in lines)
         {
             line.PlannedStart = start;
@@ -688,6 +821,12 @@ public sealed class StageFollowRow
     public bool WaitingManagers => Status == "Done" && QualityStatus == "Approved" && (ProductionApprovedAt == null || FactoryApprovedAt == null);
     public bool IsLate => PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today && (Status == "Started" || WaitingQuality || WaitingManagers);
     public bool NeedsFollow => (Status == "Started" && IsLate) || WaitingQuality || WaitingManagers;
+}
+
+public sealed class StageNameRow
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
 }
 
 public sealed class CarpentryOverlap
