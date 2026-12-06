@@ -738,8 +738,33 @@ else
                         <button type="button" class="js-filter @(_jobCostMode != "parts" ? "active" : "")" @onclick='() => SetJobCostMode("sheet")'>المنتج بالكامل</button>
                         <button type="button" class="js-filter @(_jobCostMode == "parts" ? "active" : "")" @onclick='() => SetJobCostMode("parts")'>بالمكونات</button>
                     </div>
+                    <p class="js-hint">تكلفة المنتج = شيت المنتج + شيتات مكوناته معًا.</p>
                     @if (_jobCostMode == "parts")
                     {
+                        @if (priceCard.Components.Any(c => c.ComponentId > 0))
+                        {
+                            <div class="fcs-roll-head"><span>المكوّن</span><span>ستاندرد</span><span>بريميوم</span><span>إيليت</span><span></span></div>
+                            @foreach (var component in priceCard.Components.Where(c => c.ComponentId > 0))
+                            {
+                                <div class="fcs-roll-row">
+                                    <div>
+                                        <strong>@component.Name</strong>
+                                        <span>الكمية @(component.Quantity > 0 ? component.Quantity : 1)</span>
+                                    </div>
+                                    <strong>@JobPartLine(component, FactoryCostMath.CClass).ToString("N2")</strong>
+                                    <strong>@JobPartLine(component, FactoryCostMath.Premium).ToString("N2")</strong>
+                                    <strong>@JobPartLine(component, FactoryCostMath.Elite).ToString("N2")</strong>
+                                    <span></span>
+                                </div>
+                            }
+                            <div class="fcs-roll-row fcs-roll-total">
+                                <span>تكلفة المنتج</span>
+                                <strong>@((JobTierTotal(FactoryCostMath.CClass) ?? 0).ToString("N2"))</strong>
+                                <strong>@((JobTierTotal(FactoryCostMath.Premium) ?? 0).ToString("N2"))</strong>
+                                <strong>@((JobTierTotal(FactoryCostMath.Elite) ?? 0).ToString("N2"))</strong>
+                                <span></span>
+                            </div>
+                        }
                         @foreach (var component in priceCard.Components.Where(c => c.ComponentId > 0))
                         {
                             <div class="js-price-part">
@@ -1056,6 +1081,17 @@ else
     .js-price-part { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .65rem .75rem; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; margin-bottom: .4rem; }
     .js-price-part span { display: block; color: var(--mud-palette-text-secondary, #64748b); font-size: .78rem; font-weight: 800; }
     .js-price-part button { height: 40px; border: 1px solid var(--gold-border, #D4AF37); border-radius: 12px; background: var(--gold-subtle, #fff8e6); font-weight: 800; cursor: pointer; }
+    .fcs-roll { display: flex; flex-direction: column; gap: .45rem; }
+    .fcs-roll-head, .fcs-roll-row { display: grid; grid-template-columns: minmax(0, 1.3fr) 116px 116px 116px 72px; gap: .4rem; align-items: center; }
+    .fcs-roll-head { color: var(--mud-palette-text-secondary); font-size: .75rem; font-weight: 800; padding: .2rem .8rem; }
+    .fcs-roll-head span:nth-child(n+2):nth-child(-n+4) { text-align: center; color: var(--mud-palette-drawer-background, #0A1628); background: var(--gold-subtle); border: 1px solid var(--gold-border); border-radius: 10px; padding: .35rem .2rem; }
+    .fcs-roll-row { padding: .7rem .8rem; border: 1px solid var(--mud-palette-divider); border-radius: 12px; background: var(--mud-palette-surface); }
+    .fcs-roll-row > strong { text-align: end; color: var(--mud-palette-text-primary); }
+    .fcs-roll-row strong { display: block; }
+    .fcs-roll-row span { color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 800; }
+    .fcs-roll-row button { height: 40px; border: 1px solid var(--gold-border); border-radius: 12px; background: var(--gold-subtle); color: var(--mud-palette-text-primary); font-weight: 800; cursor: pointer; }
+    .fcs-roll-total { background: var(--mud-palette-drawer-background, #0A1628); color: #fff; }
+    .fcs-roll-total span, .fcs-roll-total strong { color: var(--gold-light, #F6E7B4); }
     .js-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; padding: .9rem 1rem; background: #0A1628; color: #fff; border-bottom: 3px solid var(--gold, #D4AF37); }
     .js-drawer-head span { color: #F6E7B4; font-size: .75rem; font-weight: 800; }
     .js-drawer-head h2 { margin: .15rem 0 0; font-size: 1.05rem; color: #fff; }
@@ -1825,25 +1861,33 @@ else
         foreach (var sheet in _jobParts.Values.SelectMany(x => x.Values)) sheet.Touched = true;
     }
 
+    private decimal JobPartLine(ComponentVm component, string tier)
+    {
+        var qty = component.Quantity > 0 ? component.Quantity : 1;
+        return FactoryCostMath.Round(FactoryCostMath.Total(JobPartSheet(component.ComponentId, tier)) * qty);
+    }
+
     private decimal? JobTierTotal(string tier)
     {
-        if (_jobCostMode == "parts")
-        {
-            if (!_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
-                return null;
-            var card = JobPriceCard;
-            if (card == null) return 0;
-            decimal sum = 0;
-            foreach (var component in card.Components.Where(c => c.ComponentId > 0))
-            {
-                var qty = component.Quantity > 0 ? component.Quantity : 1;
-                sum += FactoryCostMath.Total(JobPartSheet(component.ComponentId, tier)) * qty;
-            }
-            return FactoryCostMath.Round(sum);
-        }
+        decimal total = 0;
+        var any = false;
         var sheet = JobSheet(tier);
-        if (!sheet.Touched && !sheet.HasAmounts && !sheet.LoadedWithData) return null;
-        return FactoryCostMath.Total(sheet);
+        if (sheet.Touched || sheet.HasAmounts || sheet.LoadedWithData)
+        {
+            total += FactoryCostMath.Total(sheet);
+            any = true;
+        }
+        if (_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
+        {
+            var card = JobPriceCard;
+            if (card != null)
+            {
+                foreach (var component in card.Components.Where(c => c.ComponentId > 0))
+                    total += JobPartLine(component, tier);
+                any = true;
+            }
+        }
+        return any ? FactoryCostMath.Round(total) : null;
     }
 
     private async Task SaveJobPricing()
@@ -1878,6 +1922,18 @@ else
             var oldSaleP = product.SuggestedSalePrice;
             var oldCostE = product.PurchasePriceElite;
             var oldSaleE = product.SuggestedSalePriceElite;
+            if (costC.HasValue || costP.HasValue || costE.HasValue)
+            {
+                var skippedTiers = new List<string>();
+                if (!costC.HasValue && oldCostC.HasValue && oldCostC.Value != 0) skippedTiers.Add("ستاندرد");
+                if (!costP.HasValue && oldCostP.HasValue && oldCostP.Value != 0) skippedTiers.Add("بريميوم");
+                if (!costE.HasValue && oldCostE.HasValue && oldCostE.Value != 0) skippedTiers.Add("إيليت");
+                if (skippedTiers.Count > 0)
+                {
+                    var label = skippedTiers.Count == 1 ? "باقة" : "باقات";
+                    Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات تكلفة — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
+                }
+            }
             var saleC = costC.HasValue ? SaleFromMargin(costC, margin.CClassMargin) : oldSaleC;
             var saleP = costP.HasValue ? SaleFromMargin(costP, margin.PremiumMargin) : oldSaleP;
             var saleE = costE.HasValue ? SaleFromMargin(costE, margin.EliteMargin) : oldSaleE;

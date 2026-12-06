@@ -1834,6 +1834,7 @@ else
                         <button type="button" class="solid" disabled="@_exportingCost" @onclick="ExportProductCost">تصدير التكلفة</button>
                     }
                 </div>
+                <small class="pf-hint">تكلفة المنتج = شيت المنتج + شيتات مكوناته معًا.</small>
                 @if (_costNamesManage)
                 {
                     <div class="fcs-manage">
@@ -1874,15 +1875,30 @@ else
                     }
                     <div class="fcs-roll-row fcs-roll-total">
                         <span>تكلفة المنتج</span>
-                        <strong>@ComponentTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
-                        <strong>@ComponentTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
-                        <strong>@ComponentTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
+                        <strong>@CombinedTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
+                        <strong>@CombinedTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
+                        <strong>@CombinedTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
                         <span></span>
                     </div>
                 }
                 else
                 {
+                    @foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+                    {
+                        <p style="margin:.7rem 0 .1rem;"><strong>@ComponentDisplay(component)</strong> <span>— الكمية @PartQty(component)</span></p>
+                        <FactoryCostGrid Standard="PartSheet(component.ComponentId, FactoryCostMath.CClass)" Premium="PartSheet(component.ComponentId, FactoryCostMath.Premium)" Elite="PartSheet(component.ComponentId, FactoryCostMath.Elite)" Names="_costNames" Changed="OnPartGridChanged" />
+                    }
                     <FactoryCostGrid Standard="SheetOf(FactoryCostMath.CClass)" Premium="SheetOf(FactoryCostMath.Premium)" Elite="SheetOf(FactoryCostMath.Elite)" Names="_costNames" Changed="OnProductGridChanged" />
+                    @if (AnyCombinedData())
+                    {
+                        <div class="fcs-roll-row fcs-roll-total">
+                            <span>تكلفة المنتج</span>
+                            <strong>@CombinedTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
+                            <strong>@CombinedTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
+                            <strong>@CombinedTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
+                            <span></span>
+                        </div>
+                    }
                 }
                 <button type="button" class="fcs-apply" @onclick="ApplyAllAndClose">تطبيق الثلاث باقات على خانات التكلفة</button>
             </div>
@@ -3983,6 +3999,7 @@ private List<AuditParsedField> _auditNewFields = new();
     private string _costTier = FactoryCostMath.CClass;
     private string _costMode = "sheet";
     private string _costSource = "sheet";
+    private string _lastRollupWarnKey = "";
     private int? _costComponentId;
     private int? _openCostComponentId;
     private bool _costSheetOpen;
@@ -4180,17 +4197,56 @@ private List<AuditParsedField> _auditNewFields = new();
     private bool HasComponentCostData()
         => _componentSheets.Values.SelectMany(x => x.Values).Any(sheet => sheet.HasAmounts || sheet.LoadedWithData);
 
-    private void ApplyComponentRollup()
+    private bool SheetHasData(string tier)
+        => _costSheets.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.Touched);
+
+    private bool TierHasPartData(string tier)
+        => _componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.Touched));
+
+    private decimal CombinedTierTotal(string tier)
     {
-        if (!HasComponentCostData()) return;
+        decimal total = 0;
+        if (_costSheets.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.Touched))
+            total += FactoryCostMath.Total(sheet);
+        if (TierHasPartData(tier))
+            total += ComponentTierTotal(tier);
+        return FactoryCostMath.Round(total);
+    }
+
+    private bool AnyCombinedData()
+        => SheetHasData(FactoryCostMath.CClass) || SheetHasData(FactoryCostMath.Premium) || SheetHasData(FactoryCostMath.Elite)
+           || TierHasPartData(FactoryCostMath.CClass) || TierHasPartData(FactoryCostMath.Premium) || TierHasPartData(FactoryCostMath.Elite);
+
+    private void ApplyComponentRollup(bool warn = true) => ApplyCombinedCosts(warn);
+
+    private void ApplyCombinedCosts(bool warn)
+    {
+        var skippedTiers = new List<string>();
         foreach (var tier in new[] { FactoryCostMath.CClass, FactoryCostMath.Premium, FactoryCostMath.Elite })
         {
-            if (!_componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData)))
+            if (!SheetHasData(tier) && !TierHasPartData(tier))
+            {
+                var currentCost = tier == FactoryCostMath.Premium ? _model.PurchasePrice
+                    : tier == FactoryCostMath.Elite ? _model.PurchasePriceElite
+                    : _model.PurchasePriceCClass;
+                if (currentCost.HasValue && currentCost.Value != 0)
+                    skippedTiers.Add(tier == FactoryCostMath.Premium ? "بريميوم" : tier == FactoryCostMath.Elite ? "إيليت" : "ستاندرد");
                 continue;
-            var total = ComponentTierTotal(tier);
+            }
+            var total = CombinedTierTotal(tier);
             if (tier == FactoryCostMath.Premium) PremiumCost = total;
             else if (tier == FactoryCostMath.Elite) EliteCost = total;
             else CClassCost = total;
+        }
+        if (warn)
+        {
+            var warnKey = string.Join(",", skippedTiers);
+            if (skippedTiers.Count > 0 && warnKey != _lastRollupWarnKey)
+            {
+                var label = skippedTiers.Count == 1 ? "باقة" : "باقات";
+                Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات تكلفة — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
+            }
+            _lastRollupWarnKey = warnKey;
         }
     }
 
@@ -4322,20 +4378,7 @@ private List<AuditParsedField> _auditNewFields = new();
         return Task.CompletedTask;
     }
 
-    private void ApplyCostSheetsToModel()
-    {
-        ApplyTier(FactoryCostMath.CClass, value => CClassCost = value);
-        ApplyTier(FactoryCostMath.Premium, value => PremiumCost = value);
-        ApplyTier(FactoryCostMath.Elite, value => EliteCost = value);
-    }
-
-    private void ApplyTier(string tier, Action<decimal?> setCost)
-    {
-        if (!_costSheets.TryGetValue(tier, out var sheet)) return;
-        if (!sheet.Touched && !sheet.HasAmounts) return;
-        if (!sheet.HasAmounts && !sheet.LoadedWithData) return;
-        setCost(FactoryCostMath.Total(sheet));
-    }
+    private void ApplyCostSheetsToModel(bool warn = true) => ApplyCombinedCosts(warn);
 
     private async Task LoadCostSheetsAsync(int productId)
     {
@@ -4358,7 +4401,10 @@ private List<AuditParsedField> _auditNewFields = new();
         var customerId = _model.Customer is int customer && customer > 0 ? customer : (int?)null;
         var user = _currentUserName ?? "System";
         Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildRows(_model.ProductId, user, customerId, _costSheets, batch));
-        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildPartRows(_model.ProductId, user, customerId, _componentSheets, batch));
+        var partSheetsToWrite = _componentSheets
+            .Where(kv => kv.Value.Values.Any(s => s.LoadedWithData || s.Touched || s.HasAmounts))
+            .ToDictionary(kv => kv.Key, kv => kv.Value);
+        Db.PriceHistories.AddRange(FactoryCostSheetStore.BuildPartRows(_model.ProductId, user, customerId, partSheetsToWrite, batch));
         await Db.SaveChangesAsync();
         foreach (var sheet in _costSheets.Values.Concat(_componentSheets.Values.SelectMany(x => x.Values)))
         {
@@ -5811,8 +5857,8 @@ private void CloseAlternativeImagePreview()
             _model.Customer = _selectedCustomer?.PartyId;
             if (CanEditCost)
             {
-                if (_costSource == "parts" && HasComponentCostData()) ApplyComponentRollup();
-                else ApplyCostSheetsToModel();
+                if (_costSource == "parts" && HasComponentCostData()) ApplyComponentRollup(false);
+                else ApplyCostSheetsToModel(false);
             }
             if (!isDraft)
             {

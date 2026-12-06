@@ -62,6 +62,40 @@ public class ProductionStageScheduleService
         return await db.ProductionCarpentryLines.AsNoTracking().Where(l => l.StageId == stageId).ToListAsync();
     }
 
+    public async Task<Dictionary<int, List<ProductionCarpentryLineComponent>>> LineComponentsAsync(int stageId)
+    {
+        var result = new Dictionary<int, List<ProductionCarpentryLineComponent>>();
+        if (stageId <= 0) return result;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionCarpentryLineComponents")) return result;
+        if (!await TableReadyAsync(db, "ProductionCarpentryLines")) return result;
+        var lineIds = await db.ProductionCarpentryLines.AsNoTracking()
+            .Where(l => l.StageId == stageId).Select(l => l.LineId).ToListAsync();
+        if (lineIds.Count == 0) return result;
+        var rows = await db.ProductionCarpentryLineComponents.AsNoTracking()
+            .Where(c => lineIds.Contains(c.LineId)).ToListAsync();
+        foreach (var group in rows.GroupBy(c => c.LineId))
+            result[group.Key] = group.ToList();
+        return result;
+    }
+
+    public async Task<List<ProductionCarpentryLineComponent>> ProductComponentsAsync(int productId)
+    {
+        if (productId <= 0) return new();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var rows = await db.ProductComponents.AsNoTracking()
+            .Where(c => c.ProductId == productId && c.ComponentId > 0)
+            .OrderBy(c => c.ComponentId)
+            .ToListAsync();
+        return rows.Select(c => new ProductionCarpentryLineComponent
+        {
+            LineId = 0,
+            ComponentId = c.ComponentId,
+            ComponentName = c.ComponentName ?? "",
+            Quantity = c.Quantity <= 0 ? 1 : c.Quantity
+        }).ToList();
+    }
+
     public async Task<List<CarpentryOverlap>> OverlapsAsync(int orderId, DateTime start, DateTime end)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -90,20 +124,22 @@ public class ProductionStageScheduleService
         return rows.GroupBy(r => r.OrderId).Select(g => g.First()).OrderBy(r => r.End).ToList();
     }
 
-    public async Task<(bool Ok, string Message)> SaveLineAsync(int stageId, int productId, string productName, string typeCode, int? overrideDays, bool canOverride, string username)
+    public async Task<(bool Ok, string Message)> SaveLineAsync(int stageId, int productId, string productName, string typeCode, int? overrideDays, bool canOverride, string username, IReadOnlyList<ProductionCarpentryLineComponent>? components = null)
     {
         if (stageId <= 0 || productId <= 0 || string.IsNullOrWhiteSpace(productName))
             return (false, "اختر المنتج ونوع النجارة.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionCarpentryLines"))
             return (false, "شغّل سكربت ProductionStageSchedule.sql مرة واحدة.");
+        if (components != null && !await TableReadyAsync(db, "ProductionCarpentryLineComponents"))
+            return (false, "شغّل سكربت CarpentryLineComponents.sql مرة واحدة.");
         var type = await db.ProductionCarpentryTypes.AsNoTracking().FirstOrDefaultAsync(t => t.TypeCode == typeCode);
         if (type == null) return (false, "نوع النجارة غير معروف.");
         var days = canOverride && overrideDays is > 0 ? overrideDays.Value : type.DefaultDays;
         if (days is not > 0) return (false, "حدد أيام النوع أولًا من صلاحية الأدمن أو مدير المصنع.");
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
         if (stage == null) return (false, "مرحلة النجارة غير موجودة.");
-        var line = await db.ProductionCarpentryLines.FirstOrDefaultAsync(l => l.StageId == stageId && l.ProductId == productId);
+        var line = await db.ProductionCarpentryLines.FirstOrDefaultAsync(l => l.StageId == stageId && l.ProductId == productId && l.TypeCode == typeCode);
         if (line == null)
         {
             line = new ProductionCarpentryLine { StageId = stageId, ProductId = productId };
@@ -114,9 +150,49 @@ public class ProductionStageScheduleService
         line.DurationDays = days.Value;
         var oldEnd = stage.PlannedEnd;
         var lines = await db.ProductionCarpentryLines.Where(l => l.StageId == stageId).ToListAsync();
-        if (lines.All(l => l.ProductId != productId)) lines.Add(line);
+        if (lines.All(l => !(l.ProductId == productId && l.TypeCode == typeCode))) lines.Add(line);
         ApplyLineWindow(stage, lines);
         var shift = await ShiftFollowersAsync(db, stage, oldEnd);
+        if (components != null)
+        {
+            if (line.LineId == 0) await db.SaveChangesAsync();
+            var previous = await db.ProductionCarpentryLineComponents.Where(c => c.LineId == line.LineId).ToListAsync();
+            db.ProductionCarpentryLineComponents.RemoveRange(previous);
+            var pickedIds = components.Select(c => c.ComponentId).Distinct().ToList();
+            if (pickedIds.Count > 0)
+            {
+                var otherLineIds = await db.ProductionCarpentryLines
+                    .Where(l => l.StageId == stageId && l.ProductId == productId && l.LineId != line.LineId)
+                    .Select(l => l.LineId).ToListAsync();
+                if (otherLineIds.Count > 0)
+                {
+                    var otherRows = await db.ProductionCarpentryLineComponents
+                        .Where(c => otherLineIds.Contains(c.LineId)).ToListAsync();
+                    var moved = otherRows.Where(c => pickedIds.Contains(c.ComponentId)).ToList();
+                    db.ProductionCarpentryLineComponents.RemoveRange(moved);
+                    var emptiedLineIds = otherLineIds
+                        .Where(id => otherRows.Any(c => c.LineId == id)
+                            && otherRows.Where(c => c.LineId == id).All(c => pickedIds.Contains(c.ComponentId)))
+                        .ToList();
+                    if (emptiedLineIds.Count > 0)
+                    {
+                        var emptiedLines = await db.ProductionCarpentryLines
+                            .Where(l => emptiedLineIds.Contains(l.LineId)).ToListAsync();
+                        db.ProductionCarpentryLines.RemoveRange(emptiedLines);
+                    }
+                }
+            }
+            foreach (var row in components)
+            {
+                db.ProductionCarpentryLineComponents.Add(new ProductionCarpentryLineComponent
+                {
+                    LineId = line.LineId,
+                    ComponentId = row.ComponentId,
+                    ComponentName = row.ComponentName ?? "",
+                    Quantity = row.Quantity <= 0 ? 1 : row.Quantity
+                });
+            }
+        }
         await db.SaveChangesAsync();
         return (true, shift ?? "تم حفظ صف النجارة. الصفوف تشتغل مع بعض.");
     }
@@ -128,6 +204,11 @@ public class ProductionStageScheduleService
         if (line == null) return (false, "الصف غير موجود.");
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == line.StageId);
         var oldEnd = stage?.PlannedEnd;
+        if (await TableReadyAsync(db, "ProductionCarpentryLineComponents"))
+        {
+            var lineComponents = await db.ProductionCarpentryLineComponents.Where(c => c.LineId == lineId).ToListAsync();
+            db.ProductionCarpentryLineComponents.RemoveRange(lineComponents);
+        }
         db.ProductionCarpentryLines.Remove(line);
         await db.SaveChangesAsync();
         if (stage != null)

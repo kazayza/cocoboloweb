@@ -231,6 +231,18 @@ public class ProductionCarpentryLine
     public DateTime? PlannedEnd { get; set; }
 }
 
+[Table("ProductionCarpentryLineComponents")]
+public class ProductionCarpentryLineComponent
+{
+    [Key]
+    public int ComponentRowId { get; set; }
+    public int LineId { get; set; }
+    public int ComponentId { get; set; }
+    [MaxLength(200)]
+    public string ComponentName { get; set; } = "";
+    public int Quantity { get; set; }
+}
+
 [Table("ProductionStageReturns")]
 public class ProductionStageReturn
 {

@@ -1,0 +1,210 @@
+diff --git a/Components/Pages/ProductForm.razor b/Components/Pages/ProductForm.razor
+index cc0c169..3fefc11 100644
+--- a/Components/Pages/ProductForm.razor
++++ b/Components/Pages/ProductForm.razor
+@@ -1834,7 +1834,7 @@ else
+                         <button type="button" class="solid" disabled="@_exportingCost" @onclick="ExportProductCost">تصدير التكلفة</button>
+                     }
+                 </div>
+-                <small class="pf-hint">الوضعان بديلان: تُحسب تكلفة المنتج من الوضع المفعّل فقط.</small>
++                <small class="pf-hint">تكلفة المنتج = شيت المنتج + شيتات مكوناته معًا.</small>
+                 @if (_costNamesManage)
+                 {
+                     <div class="fcs-manage">
+@@ -1875,40 +1875,27 @@ else
+                     }
+                     <div class="fcs-roll-row fcs-roll-total">
+                         <span>تكلفة المنتج</span>
+-                        <strong>@ComponentTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
+-                        <strong>@ComponentTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
+-                        <strong>@ComponentTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
++                        <strong>@CombinedTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
++                        <strong>@CombinedTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
++                        <strong>@CombinedTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
+                         <span></span>
+                     </div>
+                 }
+                 else
+                 {
+-                    @if (HasComponentCostData())
++                    @foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+                     {
+-                        <p class="pf-hint">لهذا المنتج تكلفة محسوبة من مكوناته — هذا إجماليها، وشيت المنتج بالكامل التالي مستقل عنه:</p>
+-                        <div class="fcs-roll-head"><span>المكوّن</span><span>ستاندرد</span><span>بريميوم</span><span>إيليت</span><span></span></div>
+-                        @foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+-                        {
+-                            <div class="fcs-roll-row">
+-                                <div>
+-                                    <strong>@ComponentDisplay(component)</strong>
+-                                    <span>الكمية @PartQty(component)</span>
+-                                </div>
+-                                <strong>@PartLine(component, FactoryCostMath.CClass).ToString("N2")</strong>
+-                                <strong>@PartLine(component, FactoryCostMath.Premium).ToString("N2")</strong>
+-                                <strong>@PartLine(component, FactoryCostMath.Elite).ToString("N2")</strong>
+-                                <span></span>
+-                            </div>
+-                        }
+-                        <div class="fcs-roll-row fcs-roll-total">
+-                            <span>تكلفة المنتج من المكونات</span>
+-                            <strong>@ComponentTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
+-                            <strong>@ComponentTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
+-                            <strong>@ComponentTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
+-                            <span></span>
+-                        </div>
++                        <p style="margin:.7rem 0 .1rem;"><strong>@ComponentDisplay(component)</strong> <span>— الكمية @PartQty(component)</span></p>
++                        <FactoryCostGrid Standard="PartSheet(component.ComponentId, FactoryCostMath.CClass)" Premium="PartSheet(component.ComponentId, FactoryCostMath.Premium)" Elite="PartSheet(component.ComponentId, FactoryCostMath.Elite)" Names="_costNames" Changed="OnPartGridChanged" />
+                     }
+                     <FactoryCostGrid Standard="SheetOf(FactoryCostMath.CClass)" Premium="SheetOf(FactoryCostMath.Premium)" Elite="SheetOf(FactoryCostMath.Elite)" Names="_costNames" Changed="OnProductGridChanged" />
++                    <div class="fcs-roll-row fcs-roll-total">
++                        <span>تكلفة المنتج</span>
++                        <strong>@CombinedTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
++                        <strong>@CombinedTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
++                        <strong>@CombinedTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
++                        <span></span>
++                    </div>
+                 }
+                 <button type="button" class="fcs-apply" @onclick="ApplyAllAndClose">تطبيق الثلاث باقات على خانات التكلفة</button>
+             </div>
+@@ -4207,13 +4194,30 @@ private List<AuditParsedField> _auditNewFields = new();
+     private bool HasComponentCostData()
+         => _componentSheets.Values.SelectMany(x => x.Values).Any(sheet => sheet.HasAmounts || sheet.LoadedWithData);
+ 
+-    private void ApplyComponentRollup()
++    private bool SheetHasData(string tier)
++        => _costSheets.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData);
++
++    private bool TierHasPartData(string tier)
++        => _componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData));
++
++    private decimal CombinedTierTotal(string tier)
++    {
++        decimal total = 0;
++        if (_costSheets.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData))
++            total += FactoryCostMath.Total(sheet);
++        if (TierHasPartData(tier))
++            total += ComponentTierTotal(tier);
++        return FactoryCostMath.Round(total);
++    }
++
++    private void ApplyComponentRollup() => ApplyCombinedCosts();
++
++    private void ApplyCombinedCosts()
+     {
+-        if (!HasComponentCostData()) return;
+         var skippedTiers = new List<string>();
+         foreach (var tier in new[] { FactoryCostMath.CClass, FactoryCostMath.Premium, FactoryCostMath.Elite })
+         {
+-            if (!_componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.LoadedWithData)))
++            if (!SheetHasData(tier) && !TierHasPartData(tier))
+             {
+                 var currentCost = tier == FactoryCostMath.Premium ? _model.PurchasePrice
+                     : tier == FactoryCostMath.Elite ? _model.PurchasePriceElite
+@@ -4222,7 +4226,7 @@ private List<AuditParsedField> _auditNewFields = new();
+                     skippedTiers.Add(tier == FactoryCostMath.Premium ? "بريميوم" : tier == FactoryCostMath.Elite ? "إيليت" : "ستاندرد");
+                 continue;
+             }
+-            var total = ComponentTierTotal(tier);
++            var total = CombinedTierTotal(tier);
+             if (tier == FactoryCostMath.Premium) PremiumCost = total;
+             else if (tier == FactoryCostMath.Elite) EliteCost = total;
+             else CClassCost = total;
+@@ -4231,7 +4235,7 @@ private List<AuditParsedField> _auditNewFields = new();
+         if (skippedTiers.Count > 0 && warnKey != _lastRollupWarnKey)
+         {
+             var label = skippedTiers.Count == 1 ? "باقة" : "باقات";
+-            Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات مكونات — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
++            Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات تكلفة — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
+         }
+         _lastRollupWarnKey = warnKey;
+     }
+@@ -4364,20 +4368,7 @@ private List<AuditParsedField> _auditNewFields = new();
+         return Task.CompletedTask;
+     }
+ 
+-    private void ApplyCostSheetsToModel()
+-    {
+-        ApplyTier(FactoryCostMath.CClass, value => CClassCost = value);
+-        ApplyTier(FactoryCostMath.Premium, value => PremiumCost = value);
+-        ApplyTier(FactoryCostMath.Elite, value => EliteCost = value);
+-    }
+-
+-    private void ApplyTier(string tier, Action<decimal?> setCost)
+-    {
+-        if (!_costSheets.TryGetValue(tier, out var sheet)) return;
+-        if (!sheet.Touched && !sheet.HasAmounts) return;
+-        if (!sheet.HasAmounts && !sheet.LoadedWithData) return;
+-        setCost(FactoryCostMath.Total(sheet));
+-    }
++    private void ApplyCostSheetsToModel() => ApplyCombinedCosts();
+ 
+     private async Task LoadCostSheetsAsync(int productId)
+     {
+diff --git a/Components/Pages/Sales/JobSpec.razor b/Components/Pages/Sales/JobSpec.razor
+index 972af14..bed7506 100644
+--- a/Components/Pages/Sales/JobSpec.razor
++++ b/Components/Pages/Sales/JobSpec.razor
+@@ -738,7 +738,7 @@ else
+                         <button type="button" class="js-filter @(_jobCostMode != "parts" ? "active" : "")" @onclick='() => SetJobCostMode("sheet")'>المنتج بالكامل</button>
+                         <button type="button" class="js-filter @(_jobCostMode == "parts" ? "active" : "")" @onclick='() => SetJobCostMode("parts")'>بالمكونات</button>
+                     </div>
+-                    <p class="js-hint">الوضعان بديلان: تُحسب تكلفة المنتج من الوضع المفعّل فقط.</p>
++                    <p class="js-hint">تكلفة المنتج = شيت المنتج + شيتات مكوناته معًا.</p>
+                     @if (_jobCostMode == "parts")
+                     {
+                         @if (priceCard.Components.Any(c => c.ComponentId > 0))
+@@ -1869,23 +1869,25 @@ else
+ 
+     private decimal? JobTierTotal(string tier)
+     {
+-        if (_jobCostMode == "parts")
++        decimal total = 0;
++        var any = false;
++        var sheet = JobSheet(tier);
++        if (sheet.Touched || sheet.HasAmounts || sheet.LoadedWithData)
++        {
++            total += FactoryCostMath.Total(sheet);
++            any = true;
++        }
++        if (_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
+         {
+-            if (!_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
+-                return null;
+             var card = JobPriceCard;
+-            if (card == null) return 0;
+-            decimal sum = 0;
+-            foreach (var component in card.Components.Where(c => c.ComponentId > 0))
++            if (card != null)
+             {
+-                var qty = component.Quantity > 0 ? component.Quantity : 1;
+-                sum += FactoryCostMath.Total(JobPartSheet(component.ComponentId, tier)) * qty;
++                foreach (var component in card.Components.Where(c => c.ComponentId > 0))
++                    total += JobPartLine(component, tier);
++                any = true;
+             }
+-            return FactoryCostMath.Round(sum);
+         }
+-        var sheet = JobSheet(tier);
+-        if (!sheet.Touched && !sheet.HasAmounts && !sheet.LoadedWithData) return null;
+-        return FactoryCostMath.Total(sheet);
++        return any ? FactoryCostMath.Round(total) : null;
+     }
+ 
+     private async Task SaveJobPricing()
+@@ -1920,7 +1922,7 @@ else
+             var oldSaleP = product.SuggestedSalePrice;
+             var oldCostE = product.PurchasePriceElite;
+             var oldSaleE = product.SuggestedSalePriceElite;
+-            if (_jobCostMode == "parts" && (costC.HasValue || costP.HasValue || costE.HasValue))
++            if (costC.HasValue || costP.HasValue || costE.HasValue)
+             {
+                 var skippedTiers = new List<string>();
+                 if (!costC.HasValue && oldCostC.HasValue && oldCostC.Value != 0) skippedTiers.Add("ستاندرد");
+@@ -1929,7 +1931,7 @@ else
+                 if (skippedTiers.Count > 0)
+                 {
+                     var label = skippedTiers.Count == 1 ? "باقة" : "باقات";
+-                    Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات مكونات — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
++                    Snackbar.Add($"تنبيه: {label} {string.Join("، ", skippedTiers)} بلا بيانات تكلفة — بقيت تكلفتها كما هي دون تغيير.", Severity.Warning);
+                 }
+             }
+             var saleC = costC.HasValue ? SaleFromMargin(costC, margin.CClassMargin) : oldSaleC;

@@ -1,0 +1,391 @@
+diff --git a/Components/Pages/Home.razor b/Components/Pages/Home.razor
+index a97728f..b465a44 100644
+--- a/Components/Pages/Home.razor
++++ b/Components/Pages/Home.razor
+@@ -2713,12 +2713,14 @@ else
+                     || user.IsInRole(SystemRoles.ExecutionEngineer),
+                 QuickProductionPlan = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin)
+                     || user.IsInRole(SystemRoles.ProductionManager)
++                    || user.IsInRole(SystemRoles.ProductionOfficer)
+                     || user.IsInRole(SystemRoles.PlanningManager)
+                     || user.IsInRole(SystemRoles.FactoryManager)
+                     || user.IsInRole("factory")
+                     || user.IsInRole(SystemRoles.DesignEngineer),
+                 QuickStageFollow = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin)
+                     || user.IsInRole(SystemRoles.ProductionManager)
++                    || user.IsInRole(SystemRoles.ProductionOfficer)
+                     || user.IsInRole(SystemRoles.PlanningManager)
+                     || user.IsInRole(SystemRoles.FactoryManager)
+                     || user.IsInRole("factory"),
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index 274c4e7..932b458 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -146,7 +146,7 @@ else
+                     }
+                     else if (MyInvite != null)
+                     {
+-                        <p>دعوة لمراجعة خطة @_number. المطلوب الموافقة أو الرفض. لا يُطلب التخطيط ولا تسجيل الخامات قبل الموافقة.</p>
++                        <p>دعوة للاجتماع بشأن خطة إنتاج @_customer. المطلوب الموافقة أو الرفض. لا يُطلب التخطيط ولا تسجيل الخامات قبل الموافقة.</p>
+                     }
+                     else
+                     {
+@@ -164,9 +164,10 @@ else
+             {
+                 <section class="fpp-card fpp-invite">
+                     <div class="fpp-card-title">
+-                        <h2>دعوة للمراجعة</h2>
++                        <h2>دعوة للاجتماع</h2>
+                         <p>يُرجى الموافقة على خطة @_number أو رفضها.</p>
+                     </div>
++                    <p><strong>@_meetingWhen</strong></p>
+                     @if (MyInvite.Status == "Approved")
+                     {
+                         <MudAlert Severity="Severity.Success" Dense="true">تم تسجيل الموافقة.</MudAlert>
+@@ -215,6 +216,60 @@ else
+                 </article>
+             </div>
+ 
++            <section class="fpp-card">
++                <div class="fpp-card-title">
++                    <h2>المدعوون</h2>
++                    <p>@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
++                </div>
++                @if (_attendees.Count == 0)
++                {
++                    <p class="fpp-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
++                }
++                else
++                {
++                    <div class="fpp-people">
++                        @foreach (var person in _attendees)
++                        {
++                            <div class="fpp-person">
++                                <div>
++                                    <strong>@person.EmployeeName</strong>
++                                    <small>@person.Department @(string.IsNullOrWhiteSpace(person.JobTitle) ? "" : "· " + person.JobTitle)</small>
++                                </div>
++                                <MudChip T="string" Size="Size.Small" Color="@(person.Status == "Approved" ? Color.Success : person.Status == "Rejected" ? Color.Error : Color.Warning)">@(person.Status == "Approved" ? "موافق" : person.Status == "Rejected" ? "رافض" : "بانتظار الرد")</MudChip>
++                                @if (_canInvite && !_saved && person.Status != "Approved" && person.UserId != _userId)
++                                {
++                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => RemoveAttendee(person.AttendeeId))">حذف</MudButton>
++                                }
++                            </div>
++                        }
++                    </div>
++                }
++                @if (_canInvite && !_saved)
++                {
++                    <div class="fpp-form">
++                        <div class="fpp-fields">
++                            <div class="fpp-col-4">
++                                <MudDatePicker @bind-Date="_meetingDate" Label="تاريخ الاجتماع" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" />
++                            </div>
++                            <div class="fpp-col-2">
++                                <MudTimePicker @bind-Time="_meetingTime" Label="الساعة" Variant="Variant.Outlined" />
++                            </div>
++                            <div class="fpp-col-6">
++                                <MudSelect T="int" MultiSelection="true" @bind-SelectedValues="_inviteIds" Label="الموظفون المدعوون" Variant="Variant.Outlined">
++                                    @foreach (var person in InviteOptions)
++                                    {
++                                        <MudSelectItem T="int" Value="@person.UserId">@InviteLabel(person)</MudSelectItem>
++                                    }
++                                </MudSelect>
++                            </div>
++                        </div>
++                        <div class="fpp-actions">
++                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="Invite">إرسال الدعوة</MudButton>
++                        </div>
++                    </div>
++                }
++            </section>
++
+             <section class="fpp-card">
+                 <div class="fpp-card-title">
+                     <h2>نجارة الأوامر الأخرى</h2>
+@@ -313,60 +368,6 @@ else
+                 </div>
+             }
+ 
+-            <section class="fpp-card">
+-                <div class="fpp-card-title">
+-                    <h2>المدعوون</h2>
+-                    <p>@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
+-                </div>
+-                @if (_attendees.Count == 0)
+-                {
+-                    <p class="fpp-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
+-                }
+-                else
+-                {
+-                    <div class="fpp-people">
+-                        @foreach (var person in _attendees)
+-                        {
+-                            <div class="fpp-person">
+-                                <div>
+-                                    <strong>@person.EmployeeName</strong>
+-                                    <small>@person.Department @(string.IsNullOrWhiteSpace(person.JobTitle) ? "" : "· " + person.JobTitle)</small>
+-                                </div>
+-                                <MudChip T="string" Size="Size.Small" Color="@(person.Status == "Approved" ? Color.Success : person.Status == "Rejected" ? Color.Error : Color.Warning)">@(person.Status == "Approved" ? "موافق" : person.Status == "Rejected" ? "رافض" : "بانتظار الرد")</MudChip>
+-                                @if (_canInvite && !_saved && person.Status != "Approved" && person.UserId != _userId)
+-                                {
+-                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => RemoveAttendee(person.AttendeeId))">حذف</MudButton>
+-                                }
+-                            </div>
+-                        }
+-                    </div>
+-                }
+-                @if (_canInvite && !_saved)
+-                {
+-                    <div class="fpp-form">
+-                        <div class="fpp-fields">
+-                            <div class="fpp-col-4">
+-                                <MudDatePicker @bind-Date="_meetingDate" Label="تاريخ الاجتماع" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" />
+-                            </div>
+-                            <div class="fpp-col-2">
+-                                <MudTimePicker @bind-Time="_meetingTime" Label="الساعة" Variant="Variant.Outlined" />
+-                            </div>
+-                            <div class="fpp-col-6">
+-                                <MudSelect T="int" @bind-Value="_inviteId" Label="الموظف المدعو" Variant="Variant.Outlined">
+-                                    @foreach (var person in InviteOptions)
+-                                    {
+-                                        <MudSelectItem T="int" Value="@person.UserId">@person.Label</MudSelectItem>
+-                                    }
+-                                </MudSelect>
+-                            </div>
+-                        </div>
+-                        <div class="fpp-actions">
+-                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="Invite">إرسال الدعوة</MudButton>
+-                        </div>
+-                    </div>
+-                }
+-            </section>
+-
+             @if (_canPlan || MyInvite?.Status == "Approved")
+             {
+                 <section class="fpp-card">
+@@ -1148,7 +1149,9 @@ else
+     private bool MeetingApproved => _attendees.Count > 0 && _attendees.All(a => a.Status == "Approved");
+     private bool IsAttendee => _attendees.Any(a => a.UserId == _userId);
+     private ProductionPlanAttendee? MyInvite => _attendees.FirstOrDefault(a => a.UserId == _userId);
+-    private List<StaffOption> InviteOptions => _staff.Where(s => _attendees.All(a => a.UserId != s.UserId)).ToList();
++    private List<StaffOption> InviteOptions => _inviteStaff.Where(s => _attendees.All(a => a.UserId != s.UserId)).ToList();
++
++    private string InviteLabel(StaffOption person) => person.IsProductionManager ? person.Label + " — مدير الإنتاج" : person.Label;
+     private string PlanStateText => _saved ? "محفوظة" : _plan == null ? "لم تُنشأ" : "مسودة";
+     private int GuideStep
+     {
+@@ -1233,10 +1236,11 @@ else
+     private List<ProductionExcuse> _excuses = new();
+     private List<ProductionStageDateRequest> _dateRequests = new();
+     private List<StaffOption> _staff = new();
++    private List<StaffOption> _inviteStaff = new();
+     private ProductionPlanMeeting? _meeting;
+     private List<ProductionPlanAttendee> _attendees = new();
+     private List<ProductionPlanMaterialRequest> _materials = new();
+-    private int _inviteId;
++    private IReadOnlyCollection<int> _inviteIds = new HashSet<int>();
+     private string _materialName = "";
+     private string _materialQty = "";
+     private string _materialUnit = "";
+@@ -1257,10 +1261,11 @@ else
+         var admin = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin);
+         var factory = user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager);
+         var production = user.IsInRole(SystemRoles.ProductionManager);
++        var officer = user.IsInRole(SystemRoles.ProductionOfficer);
+         var planning = user.IsInRole(SystemRoles.PlanningManager);
+         _isAdmin = admin;
+         _isDesign = user.IsInRole(SystemRoles.DesignEngineer);
+-        _canView = admin || factory || production || planning;
++        _canView = admin || factory || production || planning || officer;
+         _canInvite = admin;
+         _canPlan = admin || production;
+         _canDeliverSample = admin || production || factory;
+@@ -1433,6 +1438,7 @@ else
+     private async Task LoadStaffAsync()
+     {
+         _staff = new();
++        _inviteStaff = new();
+         _factoryBranchMissing = false;
+         try
+         {
+@@ -1446,7 +1452,7 @@ else
+             _factoryBranchId = branch.Value.Id;
+             var users = await Db.Users.AsNoTracking()
+                 .Where(u => u.IsActive != false && u.EmployeeId != null)
+-                .Select(u => new { u.UserId, u.Username, u.EmployeeId })
++                .Select(u => new { u.UserId, u.Username, u.EmployeeId, u.Role })
+                 .ToListAsync();
+             var ids = users.Select(u => u.EmployeeId!.Value).Distinct().ToList();
+             var employees = ids.Count == 0
+@@ -1459,16 +1465,42 @@ else
+                     .ToListAsync())
+                     .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
+                     .ToList();
++            var pmIds = users
++                .Where(u => string.Equals(u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase))
++                .Select(u => u.EmployeeId!.Value).Distinct().ToList();
++            var pmEmployees = pmIds.Count == 0
++                ? new List<(int Id, string Name, string? Department, string? Job)>()
++                : (await Db.Employees.AsNoTracking()
++                    .Where(e => pmIds.Contains(e.EmployeeId)
++                        && (e.Status == EmployeeStatuses.Active || e.Status == EmployeeStatuses.OnLeave))
++                    .Select(e => new { e.EmployeeId, e.FullName, e.Department, e.JobTitle })
++                    .ToListAsync())
++                    .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
++                    .ToList();
++            var employeeLookup = employees
++                .Concat(pmEmployees.Where(p => employees.All(e => e.Id != p.Id)))
++                .ToList();
+             _staff = users
+                 .Select(u => new { u, Emp = employees.FirstOrDefault(e => e.Id == u.EmployeeId) })
+                 .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
+-                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "" })
++                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = string.Equals(x.u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase) })
++                .OrderBy(s => s.FullName)
++                .ToList();
++            var pmStaff = users
++                .Where(u => string.Equals(u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase))
++                .Select(u => new { u, Emp = employeeLookup.FirstOrDefault(e => e.Id == u.EmployeeId) })
++                .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
++                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = true })
++                .ToList();
++            _inviteStaff = _staff
++                .Concat(pmStaff.Where(p => _staff.All(s => s.UserId != p.UserId)))
+                 .OrderBy(s => s.FullName)
+                 .ToList();
+         }
+         catch
+         {
+             _staff = new();
++            _inviteStaff = new();
+             _factoryBranchMissing = true;
+         }
+     }
+@@ -2014,10 +2046,10 @@ else
+             Snackbar.Add("حدد تاريخ الاجتماع وساعته قبل إرسال الدعوة.", Severity.Warning);
+             return;
+         }
+-        var person = _staff.FirstOrDefault(s => s.UserId == _inviteId);
+-        if (person == null)
++        var people = _inviteStaff.Where(s => _inviteIds.Contains(s.UserId)).ToList();
++        if (people.Count == 0)
+         {
+-            Snackbar.Add("اختر مدعوًا من فرع المصنع.", Severity.Warning);
++            Snackbar.Add("اختر موظفًا واحدًا على الأقل لإرسال الدعوة.", Severity.Warning);
+             return;
+         }
+         _saving = true;
+@@ -2032,29 +2064,37 @@ else
+                 Db.ProductionPlanMeetings.Add(meeting);
+             if (meeting.MeetingId == 0)
+                 await Db.SaveChangesAsync();
+-            if (await Db.ProductionPlanAttendees.AnyAsync(a => a.MeetingId == meeting.MeetingId && a.UserId == person.UserId))
++            var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
++            var invited = 0;
++            foreach (var person in people)
+             {
+-                Snackbar.Add("هذا الموظف مدعو بالفعل.", Severity.Info);
+-                return;
++                if (person.UserId == _userId) continue;
++                if (await Db.ProductionPlanAttendees.AnyAsync(a => a.MeetingId == meeting.MeetingId && a.UserId == person.UserId))
++                    continue;
++                Db.ProductionPlanAttendees.Add(new ProductionPlanAttendee
++                {
++                    MeetingId = meeting.MeetingId,
++                    UserId = person.UserId,
++                    EmployeeName = person.FullName,
++                    Department = person.Department,
++                    JobTitle = person.JobTitle,
++                    Status = "Invited"
++                });
++                await Db.SaveChangesAsync();
++                await NotifyUserAsync(person.UserId, "اجتماع خطة الإنتاج", $"خطة إنتاج {_customer}: مدعو لاجتماع الخطة يوم {when}. موافقتك لازمة قبل تحديد مدد المراحل.");
++                invited++;
+             }
+-            Db.ProductionPlanAttendees.Add(new ProductionPlanAttendee
++            if (invited == 0)
+             {
+-                MeetingId = meeting.MeetingId,
+-                UserId = person.UserId,
+-                EmployeeName = person.FullName,
+-                Department = person.Department,
+-                JobTitle = person.JobTitle,
+-                Status = "Invited"
+-            });
+-            await Db.SaveChangesAsync();
+-            var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
+-            await NotifyUserAsync(person.UserId, "اجتماع خطة الإنتاج", $"{_number}: مدعو لاجتماع الخطة يوم {when}. موافقتك لازمة قبل تحديد مدد المراحل.");
++                Snackbar.Add("الموظفون المختارون مدعوون بالفعل.", Severity.Info);
++                return;
++            }
+             if (changed)
+             {
+-                foreach (var attendee in _attendees.Where(a => a.UserId != person.UserId))
+-                    await NotifyUserAsync(attendee.UserId, "تغيير موعد الاجتماع", $"{_number}: موعد اجتماع الخطة أصبح {when}.");
++                foreach (var attendee in _attendees)
++                    await NotifyUserAsync(attendee.UserId, "تغيير موعد الاجتماع", $"خطة إنتاج {_customer}: موعد اجتماع الخطة أصبح {when}.");
+             }
+-            _inviteId = 0;
++            _inviteIds = new HashSet<int>();
+             Snackbar.Add("تم إرسال الدعوة.", Severity.Success);
+             _seen = -1;
+             await LoadAsync();
+@@ -3062,6 +3102,7 @@ else
+         public string FullName { get; set; } = "";
+         public string Department { get; set; } = "";
+         public string JobTitle { get; set; } = "";
++        public bool IsProductionManager { get; set; }
+         public string Label => FullName + (string.IsNullOrWhiteSpace(Department) ? "" : " — " + Department);
+     }
+ }
+diff --git a/Components/Pages/Production/ProductionStageFollowPage.razor b/Components/Pages/Production/ProductionStageFollowPage.razor
+index 96f7dac..ea1fe7b 100644
+--- a/Components/Pages/Production/ProductionStageFollowPage.razor
++++ b/Components/Pages/Production/ProductionStageFollowPage.razor
+@@ -240,7 +240,7 @@ else
+         var factory = user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager);
+         _factoryManager = user.IsInRole(SystemRoles.FactoryManager);
+         _productionManager = user.IsInRole(SystemRoles.ProductionManager);
+-        _canView = admin || factory || _productionManager || user.IsInRole(SystemRoles.PlanningManager);
++        _canView = admin || factory || _productionManager || user.IsInRole(SystemRoles.PlanningManager) || user.IsInRole(SystemRoles.ProductionOfficer);
+         var snapshot = await Schedule.LoadFollowAsync();
+         _needsScript = snapshot.NeedsScript;
+         _returnsReady = snapshot.ReturnsReady;
+diff --git a/Components/Shared/SidebarNav.razor b/Components/Shared/SidebarNav.razor
+index 447a6cf..1d80091 100644
+--- a/Components/Shared/SidebarNav.razor
++++ b/Components/Shared/SidebarNav.razor
+@@ -64,7 +64,7 @@
+     }
+ 
+     @* ========== تكاليف عروض الأسعار (دور المصنع) ========== *@
+-    @if (CurrentUser?.IsInRole("ProductionManager") == true || CurrentUser?.IsInRole("factory") == true || CurrentUser?.IsInRole("FactoryManager") == true || CurrentUser?.IsInRole("Admin") == true)
++    @if (CurrentUser?.IsInRole("ProductionManager") == true || CurrentUser?.IsInRole("ProductionOfficer") == true || CurrentUser?.IsInRole("factory") == true || CurrentUser?.IsInRole("FactoryManager") == true || CurrentUser?.IsInRole("Admin") == true)
+     {
+         <MudNavGroup Title="المصنع"
+                      Icon="@Icons.Material.Rounded.PrecisionManufacturing"
+diff --git a/DTOS/InvoiceDto.cs b/DTOS/InvoiceDto.cs
+index 360f813..88acf66 100644
+--- a/DTOS/InvoiceDto.cs
++++ b/DTOS/InvoiceDto.cs
+@@ -540,6 +540,7 @@ public static class SystemRoles
+     public const string Account = "Account";
+     public const string SocialManager = "SocialManager";
+     public const string ProductionManager = "ProductionManager";
++    public const string ProductionOfficer = "ProductionOfficer";
+     public const string PlanningManager = "PlanningManager";
+     public const string FactoryManager = "FactoryManager";
+     public const string DeliveryOfficer = "DeliveryOfficer";
+diff --git a/Services/SystemRoleCatalog.cs b/Services/SystemRoleCatalog.cs
+index b468ecd..5186952 100644
+--- a/Services/SystemRoleCatalog.cs
++++ b/Services/SystemRoleCatalog.cs
+@@ -12,6 +12,7 @@ public static class SystemRoleCatalog
+         ("Account", "محاسب"),
+         ("FactoryManager", "مدير المصنع"),
+         ("ProductionManager", "مدير الإنتاج"),
++        ("ProductionOfficer", "مسئول الإنتاج"),
+         ("PlanningManager", "مدير التخطيط"),
+         ("factory", "مصنع"),
+         ("DesignEngineer", "مهندس تصميم"),
