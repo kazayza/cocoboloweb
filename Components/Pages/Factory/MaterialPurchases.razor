@@ -17,59 +17,96 @@
 
 @if (_isLoading)
 {
-    <div class="loading-wrap">
+    <div class="mat-state mat-loading">
         <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
-        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل فواتير شراء الخامات...</MudText>
+        <p>جاري تحميل فواتير شراء الخامات...</p>
     </div>
 }
 else if (!_canView)
 {
-    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
-        غير مسموح لك بعرض هذه الشاشة.
-    </MudAlert>
+    <div class="mat-state mat-loading">
+        <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+        <h3>غير مصرح بالوصول</h3>
+        <p>غير مسموح لك بعرض هذه الشاشة.</p>
+    </div>
 }
 else
 {
-    <div dir="rtl" class="pa-4">
-        <div class="d-flex align-center justify-space-between flex-wrap gap-3 mb-4">
-            <div class="d-flex align-center gap-3">
-                <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Large" Color="Color.Primary" />
+    <div dir="rtl" class="mat-page">
+        <header class="mat-header">
+            <div class="mat-header-left">
+                <div class="mat-icon"><MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" /></div>
                 <div>
-                    <MudText Typo="Typo.h5">فواتير شراء الخامات</MudText>
-                    <MudText Typo="Typo.body2" Class="mud-text-secondary">مشتريات خامات المصنع — مستندات مستقلة لا تظهر في فواتير الشراء العامة</MudText>
+                    <h1>فواتير شراء الخامات</h1>
+                    <p>مشتريات خامات المصنع — مستندات مستقلة لا تظهر في فواتير الشراء العامة</p>
                 </div>
             </div>
-            @if (_canWrite)
+            <div class="mat-header-actions">
+                <div class="mat-stats">
+                    <div><span>الفواتير</span><strong>@_invoices.Count</strong></div>
+                    <div><span>مستلَمة</span><strong>@_invoices.Count(i => i.IsReceived)</strong></div>
+                    <div><span>بانتظار الاستلام</span><strong>@_invoices.Count(i => !i.IsReceived && i.Status != "Cancelled")</strong></div>
+                </div>
+                @if (_canWrite)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary"
+                               StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases/new"))">
+                        فاتورة جديدة
+                    </MudButton>
+                }
+            </div>
+        </header>
+
+        <section class="mat-panel mat-filter">
+            <div class="mat-filter-grid">
+                <div class="mat-field">
+                    <span class="mat-field-label">من تاريخ</span>
+                    <div class="mat-field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Event" Class="mat-field-icon" />
+                        <MudDatePicker @bind-Date="_from" Variant="Variant.Text" Clearable="true" Class="bare-field" />
+                    </div>
+                </div>
+                <div class="mat-field">
+                    <span class="mat-field-label">إلى تاريخ</span>
+                    <div class="mat-field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Event" Class="mat-field-icon" />
+                        <MudDatePicker @bind-Date="_to" Variant="Variant.Text" Clearable="true" Class="bare-field" />
+                    </div>
+                </div>
+                <div class="mat-field">
+                    <span class="mat-field-label">حالة الاستلام</span>
+                    <div class="mat-status-chips">
+                        <button type="button" class="@(_receivedFilter == null ? "on" : "")" @onclick="@(() => _receivedFilter = null)">الكل</button>
+                        <button type="button" class="@(_receivedFilter == true ? "on good" : "")" @onclick="@(() => _receivedFilter = true)">مستلَمة</button>
+                        <button type="button" class="@(_receivedFilter == false ? "on" : "")" @onclick="@(() => _receivedFilter = false)">بانتظار الاستلام</button>
+                    </div>
+                </div>
+                <div class="mat-field">
+                    <MudButton Variant="Variant.Outlined" OnClick="LoadAsync" FullWidth="true" Class="mat-btn-outline mat-search-btn">بحث</MudButton>
+                </div>
+            </div>
+            @if (_from.HasValue || _to.HasValue || _receivedFilter.HasValue)
             {
-                <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                           StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases/new"))">
-                    فاتورة جديدة
-                </MudButton>
+                <div class="mat-active-filters">
+                    @if (_from.HasValue)
+                    {
+                        <button type="button" class="mat-tag" @onclick="@(async () => { _from = null; await LoadAsync(); })">من: @_from.Value.ToString("yyyy/MM/dd") <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (_to.HasValue)
+                    {
+                        <button type="button" class="mat-tag" @onclick="@(async () => { _to = null; await LoadAsync(); })">إلى: @_to.Value.ToString("yyyy/MM/dd") <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    @if (_receivedFilter.HasValue)
+                    {
+                        <button type="button" class="mat-tag" @onclick="@(async () => { _receivedFilter = null; await LoadAsync(); })">الاستلام: @(_receivedFilter.Value ? "مستلَمة" : "بانتظار الاستلام") <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
+                    }
+                    <button type="button" class="mat-clear-all" @onclick="@(async () => { _from = null; _to = null; _receivedFilter = null; await LoadAsync(); })">مسح الكل</button>
+                </div>
             }
-        </div>
+        </section>
 
-        <MudPaper Class="pa-3 mb-4" Elevation="1">
-            <MudGrid Spacing="2">
-                <MudItem xs="12" md="3">
-                    <MudDatePicker @bind-Date="_from" Label="من تاريخ" Variant="Variant.Outlined" Clearable="true" />
-                </MudItem>
-                <MudItem xs="12" md="3">
-                    <MudDatePicker @bind-Date="_to" Label="إلى تاريخ" Variant="Variant.Outlined" Clearable="true" />
-                </MudItem>
-                <MudItem xs="12" md="3">
-                    <MudSelect T="bool?" @bind-Value="_receivedFilter" Label="حالة الاستلام" Variant="Variant.Outlined" Clearable="true">
-                        <MudSelectItem T="bool?" Value="@((bool?)true)">مستلَمة</MudSelectItem>
-                        <MudSelectItem T="bool?" Value="@((bool?)false)">بانتظار الاستلام</MudSelectItem>
-                    </MudSelect>
-                </MudItem>
-                <MudItem xs="12" md="3" Class="d-flex align-end">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadAsync" FullWidth="true">بحث</MudButton>
-                </MudItem>
-            </MudGrid>
-        </MudPaper>
-
-        <MudPaper Elevation="1">
-            <MudTable Items="_invoices" Dense="true" Hover="true" Striped="true" Breakpoint="Breakpoint.Md" Elevation="0">
+        <div class="mat-panel mat-table-wrap">
+            <MudTable Items="_invoices" Dense="true" Hover="true" Striped="true" Breakpoint="Breakpoint.Md" Elevation="0" Class="mat-table">
                 <HeaderContent>
                     <MudTh>رقم الفاتورة</MudTh>
                     <MudTh>التاريخ</MudTh>
@@ -119,18 +156,63 @@ else
                     </MudTd>
                 </RowTemplate>
                 <NoRecordsContent>
-                    <div class="pa-6 d-flex flex-column align-center gap-2">
-                        <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Large" />
-                        <span>لا توجد فواتير شراء خامات مطابقة</span>
+                    <div class="mat-state">
+                        <MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" />
+                        <p>لا توجد فواتير شراء خامات مطابقة</p>
                     </div>
                 </NoRecordsContent>
             </MudTable>
-        </MudPaper>
+        </div>
     </div>
 }
 
 <style>
-    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+    .mat-page { padding: 1.5rem 1.75rem 2.5rem; color: var(--mud-palette-text-primary); }
+    .mat-header { background: var(--mud-palette-drawer-background); border-bottom: 3px solid var(--gold); border-radius: var(--radius-lg); padding: 1.3rem 1.5rem; margin-bottom: 1.1rem; box-shadow: var(--shadow-lg); display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap; }
+    .mat-header-left { display: flex; align-items: center; gap: 1rem; min-width: 0; }
+    .mat-icon { width: 58px; height: 58px; flex: none; border-radius: var(--radius-lg); display: grid; place-items: center; color: var(--gold); background: var(--gold-subtle); border: 1px solid var(--gold-border); }
+    .mat-icon .mud-icon-root { font-size: 1.8rem; }
+    .mat-header h1 { margin: 0; color: var(--mud-palette-drawer-text); font-size: 1.5rem; font-weight: 800; }
+    .mat-header p { margin: 0.3rem 0 0; color: var(--mud-palette-drawer-text); opacity: 0.75; line-height: 1.7; max-width: 46rem; }
+    .mat-header-actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+    .mat-stats { display: flex; gap: 0.55rem; flex-wrap: wrap; }
+    .mat-stats div { min-width: 76px; height: 58px; border-radius: var(--radius-lg); background: var(--gold-subtle); border: 1px solid var(--gold-border); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 0.5rem; }
+    .mat-stats span { color: var(--mud-palette-drawer-text); opacity: 0.8; font-size: 0.68rem; font-weight: 700; }
+    .mat-stats strong { color: var(--gold); font-size: 1.15rem; line-height: 1.15; }
+    .dh-btn-primary { background: linear-gradient(135deg, var(--gold), var(--gold-dark)) !important; color: var(--mud-palette-drawer-background) !important; font-weight: 700 !important; border-radius: 12px !important; padding: 0.65rem 1.25rem !important; box-shadow: 0 8px 20px var(--gold-subtle-hover) !important; text-transform: none !important; min-height: 42px; }
+    .mat-btn-outline { background: transparent !important; color: var(--mud-palette-text-primary) !important; border: 1px solid var(--mud-palette-divider) !important; border-radius: 12px !important; padding: 0.65rem 1.25rem !important; text-transform: none !important; font-weight: 600 !important; }
+    .mat-search-btn { height: 48px; }
+    .mat-panel { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+    .mat-filter { padding: 1rem; margin-bottom: 1rem; }
+    .mat-filter-grid { display: grid; grid-template-columns: repeat(4, minmax(180px, 1fr)); gap: 0.85rem; align-items: end; }
+    .mat-field-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary); font-size: 0.75rem; font-weight: 800; }
+    .mat-field-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; transition: var(--transition); }
+    .mat-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .mat-field-icon { color: var(--gold); font-size: 1.15rem; flex: none; }
+    .mat-status-chips { height: 48px; display: flex; padding: 4px; gap: 4px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; }
+    .mat-status-chips button { flex: 1; border: 0; background: transparent; color: var(--mud-palette-text-secondary); border-radius: 9px; font-weight: 800; cursor: pointer; font-family: inherit; }
+    .mat-status-chips button.on { background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); }
+    .mat-status-chips button.on.good { background: var(--mud-palette-success); color: #fff; }
+    .mat-active-filters { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-top: 0.85rem; }
+    .mat-tag, .mat-clear-all { border: 0; cursor: pointer; border-radius: 999px; display: inline-flex; align-items: center; gap: 0.25rem; font-weight: 700; font-family: inherit; }
+    .mat-tag { background: var(--gold-subtle); color: var(--mud-palette-text-primary); padding: 0.28rem 0.55rem 0.28rem 0.75rem; }
+    .mat-clear-all { background: transparent; color: var(--mud-palette-error); padding: 0.28rem 0.4rem; }
+    .mat-table-wrap { overflow: hidden; }
+    .mat-state { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; text-align: center; color: var(--mud-palette-text-secondary); padding: 1.5rem; }
+    .mat-state h3 { margin: 0; color: var(--mud-palette-text-primary); }
+    .mat-state p { margin: 0; }
+    .mat-state .mud-icon-root { font-size: 2.4rem; color: var(--gold); }
+    .mat-loading { min-height: 50vh; }
+    ::deep .bare-field { flex: 1; }
+    ::deep .bare-field .mud-input-control { margin: 0; }
+    ::deep .bare-field .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .bare-field .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
+    ::deep .bare-field .mud-input-underline:before, ::deep .bare-field .mud-input-underline:after { display: none; }
+    ::deep .mat-table th { color: var(--mud-palette-text-secondary); font-weight: 800; font-size: 0.72rem; }
+    ::deep .mat-table thead tr { background: var(--mud-palette-background-grey); border-bottom: 2px solid var(--mud-palette-divider); }
+    ::deep .mat-table tbody tr:hover { background: var(--gold-subtle); }
+    @@media (max-width: 1100px) { .mat-filter-grid { grid-template-columns: 1fr 1fr; } }
+    @@media (max-width: 700px) { .mat-page { padding: 1rem; } .mat-filter-grid { grid-template-columns: 1fr; } }
 </style>
 
 @code {
