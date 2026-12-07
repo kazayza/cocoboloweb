@@ -21,6 +21,14 @@ QuestPDF.Settings.License = LicenseType.Community;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// ── قياس أداء اختياري (مغلق افتراضيًا) — شوف Helpers/PerfLog.cs ──
+PerfLog.Configure(
+    builder.Configuration.GetValue<bool>("PerfLog:Enabled"),
+    builder.Configuration.GetValue<int?>("PerfLog:SlowMs") ?? 200,
+    builder.Environment.ContentRootPath);
+if (PerfLog.Enabled)
+    builder.Services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, PerfCircuitHandler>();
+
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "DataProtection-Keys")))
     .SetApplicationName("COCOBOLOERP");
@@ -60,7 +68,10 @@ builder.Services.AddMemoryCache();
 builder.Services.AddScoped<CacheService>();
 
 builder.Services.AddDbContextFactory<db24804Context>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+{
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"));
+    if (PerfLog.Enabled) options.AddInterceptors(new PerfSlowQueryInterceptor());
+});
 
 builder.Services.AddScoped(sp => 
     sp.GetRequiredService<IDbContextFactory<db24804Context>>().CreateDbContext());
