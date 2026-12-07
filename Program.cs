@@ -236,6 +236,8 @@ builder.Services.AddScoped<IPriceListService,        PriceListService>();
 builder.Services.AddScoped<IProductImportService,    ProductImportService>(); // 🌐 استيراد منتجات الموقع
 builder.Services.AddScoped<IWarehouseService, WarehouseService>();
 builder.Services.AddScoped<IStockService, StockService>();
+builder.Services.AddScoped<IMaterialService, MaterialService>(); // 🧱 وحدة الخامات — المرحلة الأولى
+builder.Services.AddScoped<IMaterialPurchaseService, MaterialPurchaseService>(); // 🧾 فواتير شراء الخامات واستلامها
 builder.Services.AddScoped<GlobalSearchService>();
 builder.Services.AddScoped<ICrmDashboardService, CrmDashboardService>();
 builder.Services.AddScoped<IMarketingDashboardService, MarketingDashboardService>();

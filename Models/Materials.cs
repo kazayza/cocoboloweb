@@ -1,0 +1,207 @@
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+
+namespace COCOBOLOERPNEW.Models;
+
+// ============================================================
+// وحدة الخامات — المرحلة الأولى
+// كيانات مستقلة تمامًا: لا صفوف في Products ولا في Transactions.
+// ============================================================
+
+[Table("Materials")]
+public class Material
+{
+    [Key]
+    public int MaterialId { get; set; }
+
+    [MaxLength(50)]
+    public string Code { get; set; } = "";
+
+    [MaxLength(200)]
+    public string Name { get; set; } = "";
+
+    [MaxLength(50)]
+    public string Unit { get; set; } = "";
+
+    public bool IsActive { get; set; } = true;
+
+    [MaxLength(500)]
+    public string? Notes { get; set; }
+
+    [MaxLength(100)]
+    public string CreatedBy { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; }
+}
+
+[Table("MaterialWarehouses")]
+public class MaterialWarehouse
+{
+    [Key]
+    public int WarehouseId { get; set; }
+
+    [MaxLength(100)]
+    public string CreatedBy { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; }
+}
+
+[Table("MaterialStockLevels")]
+public class MaterialStockLevel
+{
+    [Key]
+    public int MaterialStockLevelId { get; set; }
+
+    public int MaterialId { get; set; }
+
+    public int WarehouseId { get; set; }
+
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal Quantity { get; set; }
+
+    public DateTime LastUpdatedAt { get; set; }
+
+    [MaxLength(100)]
+    public string CreatedBy { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; }
+}
+
+[Table("MaterialStockMovements")]
+public class MaterialStockMovement
+{
+    [Key]
+    public int MovementId { get; set; }
+
+    public int MaterialId { get; set; }
+
+    public int WarehouseId { get; set; }
+
+    [MaxLength(10)]
+    public string TransactionType { get; set; } = "In";
+
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal Quantity { get; set; }
+
+    public DateTime MovementDate { get; set; }
+
+    public int? ReferenceId { get; set; }
+
+    [MaxLength(50)]
+    public string? ReferenceType { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? UnitPrice { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? TotalAmount { get; set; }
+
+    [MaxLength(500)]
+    public string? Notes { get; set; }
+
+    [MaxLength(100)]
+    public string CreatedBy { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; }
+}
+
+[Table("MaterialPurchaseInvoices")]
+public class MaterialPurchaseInvoice
+{
+    [Key]
+    public int InvoiceId { get; set; }
+
+    [MaxLength(20)]
+    public string InvoiceNumber { get; set; } = "";
+
+    public int PartyId { get; set; }
+
+    public int WarehouseId { get; set; }
+
+    public DateTime InvoiceDate { get; set; }
+
+    [MaxLength(100)]
+    public string? SupplierInvoiceNumber { get; set; }
+
+    public DateTime? DueDate { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal TotalAmount { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal DiscountAmount { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal GrandTotal { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal PaidAmount { get; set; }
+
+    [MaxLength(20)]
+    public string Status { get; set; } = "Open";
+
+    public bool IsReceived { get; set; }
+
+    public DateTime? ReceivedAt { get; set; }
+
+    [MaxLength(100)]
+    public string? ReceivedBy { get; set; }
+
+    [MaxLength(500)]
+    public string? ReceivedNotes { get; set; }
+
+    [MaxLength(500)]
+    public string? Notes { get; set; }
+
+    [MaxLength(100)]
+    public string CreatedBy { get; set; } = "";
+
+    public DateTime CreatedAt { get; set; }
+
+    [MaxLength(100)]
+    public string? EditBy { get; set; }
+
+    public DateTime? EditAt { get; set; }
+}
+
+[Table("MaterialPurchaseInvoiceLines")]
+public class MaterialPurchaseInvoiceLine
+{
+    [Key]
+    public int LineId { get; set; }
+
+    public int InvoiceId { get; set; }
+
+    public int MaterialId { get; set; }
+
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal Quantity { get; set; }
+
+    [MaxLength(50)]
+    public string Unit { get; set; } = "";
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal UnitPrice { get; set; }
+
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal LineTotal { get; set; }
+
+    [MaxLength(500)]
+    public string? Notes { get; set; }
+}
+
+/// <summary>أنواع مرجع حركات مخزون الخامات المعتمدة والمحجوزة.</summary>
+public static class MaterialReferenceTypes
+{
+    // المرحلة الأولى
+    public const string PurchaseReceipt = "MaterialPurchaseReceipt";
+    public const string OpeningBalance = "MaterialOpeningBalance";
+
+    // محجوزة للمرحلة الثانية — لا تُستخدم في المرحلة الأولى
+    public const string Issue = "MaterialIssue";
+    public const string Return = "MaterialReturn";
+    public const string TransferOut = "MaterialTransferOut";
+    public const string TransferIn = "MaterialTransferIn";
+    public const string CountAdjustmentIn = "MaterialCountAdjustmentIn";
+    public const string CountAdjustmentOut = "MaterialCountAdjustmentOut";
+}

@@ -1,0 +1,178 @@
+@page "/factory/material-stock"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialService MaterialService
+@inject AuthenticationStateProvider AuthProvider
+
+<PageTitle>أرصدة الخامات وحركاتها</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="loading-wrap">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل أرصدة الخامات...</MudText>
+    </div>
+}
+else if (!_canView)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
+        غير مسموح لك بعرض هذه الشاشة.
+    </MudAlert>
+}
+else
+{
+    <div dir="rtl" class="pa-4">
+        <div class="d-flex align-center gap-3 mb-4">
+            <MudIcon Icon="@Icons.Material.Filled.Warehouse" Size="Size.Large" Color="Color.Primary" />
+            <div>
+                <MudText Typo="Typo.h5">أرصدة الخامات وحركاتها</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">أرصدة وحركات مخازن الخامات فقط — منفصلة عن مخزون المنتجات</MudText>
+            </div>
+        </div>
+
+        <MudPaper Class="pa-3 mb-4" Elevation="1">
+            <MudSelect T="int" Value="_warehouseId" ValueChanged="OnWarehouseChanged" Label="مخزن الخامات" Variant="Variant.Outlined">
+                @foreach (var w in _warehouses)
+                {
+                    <MudSelectItem T="int" Value="@w.WarehouseId">@w.WarehouseName</MudSelectItem>
+                }
+            </MudSelect>
+        </MudPaper>
+
+        @if (_warehouses.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info">لا توجد مخازن خامات معيّنة بعد. التعيين من شاشة كتالوج الخامات (للأدمن).</MudAlert>
+        }
+        else
+        {
+            <MudTabs Elevation="1" Rounded="true" ApplyEffectsToContainer="true">
+                <MudTabPanel Text="الأرصدة" Icon="@Icons.Material.Filled.Inventory2">
+                    <MudTable Items="_levels" Dense="true" Hover="true" Striped="true" Elevation="0" Breakpoint="Breakpoint.Md">
+                        <HeaderContent>
+                            <MudTh>الكود</MudTh>
+                            <MudTh>الخامة</MudTh>
+                            <MudTh>الوحدة</MudTh>
+                            <MudTh>الرصيد الحالي</MudTh>
+                            <MudTh>آخر تحديث</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd>@context.MaterialCode</MudTd>
+                            <MudTd><strong>@context.MaterialName</strong></MudTd>
+                            <MudTd>@context.Unit</MudTd>
+                            <MudTd>@context.Quantity.ToString("N3")</MudTd>
+                            <MudTd>@context.LastUpdatedAt.ToString("yyyy/MM/dd HH:mm")</MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent>
+                            <div class="pa-4">لا توجد أرصدة في هذا المخزن بعد.</div>
+                        </NoRecordsContent>
+                    </MudTable>
+                </MudTabPanel>
+
+                <MudTabPanel Text="الحركات" Icon="@Icons.Material.Filled.SwapHoriz">
+                    <MudTable Items="_movements" Dense="true" Hover="true" Striped="true" Elevation="0" Breakpoint="Breakpoint.Md">
+                        <HeaderContent>
+                            <MudTh>التاريخ</MudTh>
+                            <MudTh>الخامة</MudTh>
+                            <MudTh>النوع</MudTh>
+                            <MudTh>الكمية</MudTh>
+                            <MudTh>المرجع</MudTh>
+                            @if (_canSeePrices)
+                            {
+                                <MudTh>سعر الوحدة</MudTh>
+                                <MudTh>الإجمالي</MudTh>
+                            }
+                            <MudTh>المنفّذ</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd>@context.MovementDate.ToString("yyyy/MM/dd HH:mm")</MudTd>
+                            <MudTd>@context.MaterialCode — @context.MaterialName</MudTd>
+                            <MudTd>
+                                @if (context.TransactionType == "In")
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">دخول</MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">خروج</MudChip>
+                                }
+                            </MudTd>
+                            <MudTd>@context.Quantity.ToString("N3") @context.Unit</MudTd>
+                            <MudTd>@ReferenceText(context)</MudTd>
+                            @if (_canSeePrices)
+                            {
+                                <MudTd>@(context.UnitPrice?.ToString("N2") ?? "—")</MudTd>
+                                <MudTd>@(context.TotalAmount?.ToString("N2") ?? "—")</MudTd>
+                            }
+                            <MudTd>@(context.CreatedBy ?? "—")</MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent>
+                            <div class="pa-4">لا توجد حركات في هذا المخزن بعد.</div>
+                        </NoRecordsContent>
+                    </MudTable>
+                </MudTabPanel>
+            </MudTabs>
+        }
+    </div>
+}
+
+<style>
+    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+</style>
+
+@code {
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canSeePrices;
+    private int _warehouseId;
+    private List<MaterialWarehouseDto> _warehouses = new();
+    private List<MaterialStockLevelDto> _levels = new();
+    private List<MaterialStockMovementDto> _movements = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _canView = MaterialGates.CanViewStock(user);
+        _canSeePrices = MaterialGates.CanSeeMovementPrices(user);
+        if (_canView)
+        {
+            _warehouses = await MaterialService.GetDesignatedWarehousesAsync();
+            if (_warehouses.Count > 0)
+            {
+                _warehouseId = _warehouses[0].WarehouseId;
+                await LoadWarehouseAsync();
+            }
+        }
+        _isLoading = false;
+    }
+
+    private async Task OnWarehouseChanged(int warehouseId)
+    {
+        _warehouseId = warehouseId;
+        await LoadWarehouseAsync();
+    }
+
+    private async Task LoadWarehouseAsync()
+    {
+        _levels = await MaterialService.GetStockLevelsAsync(_warehouseId);
+        _movements = await MaterialService.GetStockMovementsAsync(_warehouseId);
+    }
+
+    private static string ReferenceText(MaterialStockMovementDto movement)
+    {
+        var type = movement.ReferenceType switch
+        {
+            MaterialReferenceTypes.PurchaseReceipt => "استلام فاتورة شراء خامات",
+            MaterialReferenceTypes.OpeningBalance => "رصيد افتتاحي",
+            _ => movement.ReferenceType ?? "—"
+        };
+        return movement.ReferenceId.HasValue ? $"{type} #{movement.ReferenceId}" : type;
+    }
+}

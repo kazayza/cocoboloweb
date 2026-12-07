@@ -1,0 +1,168 @@
+@page "/factory/material-purchases"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialPurchaseService PurchaseService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+
+<PageTitle>فواتير شراء الخامات</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="loading-wrap">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل فواتير شراء الخامات...</MudText>
+    </div>
+}
+else if (!_canView)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
+        غير مسموح لك بعرض هذه الشاشة.
+    </MudAlert>
+}
+else
+{
+    <div dir="rtl" class="pa-4">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-3 mb-4">
+            <div class="d-flex align-center gap-3">
+                <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Large" Color="Color.Primary" />
+                <div>
+                    <MudText Typo="Typo.h5">فواتير شراء الخامات</MudText>
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">مشتريات خامات المصنع — مستندات مستقلة لا تظهر في فواتير الشراء العامة</MudText>
+                </div>
+            </div>
+            @if (_canWrite)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Add" OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases/new"))">
+                    فاتورة جديدة
+                </MudButton>
+            }
+        </div>
+
+        <MudPaper Class="pa-3 mb-4" Elevation="1">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="3">
+                    <MudDatePicker @bind-Date="_from" Label="من تاريخ" Variant="Variant.Outlined" Clearable="true" />
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudDatePicker @bind-Date="_to" Label="إلى تاريخ" Variant="Variant.Outlined" Clearable="true" />
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudSelect T="bool?" @bind-Value="_receivedFilter" Label="حالة الاستلام" Variant="Variant.Outlined" Clearable="true">
+                        <MudSelectItem T="bool?" Value="@((bool?)true)">مستلَمة</MudSelectItem>
+                        <MudSelectItem T="bool?" Value="@((bool?)false)">بانتظار الاستلام</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="3" Class="d-flex align-end">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadAsync" FullWidth="true">بحث</MudButton>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudPaper Elevation="1">
+            <MudTable Items="_invoices" Dense="true" Hover="true" Striped="true" Breakpoint="Breakpoint.Md" Elevation="0">
+                <HeaderContent>
+                    <MudTh>رقم الفاتورة</MudTh>
+                    <MudTh>التاريخ</MudTh>
+                    <MudTh>المورّد</MudTh>
+                    <MudTh>مخزن الوجهة</MudTh>
+                    <MudTh>البنود</MudTh>
+                    <MudTh>الإجمالي</MudTh>
+                    <MudTh>الاستلام</MudTh>
+                    <MudTh>الحالة</MudTh>
+                    <MudTh>إجراءات</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd><strong>@context.InvoiceNumber</strong></MudTd>
+                    <MudTd>@context.InvoiceDate.ToString("yyyy/MM/dd")</MudTd>
+                    <MudTd>@(context.PartyName ?? "—")</MudTd>
+                    <MudTd>@(context.WarehouseName ?? "—")</MudTd>
+                    <MudTd>@context.LinesCount</MudTd>
+                    <MudTd>@context.GrandTotal.ToString("N2")</MudTd>
+                    <MudTd>
+                        @if (context.IsReceived)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">مستلَمة</MudChip>
+                        }
+                        else
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled">بانتظار الاستلام</MudChip>
+                        }
+                    </MudTd>
+                    <MudTd>
+                        @if (context.Status == "Cancelled")
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">ملغاة</MudChip>
+                        }
+                        else
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Filled">مفتوحة</MudChip>
+                        }
+                    </MudTd>
+                    <MudTd>
+                        <MudIconButton Icon="@Icons.Material.Filled.Visibility" Color="Color.Primary" Size="Size.Small"
+                                       OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{context.InvoiceId}"))" Title="عرض" />
+                        @if (_canWrite && !context.IsReceived && context.Status != "Cancelled")
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Cancel" Color="Color.Error" Size="Size.Small"
+                                           OnClick="@(() => CancelAsync(context.InvoiceId))" Title="إلغاء الفاتورة" />
+                        }
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <div class="pa-6 d-flex flex-column align-center gap-2">
+                        <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Large" />
+                        <span>لا توجد فواتير شراء خامات مطابقة</span>
+                    </div>
+                </NoRecordsContent>
+            </MudTable>
+        </MudPaper>
+    </div>
+}
+
+<style>
+    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+</style>
+
+@code {
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canWrite;
+    private string _userName = "system";
+    private DateTime? _from;
+    private DateTime? _to;
+    private bool? _receivedFilter;
+    private List<MaterialPurchaseInvoiceListDto> _invoices = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canView = MaterialGates.CanViewPurchaseInvoices(user);
+        _canWrite = MaterialGates.CanWritePurchaseInvoices(user);
+        if (_canView)
+            await LoadAsync();
+        _isLoading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        _invoices = await PurchaseService.GetInvoicesAsync(_from, _to, null, _receivedFilter);
+    }
+
+    private async Task CancelAsync(int invoiceId)
+    {
+        var result = await PurchaseService.CancelInvoiceAsync(invoiceId, _userName);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+}

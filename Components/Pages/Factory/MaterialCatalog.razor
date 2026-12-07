@@ -1,0 +1,270 @@
+@page "/factory/materials"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialService MaterialService
+@inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
+
+<PageTitle>كتالوج الخامات</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="loading-wrap">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل كتالوج الخامات...</MudText>
+    </div>
+}
+else if (!_canView)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
+        غير مسموح لك بعرض هذه الشاشة.
+    </MudAlert>
+}
+else
+{
+    <div dir="rtl" class="pa-4">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-3 mb-4">
+            <div class="d-flex align-center gap-3">
+                <MudIcon Icon="@Icons.Material.Filled.Category" Size="Size.Large" Color="Color.Primary" />
+                <div>
+                    <MudText Typo="Typo.h5">كتالوج الخامات</MudText>
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">الخامات المرمّزة للمصنع — كود واسم ووحدة، بلا أسعار</MudText>
+                </div>
+            </div>
+            @if (_canManage)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Add" OnClick="OpenAddDialog">
+                    إضافة خامة
+                </MudButton>
+            }
+        </div>
+
+        <MudPaper Class="pa-3 mb-4" Elevation="1">
+            <MudTextField T="string" @bind-Value="_search" Label="بحث بالكود أو الاسم"
+                          Variant="Variant.Outlined" Immediate="true" DebounceInterval="300"
+                          OnDebounceIntervalElapsed="LoadAsync" Adornment="Adornment.Start"
+                          AdornmentIcon="@Icons.Material.Filled.Search" />
+        </MudPaper>
+
+        <MudPaper Elevation="1">
+            <MudTable Items="_materials" Dense="true" Hover="true" Striped="true" Breakpoint="Breakpoint.Md" Elevation="0">
+                <HeaderContent>
+                    <MudTh>الكود</MudTh>
+                    <MudTh>الاسم</MudTh>
+                    <MudTh>الوحدة</MudTh>
+                    <MudTh>الحالة</MudTh>
+                    <MudTh>ملاحظات</MudTh>
+                    @if (_canManage)
+                    {
+                        <MudTh>إجراءات</MudTh>
+                    }
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd><strong>@context.Code</strong></MudTd>
+                    <MudTd>@context.Name</MudTd>
+                    <MudTd>@context.Unit</MudTd>
+                    <MudTd>
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                 Color="@(context.IsActive ? Color.Success : Color.Error)">
+                            @(context.IsActive ? "نشطة" : "موقوفة")
+                        </MudChip>
+                    </MudTd>
+                    <MudTd>@(context.Notes ?? "—")</MudTd>
+                    @if (_canManage)
+                    {
+                        <MudTd>
+                            <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small"
+                                           OnClick="@(() => OpenEditDialog(context))" Title="تعديل" />
+                        </MudTd>
+                    }
+                </RowTemplate>
+                <NoRecordsContent>
+                    <div class="pa-6 d-flex flex-column align-center gap-2">
+                        <MudIcon Icon="@Icons.Material.Filled.Category" Size="Size.Large" />
+                        <span>لا توجد خامات بعد</span>
+                    </div>
+                </NoRecordsContent>
+            </MudTable>
+        </MudPaper>
+
+        @if (_canViewDesignation)
+        {
+            <MudPaper Class="pa-4 mt-6" Elevation="1">
+                <MudText Typo="Typo.h6" Class="mb-1">تعيين مخازن الخامات</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
+                    مخازن فرع المصنع فقط تظهر هنا. التعيين وإلغاؤه للأدمن وحده.
+                </MudText>
+                <MudTable Items="_factoryWarehouses" Dense="true" Hover="true" Elevation="0">
+                    <HeaderContent>
+                        <MudTh>المخزن</MudTh>
+                        <MudTh>الموقع</MudTh>
+                        <MudTh>مخزن خامات؟</MudTh>
+                        @if (_isAdmin)
+                        {
+                            <MudTh>إجراءات</MudTh>
+                        }
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd><strong>@context.WarehouseName</strong></MudTd>
+                        <MudTd>@(context.Location ?? "—")</MudTd>
+                        <MudTd>
+                            @if (context.IsDesignated)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Filled">معيّن</MudChip>
+                            }
+                            else
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">غير معيّن</MudChip>
+                            }
+                        </MudTd>
+                        @if (_isAdmin)
+                        {
+                            <MudTd>
+                                @if (context.IsDesignated)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                                               OnClick="@(() => UndesignateAsync(context.WarehouseId))">إلغاء التعيين</MudButton>
+                                }
+                                else
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                                               OnClick="@(() => DesignateAsync(context.WarehouseId))">تعيين مخزن خامات</MudButton>
+                                }
+                            </MudTd>
+                        }
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        <div class="pa-4">لا توجد مخازن على فرع المصنع.</div>
+                    </NoRecordsContent>
+                </MudTable>
+            </MudPaper>
+        }
+    </div>
+}
+
+<MudDialog @bind-Visible="_showDialog" Options="_dialogOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(_editing.MaterialId == 0 ? "إضافة خامة" : "تعديل خامة")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2" Class="mt-1">
+            <MudItem xs="12" md="4">
+                <MudTextField T="string" @bind-Value="_editing.Code" Label="كود الخامة *" Variant="Variant.Outlined" Immediate="true" />
+            </MudItem>
+            <MudItem xs="12" md="8">
+                <MudTextField T="string" @bind-Value="_editing.Name" Label="اسم الخامة *" Variant="Variant.Outlined" Immediate="true" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudTextField T="string" @bind-Value="_editing.Unit" Label="وحدة القياس *" Variant="Variant.Outlined" Immediate="true" />
+            </MudItem>
+            <MudItem xs="12" md="8">
+                <MudTextField T="string" @bind-Value="_editing.Notes" Label="ملاحظات" Variant="Variant.Outlined" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudSwitch T="bool" @bind-Value="_editing.IsActive" Color="Color.Success" Label="الخامة نشطة" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Variant="Variant.Text" OnClick="CloseDialog">إلغاء</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_isSaving">حفظ</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<style>
+    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+</style>
+
+@code {
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canManage;
+    private bool _canViewDesignation;
+    private bool _isAdmin;
+    private string _userName = "system";
+    private string? _search;
+    private List<MaterialDto> _materials = new();
+    private List<MaterialWarehouseDto> _factoryWarehouses = new();
+
+    private bool _showDialog;
+    private bool _isSaving;
+    private MaterialDto _editing = new();
+    private readonly DialogOptions _dialogOptions = new() { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canView = MaterialGates.CanViewCatalog(user);
+        _canManage = MaterialGates.CanManageCatalog(user);
+        _canViewDesignation = MaterialGates.CanViewDesignation(user);
+        _isAdmin = MaterialGates.IsAdmin(user);
+        if (_canView)
+            await LoadAsync();
+        _isLoading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        _materials = await MaterialService.GetMaterialsAsync(_search);
+        if (_canViewDesignation)
+            _factoryWarehouses = await MaterialService.GetFactoryWarehousesAsync();
+    }
+
+    private void OpenAddDialog()
+    {
+        _editing = new MaterialDto { IsActive = true };
+        _showDialog = true;
+    }
+
+    private void OpenEditDialog(MaterialDto material)
+    {
+        _editing = new MaterialDto
+        {
+            MaterialId = material.MaterialId,
+            Code = material.Code,
+            Name = material.Name,
+            Unit = material.Unit,
+            IsActive = material.IsActive,
+            Notes = material.Notes
+        };
+        _showDialog = true;
+    }
+
+    private void CloseDialog() => _showDialog = false;
+
+    private async Task SaveAsync()
+    {
+        _isSaving = true;
+        var result = await MaterialService.SaveMaterialAsync(_editing, _userName);
+        _isSaving = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success)
+        {
+            _showDialog = false;
+            await LoadAsync();
+        }
+    }
+
+    private async Task DesignateAsync(int warehouseId)
+    {
+        var result = await MaterialService.DesignateWarehouseAsync(warehouseId, _userName);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+
+    private async Task UndesignateAsync(int warehouseId)
+    {
+        var result = await MaterialService.UndesignateWarehouseAsync(warehouseId, _userName);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+}

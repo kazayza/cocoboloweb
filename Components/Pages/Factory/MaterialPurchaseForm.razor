@@ -1,0 +1,332 @@
+@page "/factory/material-purchases/new"
+@page "/factory/material-purchases/{Id:int}"
+@page "/factory/material-purchases/{Id:int}/print"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialPurchaseService PurchaseService
+@inject IMaterialService MaterialService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>فاتورة شراء خامات</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="loading-wrap">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="mt-4">جاري التحميل...</MudText>
+    </div>
+}
+else if (!_canView)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
+        غير مسموح لك بعرض هذه الشاشة.
+    </MudAlert>
+}
+else if (_printMode)
+{
+    <div dir="rtl" class="pa-6 print-area">
+        <MudText Typo="Typo.h4" Class="mb-1">فاتورة شراء خامات</MudText>
+        <MudText Typo="Typo.body1" Class="mb-4">رقم الفاتورة: <strong>@_invoice.InvoiceNumber</strong></MudText>
+        <MudSimpleTable Dense="true" Bordered="true" Class="mb-4">
+            <tbody>
+                <tr><td><strong>المورّد</strong></td><td>@_invoice.PartyName</td><td><strong>التاريخ</strong></td><td>@_invoice.InvoiceDate.ToString("yyyy/MM/dd")</td></tr>
+                <tr><td><strong>مخزن الوجهة</strong></td><td>@_invoice.WarehouseName</td><td><strong>رقم فاتورة المورّد</strong></td><td>@(_invoice.SupplierInvoiceNumber ?? "—")</td></tr>
+                <tr><td><strong>تاريخ الاستحقاق</strong></td><td>@(_invoice.DueDate?.ToString("yyyy/MM/dd") ?? "—")</td><td><strong>الحالة</strong></td><td>@(_invoice.IsReceived ? "مستلَمة" : "بانتظار الاستلام")@(_invoice.Status == "Cancelled" ? " — ملغاة" : "")</td></tr>
+            </tbody>
+        </MudSimpleTable>
+        <MudSimpleTable Dense="true" Bordered="true" Striped="true">
+            <thead>
+                <tr><th>الكود</th><th>الخامة</th><th>الكمية</th><th>الوحدة</th><th>سعر الوحدة</th><th>الإجمالي</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var line in _invoice.Lines)
+                {
+                    <tr>
+                        <td>@line.MaterialCode</td>
+                        <td>@line.MaterialName</td>
+                        <td>@line.Quantity.ToString("N3")</td>
+                        <td>@line.Unit</td>
+                        <td>@line.UnitPrice.ToString("N2")</td>
+                        <td>@line.LineTotal.ToString("N2")</td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        <div class="mt-4">
+            <MudText>مجموع البنود: <strong>@_invoice.TotalAmount.ToString("N2")</strong></MudText>
+            <MudText>الخصم: <strong>@_invoice.DiscountAmount.ToString("N2")</strong></MudText>
+            <MudText Typo="Typo.h6">الإجمالي النهائي: @_invoice.GrandTotal.ToString("N2")</MudText>
+            @if (!string.IsNullOrWhiteSpace(_invoice.Notes))
+            {
+                <MudText Class="mt-2">ملاحظات: @_invoice.Notes</MudText>
+            }
+        </div>
+    </div>
+}
+else
+{
+    <div dir="rtl" class="pa-4">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-3 mb-4">
+            <div class="d-flex align-center gap-3">
+                <MudIcon Icon="@Icons.Material.Filled.ReceiptLong" Size="Size.Large" Color="Color.Primary" />
+                <div>
+                    <MudText Typo="Typo.h5">@(Id == 0 ? "فاتورة شراء خامات جديدة" : $"فاتورة شراء خامات {_invoice.InvoiceNumber}")</MudText>
+                    <MudText Typo="Typo.body2" Class="mud-text-secondary">الرقم الداخلي يُولَّد عند أول حفظ بصيغة MAT-…</MudText>
+                </div>
+            </div>
+            <div class="d-flex gap-2">
+                <MudButton Variant="Variant.Outlined" OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases"))">عودة للقائمة</MudButton>
+                @if (Id > 0)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print"
+                               OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{Id}/print"))">طباعة</MudButton>
+                }
+            </div>
+        </div>
+
+        @if (_readOnly && Id > 0)
+        {
+            <MudAlert Severity="Severity.Info" Class="mb-4">
+                @(_invoice.IsReceived ? "هذه الفاتورة مستلَمة — العرض للاطّلاع فقط." : _invoice.Status == "Cancelled" ? "هذه الفاتورة ملغاة — العرض للاطّلاع فقط." : "صلاحيتك للعرض فقط دون إنشاء أو تعديل.")
+            </MudAlert>
+        }
+
+        <MudPaper Class="pa-4 mb-4" Elevation="1">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="4">
+                    <MudAutocomplete T="PartyLookupDto" Label="المورّد *" Value="_supplier" ValueChanged="OnSupplierChanged"
+                                     SearchFunc="SearchSuppliers" ToStringFunc="@(p => p?.PartyName)"
+                                     Variant="Variant.Outlined" Disabled="_readOnly" Clearable="true"
+                                     Placeholder="ابحث باسم المورّد أو هاتفه" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudSelect T="int" @bind-Value="_invoice.WarehouseId" Label="مخزن الخامات الوجهة *" Variant="Variant.Outlined" Disabled="_readOnly">
+                        @foreach (var w in _warehouses)
+                        {
+                            <MudSelectItem T="int" Value="@w.WarehouseId">@w.WarehouseName</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudDatePicker @bind-Date="_invoiceDate" Label="تاريخ الفاتورة *" Variant="Variant.Outlined" Disabled="_readOnly" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_invoice.SupplierInvoiceNumber" Label="رقم فاتورة المورّد" Variant="Variant.Outlined" Disabled="_readOnly" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudDatePicker @bind-Date="_invoice.DueDate" Label="تاريخ الاستحقاق" Variant="Variant.Outlined" Disabled="_readOnly" Clearable="true" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_invoice.Notes" Label="ملاحظات" Variant="Variant.Outlined" Disabled="_readOnly" />
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        <MudPaper Class="pa-4" Elevation="1">
+            <div class="d-flex align-center justify-space-between mb-3">
+                <MudText Typo="Typo.h6">البنود</MudText>
+                @if (!_readOnly)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="AddLine">إضافة بند</MudButton>
+                }
+            </div>
+
+            <MudTable Items="_invoice.Lines" Dense="true" Hover="true" Elevation="0" Breakpoint="Breakpoint.Md">
+                <HeaderContent>
+                    <MudTh>الخامة</MudTh>
+                    <MudTh>الكمية</MudTh>
+                    <MudTh>الوحدة</MudTh>
+                    <MudTh>سعر الوحدة</MudTh>
+                    <MudTh>الإجمالي</MudTh>
+                    <MudTh>ملاحظات</MudTh>
+                    @if (!_readOnly)
+                    {
+                        <MudTh></MudTh>
+                    }
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>
+                        @if (_readOnly)
+                        {
+                            <span>@context.MaterialName (@context.MaterialCode)</span>
+                        }
+                        else
+                        {
+                            <MudSelect T="int" Value="context.MaterialId" ValueChanged="@(v => OnLineMaterialChanged(context, v))" Variant="Variant.Outlined" Dense="true">
+                                @foreach (var m in _materials)
+                                {
+                                    <MudSelectItem T="int" Value="@m.MaterialId">@m.Code — @m.Name</MudSelectItem>
+                                }
+                            </MudSelect>
+                        }
+                    </MudTd>
+                    <MudTd>
+                        <MudNumericField T="decimal" @bind-Value="context.Quantity" Variant="Variant.Outlined" Dense="true" Min="0" Disabled="_readOnly" />
+                    </MudTd>
+                    <MudTd>
+                        <MudTextField T="string" @bind-Value="context.Unit" Variant="Variant.Outlined" Dense="true" Disabled="_readOnly" />
+                    </MudTd>
+                    <MudTd>
+                        <MudNumericField T="decimal" @bind-Value="context.UnitPrice" Variant="Variant.Outlined" Dense="true" Min="0" Disabled="_readOnly" />
+                    </MudTd>
+                    <MudTd>@((context.Quantity * context.UnitPrice).ToString("N2"))</MudTd>
+                    <MudTd>
+                        <MudTextField T="string" @bind-Value="context.Notes" Variant="Variant.Outlined" Dense="true" Disabled="_readOnly" />
+                    </MudTd>
+                    @if (!_readOnly)
+                    {
+                        <MudTd>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small"
+                                           OnClick="@(() => RemoveLine(context))" Title="حذف البند" />
+                        </MudTd>
+                    }
+                </RowTemplate>
+                <NoRecordsContent>
+                    <div class="pa-4">لا توجد بنود بعد — أضف بندًا واحدًا على الأقل.</div>
+                </NoRecordsContent>
+            </MudTable>
+
+            <MudGrid Spacing="2" Class="mt-4">
+                <MudItem xs="12" md="4">
+                    <MudNumericField T="decimal" @bind-Value="_invoice.DiscountAmount" Label="الخصم" Variant="Variant.Outlined" Min="0" Disabled="_readOnly" />
+                </MudItem>
+                <MudItem xs="12" md="8" Class="d-flex flex-column align-end justify-center">
+                    <MudText>مجموع البنود: <strong>@_invoice.Lines.Sum(l => l.Quantity * l.UnitPrice).ToString("N2")</strong></MudText>
+                    <MudText Typo="Typo.h6">الإجمالي النهائي: @((_invoice.Lines.Sum(l => l.Quantity * l.UnitPrice) - _invoice.DiscountAmount).ToString("N2"))</MudText>
+                </MudItem>
+            </MudGrid>
+
+            @if (!_readOnly)
+            {
+                <div class="d-flex justify-end mt-4">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Disabled="_isSaving">
+                        @if (_isSaving)
+                        {
+                            <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="me-2" />
+                        }
+                        حفظ الفاتورة
+                    </MudButton>
+                </div>
+            }
+        </MudPaper>
+    </div>
+}
+
+<style>
+    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+    @@media print { body * { visibility:hidden; } .print-area, .print-area * { visibility:visible; } .print-area { position:absolute; inset:0; } }
+</style>
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canWrite;
+    private bool _printMode;
+    private string _userName = "system";
+
+    private MaterialPurchaseInvoiceDto _invoice = new();
+    private PartyLookupDto? _supplier;
+    private DateTime? _invoiceDate = DateTime.Today;
+    private List<MaterialWarehouseDto> _warehouses = new();
+    private List<MaterialDto> _materials = new();
+    private bool _isSaving;
+
+    private bool _readOnly => !_canWrite || (Id > 0 && (_invoice.IsReceived || _invoice.Status == "Cancelled"));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canView = MaterialGates.CanViewPurchaseInvoices(user);
+        _canWrite = MaterialGates.CanWritePurchaseInvoices(user);
+        _printMode = Navigation.Uri.TrimEnd('/').EndsWith("/print", StringComparison.OrdinalIgnoreCase);
+
+        if (_canView)
+        {
+            if (Id > 0)
+            {
+                var dto = await PurchaseService.GetInvoiceAsync(Id);
+                if (dto == null)
+                {
+                    _canView = false;
+                }
+                else
+                {
+                    _invoice = dto;
+                    _invoiceDate = dto.InvoiceDate;
+                    _supplier = new PartyLookupDto { PartyId = dto.PartyId, PartyName = dto.PartyName };
+                }
+            }
+            else
+            {
+                _invoice = new MaterialPurchaseInvoiceDto { InvoiceDate = DateTime.Today };
+                _invoiceDate = DateTime.Today;
+                _invoice.Lines.Add(new MaterialPurchaseLineDto());
+            }
+
+            if (!_printMode)
+            {
+                _warehouses = await MaterialService.GetDesignatedWarehousesAsync();
+                _materials = await MaterialService.GetActiveMaterialsAsync();
+            }
+        }
+        _isLoading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && _printMode && _canView)
+        {
+            try { await JS.InvokeVoidAsync("printPage"); } catch { }
+        }
+    }
+
+    private async Task<IEnumerable<PartyLookupDto>> SearchSuppliers(string value, CancellationToken token)
+        => await PurchaseService.SearchSuppliersAsync(value);
+
+    private void OnSupplierChanged(PartyLookupDto? supplier)
+    {
+        _supplier = supplier;
+        _invoice.PartyId = supplier?.PartyId ?? 0;
+    }
+
+    private void AddLine() => _invoice.Lines.Add(new MaterialPurchaseLineDto());
+
+    private void RemoveLine(MaterialPurchaseLineDto line) => _invoice.Lines.Remove(line);
+
+    private void OnLineMaterialChanged(MaterialPurchaseLineDto line, int materialId)
+    {
+        line.MaterialId = materialId;
+        var material = _materials.FirstOrDefault(m => m.MaterialId == materialId);
+        if (material != null)
+        {
+            line.MaterialName = material.Name;
+            line.MaterialCode = material.Code;
+            if (string.IsNullOrWhiteSpace(line.Unit))
+                line.Unit = material.Unit;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        _invoice.InvoiceDate = _invoiceDate ?? DateTime.Today;
+        _isSaving = true;
+        var result = await PurchaseService.SaveInvoiceAsync(_invoice, _userName);
+        _isSaving = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success && result.InvoiceId.HasValue)
+            Navigation.NavigateTo($"/factory/material-purchases/{result.InvoiceId.Value}");
+    }
+}

@@ -547,6 +547,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
         var today = DateTime.Today;
         List<StageFollowRow> raw;
+        List<StageFollowRow> allRaw;
         try
         {
             // ⚡ شرط «تحتاج متابعة» نفسه (NeedsFollow) داخل الاستعلام بدل
@@ -581,6 +582,35 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     ProductionApprovedAt = stage.ProductionApprovedAt,
                     FactoryApprovedAt = stage.FactoryApprovedAt
                 }).ToListAsync();
+            // عرض «كل المراحل»: الاستعلام الأساسي نفسه — بوابات الخطة والأمر
+            // والفاتورة والتجميع ذاتها — لكن دون قيد «تحتاج متابعة»، فيشمل
+            // كل مراحل الخطط المحفوظة للاطّلاع فقط.
+            allRaw = await (
+                from stage in db.ProductionStages.AsNoTracking()
+                join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+                join order in db.ExecutionOrders.AsNoTracking() on plan.ExecutionOrderId equals order.ExecutionOrderId
+                join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+                join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+                where plan.Status == "Saved"
+                    && order.Status == "Approved"
+                    && invoice.TransactionType == TransactionTypes.Sale
+                    && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+                select new StageFollowRow
+                {
+                    StageId = stage.StageId,
+                    OrderId = order.ExecutionOrderId,
+                    CustomerName = party.PartyName ?? "عميل",
+                    StageName = stage.StageName,
+                    Status = stage.Status,
+                    QualityStatus = stage.QualityStatus,
+                    WorkerName = stage.WorkerName,
+                    QualityUserName = stage.QualityUserName,
+                    QualityUserId = stage.QualityUserId,
+                    WorkerUserId = stage.WorkerUserId,
+                    PlannedEnd = stage.PlannedEnd,
+                    ProductionApprovedAt = stage.ProductionApprovedAt,
+                    FactoryApprovedAt = stage.FactoryApprovedAt
+                }).ToListAsync();
         }
         catch (Exception ex) when (ex.ToString().Contains("Invalid column", StringComparison.OrdinalIgnoreCase))
         {
@@ -591,15 +621,23 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
             .ThenBy(row => row.OrderId)
             .ToList();
-        if (snapshot.ReturnsReady && snapshot.Rows.Count > 0)
+        snapshot.AllRows = allRaw
+            .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
+            .ThenBy(row => row.OrderId)
+            .ToList();
+        if (snapshot.ReturnsReady && (snapshot.Rows.Count > 0 || snapshot.AllRows.Count > 0))
         {
-            var ids = snapshot.Rows.Select(row => row.StageId).ToList();
+            var ids = snapshot.Rows.Select(row => row.StageId)
+                .Union(snapshot.AllRows.Select(row => row.StageId))
+                .ToList();
             var reasons = await db.ProductionStageReturns.AsNoTracking()
                 .Where(row => ids.Contains(row.StageId))
                 .OrderByDescending(row => row.ReturnedAt)
                 .Select(row => new { row.StageId, row.Reason })
                 .ToListAsync();
             foreach (var row in snapshot.Rows)
+                row.LastReturnReason = reasons.FirstOrDefault(item => item.StageId == row.StageId)?.Reason;
+            foreach (var row in snapshot.AllRows)
                 row.LastReturnReason = reasons.FirstOrDefault(item => item.StageId == row.StageId)?.Reason;
         }
         return snapshot;
@@ -838,6 +876,7 @@ public sealed class StageFollowSnapshot
     public bool NeedsScript { get; set; }
     public bool ReturnsReady { get; set; }
     public List<StageFollowRow> Rows { get; set; } = new();
+    public List<StageFollowRow> AllRows { get; set; } = new();
 }
 
 public sealed class StageFollowRow

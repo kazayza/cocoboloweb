@@ -541,6 +541,7 @@ public static class SystemRoles
     public const string SocialManager = "SocialManager";
     public const string ProductionManager = "ProductionManager";
     public const string ProductionOfficer = "ProductionOfficer";
+    public const string MaterialStorekeeper = "MaterialStorekeeper";
     public const string PlanningManager = "PlanningManager";
     public const string FactoryManager = "FactoryManager";
     public const string DeliveryOfficer = "DeliveryOfficer";

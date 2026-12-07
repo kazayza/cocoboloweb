@@ -1,0 +1,170 @@
+@page "/factory/material-receipts"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialPurchaseService PurchaseService
+@inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
+
+<PageTitle>استلام شراء الخامات</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="loading-wrap">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <MudText Typo="Typo.h6" Class="mt-4">جاري تحميل فواتير بانتظار الاستلام...</MudText>
+    </div>
+}
+else if (!_canReceive)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="ma-4">
+        غير مسموح لك بعرض هذه الشاشة.
+    </MudAlert>
+}
+else
+{
+    <div dir="rtl" class="pa-4">
+        <div class="d-flex align-center gap-3 mb-4">
+            <MudIcon Icon="@Icons.Material.Filled.MoveToInbox" Size="Size.Large" Color="Color.Primary" />
+            <div>
+                <MudText Typo="Typo.h5">استلام شراء الخامات</MudText>
+                <MudText Typo="Typo.body2" Class="mud-text-secondary">فواتير بانتظار الاستلام — الاستلام يدخل الكميات إلى مخزن الوجهة في إجراء واحد</MudText>
+            </div>
+        </div>
+
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="5">
+                <MudPaper Elevation="1">
+                    <MudTable Items="_pending" Dense="true" Hover="true" Elevation="0" Breakpoint="Breakpoint.Md"
+                              RowClassFunc="@((MaterialReceiptDto r, int i) => r.InvoiceId == _selected?.InvoiceId ? "mud-table-row-selected" : "")">
+                        <HeaderContent>
+                            <MudTh>الرقم</MudTh>
+                            <MudTh>التاريخ</MudTh>
+                            <MudTh>المورّد</MudTh>
+                            <MudTh>البنود</MudTh>
+                            <MudTh></MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd><strong>@context.InvoiceNumber</strong></MudTd>
+                            <MudTd>@context.InvoiceDate.ToString("yyyy/MM/dd")</MudTd>
+                            <MudTd>@(context.PartyName ?? "—")</MudTd>
+                            <MudTd>@context.LinesCount</MudTd>
+                            <MudTd>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                                           OnClick="@(() => SelectAsync(context.InvoiceId))">فتح</MudButton>
+                            </MudTd>
+                        </RowTemplate>
+                        <NoRecordsContent>
+                            <div class="pa-6 d-flex flex-column align-center gap-2">
+                                <MudIcon Icon="@Icons.Material.Filled.MoveToInbox" Size="Size.Large" />
+                                <span>لا توجد فواتير بانتظار الاستلام</span>
+                            </div>
+                        </NoRecordsContent>
+                    </MudTable>
+                </MudPaper>
+            </MudItem>
+
+            <MudItem xs="12" md="7">
+                @if (_selected == null)
+                {
+                    <MudPaper Class="pa-6" Elevation="1">
+                        <MudText Class="mud-text-secondary">اختر فاتورة من القائمة لعرض بنودها واستلامها.</MudText>
+                    </MudPaper>
+                }
+                else
+                {
+                    <MudPaper Class="pa-4" Elevation="1">
+                        <MudText Typo="Typo.h6" Class="mb-1">فاتورة @_selected.InvoiceNumber</MudText>
+                        <MudText Typo="Typo.body2" Class="mud-text-secondary mb-3">
+                            المورّد: @_selected.PartyName — مخزن الوجهة: @_selected.WarehouseName — التاريخ: @_selected.InvoiceDate.ToString("yyyy/MM/dd")
+                        </MudText>
+
+                        <MudTable Items="_selected.Lines" Dense="true" Hover="true" Elevation="0">
+                            <HeaderContent>
+                                <MudTh>الكود</MudTh>
+                                <MudTh>الخامة</MudTh>
+                                <MudTh>الكمية</MudTh>
+                                <MudTh>الوحدة</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.MaterialCode</MudTd>
+                                <MudTd>@context.MaterialName</MudTd>
+                                <MudTd>@context.Quantity.ToString("N3")</MudTd>
+                                <MudTd>@context.Unit</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+
+                        <MudTextField T="string" @bind-Value="_receiveNotes" Label="ملاحظات الاستلام" Variant="Variant.Outlined" Class="mt-4" Lines="2" />
+
+                        <div class="d-flex justify-end mt-4">
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.MoveToInbox"
+                                       OnClick="ReceiveAsync" Disabled="_isReceiving">
+                                @if (_isReceiving)
+                                {
+                                    <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="me-2" />
+                                }
+                                استلام وإدخال المخزون
+                            </MudButton>
+                        </div>
+                    </MudPaper>
+                }
+            </MudItem>
+        </MudGrid>
+    </div>
+}
+
+<style>
+    .loading-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:4rem 1rem; }
+</style>
+
+@code {
+    private bool _isLoading = true;
+    private bool _canReceive;
+    private string _userName = "system";
+    private List<MaterialReceiptDto> _pending = new();
+    private MaterialReceiptDto? _selected;
+    private string? _receiveNotes;
+    private bool _isReceiving;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canReceive = MaterialGates.CanReceive(user);
+        if (_canReceive)
+            await LoadAsync();
+        _isLoading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        _pending = await PurchaseService.GetPendingReceiptsAsync();
+    }
+
+    private async Task SelectAsync(int invoiceId)
+    {
+        _selected = await PurchaseService.GetReceiptAsync(invoiceId);
+        _receiveNotes = null;
+    }
+
+    private async Task ReceiveAsync()
+    {
+        if (_selected == null) return;
+        _isReceiving = true;
+        var result = await PurchaseService.ReceiveInvoiceAsync(_selected.InvoiceId, _userName, _receiveNotes);
+        _isReceiving = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success)
+        {
+            _selected = null;
+            _receiveNotes = null;
+            await LoadAsync();
+        }
+    }
+}

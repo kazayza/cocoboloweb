@@ -13,6 +13,7 @@ public static class SystemRoleCatalog
         ("FactoryManager", "مدير المصنع"),
         ("ProductionManager", "مدير الإنتاج"),
         ("ProductionOfficer", "مسئول الإنتاج"),
+        ("MaterialStorekeeper", "أمين مخزن الخامات"),
         ("PlanningManager", "مدير التخطيط"),
         ("factory", "مصنع"),
         ("DesignEngineer", "مهندس تصميم"),
