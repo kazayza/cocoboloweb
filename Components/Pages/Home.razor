@@ -2841,8 +2841,13 @@ else
             var lastMonthStart = thisMonthStart.AddMonths(-1);
             var nextMonthStart = thisMonthStart.AddMonths(1);   // أول الشهر الجاي — حد أعلى لنطاق الشهر الحالي
 
-            _kpi.CustomersTotal  = await db.Parties.AsNoTracking().CountAsync();
-            _kpi.CustomersActive = await db.Parties.AsNoTracking().CountAsync(p => p.IsActive == true);
+            // استعلام واحد بدل 2
+            var cust = await db.Parties.AsNoTracking()
+                .GroupBy(_ => 1)
+                .Select(g => new { Total = g.Count(), Active = g.Count(p => p.IsActive == true) })
+                .FirstOrDefaultAsync();
+            _kpi.CustomersTotal  = cust?.Total ?? 0;
+            _kpi.CustomersActive = cust?.Active ?? 0;
 
             if (_p.ViewSales)
 {
@@ -2970,14 +2975,28 @@ if (_p.ViewQuotes)
                 }).ToList();
             }
 
+            // استعلام واحد بدل 6 (نفس شروط كل عدّاد بالظبط)
+            var qc = await db.Quotations.AsNoTracking()
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Draft     = g.Count(q => q.Status == QuotationStatuses.Draft),
+                    Sent      = g.Count(q => q.Status == QuotationStatuses.Sent),
+                    Accepted  = g.Count(q => q.Status == QuotationStatuses.Accepted),
+                    Rejected  = g.Count(q => q.Status == QuotationStatuses.Rejected),
+                    Converted = g.Count(q => q.Status == QuotationStatuses.Converted),
+                    Expired   = g.Count(q => q.Status == QuotationStatuses.Expired)
+                })
+                .FirstOrDefaultAsync();
+
             _quotesDonut = new List<SliceData>
             {
-                new("مسودة",         await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Draft),     QuotationStatuses.Draft,     GetQuoteStatusColor(QuotationStatuses.Draft)),
-                new("تم الإرسال",    await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Sent),      QuotationStatuses.Sent,      GetQuoteStatusColor(QuotationStatuses.Sent)),
-                new("مقبول",         await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Accepted),  QuotationStatuses.Accepted,  GetQuoteStatusColor(QuotationStatuses.Accepted)),
-                new("مرفوض",         await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Rejected),  QuotationStatuses.Rejected,  GetQuoteStatusColor(QuotationStatuses.Rejected)),
-                new("محوّل لفاتورة", await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Converted), QuotationStatuses.Converted, GetQuoteStatusColor(QuotationStatuses.Converted)),
-                new("منتهي",         await db.Quotations.AsNoTracking().CountAsync(q => q.Status == QuotationStatuses.Expired),   QuotationStatuses.Expired,   GetQuoteStatusColor(QuotationStatuses.Expired)),
+                new("مسودة",         qc?.Draft ?? 0,     QuotationStatuses.Draft,     GetQuoteStatusColor(QuotationStatuses.Draft)),
+                new("تم الإرسال",    qc?.Sent ?? 0,      QuotationStatuses.Sent,      GetQuoteStatusColor(QuotationStatuses.Sent)),
+                new("مقبول",         qc?.Accepted ?? 0,  QuotationStatuses.Accepted,  GetQuoteStatusColor(QuotationStatuses.Accepted)),
+                new("مرفوض",         qc?.Rejected ?? 0,  QuotationStatuses.Rejected,  GetQuoteStatusColor(QuotationStatuses.Rejected)),
+                new("محوّل لفاتورة", qc?.Converted ?? 0, QuotationStatuses.Converted, GetQuoteStatusColor(QuotationStatuses.Converted)),
+                new("منتهي",         qc?.Expired ?? 0,   QuotationStatuses.Expired,   GetQuoteStatusColor(QuotationStatuses.Expired)),
             }.Where(s => s.Value > 0).ToList();
         }
         catch (Exception ex) { Console.WriteLine($"[LoadRecentQuotes] {ex.Message}"); _recentQuotes = new(); }
@@ -3229,17 +3248,21 @@ if (_p.ViewQuotes)
 
             if (_p.ViewDeliveryTracking)
             {
-                _deliveryWidget.OverdueCount = await db.VwSalesDeliveryStatuses.AsNoTracking()
-                    .CountAsync(d => d.DeliveryStatus != "تم التسليم" && d.DueDate.HasValue && d.DueDate.Value.Date < today);
-
-                _deliveryWidget.DueTodayCount = await db.VwSalesDeliveryStatuses.AsNoTracking()
-                    .CountAsync(d => d.DeliveryStatus != "تم التسليم" && d.DueDate.HasValue && d.DueDate.Value.Date == today);
-
-                _deliveryWidget.DeliveredTodayCount = await db.VwSalesDeliveryStatuses.AsNoTracking()
-                    .CountAsync(d => d.DeliveryStatus == "تم التسليم" && d.DeliveredAt.HasValue && d.DeliveredAt.Value >= today && d.DeliveredAt.Value < tomorrow);
-
-                _deliveryWidget.PendingCount = await db.VwSalesDeliveryStatuses.AsNoTracking()
-                    .CountAsync(d => d.DeliveryStatus != "تم التسليم");
+                // استعلام واحد بدل 4 (نفس شروط كل عدّاد بالظبط)
+                var dw = await db.VwSalesDeliveryStatuses.AsNoTracking()
+                    .GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        Overdue        = g.Count(d => d.DeliveryStatus != "تم التسليم" && d.DueDate.HasValue && d.DueDate.Value.Date < today),
+                        DueToday       = g.Count(d => d.DeliveryStatus != "تم التسليم" && d.DueDate.HasValue && d.DueDate.Value.Date == today),
+                        DeliveredToday = g.Count(d => d.DeliveryStatus == "تم التسليم" && d.DeliveredAt.HasValue && d.DeliveredAt.Value >= today && d.DeliveredAt.Value < tomorrow),
+                        Pending        = g.Count(d => d.DeliveryStatus != "تم التسليم")
+                    })
+                    .FirstOrDefaultAsync();
+                _deliveryWidget.OverdueCount        = dw?.Overdue ?? 0;
+                _deliveryWidget.DueTodayCount       = dw?.DueToday ?? 0;
+                _deliveryWidget.DeliveredTodayCount = dw?.DeliveredToday ?? 0;
+                _deliveryWidget.PendingCount        = dw?.Pending ?? 0;
 
                 if (_deliveryWidget.OverdueCount > 0)
                     priorityItems.Add(new("تسليمات متأخرة", _deliveryWidget.OverdueCount, "راجع أوامر التسليم المتأخرة فورًا", "/sales-delivery-status", Icons.Material.Filled.LocalShipping, "#ef4444", "high", 100));
@@ -3261,11 +3284,19 @@ if (_p.ViewQuotes)
 
             if (_p.ViewSales || _p.ViewCashBox || _p.ViewExpenses)
             {
-                _financeWidget.OpenInvoicesCount = await db.Transactions.AsNoTracking()
-                    .CountAsync(t => t.TransactionType == "Sale" && t.InvoiceStatus == "Open");
-
-                _financeWidget.OverdueInvoicesCount = await db.Transactions.AsNoTracking()
-                    .CountAsync(t => t.TransactionType == "Sale" && t.InvoiceStatus == "Open" && t.TransactionDate <= today.AddDays(-30));
+                // استعلام واحد بدل 2 (نفس شروط العدّادين)
+                var overdueInvoiceDate = today.AddDays(-30);
+                var invCnt = await db.Transactions.AsNoTracking()
+                    .Where(t => t.TransactionType == "Sale" && t.InvoiceStatus == "Open")
+                    .GroupBy(_ => 1)
+                    .Select(g => new
+                    {
+                        Open    = g.Count(),
+                        Overdue = g.Count(t => t.TransactionDate <= overdueInvoiceDate)
+                    })
+                    .FirstOrDefaultAsync();
+                _financeWidget.OpenInvoicesCount    = invCnt?.Open ?? 0;
+                _financeWidget.OverdueInvoicesCount = invCnt?.Overdue ?? 0;
 
                 var saleTransactionIds = db.Transactions.AsNoTracking()
                     .Where(t => t.TransactionType == "Sale")

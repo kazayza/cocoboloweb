@@ -254,7 +254,7 @@ else
                             {
                                 var bar = GanttBar(stage);
                                 var dated = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue;
-                                var canBar = _saved || (stage.WorkerUserId == _userId && MeetingApproved);
+                                var canBar = _saved || (MeetingApproved && (stage.WorkerUserId == _userId || _canDateProxy));
                                 <div class="fpx-g-row">
                                     <span class="fpx-g-name">@stage.StageName</span>
                                     <div class="fpx-g-track">
@@ -446,6 +446,10 @@ else
                                         {
                                             <div class="fpx-fcell"><b>المدة</b><span>@stage.DurationDays يوم</span></div>
                                         }
+                                        @if (!string.IsNullOrWhiteSpace(stage.DatesSetBy))
+                                        {
+                                            <div class="fpx-fcell"><b>حدّد المدة والمواعيد</b><span>@stage.DatesSetBy</span></div>
+                                        }
                                         @if (stage.QualityStatus == "Approved")
                                         {
                                             <div class="fpx-fcell"><b>اعتماد الجودة</b><span>@(string.IsNullOrWhiteSpace(stage.QualitySubstituteBy) ? stage.QualityBy : stage.QualitySubstituteBy + " (بدل الجودة)")</span></div>
@@ -537,6 +541,10 @@ else
                                                 }
                                             }
                                             @if (!_saved && stage.WorkerUserId == _userId)
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(stage.StageId))">@(stage.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
+                                            }
+                                            @if (!_saved && stage.WorkerUserId != _userId && _canDateProxy)
                                             {
                                                 <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(stage.StageId))">@(stage.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
                                             }
@@ -1118,7 +1126,7 @@ else
                     <div class="fpx-dlg-head">
                         <button type="button" class="fpx-dlg-x" title="إغلاق" aria-label="إغلاق" @onclick="@(() => { DateOpen = false; })">&#10005;</button>
                         <h3>@(_saved ? "طلب تغيير التاريخ" : "تحديد التاريخ"): @(_stages.FirstOrDefault(s => s.StageId == (_dateStageId ?? 0))?.StageName)</h3>
-                        <p>@(_saved ? "بعد حفظ الخطة، يعدّل مدير المصنع أو مدير الإنتاج التاريخ مباشرة مع كتابة السبب. غيرهما يرسل طلبًا، ويبقى التاريخ الحالي ساريًا حتى الموافقة." : "تُحسب النهاية من البداية تلقائيًا عند إدخال عدد الأيام. اليومان شاملان.") · @ScheduleHint((_dateStageId ?? 0))</p>
+                        <p>@(_saved ? "بعد حفظ الخطة، يعدّل مدير المصنع أو مدير الإنتاج التاريخ مباشرة مع كتابة السبب. غيرهما يرسل طلبًا، ويبقى التاريخ الحالي ساريًا حتى الموافقة." : "تُحسب النهاية من البداية تلقائيًا عند إدخال المدة. اليومان شاملان.") · @ScheduleHint((_dateStageId ?? 0))</p>
                     </div>
                 </TitleContent>
                 <DialogContent>
@@ -1135,10 +1143,10 @@ else
                             <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart((_dateStageId ?? 0))" MaxDate="@_due" />
                         </div>
                         <div class="fpx-col-2">
-                            <MudNumericField T="int?" Value="_changeDays" ValueChanged="OnDaysChanged" Label="عدد الأيام" Variant="Variant.Outlined" Min="1" ReadOnly="@DurationMode" />
+                            <MudNumericField T="int?" Value="_durationDays" ValueChanged="OnDurationChanged" Label="المدة (يوم)" Variant="Variant.Outlined" Min="0" />
                         </div>
                         <div class="fpx-col-4">
-                            @if (DurationMode)
+                            @if (DurationDriven)
                             {
                                 <MudTextField T="string" Value="@(_changeEnd.HasValue ? _changeEnd.Value.ToString("yyyy/MM/dd") : "—")" Label="تاريخ النهاية" Variant="Variant.Outlined" ReadOnly="true" />
                             }
@@ -1608,6 +1616,7 @@ else
     private bool _canEditPlan;
     private bool _canMove;
     private bool _canApproveDate;
+    private bool _canDateProxy;
     private bool _canEditCatalog;
     private bool _canEditDuration;
     private bool _canSubstituteQuality;
@@ -1655,7 +1664,7 @@ else
     private bool? _step3Open;
     private DateTime _carpentryStart;
     private DateTime? _carpentryBusyUntil;
-    private int? _changeDays;
+    private int? _durationDays;
     private int? _noteStageId;
     private string _editInstructions = "";
     private string _editNote = "";
@@ -1672,8 +1681,13 @@ else
     private ProductionPlanAttendee? MyInvite => _attendees.FirstOrDefault(a => a.UserId == _userId);
     private List<StaffOption> InviteOptions => _inviteStaff.Where(s => _attendees.All(a => a.UserId != s.UserId)).ToList();
 
-    private string InviteLabel(StaffOption person) => person.IsProductionManager ? person.Label + " — مدير الإنتاج" : person.Label;
+    private string InviteLabel(StaffOption person) => person.IsProductionManager
+        ? person.Label + " — مدير الإنتاج"
+        : person.IsProductionOfficer ? person.Label + " — مسؤول الإنتاج" : person.Label;
     private StaffOption? ProductionManagerPerson => _inviteStaff.FirstOrDefault(s => s.IsProductionManager);
+    private string ActorName => _inviteStaff.FirstOrDefault(s => s.UserId == _userId)?.FullName
+        ?? _officers.FirstOrDefault(s => s.UserId == _userId)?.FullName
+        ?? _userName;
 
     private bool StepOpen(int step) => step switch
     {
@@ -1690,8 +1704,7 @@ else
         else _step3Open = open;
     }
 
-    private ProductionStage? DateStage => _dateStageId.HasValue ? _stages.FirstOrDefault(s => s.StageId == _dateStageId.Value) : null;
-    private bool DurationMode => DateStage is { DurationDays: > 0 } dateStage && !dateStage.PlannedStart.HasValue && !dateStage.PlannedEnd.HasValue;
+    private bool DurationDriven => _durationDays is > 0;
     private int CarpentryStageDuration => _stages.FirstOrDefault(IsCarpentry)?.DurationDays ?? 0;
     private string PlanStateText => _saved ? "محفوظة" : _plan == null ? "لم تُنشأ" : "مسودة";
     private string _stageFilter = "";
@@ -1838,6 +1851,7 @@ else
         _canDeliverSample = admin || production || factory;
         _canMove = admin || factory || production;
         _canApproveDate = admin || production;
+        _canDateProxy = admin || production || officer;
         _canEditCatalog = admin || user.IsInRole(SystemRoles.FactoryManager);
         _canEditDuration = production || user.IsInRole(SystemRoles.FactoryManager);
         _canSubstituteQuality = user.IsInRole(SystemRoles.FactoryManager);
@@ -2069,15 +2083,16 @@ else
                 .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
                 .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = true })
                 .ToList();
-            _inviteStaff = _staff
-                .Concat(pmStaff.Where(p => _staff.All(s => s.UserId != p.UserId)))
-                .OrderBy(s => s.FullName)
-                .ToList();
             _officers = users
                 .Where(u => string.Equals(u.Role, SystemRoles.ProductionOfficer, StringComparison.OrdinalIgnoreCase))
                 .Select(u => new { u, Emp = employeeLookup.FirstOrDefault(e => e.Id == u.EmployeeId) })
                 .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
-                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = false })
+                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = false, IsProductionOfficer = true })
+                .OrderBy(s => s.FullName)
+                .ToList();
+            _inviteStaff = _staff
+                .Concat(pmStaff.Where(p => _staff.All(s => s.UserId != p.UserId)))
+                .Concat(_officers.Where(o => _staff.All(s => s.UserId != o.UserId) && pmStaff.All(p => p.UserId != o.UserId)))
                 .OrderBy(s => s.FullName)
                 .ToList();
         }
@@ -2562,9 +2577,14 @@ else
     {
         var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (stage == null) return;
-        if (!_saved && (stage.WorkerUserId != _userId || !MeetingApproved))
+        if (!_saved && !MeetingApproved)
         {
-            Snackbar.Add(MeetingApproved ? "تحديد المدد لمسئول المرحلة فقط." : "موافقة الاجتماع لازمة قبل تحديد المدد.", Severity.Warning);
+            Snackbar.Add("موافقة الاجتماع لازمة قبل تحديد المدد.", Severity.Warning);
+            return;
+        }
+        if (!_saved && stage.WorkerUserId != _userId && !_canDateProxy)
+        {
+            Snackbar.Add("تحديد المدد لمسئول المرحلة فقط.", Severity.Warning);
             return;
         }
         _dateStageId = stageId;
@@ -2573,7 +2593,7 @@ else
         _overlaps.Clear();
         _changeStart = stage.PlannedStart ?? FloorStart(stageId) ?? _anchor;
         _changeEnd = stage.PlannedEnd;
-        _changeDays = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
+        _durationDays = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
             ? InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value)
             : stage.DurationDays > 0 ? stage.DurationDays : null;
         RecalcEndFromDays();
@@ -2588,24 +2608,23 @@ else
         await RefreshOverlapsAsync();
     }
 
-    private void OnDaysChanged(int? value)
+    private async Task OnDurationChanged(int? value)
     {
-        _changeDays = value;
+        _durationDays = value;
         RecalcEndFromDays();
+        await RefreshOverlapsAsync();
     }
 
     private async Task OnEndChanged(DateTime? value)
     {
         _changeEnd = value;
-        if (_changeStart.HasValue && value.HasValue && value.Value.Date >= _changeStart.Value.Date)
-            _changeDays = InclusiveDays(_changeStart.Value, value.Value);
         await RefreshOverlapsAsync();
     }
 
     private void RecalcEndFromDays()
     {
-        if (_changeStart.HasValue && _changeDays is > 0)
-            _changeEnd = _changeStart.Value.Date.AddDays(_changeDays.Value - 1);
+        if (_changeStart.HasValue && _durationDays is > 0)
+            _changeEnd = _changeStart.Value.Date.AddDays(_durationDays.Value - 1);
     }
 
     private async Task SetStageDates(int stageId)
@@ -2617,7 +2636,7 @@ else
             return;
         }
         var current = _stages.FirstOrDefault(s => s.StageId == stageId);
-        if (current == null || current.WorkerUserId != _userId) return;
+        if (current == null || (current.WorkerUserId != _userId && !_canDateProxy)) return;
         RecalcEndFromDays();
         if (!_changeStart.HasValue || !_changeEnd.HasValue)
         {
@@ -2638,6 +2657,8 @@ else
             stage.PlannedStart = _changeStart.Value.Date;
             stage.PlannedEnd = _changeEnd.Value.Date;
             stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
+            stage.DatesSetBy = ActorName;
+            stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
             if (IsCarpentry(stage))
             {
@@ -3093,6 +3114,7 @@ else
             var message = $"{_number}: طلب تغيير {stage.StageName} من {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd} إلى {start:yyyy/MM/dd}–{end:yyyy/MM/dd}. السبب: {_changeReason.Trim()}. التاريخ الحالي ساري حتى الموافقة.";
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             _dateStageId = null;
             _changeReason = "";
             Snackbar.Add("أُرسل الطلب. التاريخ الحالي لم يتغير.", Severity.Success);
@@ -3138,8 +3160,9 @@ else
             }
             var decision = approve ? "تمت الموافقة وتحدّث تاريخ المرحلة." : "رُفض الطلب. التاريخ القديم ما زال ساريًا.";
             await NotificationService.AddAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", request.RequestedBy, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            if (approve)
-                await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", "factory", _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             Snackbar.Add(decision, approve ? Severity.Success : Severity.Info);
             _seen = -1;
             await LoadAsync();
@@ -3838,6 +3861,8 @@ else
             stage.PlannedStart = _changeStart.Value.Date;
             stage.PlannedEnd = _changeEnd.Value.Date;
             stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
+            stage.DatesSetBy = ActorName;
+            stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
             if (IsCarpentry(stage))
             {
@@ -4053,6 +4078,7 @@ else
         public string Department { get; set; } = "";
         public string JobTitle { get; set; } = "";
         public bool IsProductionManager { get; set; }
+        public bool IsProductionOfficer { get; set; }
         public string Label => FullName + (string.IsNullOrWhiteSpace(Department) ? "" : " — " + Department);
     }
 }

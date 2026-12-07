@@ -64,6 +64,9 @@ public class ProductionStage
     [MaxLength(300)]
     public string? OverlapNote { get; set; }
     public DateTime? WarningAt { get; set; }
+    [MaxLength(100)]
+    public string? DatesSetBy { get; set; }
+    public DateTime? DatesSetAt { get; set; }
     public DateTime? DeadlineNoticeAt { get; set; }
     public DateTime? Penalty1At { get; set; }
     public DateTime? Penalty2At { get; set; }
