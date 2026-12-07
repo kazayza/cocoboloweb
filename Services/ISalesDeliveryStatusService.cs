@@ -26,7 +26,15 @@ public interface ISalesDeliveryStatusService
         string dateFilterType,
         string? partyName,
         string? deliveryStatus);
-    
+
+    // ⚡ القائمة والملخص من تحميل مشتق واحد (بدل تحميلين كاملين متوازيين)
+    Task<(List<VwSalesDeliveryStatus> Items, DeliverySummaryDto Summary)> GetListAndSummaryAsync(
+        DateTime? dateFrom,
+        DateTime? dateTo,
+        string dateFilterType,
+        string? partyName,
+        string? deliveryStatus);
+
     // ─── تفاصيل التسليم ────────────────────────────
     
     Task<DeliveryDetailDto?> GetDeliveryDetailsAsync(int transactionId);

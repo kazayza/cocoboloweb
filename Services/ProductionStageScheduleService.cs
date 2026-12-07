@@ -545,9 +545,14 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             return snapshot;
         }
         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
+        var today = DateTime.Today;
         List<StageFollowRow> raw;
         try
         {
+            // ⚡ شرط «تحتاج متابعة» نفسه (NeedsFollow) داخل الاستعلام بدل
+            // تحميل كل مراحل الخطط المحفوظة وترشيحها في الذاكرة: مرحلة
+            // منتهية غير مغلقة بالكامل، أو بادئة متجاوزة تاريخ نهايتها.
+            // يبقى ترشيح الذاكرة بعده كما هو تأكيدًا إضافيًا.
             raw = await (
                 from stage in db.ProductionStages.AsNoTracking()
                 join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
@@ -558,6 +563,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     && order.Status == "Approved"
                     && invoice.TransactionType == TransactionTypes.Sale
                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null))
+                        || (stage.Status == "Started" && stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date < today))
                 select new StageFollowRow
                 {
                     StageId = stage.StageId,

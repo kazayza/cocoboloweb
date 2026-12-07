@@ -11,7 +11,7 @@
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Hosting
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject ISpecService SpecService
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
@@ -796,11 +796,12 @@ else
         var invoiceIds = new HashSet<int>();
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
             for (var i = 0; i < parties.Count; i += 700)
             {
                 var chunk = parties.Skip(i).Take(700).ToList();
-                var ids = await (from order in Db.ExecutionOrders.AsNoTracking()
-                                 join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+                var ids = await (from order in db.ExecutionOrders.AsNoTracking()
+                                 join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
                                  where chunk.Contains(invoice.PartyId)
                                      && invoice.TransactionType == TransactionTypes.Sale
                                      && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
@@ -849,22 +850,23 @@ else
 
     private async Task<List<int>> VisibleInvoiceIdsAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         var ids = new HashSet<int>();
         try
         {
-            foreach (var id in await Db.ExecutionOrders.AsNoTracking().Select(o => o.TransactionId).ToListAsync())
+            foreach (var id in await db.ExecutionOrders.AsNoTracking().Select(o => o.TransactionId).ToListAsync())
                 ids.Add(id);
         }
         catch { _needsScript = true; }
         try
         {
-            foreach (var id in await Db.Transactions.AsNoTracking()
+            foreach (var id in await db.Transactions.AsNoTracking()
                 .Where(t => t.TransactionType == TransactionTypes.Sale && t.InvoiceStatus != InvoiceStatuses.Cancelled && t.IsDelivered == true)
                 .Select(t => t.TransactionId).ToListAsync())
                 ids.Add(id);
             foreach (var id in await (
-                from delivery in Db.InvoiceDeliveries.AsNoTracking()
-                join invoice in Db.Transactions.AsNoTracking() on delivery.TransactionId equals invoice.TransactionId
+                from delivery in db.InvoiceDeliveries.AsNoTracking()
+                join invoice in db.Transactions.AsNoTracking() on delivery.TransactionId equals invoice.TransactionId
                 where !delivery.IsVoided
                     && invoice.TransactionType == TransactionTypes.Sale
                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
@@ -877,9 +879,10 @@ else
 
     private async Task<List<InvoiceHead>> LoadInvoiceHeadsAsync(List<int>? only, int? partyId)
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         async Task<List<InvoiceHead>> Read(List<int>? chunk)
         {
-            var invoices = Db.Transactions.AsNoTracking()
+            var invoices = db.Transactions.AsNoTracking()
                 .Where(t => t.TransactionType == TransactionTypes.Sale && t.InvoiceStatus != InvoiceStatuses.Cancelled);
             if (partyId is int id && id > 0)
                 invoices = invoices.Where(t => t.PartyId == id);
@@ -887,7 +890,7 @@ else
                 invoices = invoices.Where(t => chunk.Contains(t.TransactionId));
             return await (
                 from invoice in invoices
-                join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+                join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
                 orderby invoice.TransactionDate descending
                 select new InvoiceHead
                 {
@@ -910,6 +913,7 @@ else
 
     private async Task<List<InvoiceRow>> BuildRowsAsync(List<InvoiceHead> heads)
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         var ids = heads.Select(h => h.TransactionId).Distinct().ToList();
         var orders = new List<ExecutionOrder>();
         var counts = new Dictionary<int, int>();
@@ -920,14 +924,14 @@ else
                 for (var i = 0; i < ids.Count; i += 700)
                 {
                     var chunk = ids.Skip(i).Take(700).ToList();
-                    orders.AddRange(await Db.ExecutionOrders.AsNoTracking().Where(o => chunk.Contains(o.TransactionId)).ToListAsync());
+                    orders.AddRange(await db.ExecutionOrders.AsNoTracking().Where(o => chunk.Contains(o.TransactionId)).ToListAsync());
                 }
             }
             catch { _needsScript = true; }
             for (var i = 0; i < ids.Count; i += 700)
             {
                 var chunk = ids.Skip(i).Take(700).ToList();
-                var part = await Db.TransactionDetails.AsNoTracking()
+                var part = await db.TransactionDetails.AsNoTracking()
                     .Where(d => chunk.Contains(d.TransactionId))
                     .GroupBy(d => d.TransactionId)
                     .Select(g => new { Id = g.Key, Count = g.Count() })
@@ -990,10 +994,11 @@ else
         var names = creators.Where(name => !string.IsNullOrWhiteSpace(name)).Select(name => name!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (names.Count == 0) return map;
+        await using var db = await DbFactory.CreateDbContextAsync();
         var hidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (_user == null || !SalesInvoiceAccess.CanViewAccountManagerInvoices(_user))
         {
-            foreach (var name in await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(Db))
+            foreach (var name in await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(db))
                 hidden.Add(name);
         }
         var visible = names.Where(name => !hidden.Contains(name)).ToList();
@@ -1001,7 +1006,7 @@ else
         for (var i = 0; i < visible.Count; i += 700)
         {
             var chunk = visible.Skip(i).Take(700).ToList();
-            var part = await Db.Users.AsNoTracking()
+            var part = await db.Users.AsNoTracking()
                 .Where(user => user.Username != null && chunk.Contains(user.Username))
                 .Select(user => new { user.Username, user.EmployeeId })
                 .ToListAsync();
@@ -1010,7 +1015,7 @@ else
         var employeeIds = users.Where(user => user.EmployeeId is > 0).Select(user => user.EmployeeId!.Value).Distinct().ToList();
         var employees = employeeIds.Count == 0
             ? new List<(int EmployeeId, string FullName)>()
-            : (await Db.Employees.AsNoTracking()
+            : (await db.Employees.AsNoTracking()
                 .Where(employee => employeeIds.Contains(employee.EmployeeId))
                 .Select(employee => new { employee.EmployeeId, employee.FullName })
                 .ToListAsync())
@@ -1040,7 +1045,8 @@ else
             return;
         }
 
-        var party = await Db.Parties.AsNoTracking().Where(p => p.PartyId == PartyId)
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var party = await db.Parties.AsNoTracking().Where(p => p.PartyId == PartyId)
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
         _partyName = party?.PartyName ?? "عميل";
         _partyPhone = party?.Phone;
@@ -1052,7 +1058,8 @@ else
 
     private async Task LoadOrderAsync()
     {
-        var invoice = await Db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == InvoiceId);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var invoice = await db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == InvoiceId);
         if (invoice == null || invoice.TransactionType != TransactionTypes.Sale || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
         {
             _missing = true;
@@ -1061,7 +1068,7 @@ else
         if (_engineerScoped)
         {
             if (!await EngineerAssignedToPartyAsync(invoice.PartyId)
-                || !await Db.ExecutionOrders.AsNoTracking().AnyAsync(o => o.TransactionId == InvoiceId))
+                || !await db.ExecutionOrders.AsNoTracking().AnyAsync(o => o.TransactionId == InvoiceId))
             {
                 _missing = true;
                 return;
@@ -1071,7 +1078,7 @@ else
         _invoiceDate = invoice.TransactionDate;
         _invoiceDueDate = invoice.DueDate;
         _invoiceNo = string.IsNullOrWhiteSpace(invoice.ReferenceNumber) ? InvoiceId.ToString() : invoice.ReferenceNumber;
-        var party = await Db.Parties.AsNoTracking().Where(p => p.PartyId == invoice.PartyId)
+        var party = await db.Parties.AsNoTracking().Where(p => p.PartyId == invoice.PartyId)
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
         _partyName = party?.PartyName ?? "عميل";
         _partyPhone = party?.Phone;
@@ -1098,13 +1105,13 @@ else
         }
         try
         {
-            _order = await Db.ExecutionOrders.AsNoTracking().FirstOrDefaultAsync(o => o.TransactionId == InvoiceId);
+            _order = await db.ExecutionOrders.AsNoTracking().FirstOrDefaultAsync(o => o.TransactionId == InvoiceId);
             if (_order == null) return;
-            _lines = await Db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == _order.ExecutionOrderId).ToListAsync();
+            _lines = await db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == _order.ExecutionOrderId).ToListAsync();
             _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
             if (_sample.ResponsibleEmployeeId is int ownerId)
             {
-                var mine = await Db.Users.AsNoTracking()
+                var mine = await db.Users.AsNoTracking()
                     .Where(u => u.Username == _userName)
                     .Select(u => u.EmployeeId)
                     .FirstOrDefaultAsync();
@@ -1120,18 +1127,19 @@ else
 
     private async Task<List<DisplayLine>> BuildInvoiceLinesAsync(DateTime? invoiceDue)
     {
-        var details = await Db.TransactionDetails.AsNoTracking().Where(d => d.TransactionId == InvoiceId).ToListAsync();
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var details = await db.TransactionDetails.AsNoTracking().Where(d => d.TransactionId == InvoiceId).ToListAsync();
         var questions = await SpecService.GetStandardQuestionsAsync();
         var lines = new List<DisplayLine>();
         foreach (var detail in details)
         {
-            var product = await Db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == detail.ProductId);
+            var product = await db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == detail.ProductId);
             var alt = detail.SelectedAlternativeId is int altId
-                ? await Db.ProductFactoryAlternatives.AsNoTracking().FirstOrDefaultAsync(a => a.AlternativeId == altId)
+                ? await db.ProductFactoryAlternatives.AsNoTracking().FirstOrDefaultAsync(a => a.AlternativeId == altId)
                 : null;
             var owner = alt == null ? SpecOwners.Product : SpecOwners.Alternative;
             var ownerId = alt?.AlternativeId ?? detail.ProductId;
-            var parts = await Db.ProductComponents.AsNoTracking().Where(c => c.ProductId == detail.ProductId).ToListAsync();
+            var parts = await db.ProductComponents.AsNoTracking().Where(c => c.ProductId == detail.ProductId).ToListAsync();
             string? spec = null;
             try { spec = await SpecTextAsync(questions, owner, ownerId); } catch { spec = null; }
             lines.Add(new DisplayLine
@@ -1153,16 +1161,17 @@ else
 
     private async Task<string?> ImageUrlAsync(int productId, int? alternativeId)
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         if (alternativeId is int altId)
         {
-            var altImage = await Db.ProductFactoryAlternativeImages.AsNoTracking()
+            var altImage = await db.ProductFactoryAlternativeImages.AsNoTracking()
                 .Where(i => i.AlternativeId == altId && i.ImagePath != "")
                 .OrderByDescending(i => i.IsPrimary)
                 .Select(i => i.ImagePath)
                 .FirstOrDefaultAsync();
             if (!string.IsNullOrWhiteSpace(altImage)) return altImage;
         }
-        var photo = await Db.ProductImages.AsNoTracking()
+        var photo = await db.ProductImages.AsNoTracking()
             .Where(i => i.ProductId == productId)
             .OrderByDescending(i => i.IsPrimary)
             .ThenBy(i => i.ProductImagesId)
@@ -1284,7 +1293,8 @@ else
         var committed = false;
         try
         {
-            var details = await Db.TransactionDetails.AsNoTracking().Where(d => d.TransactionId == InvoiceId).ToListAsync();
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var details = await db.TransactionDetails.AsNoTracking().Where(d => d.TransactionId == InvoiceId).ToListAsync();
             if (details.Count == 0)
             {
                 Snackbar.Add("لا يمكن الاعتماد. الفاتورة لا تحتوي على منتجات.", Severity.Warning);
@@ -1294,13 +1304,13 @@ else
             var lines = new List<ExecutionOrderLine>();
             foreach (var detail in details)
             {
-                var product = await Db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == detail.ProductId);
+                var product = await db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == detail.ProductId);
                 var alt = detail.SelectedAlternativeId is int altId
-                    ? await Db.ProductFactoryAlternatives.AsNoTracking().FirstOrDefaultAsync(a => a.AlternativeId == altId)
+                    ? await db.ProductFactoryAlternatives.AsNoTracking().FirstOrDefaultAsync(a => a.AlternativeId == altId)
                     : null;
                 var owner = alt == null ? SpecOwners.Product : SpecOwners.Alternative;
                 var ownerId = alt?.AlternativeId ?? detail.ProductId;
-                var parts = await Db.ProductComponents.AsNoTracking().Where(c => c.ProductId == detail.ProductId).ToListAsync();
+                var parts = await db.ProductComponents.AsNoTracking().Where(c => c.ProductId == detail.ProductId).ToListAsync();
                 lines.Add(new ExecutionOrderLine
                 {
                     ProductId = detail.ProductId,
@@ -1331,14 +1341,14 @@ else
             }
             var days = lines.Select(l => l.PeriodDays ?? 0).DefaultIfEmpty(0).Max();
             var due = approvalDate.Date.AddDays(Math.Max(0, days));
-            var delivered = await LoadDeliveredQtyAsync();
-            await using var tx = await Db.Database.BeginTransactionAsync();
+            var delivered = await LoadDeliveredQtyAsync(db);
+            await using var tx = await db.Database.BeginTransactionAsync();
             ExecutionOrder order;
             if (reapprove)
             {
-                order = await Db.ExecutionOrders.FirstAsync(o => o.ExecutionOrderId == _order!.ExecutionOrderId);
-                var oldLines = await Db.ExecutionOrderLines.Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
-                Db.ExecutionOrderLines.RemoveRange(oldLines);
+                order = await db.ExecutionOrders.FirstAsync(o => o.ExecutionOrderId == _order!.ExecutionOrderId);
+                var oldLines = await db.ExecutionOrderLines.Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
+                db.ExecutionOrderLines.RemoveRange(oldLines);
                 order.Status = "Approved";
                 order.PeriodDays = days;
                 order.DueDate = due;
@@ -1357,16 +1367,16 @@ else
                     PeriodDays = days,
                     DueDate = due
                 };
-                Db.ExecutionOrders.Add(order);
+                db.ExecutionOrders.Add(order);
             }
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             foreach (var line in lines)
             {
                 line.ExecutionOrderId = order.ExecutionOrderId;
-                Db.ExecutionOrderLines.Add(line);
+                db.ExecutionOrderLines.Add(line);
             }
-            var shiftNote = await SyncInvoiceDeliveryAsync(due, days, delivered);
-            await Db.SaveChangesAsync();
+            var shiftNote = await SyncInvoiceDeliveryAsync(db, due, days, delivered);
+            await db.SaveChangesAsync();
             await tx.CommitAsync();
             committed = true;
             if (freeze.Freeze != null)
@@ -1401,12 +1411,12 @@ else
     private object? _deliveryAuditOld;
     private object? _deliveryAuditNew;
 
-    private async Task<Dictionary<int, decimal>?> LoadDeliveredQtyAsync()
+    private async Task<Dictionary<int, decimal>?> LoadDeliveredQtyAsync(db24804Context db)
     {
         try
         {
-            return await (from item in Db.InvoiceDeliveryItems.AsNoTracking()
-                          join delivery in Db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals delivery.DeliveryId
+            return await (from item in db.InvoiceDeliveryItems.AsNoTracking()
+                          join delivery in db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals delivery.DeliveryId
                           where delivery.TransactionId == InvoiceId && !delivery.IsVoided
                           group item by item.TransactionDetailId into g
                           select new { DetailId = g.Key, Total = g.Sum(x => x.AcceptedQty) })
@@ -1418,16 +1428,16 @@ else
         }
     }
 
-    private async Task<string> SyncInvoiceDeliveryAsync(DateTime newDue, int days, Dictionary<int, decimal>? delivered)
+    private async Task<string> SyncInvoiceDeliveryAsync(db24804Context db, DateTime newDue, int days, Dictionary<int, decimal>? delivered)
     {
-        var invoice = await Db.Transactions.FirstOrDefaultAsync(t => t.TransactionId == InvoiceId);
+        var invoice = await db.Transactions.FirstOrDefaultAsync(t => t.TransactionId == InvoiceId);
         var oldDue = invoice?.DueDate?.Date;
         var shifts = new List<object>();
         var note = "";
         if (invoice != null && oldDue.HasValue && oldDue.Value != newDue.Date)
         {
             var delta = (newDue.Date - oldDue.Value).Days;
-            var custom = await Db.TransactionDetails.Where(d => d.TransactionId == InvoiceId && d.DeliveryDateIsCustom && d.DeliveryDate != null).ToListAsync();
+            var custom = await db.TransactionDetails.Where(d => d.TransactionId == InvoiceId && d.DeliveryDateIsCustom && d.DeliveryDate != null).ToListAsync();
             if (custom.Count > 0 && delta != 0)
             {
                 if (delivered == null)
@@ -1494,13 +1504,14 @@ else
         _saving = true;
         try
         {
-            var order = await Db.ExecutionOrders.FirstOrDefaultAsync(o => o.ExecutionOrderId == _order.ExecutionOrderId);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var order = await db.ExecutionOrders.FirstOrDefaultAsync(o => o.ExecutionOrderId == _order.ExecutionOrderId);
             if (order == null) return;
             order.Status = "ChangeRequested";
             order.ChangeNote = _changeNote.Trim();
             order.ChangeRequestedBy = _userName;
             order.ChangeRequestedAt = DateTime.Now;
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             Snackbar.Add("تم إرسال طلب التعديل.", Severity.Success);
             await LoadOrderAsync();
         }
@@ -1602,23 +1613,24 @@ else
         }
         try
         {
-            var invoiced = await Db.TransactionDetails.AsNoTracking()
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var invoiced = await db.TransactionDetails.AsNoTracking()
                 .Where(d => ids.Contains(d.TransactionId))
                 .GroupBy(d => d.TransactionId)
                 .Select(g => new { Id = g.Key, Qty = g.Sum(d => d.Quantity) })
                 .ToListAsync();
             var accepted = await (
-                from item in Db.InvoiceDeliveryItems.AsNoTracking()
-                join ev in Db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals ev.DeliveryId
+                from item in db.InvoiceDeliveryItems.AsNoTracking()
+                join ev in db.InvoiceDeliveries.AsNoTracking() on item.DeliveryId equals ev.DeliveryId
                 where ids.Contains(ev.TransactionId) && !ev.IsVoided
                 group item by ev.TransactionId into g
                 select new { Id = g.Key, Qty = g.Sum(x => x.AcceptedQty) }).ToListAsync();
-            var settled = await Db.DeliveryMaintenanceItems.AsNoTracking()
+            var settled = await db.DeliveryMaintenanceItems.AsNoTracking()
                 .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
                 .GroupBy(m => m.TransactionId)
                 .Select(g => new { Id = g.Key, Qty = g.Sum(m => m.Quantity) })
                 .ToListAsync();
-            var events = await Db.InvoiceDeliveries.AsNoTracking()
+            var events = await db.InvoiceDeliveries.AsNoTracking()
                 .Where(d => ids.Contains(d.TransactionId) && !d.IsVoided)
                 .Select(d => new { d.TransactionId, d.DeliveryDate, d.CompletedInvoice })
                 .ToListAsync();

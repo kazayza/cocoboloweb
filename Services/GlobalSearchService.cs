@@ -23,12 +23,12 @@ public class SearchResult
 // ===========================
 public class GlobalSearchService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IHttpContextAccessor _http;
 
-    public GlobalSearchService(db24804Context db, IHttpContextAccessor http)
+    public GlobalSearchService(IDbContextFactory<db24804Context> dbFactory, IHttpContextAccessor http)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _http = http;
     }
 
@@ -37,6 +37,7 @@ public class GlobalSearchService
         IEnumerable<string> userPermissions,
         int maxPerCategory = 5)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         if (string.IsNullOrWhiteSpace(query) || query.Trim().Length < 2)
             return new();
 
@@ -52,8 +53,8 @@ public class GlobalSearchService
         if (perms.Contains("frm_ProductList:View"))
         {
             var products = await (
-                from p in _db.Products.AsNoTracking()
-                join c in _db.Parties.AsNoTracking()
+                from p in db.Products.AsNoTracking()
+                join c in db.Parties.AsNoTracking()
                     on p.Customer equals c.PartyId into pc
                 from customer in pc.DefaultIfEmpty()
                 where p.ProductName.Contains(q) ||
@@ -87,7 +88,7 @@ public class GlobalSearchService
         // البحث في: اسم العميل + تليفونه + رقمه
         if (perms.Contains("frm_PartiesList:View"))
         {
-            var customers = await _db.Parties
+            var customers = await db.Parties
                 .AsNoTracking()
                 .Where(p => p.PartyName.Contains(q) ||
                             (p.Phone  != null && p.Phone.Contains(q))  ||
@@ -114,7 +115,7 @@ public class GlobalSearchService
         // البحث في: اسم العميل + التليفون + الحملة + المنصة + رقم الليد
         if (perms.Contains(LeadsCrmPermissions.PermView))
         {
-            var leads = await _db.LeadsCRMs
+            var leads = await db.LeadsCRMs
                 .AsNoTracking()
                 .Where(l =>
                     l.LeadId.ToString() == q ||
@@ -165,7 +166,7 @@ public class GlobalSearchService
         // البحث في: اسم العميل + التليفون + المرحلة + المنتج + الموقع + رقم الفرصة
         if (perms.Contains("frmNewInteraction:View"))
         {
-            var opportunities = await _db.VwSalesOpportunities
+            var opportunities = await db.VwSalesOpportunities
                 .AsNoTracking()
                 .Where(o =>
                     o.OpportunityId.ToString() == q ||
@@ -221,11 +222,11 @@ public class GlobalSearchService
             var accessFrom = _http.GetCrmAccessFrom();
             var protectedCreators = SalesInvoiceAccess.CanViewAccountManagerInvoices(_http.HttpContext?.User)
                 ? new List<string>()
-                : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(_db);
+                : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(db);
 
             var salesInvoices = await (
-                from t in _db.Transactions.AsNoTracking()
-                join p in _db.Parties.AsNoTracking()
+                from t in db.Transactions.AsNoTracking()
+                join p in db.Parties.AsNoTracking()
                     on t.PartyId equals p.PartyId
                 where (t.TransactionType == TransactionTypes.Sale ||
                        t.TransactionType == TransactionTypes.SaleReturn) &&
@@ -268,8 +269,8 @@ public class GlobalSearchService
         if (perms.Contains("frm_SupplierInvoices:View"))
         {
             var purchaseInvoices = await (
-                from t in _db.Transactions.AsNoTracking()
-                join p in _db.Parties.AsNoTracking()
+                from t in db.Transactions.AsNoTracking()
+                join p in db.Parties.AsNoTracking()
                     on t.PartyId equals p.PartyId
                 where (t.TransactionType == TransactionTypes.Purchase ||
                        t.TransactionType == TransactionTypes.PurchaseReturn) &&
@@ -311,11 +312,11 @@ public class GlobalSearchService
             var quoteAccessFrom = _http.GetCrmAccessFrom();
             var protectedQuoteCreators = SalesInvoiceAccess.CanViewAccountManagerInvoices(_http.HttpContext?.User)
                 ? new List<string>()
-                : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(_db);
+                : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(db);
 
             var quotations = await (
-                from q2 in _db.Quotations.AsNoTracking()
-                join p in _db.Parties.AsNoTracking()
+                from q2 in db.Quotations.AsNoTracking()
+                join p in db.Parties.AsNoTracking()
                     on q2.PartyId equals p.PartyId
                 where (quoteAccessFrom == null || q2.QuotationDate >= quoteAccessFrom.Value) &&
                       (q2.CreatedBy == null || !protectedQuoteCreators.Contains(q2.CreatedBy)) &&
@@ -355,7 +356,7 @@ public class GlobalSearchService
         // البحث في: الاسم + تليفون + رقم قومي
         if (perms.Contains("frm_Employeeslist:View"))
         {
-            var employees = await _db.Employees
+            var employees = await db.Employees
                 .AsNoTracking()
                 .Where(e => e.FullName.Contains(q)                               ||
                             (e.MobilePhone  != null && e.MobilePhone.Contains(q))  ||
@@ -386,10 +387,10 @@ public class GlobalSearchService
         if (perms.Contains("frm_Complaints_Main:View"))
         {
             var complaints = await (
-                from c in _db.Complaints.AsNoTracking()
-                join p in _db.Parties.AsNoTracking()
+                from c in db.Complaints.AsNoTracking()
+                join p in db.Parties.AsNoTracking()
                     on c.PartyId equals p.PartyId
-                join t in _db.Transactions.AsNoTracking()
+                join t in db.Transactions.AsNoTracking()
                     on c.TransactionId equals t.TransactionId into ct
                 from trans in ct.DefaultIfEmpty()
                 where c.Subject.Contains(q)                                       ||
@@ -430,7 +431,7 @@ public class GlobalSearchService
         // البحث في: اسم المصروف + ملاحظاته
         if (perms.Contains("frm_ExpensesList:View"))
         {
-            var expenses = await _db.Expenses
+            var expenses = await db.Expenses
                 .AsNoTracking()
                 .Where(e => e.ExpenseName.Contains(q)                   ||
                             (e.Notes != null && e.Notes.Contains(q)) ||

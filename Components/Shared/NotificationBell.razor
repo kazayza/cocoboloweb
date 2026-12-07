@@ -293,20 +293,7 @@
 
             _timer = new Timer(async _ =>
             {
-                await InvokeAsync(async () =>
-                {
-                    try
-                    {
-                        await LoadNotifications();
-                        if (_unreadCount > _lastNotifiedCount)
-                        {
-                            try { await JS.InvokeVoidAsync("playNotificationSound"); } catch { }
-                        }
-                        _lastNotifiedCount = _unreadCount;
-                        StateHasChanged();
-                    }
-                    catch { }
-                });
+                await InvokeAsync(RefreshUnreadAsync);
             }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
         }
     }
@@ -322,9 +309,15 @@
         }
     }
 
-    private void ToggleOpen()
+    private async Task ToggleOpen()
     {
         _isOpen = !_isOpen;
+        if (_isOpen)
+        {
+            // عند الفتح نحدّث القائمة والعدد من القاعدة حتى يرى المستخدم أحدث حالة
+            await LoadNotifications();
+            _lastNotifiedCount = _unreadCount;
+        }
     }
 
     private void Close()
@@ -346,6 +339,33 @@
             var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
             _notifications = await svc.GetLatestAsync(_currentUserName!, _userRoles, 15);
             _unreadCount = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
+        }
+        catch { }
+    }
+
+    // ⚡ الفحص الدوري: استعلام عدّ خفيف واحد فقط في كل مرة — القائمة الكاملة لا
+    // تُعاد إلا إذا تغيّر عدد غير المقروء (وصل جديد أو قُرئ شيء)، ولا يُسأل
+    // أصلًا عندما تكون تبويبة المتصفح مخفية.
+    private async Task RefreshUnreadAsync()
+    {
+        try
+        {
+            try { if (await JS.InvokeAsync<bool>("cocoboloPageHidden")) return; } catch { }
+
+            using var scope = ScopeFactory.CreateScope();
+            var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
+            var count = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
+            if (count != _unreadCount)
+            {
+                _notifications = await svc.GetLatestAsync(_currentUserName!, _userRoles, 15);
+                _unreadCount = count;
+            }
+            if (_unreadCount > _lastNotifiedCount)
+            {
+                try { await JS.InvokeVoidAsync("playNotificationSound"); } catch { }
+            }
+            _lastNotifiedCount = _unreadCount;
+            StateHasChanged();
         }
         catch { }
     }

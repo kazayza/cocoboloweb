@@ -4507,11 +4507,15 @@ private List<AuditParsedField> _auditNewFields = new();
 
     private async Task LoadLookups()
     {
-        _groups       = await Db.ProductGroups.ToListAsync();
-        _customers    = await Db.Parties.ToListAsync();
-        _activeMargin = await Db.PricingMargins.FirstOrDefaultAsync(m => m.IsActive);
-        _statuses     = await Db.ProductPricingStatuses.ToListAsync();
-        _transitions  = await Db.ProductPricingTransitions.ToListAsync();
+        // ⚡ قوائم مرجعية للعرض والاختيار فقط: بلا تعقّب، والعملاء بالأعمدة
+        // المستخدمة فعليًا (المعرف/الاسم/الهاتف) بدل كل كيانات الأطراف متعقَّبة.
+        _groups       = await Db.ProductGroups.AsNoTracking().ToListAsync();
+        _customers    = await Db.Parties.AsNoTracking()
+            .Select(p => new Party { PartyId = p.PartyId, PartyName = p.PartyName, Phone = p.Phone })
+            .ToListAsync();
+        _activeMargin = await Db.PricingMargins.AsNoTracking().FirstOrDefaultAsync(m => m.IsActive);
+        _statuses     = await Db.ProductPricingStatuses.AsNoTracking().ToListAsync();
+        _transitions  = await Db.ProductPricingTransitions.AsNoTracking().ToListAsync();
     }
 
     private async Task LoadProduct(int productId)
@@ -4534,7 +4538,7 @@ private List<AuditParsedField> _auditNewFields = new();
         _priceHistories = await VisiblePriceHistory(productId).OrderByDescending(ph => ph.ChangedAt).ToListAsync();
 
         // ✅ تحميل سجل المراجعة (Audit Trail)
-        _auditLogs = await Db.AuditLogs
+        _auditLogs = await Db.AuditLogs.AsNoTracking()
             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == productId.ToString())
             .OrderByDescending(a => a.ActionDate)
             .ToListAsync();
@@ -5507,10 +5511,21 @@ if (IsAdmin)
 
     private async Task LoadComponentSpecDraftsAsync()
     {
-        foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0 && KindOf(c) == ComponentKinds.Piece))
+        // ⚡ تحميل جماعي: إجابات كل القطع وصور متغيراتها في استعلامين بدل
+        // استعلامين واتصالين منفصلين لكل قطعة — التوزيع مطابق حرفيًا.
+        var pieces = _model.ProductComponents.Where(c => c.ComponentId > 0 && KindOf(c) == ComponentKinds.Piece).ToList();
+        if (pieces.Count == 0) return;
+        var ids = pieces.Select(c => c.ComponentId).ToList();
+        var answersByOwner = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Component, ids);
+        var imagesByOwner = await SpecService.GetVariableImagesForOwnersAsync(SpecOwners.Component, ids);
+        foreach (var component in pieces)
         {
-            await LoadSpecDraftsAsync(SpecOwners.Component, component.ComponentId, ComponentDrafts(component));
-            _componentVariableImages[component] = await SpecService.GetVariableImagesAsync(SpecOwners.Component, component.ComponentId);
+            var drafts = ComponentDrafts(component);
+            drafts.Clear();
+            if (answersByOwner.TryGetValue(component.ComponentId, out var answers))
+                foreach (var answer in answers)
+                    drafts[answer.QuestionId] = answer;
+            _componentVariableImages[component] = imagesByOwner.TryGetValue(component.ComponentId, out var images) ? images : new();
         }
     }
 
@@ -5518,22 +5533,30 @@ if (IsAdmin)
     {
         if (!await SaveComponentLinksAsync())
             Snackbar.Add("نوع المكون مش اتحفظ. شغّل سكربت ربط المكونات.", Severity.Warning);
-        foreach (var id in _removedComponentIds)
-        {
-            await SpecService.ClearAnswersAsync(SpecOwners.Component, id);
-            await DeleteComponentImagesAsync(id);
-        }
-        _removedComponentIds.Clear();
+        await DeleteComponentImagesAsync(_removedComponentIds.ToList());
         await SaveComponentImagesAsync();
+        // ⚡ استبدال جماعي في سياق واحد: إجابات وصور متغيرات كل المكونات
+        // (والمحذوفة مسحًا فقط) — نفس الحالة النهائية لمسح الكل ثم إعادة
+        // الكتابة لكل مكون على حدة كما كان، ونفس رسالة الخطأ عند الفشل.
+        var batch = new List<OwnerSpecReplacement>();
+        foreach (var id in _removedComponentIds)
+            batch.Add(new OwnerSpecReplacement { OwnerId = id });
+        _removedComponentIds.Clear();
         foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
         {
-            await SpecService.ClearAnswersAsync(SpecOwners.Component, component.ComponentId);
+            var item = new OwnerSpecReplacement { OwnerId = component.ComponentId };
             if (KindOf(component) == ComponentKinds.Piece)
             {
-                await SaveSpecDraftsAsync(SpecOwners.Component, component.ComponentId, ComponentDrafts(component));
-                await SpecService.SaveVariableImagesAsync(SpecOwners.Component, component.ComponentId, ComponentVariableImages(component));
+                item.Answers = ComponentDrafts(component).Values
+                    .Where(x => x.OptionId.HasValue || x.NumberValue.HasValue || !string.IsNullOrWhiteSpace(x.TextValue))
+                    .ToList();
+                item.Images = ComponentVariableImages(component);
             }
+            batch.Add(item);
         }
+        var (ok, msg) = await SpecService.ReplaceSpecsForOwnersAsync(SpecOwners.Component, batch);
+        if (!ok && !string.IsNullOrWhiteSpace(msg))
+            Snackbar.Add(msg, Severity.Warning);
     }
 
     private async Task<bool> SaveComponentLinksAsync()
@@ -5544,28 +5567,35 @@ if (IsAdmin)
         if (opened) await conn.OpenAsync();
         try
         {
-            foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+            // ⚡ كل التحديثات في أمر واحد على نفس الاتصال بدل أمر لكل مكون —
+            // نفس الجمل بنفس الترتيب والقيم، فالنتيجة واحدة.
+            var components = _model.ProductComponents.Where(c => c.ComponentId > 0).ToList();
+            if (components.Count == 0) return true;
+            await using var cmd = conn.CreateCommand();
+            var sql = new System.Text.StringBuilder();
+            for (var i = 0; i < components.Count; i++)
             {
-                await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "UPDATE ProductComponents SET LinkedProductId = @link, ComponentKind = @kind, SpecNote = @note WHERE ComponentID = @id";
+                var component = components[i];
+                sql.Append($"UPDATE ProductComponents SET LinkedProductId = @link{i}, ComponentKind = @kind{i}, SpecNote = @note{i} WHERE ComponentID = @id{i};");
                 var link = cmd.CreateParameter();
-                link.ParameterName = "@link";
+                link.ParameterName = $"@link{i}";
                 link.Value = (object?)component.LinkedProductId ?? DBNull.Value;
                 cmd.Parameters.Add(link);
                 var kind = cmd.CreateParameter();
-                kind.ParameterName = "@kind";
+                kind.ParameterName = $"@kind{i}";
                 kind.Value = (object?)component.ComponentKind ?? DBNull.Value;
                 cmd.Parameters.Add(kind);
                 var note = cmd.CreateParameter();
-                note.ParameterName = "@note";
+                note.ParameterName = $"@note{i}";
                 note.Value = (object?)component.SpecNote ?? DBNull.Value;
                 cmd.Parameters.Add(note);
                 var id = cmd.CreateParameter();
-                id.ParameterName = "@id";
+                id.ParameterName = $"@id{i}";
                 id.Value = component.ComponentId;
                 cmd.Parameters.Add(id);
-                await cmd.ExecuteNonQueryAsync();
             }
+            cmd.CommandText = sql.ToString();
+            await cmd.ExecuteNonQueryAsync();
             return true;
         }
         catch
@@ -5737,20 +5767,18 @@ if (IsAdmin)
         }
     }
 
-    private async Task DeleteComponentImagesAsync(int componentId)
+    private async Task DeleteComponentImagesAsync(IReadOnlyCollection<int> componentIds)
     {
+        if (componentIds.Count == 0) return;
         if (!await ComponentImagesTableExistsAsync()) return;
         var conn = Db.Database.GetDbConnection();
         var opened = conn.State != System.Data.ConnectionState.Open;
         if (opened) await conn.OpenAsync();
         try
         {
+            // ⚡ حذف واحد لكل المكونات المحذوفة بدل أمر منفصل لكل مكون
             await using var cmd = conn.CreateCommand();
-            cmd.CommandText = "DELETE FROM ComponentImages WHERE ComponentId = @id";
-            var id = cmd.CreateParameter();
-            id.ParameterName = "@id";
-            id.Value = componentId;
-            cmd.Parameters.Add(id);
+            cmd.CommandText = "DELETE FROM ComponentImages WHERE ComponentId IN (" + string.Join(",", componentIds) + ")";
             await cmd.ExecuteNonQueryAsync();
         }
         finally
@@ -6909,7 +6937,7 @@ private async Task SubmitPeriodChangeRequest()
         _showPeriodChangeDialog = false;
         
         // ✅ إعادة تحميل سجل الأحداث عشان يظهر فوراً
-        _auditLogs = await Db.AuditLogs
+        _auditLogs = await Db.AuditLogs.AsNoTracking()
             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == _model.ProductId.ToString())
             .OrderByDescending(a => a.ActionDate)
             .ToListAsync();
@@ -6961,7 +6989,7 @@ private async Task HandlePeriodDecision(bool approved)
         _showPeriodDecisionDialog = false;
         
         // ✅ إعادة تحميل سجل الأحداث عشان يظهر فوراً
-        _auditLogs = await Db.AuditLogs
+        _auditLogs = await Db.AuditLogs.AsNoTracking()
             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == _model.ProductId.ToString())
             .OrderByDescending(a => a.ActionDate)
             .ToListAsync();

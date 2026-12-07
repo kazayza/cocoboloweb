@@ -11,18 +11,19 @@ namespace COCOBOLOERPNEW.Services;
 /// </summary>
 public class CrmDashboardService : ICrmDashboardService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IHttpContextAccessor _http;
     private readonly ILogger<CrmDashboardService> _logger;
 
     private static readonly HashSet<string> WonKeywords  = new() { "تم البيع", "بيع", "Closed Deal" };
     private static readonly HashSet<string> LostKeywords = new() { "خسارة", "Lost", "غير مهتم", "Not Interested" };
 
-    public CrmDashboardService(db24804Context db, IHttpContextAccessor http, ILogger<CrmDashboardService> logger) => (_db, _http, _logger) = (db, http, logger);
+    public CrmDashboardService(IDbContextFactory<db24804Context> dbFactory, IHttpContextAccessor http, ILogger<CrmDashboardService> logger) => (_dbFactory, _http, _logger) = (dbFactory, http, logger);
 
     public async Task<CrmDashboardDto> GetDashboardAsync(
         string currentUserName, string? role, CrmDashboardFilterDto filter)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var dto = new CrmDashboardDto();
         try
         {
@@ -31,7 +32,7 @@ public class CrmDashboardService : ICrmDashboardService
             var dateTo   = filter.DateTo;
             var hasRange = dateFrom.HasValue && dateTo.HasValue;
 
-            var stages = await _db.SalesStages.AsNoTracking()
+            var stages = await db.SalesStages.AsNoTracking()
                 .Where(s => s.IsActive).ToListAsync();
 
             var wonIds  = stages.Where(IsWon).Select(s => s.StageId).ToHashSet();
@@ -39,7 +40,7 @@ public class CrmDashboardService : ICrmDashboardService
             lostIds.ExceptWith(wonIds);
 
             // ⭐ استعلامات متتالية — آمنة
-            var (total, open, won, lost, pipe, wonV) = await LoadKpis(wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
+            var (total, open, won, lost, pipe, wonV) = await LoadKpis(db, wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
             dto.TotalOpportunities = total;
             dto.OpenOpportunities  = open;
             dto.WonOpportunities   = won;
@@ -48,19 +49,19 @@ public class CrmDashboardService : ICrmDashboardService
             dto.WonValue           = wonV;
             dto.ConversionRate     = total > 0 ? Math.Round((decimal)won / total * 100, 1) : 0;
 
-            var (overdue, todayT, upcoming, fuToday, fuOver) = await LoadTaskStats();
+            var (overdue, todayT, upcoming, fuToday, fuOver) = await LoadTaskStats(db);
             dto.OverdueTasks     = overdue;
             dto.TodayTasks       = todayT;
             dto.UpcomingTasks    = upcoming;
             dto.FollowUpsToday   = fuToday;
             dto.FollowUpsOverdue = fuOver;
 
-            dto.OpportunitiesByStage = await LoadStageDistribution(stages, hasRange, dateFrom, dateTo, crmAccess);
-            dto.MonthlyTrend         = await LoadMonthlyTrend(wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
-            dto.TopPerformers        = await LoadTopPerformers(wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
-            dto.RecentActivities     = await LoadRecentActivities(hasRange, dateFrom, dateTo, crmAccess);
-            dto.UpcomingFollowUps    = await LoadUpcomingFollowUps();
-            dto.OverdueTasksList     = await LoadOverdueTasks();
+            dto.OpportunitiesByStage = await LoadStageDistribution(db, stages, hasRange, dateFrom, dateTo, crmAccess);
+            dto.MonthlyTrend         = await LoadMonthlyTrend(db, wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
+            dto.TopPerformers        = await LoadTopPerformers(db, wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
+            dto.RecentActivities     = await LoadRecentActivities(db, hasRange, dateFrom, dateTo, crmAccess);
+            dto.UpcomingFollowUps    = await LoadUpcomingFollowUps(db);
+            dto.OverdueTasksList     = await LoadOverdueTasks(db);
         }
         catch (Exception ex)
         {
@@ -82,29 +83,34 @@ public class CrmDashboardService : ICrmDashboardService
 
     // ════════════════════ KPI ════════════════════
     private async Task<(int, int, int, int, decimal, decimal)>
-        LoadKpis(HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
+        LoadKpis(db24804Context db, HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
     {
-        var q = _db.SalesOpportunities.AsNoTracking();
+        var q = db.SalesOpportunities.AsNoTracking();
         q = ApplyDateFilter(q, hasRange, from, to);
         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
 
-        var opps = await q.Select(o => new { o.OpportunityId, o.StageId, o.ExpectedValue }).ToListAsync();
-        if (!opps.Any()) return (0, 0, 0, 0, 0, 0);
+        // ⚡ تجميع حسب المرحلة داخل قاعدة البيانات بدل تحميل كل الفرص —
+        // الأرقام النهائية محسوبة من التجميعات بنفس الشروط حرفيًا.
+        var perStage = await q
+            .GroupBy(o => o.StageId)
+            .Select(g => new { StageId = g.Key, Count = g.Count(), Value = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
+            .ToListAsync();
+        if (!perStage.Any()) return (0, 0, 0, 0, 0, 0);
 
-        var total = opps.Count;
-        var won   = opps.Count(o => wonIds.Contains(o.StageId));
-        var lost  = opps.Count(o => lostIds.Contains(o.StageId));
+        var total = perStage.Sum(x => x.Count);
+        var won   = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count);
+        var lost  = perStage.Where(x => lostIds.Contains(x.StageId)).Sum(x => x.Count);
         var open  = total - won - lost;
-        var pipe  = opps.Where(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)).Sum(o => o.ExpectedValue ?? 0);
-        var wonV  = opps.Where(o => wonIds.Contains(o.StageId)).Sum(o => o.ExpectedValue ?? 0);
+        var pipe  = perStage.Where(x => !wonIds.Contains(x.StageId) && !lostIds.Contains(x.StageId)).Sum(x => x.Value);
+        var wonV  = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Value);
         return (total, open, won, lost, pipe, wonV);
     }
 
     // ════════════════════ STAGE DISTRIBUTION ════════════════════
     private async Task<List<StageDistributionDto>> LoadStageDistribution(
-        List<SalesStage> stages, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
+        db24804Context db, List<SalesStage> stages, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
     {
-        var q = _db.SalesOpportunities.AsNoTracking().Where(o => o.IsActive);
+        var q = db.SalesOpportunities.AsNoTracking().Where(o => o.IsActive);
         q = ApplyDateFilter(q, hasRange, from, to);
         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
 
@@ -130,7 +136,7 @@ public class CrmDashboardService : ICrmDashboardService
 
     // ════════════════════ MONTHLY TREND ════════════════════
     private async Task<List<CrmMonthlyTrendDto>>
-        LoadMonthlyTrend(HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
+        LoadMonthlyTrend(db24804Context db, HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
     {
         var today  = DateTime.Today;
 
@@ -143,22 +149,27 @@ public class CrmDashboardService : ICrmDashboardService
             .Select(i => today.AddMonths(-i))
             .Select(d => new { d.Year, d.Month }).Reverse().ToList();
 
-        var q = _db.SalesOpportunities.AsNoTracking()
+        var q = db.SalesOpportunities.AsNoTracking()
             .Where(o => o.CreatedAt.Year >= months.First().Year);
         q = ApplyDateFilter(q, hasRange, from, to);
         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
 
-        var opps = await q.Select(o => new { o.CreatedAt.Year, o.CreatedAt.Month, o.StageId }).ToListAsync();
+        // ⚡ تجميع حسب (السنة/الشهر/المرحلة) داخل قاعدة البيانات بدل تحميل
+        // كل الفرص — التوزيع الشهري النهائي محسوب من التجميعات نفسها.
+        var perMonth = await q
+            .GroupBy(o => new { o.CreatedAt.Year, o.CreatedAt.Month, o.StageId })
+            .Select(g => new { g.Key.Year, g.Key.Month, g.Key.StageId, Count = g.Count() })
+            .ToListAsync();
 
         var ar = new[] { "", "يناير", "فبراير", "مارس", "إبريل", "مايو", "يونيو",
             "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر" };
 
         return months.Select(m =>
         {
-            var sub = opps.Where(o => o.Year == m.Year && o.Month == m.Month).ToList();
-            var newCount = sub.Count;
-            var wonCount = sub.Count(o => wonIds.Contains(o.StageId));
-            var lostCnt  = sub.Count(o => lostIds.Contains(o.StageId));
+            var sub = perMonth.Where(o => o.Year == m.Year && o.Month == m.Month).ToList();
+            var newCount = sub.Sum(x => x.Count);
+            var wonCount = sub.Where(o => wonIds.Contains(o.StageId)).Sum(x => x.Count);
+            var lostCnt  = sub.Where(o => lostIds.Contains(o.StageId)).Sum(x => x.Count);
             return new CrmMonthlyTrendDto
             {
                 Month = $"{m.Year}-{m.Month:D2}", MonthAr = ar[m.Month],
@@ -172,42 +183,47 @@ public class CrmDashboardService : ICrmDashboardService
 
     // ════════════════════ TOP PERFORMERS ════════════════════
     private async Task<List<EmployeePerformanceDto>>
-        LoadTopPerformers(HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
+        LoadTopPerformers(db24804Context db, HashSet<int> wonIds, HashSet<int> lostIds, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
     {
-        var q = _db.SalesOpportunities.AsNoTracking()
+        var q = db.SalesOpportunities.AsNoTracking()
             .Where(o => o.EmployeeId != null && o.IsActive);
         q = ApplyDateFilter(q, hasRange, from, to);
         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
 
-        var opps = await q.Select(o => new { o.EmployeeId, o.StageId, Expected = (decimal?)(o.ExpectedValue ?? 0) }).ToListAsync();
-        if (!opps.Any()) return new();
+        // ⚡ تجميع حسب (الموظف/المرحلة) داخل قاعدة البيانات بدل تحميل كل
+        // الفرص — أرقام كل موظف محسوبة من التجميعات بنفس الشروط حرفيًا.
+        var perEmpStage = await q
+            .GroupBy(o => new { o.EmployeeId, o.StageId })
+            .Select(g => new { g.Key.EmployeeId, g.Key.StageId, Count = g.Count(), Expected = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
+            .ToListAsync();
+        if (!perEmpStage.Any()) return new();
 
-        var empIds = opps.Select(o => o.EmployeeId!.Value).Distinct().ToList();
-        var emps = await _db.Employees.AsNoTracking()
+        var empIds = perEmpStage.Select(o => o.EmployeeId!.Value).Distinct().ToList();
+        var emps = await db.Employees.AsNoTracking()
             .Where(e => empIds.Contains(e.EmployeeId)).Select(e => new { e.EmployeeId, e.FullName }).ToListAsync();
         var empDict = emps.ToDictionary(e => e.EmployeeId, e => e.FullName ?? "—");
 
-        return opps.GroupBy(o => o.EmployeeId!.Value).Select(g => new EmployeePerformanceDto
+        return perEmpStage.GroupBy(o => o.EmployeeId!.Value).Select(g => new EmployeePerformanceDto
         {
             EmployeeId        = g.Key,
             EmployeeName      = empDict.TryGetValue(g.Key, out var n) ? n : "—",
-            TotalOpportunities = g.Count(),
-            OpenOpportunities  = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)),
-            WonCount          = g.Count(o => wonIds.Contains(o.StageId)),
-            WonValue          = g.Where(o => wonIds.Contains(o.StageId)).Sum(o => o.Expected) ?? 0,
-            ConversionRate    = g.Count() > 0 ? Math.Round((decimal)g.Count(o => wonIds.Contains(o.StageId)) / g.Count() * 100, 1) : 0
+            TotalOpportunities = g.Sum(x => x.Count),
+            OpenOpportunities  = g.Where(x => !wonIds.Contains(x.StageId) && !lostIds.Contains(x.StageId)).Sum(x => x.Count),
+            WonCount          = g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count),
+            WonValue          = g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Expected),
+            ConversionRate    = g.Sum(x => x.Count) > 0 ? Math.Round((decimal)g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count) / g.Sum(x => x.Count) * 100, 1) : 0
         }).OrderByDescending(e => e.WonCount).ThenByDescending(e => e.WonValue).Take(6).ToList();
     }
 
     // ════════════════════ RECENT ACTIVITIES ════════════════════
     private async Task<List<RecentActivityDto>> LoadRecentActivities(
-        bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
+        db24804Context db, bool hasRange, DateTime? from, DateTime? to, DateTime? crmAccess)
     {
         var list = new List<RecentActivityDto>();
         var cutoff = hasRange && from.HasValue ? from.Value : DateTime.Today.AddDays(-30);
         if (crmAccess.HasValue && crmAccess.Value > cutoff) cutoff = crmAccess.Value;
 
-        var q = _db.CustomerInteractions.AsNoTracking()
+        var q = db.CustomerInteractions.AsNoTracking()
             .Where(i => i.InteractionDate >= cutoff);
         if (hasRange && to.HasValue)
             q = q.Where(i => i.InteractionDate <= to.Value);
@@ -220,7 +236,7 @@ public class CrmDashboardService : ICrmDashboardService
 
         var pids = interactions.Where(x => x.Pid.HasValue).Select(x => x.Pid!.Value).Distinct().ToList();
         var parties = pids.Any()
-            ? (await _db.Parties.AsNoTracking().Where(p => pids.Contains(p.PartyId))
+            ? (await db.Parties.AsNoTracking().Where(p => pids.Contains(p.PartyId))
                 .Select(p => new { p.PartyId, p.PartyName }).ToListAsync())
                 .ToDictionary(p => p.PartyId, p => p.PartyName) : new();
 
@@ -239,11 +255,11 @@ public class CrmDashboardService : ICrmDashboardService
     }
 
     // ════════════════════ UPCOMING FOLLOW-UPS ════════════════════
-    private async Task<List<UpcomingFollowUpDto>> LoadUpcomingFollowUps()
+    private async Task<List<UpcomingFollowUpDto>> LoadUpcomingFollowUps(db24804Context db)
     {
         var today = DateTime.Today; var nextWeek = today.AddDays(7);
 
-        var opps = await _db.VwSalesOpportunities.AsNoTracking()
+        var opps = await db.VwSalesOpportunities.AsNoTracking()
             .Where(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value <= nextWeek && o.IsActive)
             .OrderBy(o => o.NextFollowUpDate).Take(20)
             .Select(o => new { o.OpportunityId, o.PartyId, Client = o.ClientName, Phone = o.Phone1,
@@ -264,10 +280,10 @@ public class CrmDashboardService : ICrmDashboardService
     }
 
     // ════════════════════ OVERDUE TASKS ════════════════════
-    private async Task<List<OverdueTaskDto>> LoadOverdueTasks()
+    private async Task<List<OverdueTaskDto>> LoadOverdueTasks(db24804Context db)
     {
         var today = DateTime.Today;
-        var tasks = await _db.VwCrmTasks.AsNoTracking()
+        var tasks = await db.VwCrmTasks.AsNoTracking()
             .Where(t => t.DueDate < today && t.Status != "Completed" && t.IsActive)
             .OrderBy(t => t.DueDate).Take(10)
             .Select(t => new { t.TaskId, Desc = t.TaskDescription, Client = t.ClientName,
@@ -285,14 +301,14 @@ public class CrmDashboardService : ICrmDashboardService
 
     // ════════════════════ TASK STATS ════════════════════
     private async Task<(int Overdue, int Today, int Upcoming, int FollowUpsToday, int FollowUpsOverdue)>
-        LoadTaskStats()
+        LoadTaskStats(db24804Context db)
     {
         var today = DateTime.Today; var tomorrow = today.AddDays(1);
-        var overdue  = await _db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate < today && t.Status != "Completed" && t.IsActive);
-        var todayT   = await _db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= today && t.DueDate < tomorrow && t.Status != "Completed" && t.IsActive);
-        var upcoming = await _db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= tomorrow && t.Status != "Completed" && t.IsActive);
-        var fuToday  = await _db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow && o.IsActive);
-        var fuOver   = await _db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today && o.IsActive);
+        var overdue  = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate < today && t.Status != "Completed" && t.IsActive);
+        var todayT   = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= today && t.DueDate < tomorrow && t.Status != "Completed" && t.IsActive);
+        var upcoming = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= tomorrow && t.Status != "Completed" && t.IsActive);
+        var fuToday  = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow && o.IsActive);
+        var fuOver   = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today && o.IsActive);
         return (overdue, todayT, upcoming, fuToday, fuOver);
     }
 

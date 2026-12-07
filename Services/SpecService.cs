@@ -444,6 +444,181 @@ public class SpecService : ISpecService
         }
     }
 
+    // ⚡ نفس GetAnswersAsync لكن لعدة مالكين دفعة واحدة: استعلام واحد لكل دفعة
+    // معرفات بدل استعلام واتصال جديد لكل مالك — القوائم لكل مالك مطابقة حرفيًا.
+    public async Task<Dictionary<int, List<SpecAnswerDto>>> GetAnswersForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds)
+    {
+        var result = new Dictionary<int, List<SpecAnswerDto>>();
+        var ids = ownerIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0) return result;
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            foreach (var chunk in ids.Chunk(700))
+            {
+                var chunkList = chunk.ToList();
+                var rows = await db.SpecAnswers.AsNoTracking()
+                    .Where(a => a.OwnerType == ownerType && chunkList.Contains(a.OwnerId))
+                    .Select(a => new
+                    {
+                        a.OwnerId,
+                        Answer = new SpecAnswerDto
+                        {
+                            QuestionId = a.QuestionId,
+                            OptionId = a.OptionId,
+                            NumberValue = a.NumberValue,
+                            TextValue = a.TextValue
+                        }
+                    })
+                    .ToListAsync();
+                foreach (var row in rows)
+                {
+                    if (!result.TryGetValue(row.OwnerId, out var list))
+                        result[row.OwnerId] = list = new();
+                    list.Add(row.Answer);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            return new();
+        }
+        return result;
+    }
+
+    // ⚡ نفس GetVariableImagesAsync لكن لعدة مالكين في أمر واحد — الترتيب حسب
+    // ImageId كما في الاستدعاء الفردي، والتوزيع على المالكين في الذاكرة.
+    public async Task<Dictionary<int, List<SpecVariableImageDto>>> GetVariableImagesForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds)
+    {
+        var result = new Dictionary<int, List<SpecVariableImageDto>>();
+        var ids = ownerIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0) return result;
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT ImageId, OwnerId, QuestionId, ImagePath FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId IN ("
+                    + string.Join(",", ids) + ") ORDER BY ImageId";
+                AddParam(cmd, "@owner", ownerType);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var ownerId = reader.GetInt32(1);
+                    if (!result.TryGetValue(ownerId, out var list))
+                        result[ownerId] = list = new();
+                    list.Add(new SpecVariableImageDto
+                    {
+                        ImageId = reader.GetInt32(0),
+                        QuestionId = reader.GetInt32(2),
+                        Path = reader.IsDBNull(3) ? "" : reader.GetString(3)
+                    });
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
+        return result;
+    }
+
+    // ⚡ استبدال جماعي: لكل مالك في القائمة تُمسح إجاباته كلها ثم تُكتب الإجابات
+    // المعطاة (نفس الحالة النهائية لتسلسل ClearAnswers ثم SaveAnswers لكل مالك)،
+    // ومن أعطى Images تُستبدل صوره كذلك (نفس SaveVariableImagesAsync). كله في
+    // سياق واحد واتصال واحد بدل سياق جديد لكل مالك ولكل خطوة.
+    public async Task<(bool Ok, string Message)> ReplaceSpecsForOwnersAsync(string ownerType, IReadOnlyList<OwnerSpecReplacement> items)
+    {
+        var valid = items.Where(i => i.OwnerId > 0).ToList();
+        if (valid.Count == 0) return (true, "");
+        db24804Context db;
+        try
+        {
+            db = await _dbFactory.CreateDbContextAsync();
+        }
+        catch (Exception ex) when (IsUnavailable(ex))
+        {
+            return (true, "");
+        }
+        await using (db)
+        {
+            try
+            {
+                var ids = valid.Select(i => i.OwnerId).Distinct().ToList();
+                var existing = await db.SpecAnswers
+                    .Where(a => a.OwnerType == ownerType && ids.Contains(a.OwnerId))
+                    .ToListAsync();
+                db.SpecAnswers.RemoveRange(existing);
+                foreach (var item in valid)
+                {
+                    if (item.Answers == null) continue;
+                    foreach (var answer in item.Answers)
+                    {
+                        db.SpecAnswers.Add(new SpecAnswer
+                        {
+                            OwnerType = ownerType,
+                            OwnerId = item.OwnerId,
+                            QuestionId = answer.QuestionId,
+                            OptionId = answer.OptionId,
+                            NumberValue = answer.NumberValue,
+                            TextValue = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim()
+                        });
+                    }
+                }
+                await db.SaveChangesAsync();
+            }
+            catch (Exception ex) when (IsUnavailable(ex))
+            {
+                return (true, "");
+            }
+            catch (Exception ex)
+            {
+                return (false, "تعذر حفظ المتغيرات: " + (ex.InnerException?.Message ?? ex.Message));
+            }
+
+            // الصور: نفس صمت SaveVariableImagesAsync عند أي خطأ
+            try
+            {
+                var withImages = valid.Where(i => i.Images != null).ToList();
+                if (withImages.Count > 0)
+                {
+                    var conn = db.Database.GetDbConnection();
+                    var opened = conn.State != ConnectionState.Open;
+                    if (opened) await conn.OpenAsync();
+                    try
+                    {
+                        await using var delete = conn.CreateCommand();
+                        delete.CommandText = "DELETE FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId IN ("
+                            + string.Join(",", withImages.Select(i => i.OwnerId).Distinct()) + ")";
+                        AddParam(delete, "@owner", ownerType);
+                        await delete.ExecuteNonQueryAsync();
+                        foreach (var item in withImages)
+                        {
+                            foreach (var image in item.Images!.Where(i => !string.IsNullOrWhiteSpace(i.Path)))
+                            {
+                                await using var insert = conn.CreateCommand();
+                                insert.CommandText = """
+                                    INSERT INTO dbo.SpecVariableImages (OwnerType, OwnerId, QuestionId, ImagePath)
+                                    VALUES (@owner, @id, @question, @path)
+                                    """;
+                                AddParam(insert, "@owner", ownerType);
+                                AddParam(insert, "@id", item.OwnerId);
+                                AddParam(insert, "@question", image.QuestionId);
+                                AddParam(insert, "@path", image.Path.Trim());
+                                await insert.ExecuteNonQueryAsync();
+                            }
+                        }
+                    }
+                    finally { if (opened) await conn.CloseAsync(); }
+                }
+            }
+            catch { }
+        }
+        return (true, "");
+    }
+
     public async Task<(bool Ok, string Message)> SaveAnswersAsync(string ownerType, int ownerId, IReadOnlyList<SpecAnswerDto> answers)
     {
         if (ownerId <= 0) return (false, "احفظ السجل أولاً ثم سجّل المتغيرات.");

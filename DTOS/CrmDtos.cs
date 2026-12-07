@@ -307,6 +307,7 @@ public class TaskFilterDto
 {
     public string? SearchText { get; set; }
     public int? OpportunityId { get; set; }
+    public int? PartyId { get; set; }
     public int? AssignedTo { get; set; }
     public int? TaskTypeId { get; set; }
     public string? Status { get; set; }

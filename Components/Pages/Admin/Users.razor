@@ -7,7 +7,7 @@
 @using COCOBOLOERPNEW.Services
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Components.Authorization
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 
@@ -321,11 +321,12 @@
 
     private async Task LoadUsers()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         _isLoading = true;
         _loadError = null;
         try
         {
-            _allUsers = await Db.Users.AsNoTracking().OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.UserId).ToListAsync();
+            _allUsers = await db.Users.AsNoTracking().OrderByDescending(u => u.CreatedAt).ThenByDescending(u => u.UserId).ToListAsync();
             await LoadEmployeesAndBranches();
             await LoadPermissions();
             ApplyFilters();
@@ -344,23 +345,25 @@
 
     private async Task LoadEmployeesAndBranches()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         var employeeIds = _allUsers.Where(u => u.EmployeeId.HasValue).Select(u => u.EmployeeId!.Value).Distinct().ToList();
         _employeeNames = employeeIds.Count == 0
             ? new()
-            : await Db.Employees.AsNoTracking().Where(e => employeeIds.Contains(e.EmployeeId)).ToDictionaryAsync(e => e.EmployeeId, e => e.FullName ?? "");
+            : await db.Employees.AsNoTracking().Where(e => employeeIds.Contains(e.EmployeeId)).ToDictionaryAsync(e => e.EmployeeId, e => e.FullName ?? "");
         var branchIds = _allUsers.Where(u => u.DefaultBranchId.HasValue).Select(u => u.DefaultBranchId!.Value).Distinct().ToList();
         _branchNames = branchIds.Count == 0
             ? new()
-            : await Db.Branches.AsNoTracking().Where(b => branchIds.Contains(b.BranchId)).ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr ?? "");
+            : await db.Branches.AsNoTracking().Where(b => branchIds.Contains(b.BranchId)).ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr ?? "");
     }
 
     private async Task LoadPermissions()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         try
         {
             var links = await (
-                from up in Db.UserPermissions.AsNoTracking()
-                join p in Db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
+                from up in db.UserPermissions.AsNoTracking()
+                join p in db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
                 where (up.CanView || up.CanAdd || up.CanEdit || up.CanDelete) && p.PermissionName != null
                 select new { up.UserId, p.PermissionName }
             ).ToListAsync();
@@ -426,11 +429,12 @@
         if (_userToDelete == null) return;
         try
         {
-            var entity = await Db.Users.FirstOrDefaultAsync(u => u.UserId == _userToDelete.UserId);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entity = await db.Users.FirstOrDefaultAsync(u => u.UserId == _userToDelete.UserId);
             if (entity != null)
             {
-                Db.Users.Remove(entity);
-                await Db.SaveChangesAsync();
+                db.Users.Remove(entity);
+                await db.SaveChangesAsync();
                 _allUsers.RemoveAll(u => u.UserId == entity.UserId);
                 ApplyFilters();
             }

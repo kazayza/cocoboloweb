@@ -7,7 +7,7 @@
 @using COCOBOLOERPNEW.Services
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Components.Authorization
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 
@@ -256,13 +256,14 @@
 
     protected override async Task OnInitializedAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         var auth = await AuthStateProvider.GetAuthenticationStateAsync();
         _currentUser = auth.User;
-        _users = await Db.Users.AsNoTracking().OrderByDescending(u => u.IsActive).ThenBy(u => u.FullName).ToListAsync();
+        _users = await db.Users.AsNoTracking().OrderByDescending(u => u.IsActive).ThenBy(u => u.FullName).ToListAsync();
         var ids = _users.Where(u => u.EmployeeId.HasValue).Select(u => u.EmployeeId!.Value).Distinct().ToList();
         _employeeNames = ids.Count == 0
             ? new()
-            : await Db.Employees.AsNoTracking().Where(e => ids.Contains(e.EmployeeId)).ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
+            : await db.Employees.AsNoTracking().Where(e => ids.Contains(e.EmployeeId)).ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
         if (UserFromQuery > 0)
             await OnUserSelected(UserFromQuery);
     }
@@ -315,8 +316,9 @@
 
     private async Task LoadUserPermissions()
     {
-        var all = await Db.Permissions.AsNoTracking().OrderBy(p => p.Category).ThenBy(p => p.PermissionName).ToListAsync();
-        var mine = await Db.UserPermissions.AsNoTracking().Where(up => up.UserId == _selectedUser).ToListAsync();
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var all = await db.Permissions.AsNoTracking().OrderBy(p => p.Category).ThenBy(p => p.PermissionName).ToListAsync();
+        var mine = await db.UserPermissions.AsNoTracking().Where(up => up.UserId == _selectedUser).ToListAsync();
         _permissionList = all.Select(p =>
         {
             var existing = mine.FirstOrDefault(up => up.PermissionId == p.PermissionId);
@@ -363,14 +365,15 @@
         _busy = true;
         try
         {
-            var existing = await Db.UserPermissions.FirstOrDefaultAsync(up => up.UserId == _selectedUser && up.PermissionId == item.PermissionId);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var existing = await db.UserPermissions.FirstOrDefaultAsync(up => up.UserId == _selectedUser && up.PermissionId == item.PermissionId);
             if (!item.CanView && !item.CanAdd && !item.CanEdit && !item.CanDelete)
             {
-                if (existing != null) Db.UserPermissions.Remove(existing);
+                if (existing != null) db.UserPermissions.Remove(existing);
             }
             else if (existing == null)
             {
-                Db.UserPermissions.Add(new UserPermission
+                db.UserPermissions.Add(new UserPermission
                 {
                     UserId = _selectedUser,
                     PermissionId = item.PermissionId,
@@ -391,7 +394,7 @@
                 existing.AssignedBy = _currentUser?.Identity?.Name;
                 existing.AssignedDate = DateTime.Now;
             }
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             _isError = false;
             _message = null;
         }
@@ -433,7 +436,8 @@
 
     private async Task ConfirmCopy()
     {
-        var source = await Db.UserPermissions.AsNoTracking().Where(up => up.UserId == _copySource).ToListAsync();
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var source = await db.UserPermissions.AsNoTracking().Where(up => up.UserId == _copySource).ToListAsync();
         foreach (var item in _permissionList)
         {
             var match = source.FirstOrDefault(s => s.PermissionId == item.PermissionId);
@@ -454,11 +458,12 @@
         _busy = true;
         try
         {
-            var existing = await Db.UserPermissions.Where(up => up.UserId == _selectedUser).ToListAsync();
-            Db.UserPermissions.RemoveRange(existing);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var existing = await db.UserPermissions.Where(up => up.UserId == _selectedUser).ToListAsync();
+            db.UserPermissions.RemoveRange(existing);
             foreach (var item in _permissionList.Where(p => p.CanView || p.CanAdd || p.CanEdit || p.CanDelete))
             {
-                Db.UserPermissions.Add(new UserPermission
+                db.UserPermissions.Add(new UserPermission
                 {
                     UserId = _selectedUser,
                     PermissionId = item.PermissionId,
@@ -470,7 +475,7 @@
                     AssignedDate = DateTime.Now
                 });
             }
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             _isError = false;
             _message = success;
         }

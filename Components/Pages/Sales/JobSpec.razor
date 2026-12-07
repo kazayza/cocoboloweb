@@ -1469,7 +1469,7 @@ else
                 return true;
             }
             await LoadSharedAsync();
-            _cards.Add(await BuildCardAsync(product));
+            _cards.AddRange(await BuildCardsAsync(new List<Product> { product }));
             await AttachInvoicesAsync();
             await AttachNotesAsync();
             await AttachChangesAsync();
@@ -1499,8 +1499,7 @@ else
             .OrderByDescending(p => p.CreatedAt)
             .ThenByDescending(p => p.ProductId)
             .ToListAsync();
-        foreach (var product in products)
-            _cards.Add(await BuildCardAsync(product));
+        _cards.AddRange(await BuildCardsAsync(products));
         await AttachInvoicesAsync();
         await AttachNotesAsync();
         await AttachChangesAsync();
@@ -1516,99 +1515,137 @@ else
                 .ToDictionaryAsync(s => s.PricingStatusId, s => s.StatusName);
     }
 
-    private async Task<ProductCard> BuildCardAsync(Product product)
+    // ⚡ بناء بطاقات كل المنتجات بتحميل جماعي: استعلام واحد لكل نوع بيانات
+    // (صور المنتجات/المكونات/روابط المكونات وصورها/البدائل وصورها/إجابات
+    // المواصفات) بدل استعلامات منفصلة لكل منتج ولكل مكون ولكل بديل.
+    // البطاقات الناتجة مطابقة تمامًا لبناء كل منتج على حدة كما كان.
+    private async Task<List<ProductCard>> BuildCardsAsync(List<Product> products)
     {
-        var images = await Db.ProductImages.AsNoTracking()
-            .Where(i => i.ProductId == product.ProductId)
-            .OrderByDescending(i => i.IsPrimary)
+        var cards = new List<ProductCard>();
+        if (products.Count == 0) return cards;
+        var productIds = products.Select(p => p.ProductId).ToList();
+
+        var allImages = await Db.ProductImages.AsNoTracking()
+            .Where(i => productIds.Contains(i.ProductId))
+            .OrderBy(i => i.ProductId)
+            .ThenByDescending(i => i.IsPrimary)
             .ThenBy(i => i.ProductImagesId)
             .ToListAsync();
-        var components = await Db.ProductComponents.AsNoTracking().Where(c => c.ProductId == product.ProductId).ToListAsync();
-        var links = await LoadComponentLinksAsync(components);
-        var partImages = await LoadComponentImagesAsync(components);
+        var imagesByProduct = allImages.GroupBy(i => i.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var allComponents = await Db.ProductComponents.AsNoTracking()
+            .Where(c => productIds.Contains(c.ProductId))
+            .OrderBy(c => c.ProductId)
+            .ThenBy(c => c.ComponentId)
+            .ToListAsync();
+        var componentsByProduct = allComponents.GroupBy(c => c.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var links = await LoadComponentLinksAsync(allComponents);
+        var partImages = await LoadComponentImagesAsync(allComponents);
         var linkedIds = links.Values.Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToList();
         var linkedNames = linkedIds.Count == 0
             ? new Dictionary<int, string>()
             : await Db.Products.AsNoTracking().Where(p => linkedIds.Contains(p.ProductId))
                 .ToDictionaryAsync(p => p.ProductId, p => p.ProductName);
-        var parts = new List<ComponentVm>();
-        foreach (var component in components)
-        {
-            links.TryGetValue(component.ComponentId, out var linkedId);
-            var part = new ComponentVm
-            {
-                ComponentId = component.ComponentId,
-                Name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName,
-                Quantity = component.Quantity,
-                KindLabel = linkedId.HasValue ? "منتج مرتبط" : "قطعة مخصصة",
-                Images = partImages.TryGetValue(component.ComponentId, out var pics) ? pics : new()
-            };
-            if (linkedId.HasValue)
-            {
-                part.LinkedName = linkedNames.TryGetValue(linkedId.Value, out var linkedName) ? linkedName : null;
-                part.LinkedSpecs = await SpecLinesAsync(SpecOwners.Product, linkedId.Value);
-            }
-            else if (component.ComponentId > 0)
-                part.OwnSpecs = await SpecLinesAsync(SpecOwners.Component, component.ComponentId);
-            parts.Add(part);
-        }
 
-        var alternatives = await Db.ProductFactoryAlternatives.AsNoTracking()
-            .Where(a => a.ProductId == product.ProductId && a.Status != ProductFactoryAlternativeStatuses.Rejected)
+        var allAlternatives = await Db.ProductFactoryAlternatives.AsNoTracking()
+            .Where(a => productIds.Contains(a.ProductId) && a.Status != ProductFactoryAlternativeStatuses.Rejected)
+            .OrderBy(a => a.ProductId)
+            .ThenBy(a => a.AlternativeId)
             .ToListAsync();
-        var altIds = alternatives.Select(a => a.AlternativeId).ToList();
+        var alternativesByProduct = allAlternatives.GroupBy(a => a.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+        var altIds = allAlternatives.Select(a => a.AlternativeId).ToList();
         var altImages = altIds.Count == 0
             ? new List<ProductFactoryAlternativeImage>()
             : await Db.ProductFactoryAlternativeImages.AsNoTracking().Where(i => altIds.Contains(i.AlternativeId)).ToListAsync();
-        var alts = new List<AltVm>();
-        foreach (var alt in alternatives)
+
+        var productAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Product, productIds.Concat(linkedIds).ToList());
+        var componentAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Component, allComponents.Select(c => c.ComponentId).ToList());
+        var altAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Alternative, altIds);
+
+        List<string> Lines(Dictionary<int, List<SpecAnswerDto>> map, int ownerId)
+            => ownerId > 0 && map.TryGetValue(ownerId, out var list) ? SpecLines(list) : new();
+
+        foreach (var product in products)
         {
-            alts.Add(new AltVm
+            var components = componentsByProduct.TryGetValue(product.ProductId, out var cl) ? cl : new List<ProductComponent>();
+            var parts = new List<ComponentVm>();
+            foreach (var component in components)
             {
-                AlternativeId = alt.AlternativeId,
-                Name = alt.AlternativeName,
-                Summary = alt.SpecificationSummary,
-                Manufacturing = alt.ManufacturingDescription,
-                Period = alt.Period,
-                IsApproved = alt.Status == ProductFactoryAlternativeStatuses.Approved,
-                Images = altImages.Where(i => i.AlternativeId == alt.AlternativeId).Select(i => i.ImagePath).Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
-                Specs = await SpecLinesAsync(SpecOwners.Alternative, alt.AlternativeId)
+                links.TryGetValue(component.ComponentId, out var linkedId);
+                var part = new ComponentVm
+                {
+                    ComponentId = component.ComponentId,
+                    Name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName,
+                    Quantity = component.Quantity,
+                    KindLabel = linkedId.HasValue ? "منتج مرتبط" : "قطعة مخصصة",
+                    Images = partImages.TryGetValue(component.ComponentId, out var pics) ? pics : new()
+                };
+                if (linkedId.HasValue)
+                {
+                    part.LinkedName = linkedNames.TryGetValue(linkedId.Value, out var linkedName) ? linkedName : null;
+                    part.LinkedSpecs = Lines(productAnswers, linkedId.Value);
+                }
+                else if (component.ComponentId > 0)
+                    part.OwnSpecs = Lines(componentAnswers, component.ComponentId);
+                parts.Add(part);
+            }
+
+            var alternatives = alternativesByProduct.TryGetValue(product.ProductId, out var al) ? al : new List<ProductFactoryAlternative>();
+            var alts = new List<AltVm>();
+            foreach (var alt in alternatives)
+            {
+                alts.Add(new AltVm
+                {
+                    AlternativeId = alt.AlternativeId,
+                    Name = alt.AlternativeName,
+                    Summary = alt.SpecificationSummary,
+                    Manufacturing = alt.ManufacturingDescription,
+                    Period = alt.Period,
+                    IsApproved = alt.Status == ProductFactoryAlternativeStatuses.Approved,
+                    Images = altImages.Where(i => i.AlternativeId == alt.AlternativeId).Select(i => i.ImagePath).Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
+                    Specs = Lines(altAnswers, alt.AlternativeId)
+                });
+            }
+
+            var images = imagesByProduct.TryGetValue(product.ProductId, out var il) ? il : new List<ProductImage>();
+            cards.Add(new ProductCard
+            {
+                ProductId = product.ProductId,
+                Name = product.ProductName,
+                Description = product.ProductDescription,
+                Manufacturing = product.ManufacturingDescription,
+                PeriodText = product.Period.HasValue ? $"{product.Period} يوم" : "غير محددة",
+                CreatedText = product.CreatedAt.HasValue ? product.CreatedAt.Value.ToString("dd/MM/yyyy") : "بدون تاريخ",
+                StatusName = TranslateStatus(product.PricingStatusId, _statusNames.TryGetValue(product.PricingStatusId, out var status) ? status : null),
+                IsPriced = product.PricingStatusId is 3 or 5,
+                CannotPrice = product.PricingStatusId == 6,
+                HadPreviousPrice = (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0
+                    || (product.SuggestedSalePrice ?? 0) > 0 || (product.SuggestedSalePriceCClass ?? 0) > 0 || (product.SuggestedSalePriceElite ?? 0) > 0,
+                NeedsReply = product.PricingStatusId is 2 or 4 or 7 or 8,
+                PricingStatusId = product.PricingStatusId,
+                CostC = product.PurchasePriceCClass ?? 0,
+                CostP = product.PurchasePrice ?? 0,
+                CostE = product.PurchasePriceElite ?? 0,
+                PeriodValue = product.Period,
+                CreatedBy = product.CreatedBy,
+                Images = images.Select(i => i.ProductImagesId > 0 ? $"/api/product-image-by-id/{i.ProductImagesId}" : i.ImagePath)
+                    .Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
+                Specs = Lines(productAnswers, product.ProductId),
+                Components = parts,
+                Alternatives = alts
             });
         }
-
-        return new ProductCard
-        {
-            ProductId = product.ProductId,
-            Name = product.ProductName,
-            Description = product.ProductDescription,
-            Manufacturing = product.ManufacturingDescription,
-            PeriodText = product.Period.HasValue ? $"{product.Period} يوم" : "غير محددة",
-            CreatedText = product.CreatedAt.HasValue ? product.CreatedAt.Value.ToString("dd/MM/yyyy") : "بدون تاريخ",
-            StatusName = TranslateStatus(product.PricingStatusId, _statusNames.TryGetValue(product.PricingStatusId, out var status) ? status : null),
-            IsPriced = product.PricingStatusId is 3 or 5,
-            CannotPrice = product.PricingStatusId == 6,
-            HadPreviousPrice = (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0
-                || (product.SuggestedSalePrice ?? 0) > 0 || (product.SuggestedSalePriceCClass ?? 0) > 0 || (product.SuggestedSalePriceElite ?? 0) > 0,
-            NeedsReply = product.PricingStatusId is 2 or 4 or 7 or 8,
-            PricingStatusId = product.PricingStatusId,
-            CostC = product.PurchasePriceCClass ?? 0,
-            CostP = product.PurchasePrice ?? 0,
-            CostE = product.PurchasePriceElite ?? 0,
-            PeriodValue = product.Period,
-            CreatedBy = product.CreatedBy,
-            Images = images.Select(i => i.ProductImagesId > 0 ? $"/api/product-image-by-id/{i.ProductImagesId}" : i.ImagePath)
-                .Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
-            Specs = await SpecLinesAsync(SpecOwners.Product, product.ProductId),
-            Components = parts,
-            Alternatives = alts
-        };
+        return cards;
     }
 
-    private async Task<List<string>> SpecLinesAsync(string owner, int ownerId)
+    private List<string> SpecLines(List<SpecAnswerDto> answers)
     {
-        if (ownerId <= 0 || _questions.Count == 0) return new();
-        var answers = await SpecService.GetAnswersAsync(owner, ownerId);
         var lines = new List<string>();
+        if (_questions.Count == 0) return lines;
         foreach (var question in _questions)
         {
             var answer = answers.FirstOrDefault(a => a.QuestionId == question.QuestionId);
@@ -2710,15 +2747,26 @@ else
             .Select(u => new { u.Username, u.Role })
             .ToListAsync();
         var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        async Task SendAsync(string username)
+        // ⚡ نجمع المستلمين المباشرين أولًا (بنفس الترتيب والتنقية حرفيًا) ثم نحفظهم
+        // بحفظ واحد مجمّع بدل حفظ منفصل لكل مستلم — ومسار الدور الاحتياطي يبقى في
+        // موضعه من التسلسل كما كان (تُفرَّغ الدفعة قبله ثم يُستكمل الجمع بعده).
+        var pending = new List<string>();
+        void Collect(string username)
         {
             if (string.IsNullOrWhiteSpace(username)) return;
             if (string.Equals(username, _userName, StringComparison.OrdinalIgnoreCase)) return;
             if (!sent.Add(username)) return;
-            await NotificationService.AddAsync(title, message, username, _userName, form, "Parties", null);
+            pending.Add(username);
+        }
+        async Task FlushAsync()
+        {
+            if (pending.Count == 0) return;
+            var batch = pending.ToList();
+            pending.Clear();
+            await NotificationService.AddToUsersAsync(title, message, batch, _userName, form, "Parties", null);
         }
         if (!string.IsNullOrWhiteSpace(extraUser))
-            await SendAsync(extraUser);
+            Collect(extraUser);
         foreach (var role in roles.Where(r => !string.IsNullOrWhiteSpace(r)))
         {
             var norm = role.Replace(" ", "").ToLowerInvariant();
@@ -2729,15 +2777,19 @@ else
             }).Select(u => u.Username!).ToList();
             if (matches.Count == 0)
             {
+                await FlushAsync();
                 await NotificationService.NotifyRoleAsync(title, message, role, _userName, form, "Parties", null);
                 continue;
             }
             foreach (var name in matches)
-                await SendAsync(name);
+                Collect(name);
         }
-        if (namedUsers == null) return;
-        foreach (var name in namedUsers)
-            await SendAsync(name);
+        if (namedUsers != null)
+        {
+            foreach (var name in namedUsers)
+                Collect(name);
+        }
+        await FlushAsync();
     }
 
     private async Task<string?> ResolveOwnerUsernameAsync(string? createdBy)

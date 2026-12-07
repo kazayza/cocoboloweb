@@ -7,7 +7,7 @@
 @using Microsoft.EntityFrameworkCore
 @using System.Security.Claims
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 
@@ -139,12 +139,13 @@ else
 
     private async Task LoadAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         try
         {
             var raw = await (
-                from order in Db.ExecutionOrders.AsNoTracking()
-                join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
-                join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+                from order in db.ExecutionOrders.AsNoTracking()
+                join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+                join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
                 where invoice.TransactionType == TransactionTypes.Sale
                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
                     && order.Status == "Approved"
@@ -160,10 +161,10 @@ else
             var ids = raw.Select(r => r.ExecutionOrderId).ToList();
             var lineIds = ids.Count == 0
                 ? new List<int>()
-                : await Db.ExecutionOrderLines.AsNoTracking().Where(l => ids.Contains(l.ExecutionOrderId)).Select(l => l.ExecutionOrderId).ToListAsync();
-            var plans = ids.Count == 0 ? new List<ProductionPlan>() : await Db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
+                : await db.ExecutionOrderLines.AsNoTracking().Where(l => ids.Contains(l.ExecutionOrderId)).Select(l => l.ExecutionOrderId).ToListAsync();
+            var plans = ids.Count == 0 ? new List<ProductionPlan>() : await db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
             var planIds = plans.Select(p => p.PlanId).ToList();
-            var started = planIds.Count == 0 ? new List<int>() : await Db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId) && s.Status == "Started").Select(s => s.PlanId).ToListAsync();
+            var started = planIds.Count == 0 ? new List<int>() : await db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId) && s.Status == "Started").Select(s => s.PlanId).ToListAsync();
             _rows = raw.Select(r =>
             {
                 var plan = plans.FirstOrDefault(p => p.ExecutionOrderId == r.ExecutionOrderId);

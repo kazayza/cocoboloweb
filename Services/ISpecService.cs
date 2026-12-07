@@ -25,4 +25,17 @@ public interface ISpecService
     Task RemoveAnswersAsync(string ownerType, int ownerId, IReadOnlyList<int> questionIds);
     Task<List<SpecVariableImageDto>> GetVariableImagesAsync(string ownerType, int ownerId);
     Task SaveVariableImagesAsync(string ownerType, int ownerId, IReadOnlyList<SpecVariableImageDto> images);
+    // ⚡ تحميل جماعي لعدة مالكين في استعلام واحد (نفس نتائج الاستدعاء الفردي لكل مالك)
+    Task<Dictionary<int, List<SpecAnswerDto>>> GetAnswersForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds);
+    Task<Dictionary<int, List<SpecVariableImageDto>>> GetVariableImagesForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds);
+    // ⚡ استبدال إجابات/صور عدة مالكين في سياق واحد (نفس الحالة النهائية لمسح الكل ثم الحفظ لكل مالك)
+    Task<(bool Ok, string Message)> ReplaceSpecsForOwnersAsync(string ownerType, IReadOnlyList<OwnerSpecReplacement> items);
+}
+
+/// <summary>حزمة استبدال لمالك واحد: Answers=null تعني مسح فقط، وImages=null تعني عدم مساس الصور.</summary>
+public sealed class OwnerSpecReplacement
+{
+    public int OwnerId { get; set; }
+    public IReadOnlyList<SpecAnswerDto>? Answers { get; set; }
+    public IReadOnlyList<SpecVariableImageDto>? Images { get; set; }
 }

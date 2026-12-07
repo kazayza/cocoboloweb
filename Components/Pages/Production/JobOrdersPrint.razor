@@ -12,7 +12,7 @@
 @using Microsoft.EntityFrameworkCore
 @using Microsoft.Extensions.Configuration
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -259,7 +259,8 @@ else
 
     private async Task LoadAsync()
     {
-        var query = Db.Transactions
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var query = db.Transactions
             .AsNoTracking()
             .Where(t => t.InvoiceStatus != InvoiceStatuses.Cancelled
                 && ((t.TransactionType == TransactionTypes.Sale)
@@ -301,7 +302,7 @@ else
         }
 
         if (_alternativesOnly)
-            query = query.Where(t => Db.TransactionDetails.Any(d =>
+            query = query.Where(t => db.TransactionDetails.Any(d =>
                 d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null));
 
         // ⭐ القناع على مستوى البيانات: GrandTotal لا يُختار من قاعدة البيانات نهائياً
@@ -311,11 +312,11 @@ else
             TransactionType = t.TransactionType,
             TransactionDate = t.TransactionDate,
             DueDate = t.DueDate,
-            PartyName = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
-            Phone = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
-            EmpName = t.EmpId == null ? null : Db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
-            ItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
-            AlternativeItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
+            PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+            Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
+            EmpName = t.EmpId == null ? null : db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
+            ItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
+            AlternativeItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
         });
 
         _rows = await projected
@@ -337,7 +338,7 @@ else
         foreach (var r in _rows)
             r.DueDate = GetDisplayDueDate(r.DueDate, r.TransactionDate);
 
-        var info = await Db.CompanyInfos.AsNoTracking().OrderBy(c => c.CompanyId).FirstOrDefaultAsync();
+        var info = await db.CompanyInfos.AsNoTracking().OrderBy(c => c.CompanyId).FirstOrDefaultAsync();
         if (info != null)
         {
             _companyName = info.CompanyName;

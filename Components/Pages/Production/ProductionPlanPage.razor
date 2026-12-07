@@ -1653,6 +1653,7 @@ else
     private string _stageName = "";
     private List<StageNameRow> _stageNames = new();
     private bool _stageNamesReady;
+    private bool _stageNamesLoaded;
     private string _newCatalogName = "";
     private bool _namesDialogOpen;
     private int? _editNameId;
@@ -1812,6 +1813,7 @@ else
     private List<StaffOption> _staff = new();
     private List<StaffOption> _inviteStaff = new();
     private List<StaffOption> _officers = new();
+    private bool _staffLoaded;
     private ProductionPlanMeeting? _meeting;
     private List<ProductionPlanAttendee> _attendees = new();
     private List<ProductionPlanMaterialRequest> _materials = new();
@@ -2014,6 +2016,10 @@ else
 
     private async Task LoadStaffAsync()
     {
+        // ⚡ قوائم العاملين لا تعتمد على الأمر ولا تتغير بأي إجراء في هذه
+        // الشاشة — تُبنى مرة واحدة في عمر الصفحة بدل إعادة بنائها من كل
+        // المستخدمين مع كل إعادة تحميل. عند الفشل لا تُخزَّن فتُعاد المحاولة.
+        if (_staffLoaded) return;
         _staff = new();
         _inviteStaff = new();
         _officers = new();
@@ -2095,6 +2101,7 @@ else
                 .Concat(_officers.Where(o => _staff.All(s => s.UserId != o.UserId) && pmStaff.All(p => p.UserId != o.UserId)))
                 .OrderBy(s => s.FullName)
                 .ToList();
+            _staffLoaded = true;
         }
         catch
         {
@@ -2168,12 +2175,16 @@ else
         return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
     }
 
-    private async Task LoadStageNamesAsync()
+    private async Task LoadStageNamesAsync(bool force = false)
     {
+        // ⚡ كتالوج الأسماء يُحمَّل مرة واحدة في عمر الصفحة ما دام جاهزًا —
+        // إجراءات الكتالوج نفسها تمرّر force فتُعاد قراءته فور تعديلها.
+        if (_stageNamesLoaded && !force) return;
         try
         {
             _stageNamesReady = await Schedule.StageNamesReadyAsync();
             _stageNames = _stageNamesReady ? await Schedule.StageNamesAsync() : new();
+            _stageNamesLoaded = _stageNamesReady;
         }
         catch
         {
@@ -2190,7 +2201,7 @@ else
         if (!result.Ok) return;
         _stageName = _newCatalogName.Trim();
         _newCatalogName = "";
-        await LoadStageNamesAsync();
+        await LoadStageNamesAsync(force: true);
     }
 
     private void BeginRename(StageNameRow row)
@@ -2207,7 +2218,7 @@ else
         Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
         if (!result.Ok) return;
         _editNameId = null;
-        await LoadStageNamesAsync();
+        await LoadStageNamesAsync(force: true);
     }
 
     private async Task DeleteCatalogName(int id)
@@ -2218,7 +2229,7 @@ else
         if (!result.Ok) return;
         _confirmDeleteId = null;
         if (_editNameId == id) _editNameId = null;
-        await LoadStageNamesAsync();
+        await LoadStageNamesAsync(force: true);
     }
 
     private async Task AddStage()

@@ -6,11 +6,11 @@ namespace COCOBOLOERPNEW.Services;
 
 public class CashFlowService : ICashFlowService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
 
-    public CashFlowService(db24804Context db)
+    public CashFlowService(IDbContextFactory<db24804Context> dbFactory)
     {
-        _db = db;
+        _dbFactory = dbFactory;
     }
 
     // ============================================================
@@ -18,6 +18,7 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     public async Task<CashFlowStatementDto> GetCashFlowStatementAsync(CashFlowFilterDto filter)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var dto = new CashFlowStatementDto
         {
             FromDate = filter.FromDate.Date,
@@ -26,36 +27,36 @@ public class CashFlowService : ICashFlowService
         };
 
         // 1. الرصيد الافتتاحي (قبل الفترة)
-        await CalculateOpeningBalanceAsync(dto, filter);
+        await CalculateOpeningBalanceAsync(db, dto, filter);
 
         // 2. التدفقات في الفترة (داخلة وخارجة)
-        await CalculateFlowsAsync(dto, filter);
+        await CalculateFlowsAsync(db, dto, filter);
 
         // 3. الرصيد الختامي
         dto.ClosingBalance = dto.OpeningBalance + dto.TotalInflows - dto.TotalOutflows;
 
         // 4. تفصيل بحسب الخزينة
-        await CalculateByCashBoxAsync(dto, filter);
+        await CalculateByCashBoxAsync(db, dto, filter);
 
         // 5. الترند اليومي
-        await CalculateDailyTrendAsync(dto, filter);
+        await CalculateDailyTrendAsync(db, dto, filter);
 
         // 6. الترند الشهري (آخر 12 شهر)
         if (filter.IncludeMonthlyTrend)
         {
-            await CalculateMonthlyTrendAsync(dto, filter);
+            await CalculateMonthlyTrendAsync(db, dto, filter);
         }
 
         // 7. أكبر الحركات
-        await GetTopFlowsAsync(dto, filter);
+        await GetTopFlowsAsync(db, dto, filter);
 
         // 8. تحليل السيولة
-        await CalculateLiquidityAsync(dto, filter);
+        await CalculateLiquidityAsync(db, dto, filter);
 
         // 9. التوقعات (لو مفعّلة)
         if (filter.IncludeForecast)
         {
-            await CalculateForecastAsync(dto, filter);
+            await CalculateForecastAsync(db, dto, filter);
         }
 
         // 10. التوصيات والتنبيهات
@@ -82,9 +83,9 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  1. الرصيد الافتتاحي
     // ============================================================
-    private async Task CalculateOpeningBalanceAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateOpeningBalanceAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
-        var query = _db.CashboxTransactions.AsNoTracking()
+        var query = db.CashboxTransactions.AsNoTracking()
             .Where(t => t.TransactionDate < dto.FromDate);
 
         if (filter.CashBoxId.HasValue)
@@ -99,13 +100,13 @@ public class CashFlowService : ICashFlowService
 
         // نستخدم الرصيد المحفوظ في CashBox فقط إذا لم توجد حركة OpeningBalance
         // لنفس الخزينة، حتى لا يتم احتسابه مرتين.
-        var boxesQuery = ApplyBranchScope(_db.CashBoxes.AsNoTracking().AsQueryable(), filter);
+        var boxesQuery = ApplyBranchScope(db.CashBoxes.AsNoTracking().AsQueryable(), filter);
         if (filter.CashBoxId.HasValue)
             boxesQuery = boxesQuery.Where(c => c.CashBoxId == filter.CashBoxId.Value);
 
         var configuredOpening = await boxesQuery
             .Where(c => c.OpeningDate.HasValue && c.OpeningDate.Value < dto.FromDate)
-            .Where(c => !_db.CashboxTransactions.Any(t =>
+            .Where(c => !db.CashboxTransactions.Any(t =>
                 t.CashBoxId == c.CashBoxId &&
                 t.ReferenceType == CashBoxRefTypes.OpeningBalance &&
                 t.TransactionDate < dto.FromDate))
@@ -117,9 +118,9 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  2. التدفقات (داخلة وخارجة)
     // ============================================================
-    private async Task CalculateFlowsAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateFlowsAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
-        var query = _db.CashboxTransactions.AsNoTracking()
+        var query = db.CashboxTransactions.AsNoTracking()
             .Where(t => t.TransactionDate >= dto.FromDate && t.TransactionDate <= dto.ToDate);
 
         if (filter.CashBoxId.HasValue)
@@ -187,9 +188,9 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  3. تفصيل بحسب الخزينة
     // ============================================================
-    private async Task CalculateByCashBoxAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateByCashBoxAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
-        var boxesQuery = ApplyBranchScope(_db.CashBoxes.AsNoTracking().AsQueryable(), filter);
+        var boxesQuery = ApplyBranchScope(db.CashBoxes.AsNoTracking().AsQueryable(), filter);
         if (filter.CashBoxId.HasValue)
             boxesQuery = boxesQuery.Where(c => c.CashBoxId == filter.CashBoxId.Value);
 
@@ -198,17 +199,17 @@ public class CashFlowService : ICashFlowService
         foreach (var box in boxes)
         {
             // الرصيد الافتتاحي للخزينة (قبل الفترة)
-            var beforeIn = await _db.CashboxTransactions.AsNoTracking()
+            var beforeIn = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.CashBoxId == box.CashBoxId
                     && (t.TransactionType == "قبض" || t.TransactionType == "In")
                     && t.TransactionDate < dto.FromDate)
                 .SumAsync(t => (decimal?)t.Amount) ?? 0;
-            var beforeOut = await _db.CashboxTransactions.AsNoTracking()
+            var beforeOut = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.CashBoxId == box.CashBoxId
                     && (t.TransactionType == "صرف" || t.TransactionType == "Out")
                     && t.TransactionDate < dto.FromDate)
                 .SumAsync(t => (decimal?)t.Amount) ?? 0;
-            var hasOpeningTransaction = await _db.CashboxTransactions.AsNoTracking()
+            var hasOpeningTransaction = await db.CashboxTransactions.AsNoTracking()
                 .AnyAsync(t => t.CashBoxId == box.CashBoxId
                     && t.ReferenceType == CashBoxRefTypes.OpeningBalance
                     && t.TransactionDate < dto.FromDate);
@@ -220,13 +221,13 @@ public class CashFlowService : ICashFlowService
             var openingBal = configuredOpening + beforeIn - beforeOut;
 
             // التدفقات في الفترة
-            var periodIn = await _db.CashboxTransactions.AsNoTracking()
+            var periodIn = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.CashBoxId == box.CashBoxId
                     && (t.TransactionType == "قبض" || t.TransactionType == "In")
                     && t.TransactionDate >= dto.FromDate
                     && t.TransactionDate <= dto.ToDate)
                 .SumAsync(t => (decimal?)t.Amount) ?? 0;
-            var periodOut = await _db.CashboxTransactions.AsNoTracking()
+            var periodOut = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.CashBoxId == box.CashBoxId
                     && (t.TransactionType == "صرف" || t.TransactionType == "Out")
                     && t.TransactionDate >= dto.FromDate
@@ -254,9 +255,9 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  4. الترند اليومي
     // ============================================================
-    private async Task CalculateDailyTrendAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateDailyTrendAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
-        var query = _db.CashboxTransactions.AsNoTracking()
+        var query = db.CashboxTransactions.AsNoTracking()
             .Where(t => t.TransactionDate >= dto.FromDate && t.TransactionDate <= dto.ToDate);
 
         if (filter.CashBoxId.HasValue)
@@ -303,7 +304,7 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  5. الترند الشهري (12 شهر)
     // ============================================================
-    private async Task CalculateMonthlyTrendAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateMonthlyTrendAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
         var endDate = DateTime.Today;
         var startDate = endDate.AddMonths(-11);
@@ -316,7 +317,7 @@ public class CashFlowService : ICashFlowService
         {
             var monthEnd = current.AddMonths(1).AddDays(-1).Date.AddDays(1).AddTicks(-1);
 
-            var inflows = await _db.CashboxTransactions.AsNoTracking()
+            var inflows = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => (t.TransactionType == "قبض" || t.TransactionType == "In")
                     && t.TransactionDate >= current
                     && t.TransactionDate <= monthEnd
@@ -324,7 +325,7 @@ public class CashFlowService : ICashFlowService
                     && (!filter.BranchId.HasValue || t.CashBox.BranchId == filter.BranchId.Value))
                 .SumAsync(t => (decimal?)t.Amount) ?? 0;
 
-            var outflows = await _db.CashboxTransactions.AsNoTracking()
+            var outflows = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => (t.TransactionType == "صرف" || t.TransactionType == "Out")
                     && t.TransactionDate >= current
                     && t.TransactionDate <= monthEnd
@@ -349,9 +350,9 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  6. أكبر الحركات
     // ============================================================
-    private async Task GetTopFlowsAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task GetTopFlowsAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
-        var query = _db.CashboxTransactions.AsNoTracking()
+        var query = db.CashboxTransactions.AsNoTracking()
             .Where(t => t.TransactionDate >= dto.FromDate && t.TransactionDate <= dto.ToDate);
 
         if (filter.CashBoxId.HasValue)
@@ -395,7 +396,7 @@ public class CashFlowService : ICashFlowService
 
         // الخزن للتسمية
         var allCashBoxIds = topIn.Select(t => t.CashBoxId).Concat(topOut.Select(t => t.CashBoxId)).Distinct().ToList();
-        var cashBoxes = await _db.CashBoxes.AsNoTracking()
+        var cashBoxes = await db.CashBoxes.AsNoTracking()
             .Where(c => allCashBoxIds.Contains(c.CashBoxId))
             .ToDictionaryAsync(c => c.CashBoxId, c => c.CashBoxName);
 
@@ -423,14 +424,14 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  7. ⭐ تحليل السيولة
     // ============================================================
-    private async Task CalculateLiquidityAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateLiquidityAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
         var l = dto.LiquidityAnalysis;
         l.CurrentBalance = dto.ClosingBalance;
 
         // متوسط المصروفات الشهرية (آخر 3 شهور)
         var threeMonthsAgo = DateTime.Today.AddMonths(-3);
-        var totalOutflowsLast3 = await _db.CashboxTransactions.AsNoTracking()
+        var totalOutflowsLast3 = await db.CashboxTransactions.AsNoTracking()
             .Where(t => (t.TransactionType == "صرف" || t.TransactionType == "Out")
                 && t.TransactionDate >= threeMonthsAgo
                 && (!filter.CashBoxId.HasValue || t.CashBoxId == filter.CashBoxId.Value)
@@ -481,7 +482,7 @@ public class CashFlowService : ICashFlowService
     // ============================================================
     //  8. ⭐ التوقعات
     // ============================================================
-    private async Task CalculateForecastAsync(CashFlowStatementDto dto, CashFlowFilterDto filter)
+    private async Task CalculateForecastAsync(db24804Context db, CashFlowStatementDto dto, CashFlowFilterDto filter)
     {
         var f = dto.Forecast;
 
@@ -489,7 +490,7 @@ public class CashFlowService : ICashFlowService
         var threeMonthsAgo = DateTime.Today.AddMonths(-3);
         var endLastMonth = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).AddDays(-1);
 
-        var totalIn3 = await _db.CashboxTransactions.AsNoTracking()
+        var totalIn3 = await db.CashboxTransactions.AsNoTracking()
             .Where(t => (t.TransactionType == "قبض" || t.TransactionType == "In")
                 && t.TransactionDate >= threeMonthsAgo
                 && t.TransactionDate <= endLastMonth
@@ -497,7 +498,7 @@ public class CashFlowService : ICashFlowService
                 && (!filter.BranchId.HasValue || t.CashBox.BranchId == filter.BranchId.Value))
             .SumAsync(t => (decimal?)t.Amount) ?? 0;
 
-        var totalOut3 = await _db.CashboxTransactions.AsNoTracking()
+        var totalOut3 = await db.CashboxTransactions.AsNoTracking()
             .Where(t => (t.TransactionType == "صرف" || t.TransactionType == "Out")
                 && t.TransactionDate >= threeMonthsAgo
                 && t.TransactionDate <= endLastMonth
@@ -517,7 +518,7 @@ public class CashFlowService : ICashFlowService
 
         // حساب الـ Trend (مقارنة آخر شهر مع الشهر اللي قبله)
         var lastMonthStart = new DateTime(endLastMonth.Year, endLastMonth.Month, 1);
-        var lastMonthIn = await _db.CashboxTransactions.AsNoTracking()
+        var lastMonthIn = await db.CashboxTransactions.AsNoTracking()
             .Where(t => (t.TransactionType == "قبض" || t.TransactionType == "In")
                 && t.TransactionDate >= lastMonthStart
                 && t.TransactionDate <= endLastMonth.Date.AddDays(1).AddTicks(-1)
@@ -527,7 +528,7 @@ public class CashFlowService : ICashFlowService
 
         var twoMonthsAgoStart = lastMonthStart.AddMonths(-1);
         var twoMonthsAgoEnd = lastMonthStart.AddDays(-1);
-        var twoMonthsIn = await _db.CashboxTransactions.AsNoTracking()
+        var twoMonthsIn = await db.CashboxTransactions.AsNoTracking()
             .Where(t => (t.TransactionType == "قبض" || t.TransactionType == "In")
                 && t.TransactionDate >= twoMonthsAgoStart
                 && t.TransactionDate <= twoMonthsAgoEnd.Date.AddDays(1).AddTicks(-1)

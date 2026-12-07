@@ -8,13 +8,13 @@ namespace COCOBOLOERPNEW.Services;
 
 public class CompanyInfoService : ICompanyInfoService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
     private readonly IHttpContextAccessor _httpContext;
 
-    public CompanyInfoService(db24804Context db, IAuditService audit, IHttpContextAccessor httpContext)
+    public CompanyInfoService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit, IHttpContextAccessor httpContext)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _audit = audit;
         _httpContext = httpContext;
     }
@@ -41,10 +41,11 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<CompanyInfoDto?> GetCompanyInfoAsync()
     {
-        var company = await _db.CompanyInfos.AsNoTracking().FirstOrDefaultAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var company = await db.CompanyInfos.AsNoTracking().FirstOrDefaultAsync();
         if (company is null) return null;
 
-        var locationsCount = await _db.CompanyLocations.AsNoTracking().CountAsync();
+        var locationsCount = await db.CompanyLocations.AsNoTracking().CountAsync();
 
         return new CompanyInfoDto
         {
@@ -71,8 +72,9 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<CompanyInfoDto> UpdateCompanyInfoAsync(CompanyInfoUpdateDto dto)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         EnsureCompanyWrite("Edit");
-        var company = await _db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == dto.CompanyId);
+        var company = await db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == dto.CompanyId);
         if (company is null)
             throw new KeyNotFoundException("لم يتم العثور على بيانات الشركة");
 
@@ -113,7 +115,7 @@ public class CompanyInfoService : ICompanyInfoService
             }
         }
 
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         // حفظ البيانات الجديدة للأوديت
         var newData = new
@@ -139,15 +141,16 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<string> UploadLogoAsync(int companyId, string base64Image)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         EnsureCompanyWrite("Edit");
-        var company = await _db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == companyId);
+        var company = await db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == companyId);
         if (company is null)
             throw new KeyNotFoundException("لم يتم العثور على بيانات الشركة");
 
         var oldData = new { company.LogoPath, HasLogo = company.Logo != null };
 
         company.Logo = Convert.FromBase64String(base64Image);
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new { company.LogoPath, HasLogo = company.Logo != null };
 
@@ -161,7 +164,8 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<List<CompanyLocationDto>> GetLocationsAsync()
     {
-        return await _db.CompanyLocations
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.CompanyLocations
             .AsNoTracking()
             .Select(l => new CompanyLocationDto
             {
@@ -181,6 +185,7 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<CompanyLocationDto> AddLocationAsync(CompanyLocationFormDto dto)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         EnsureCompanyWrite("Add");
         var location = new CompanyLocation
         {
@@ -191,8 +196,8 @@ public class CompanyInfoService : ICompanyInfoService
             IsActive = dto.IsActive
         };
 
-        _db.CompanyLocations.Add(location);
-        await _db.SaveChangesAsync();
+        db.CompanyLocations.Add(location);
+        await db.SaveChangesAsync();
 
         var newData = new
         {
@@ -222,11 +227,12 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<CompanyLocationDto> UpdateLocationAsync(CompanyLocationFormDto dto)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         EnsureCompanyWrite("Edit");
         if (!dto.LocationId.HasValue)
             throw new ArgumentException("معرف الفرع مطلوب للتعديل");
 
-        var location = await _db.CompanyLocations.FirstOrDefaultAsync(l => l.LocationId == dto.LocationId.Value);
+        var location = await db.CompanyLocations.FirstOrDefaultAsync(l => l.LocationId == dto.LocationId.Value);
         if (location is null)
             throw new KeyNotFoundException("لم يتم العثور على الفرع");
 
@@ -245,7 +251,7 @@ public class CompanyInfoService : ICompanyInfoService
         location.AllowedRadius = dto.AllowedRadius;
         location.IsActive = dto.IsActive;
 
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new
         {
@@ -274,8 +280,9 @@ public class CompanyInfoService : ICompanyInfoService
     /// </summary>
     public async Task<bool> DeleteLocationAsync(int locationId)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         EnsureCompanyWrite("Delete");
-        var location = await _db.CompanyLocations.FirstOrDefaultAsync(l => l.LocationId == locationId);
+        var location = await db.CompanyLocations.FirstOrDefaultAsync(l => l.LocationId == locationId);
         if (location is null) return false;
 
         var oldData = new
@@ -287,8 +294,8 @@ public class CompanyInfoService : ICompanyInfoService
             location.IsActive
         };
 
-        _db.CompanyLocations.Remove(location);
-        await _db.SaveChangesAsync();
+        db.CompanyLocations.Remove(location);
+        await db.SaveChangesAsync();
 
         await _audit.LogAsync("CompanyLocation", "Delete", locationId.ToString(), oldData, (object?)null, "System");
 

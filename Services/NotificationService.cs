@@ -6,12 +6,12 @@ namespace COCOBOLOERPNEW.Services
     public class NotificationService
     {
         private readonly db24804Context _db;
-        private readonly IConfiguration _config;
+        private readonly NotificationPushQueue _pushQueue;
 
-        public NotificationService(db24804Context db, IConfiguration config)
+        public NotificationService(db24804Context db, NotificationPushQueue pushQueue)
         {
             _db = db;
-            _config = config;
+            _pushQueue = pushQueue;
         }
 
         // جلب عدد الإشعارات غير المقروءة
@@ -203,48 +203,56 @@ namespace COCOBOLOERPNEW.Services
 
             await _db.SaveChangesAsync();
 
-            // Optional FCM via mobile Node API
+            // Optional FCM via mobile Node API — يُسلَّم لطابور الخلفية بدل الإرسال
+            // المتسلسل داخل إجراء المستخدم (كان كل مستلم قد يعلّق الإجراء حتى 8 ثوانٍ).
+            // العامل الخلفي يرسل بنفس الترتيب والحمولة والمهلة تمامًا.
             try
             {
-                var apiBase = Environment.GetEnvironmentVariable("MOBILE_API_BASE_URL");
-                if (string.IsNullOrWhiteSpace(apiBase)) return;
-
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-
-                // مصادقة خدمة-إلى-خدمة: الـ API يشترط توكن الخدمة على هذا المسار فقط.
-                // يُقرأ من الإعدادات Api:ServiceToken أو من متغير البيئة API_SERVICE_TOKEN،
-                // وإن لم يُضبط لا تُرسل أي ترويسة ويبقى السلوك كما هو تمامًا.
-                var serviceToken = _config["Api:ServiceToken"];
-                if (string.IsNullOrWhiteSpace(serviceToken))
-                    serviceToken = Environment.GetEnvironmentVariable("API_SERVICE_TOKEN");
-                if (!string.IsNullOrWhiteSpace(serviceToken))
-                    http.DefaultRequestHeaders.Add("x-service-token", serviceToken.Trim());
-
                 foreach (var username in recipients)
                 {
                     if (string.Equals(username, createdBy, StringComparison.OrdinalIgnoreCase))
                         continue;
 
-                    var payload = new
+                    _pushQueue.Enqueue(new NotificationPushJob
                     {
-                        title,
-                        message,
-                        recipientUser = username,
-                        relatedTable,
-                        relatedId,
-                        formName,
-                        createdBy,
-                        // بلازور حفظ الإشعار في قاعدة البيانات بالفعل
-                        // فنخبر الـ Node API ألا يحفظه مرة أخرى (نفس الـ DB)
-                        skipSave = true
-                    };
-                    await http.PostAsJsonAsync($"{apiBase.TrimEnd('/')}/api/notifications", payload);
+                        Title = title,
+                        Message = message,
+                        RecipientUser = username,
+                        FormName = formName,
+                        RelatedTable = relatedTable,
+                        RelatedId = relatedId,
+                        CreatedBy = createdBy
+                    });
                 }
             }
             catch
             {
                 // never break business flow
             }
+        }
+
+        // إرسال إشعار واحد لعدة مستخدمين محددين بحفظ واحد مجمّع
+        // (بدل حفظ منفصل لكل مستلم كما في AddAsync داخل حلقة)
+        public async Task AddToUsersAsync(string title, string message, IReadOnlyCollection<string> recipientUsers, string createdBy, string? formName = null, string? relatedTable = null, int? relatedId = null)
+        {
+            if (recipientUsers.Count == 0) return;
+
+            foreach (var recipient in recipientUsers)
+            {
+                _db.Notifications.Add(new Notification
+                {
+                    Title = title,
+                    Message = message,
+                    RecipientUser = recipient,
+                    CreatedBy = createdBy,
+                    FormName = formName,
+                    RelatedTable = relatedTable,
+                    RelatedId = relatedId,
+                    CreatedAt = DateTime.Now
+                });
+            }
+
+            await _db.SaveChangesAsync();
         }
 
         private IQueryable<Notification> BuildUserQuery(string username, List<string> roles)

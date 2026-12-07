@@ -10,7 +10,7 @@
 @using Microsoft.EntityFrameworkCore
 @using Microsoft.Extensions.Configuration
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject IConfiguration Config
 @inject NavigationManager Navigation
@@ -227,8 +227,9 @@ else
 
     private async Task LoadAsync()
     {
-        _invoice = await (from t in Db.Transactions.AsNoTracking()
-                          join p in Db.Parties.AsNoTracking() on t.PartyId equals p.PartyId
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _invoice = await (from t in db.Transactions.AsNoTracking()
+                          join p in db.Parties.AsNoTracking() on t.PartyId equals p.PartyId
                           where t.TransactionId == InvoiceId && t.TransactionType == TransactionTypes.Sale
                           select new InvoiceFormDto
                           {
@@ -238,7 +239,7 @@ else
                               PartyId = t.PartyId,
                               PartyName = p.PartyName,
                               EmpId = t.EmpId,
-                              EmpName = t.EmpId == null ? null : Db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
+                              EmpName = t.EmpId == null ? null : db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
                               DueDate = t.DueDate,
                               TransactionType = t.TransactionType
                           }).FirstOrDefaultAsync();
@@ -247,8 +248,8 @@ else
 
         _displayDueDate = GetDisplayDueDate(_invoice.DueDate, _invoice.TransactionDate);
 
-        var items = await (from d in Db.TransactionDetails.AsNoTracking()
-                           join pr in Db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
+        var items = await (from d in db.TransactionDetails.AsNoTracking()
+                           join pr in db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
                            where d.TransactionId == InvoiceId
                            select new
                            {
@@ -264,12 +265,12 @@ else
 
         var alternativeIds = items.Where(x => x.SelectedAlternativeId.HasValue).Select(x => x.SelectedAlternativeId!.Value).Distinct().ToList();
         var alternatives = alternativeIds.Any()
-            ? await Db.ProductFactoryAlternatives.AsNoTracking()
+            ? await db.ProductFactoryAlternatives.AsNoTracking()
                 .Where(a => alternativeIds.Contains(a.AlternativeId))
                 .ToDictionaryAsync(a => a.AlternativeId)
             : new Dictionary<int, ProductFactoryAlternative>();
         var altImages = alternativeIds.Any()
-            ? await Db.ProductFactoryAlternativeImages.AsNoTracking()
+            ? await db.ProductFactoryAlternativeImages.AsNoTracking()
                 .Where(i => alternativeIds.Contains(i.AlternativeId))
                 .OrderByDescending(i => i.IsPrimary)
                 .ThenBy(i => i.AlternativeImageId)

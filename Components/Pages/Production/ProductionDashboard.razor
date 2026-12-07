@@ -1,4 +1,5 @@
 @page "/factory/production-dashboard"
+@implements IDisposable
 @attribute [Authorize]
 
 @using COCOBOLOERPNEW.DTOs
@@ -6,9 +7,10 @@
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.EntityFrameworkCore
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
+@inject PersistentComponentState AppState
 
 <PageTitle>متابعة التصنيع</PageTitle>
 
@@ -401,6 +403,9 @@ else
     private string? _quality;
     private string _filter = "all";
     private List<DashRow> _rows = new();
+    private List<string> _qualityOptions = new();
+    private List<LoadItem> _loads = new();
+    private string _bottleneck = "";
 
     private static string RingStyle(DashRow row) => "--p:" + row.Ring.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
     private int Count(string state) => _rows.Count(r => r.State == state);
@@ -408,25 +413,29 @@ else
     private void Set(string key) => _filter = key;
     private void Reset() { _search = ""; _quality = ""; _filter = "all"; }
     private bool OpsVisible => !string.IsNullOrWhiteSpace(Bottleneck) || _rows.Any(r => r.ExcuseCount > 0) || Loads.Count > 0;
-    private List<string> QualityOptions => _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
-    private List<LoadItem> Loads => _rows.SelectMany(r => r.RunningWorkers)
-        .Where(n => !string.IsNullOrWhiteSpace(n))
-        .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
-        .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
-        .OrderByDescending(x => x.Count)
-        .Take(8)
-        .ToList();
-    private string Bottleneck
+    private List<string> QualityOptions => _qualityOptions;
+    private List<LoadItem> Loads => _loads;
+    private string Bottleneck => _bottleneck;
+
+    // ⚡ هذه التجميعات تعتمد على _rows فقط — كانت تُعاد حسابها مع كل
+    // قراءة أثناء الرسم؛ تُحسب الآن مرة واحدة عند كل تعيين لصفوف اللوحة
+    // بنفس التعبيرات حرفيًا.
+    private void ComputeAggregates()
     {
-        get
-        {
-            var top = _rows.SelectMany(r => r.LateStageNames)
-                .Where(n => !string.IsNullOrWhiteSpace(n))
-                .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(g => g.Count())
-                .FirstOrDefault();
-            return top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
-        }
+        _qualityOptions = _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
+        _loads = _rows.SelectMany(r => r.RunningWorkers)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
+            .OrderByDescending(x => x.Count)
+            .Take(8)
+            .ToList();
+        var top = _rows.SelectMany(r => r.LateStageNames)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Count())
+            .FirstOrDefault();
+        _bottleneck = top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
     }
 
     private List<DashRow> Visible
@@ -461,26 +470,74 @@ else
             || user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager)
             || user.IsInRole(SystemRoles.ProductionManager);
         if (_canView)
-            await LoadAsync();
+        {
+            // ⚡ إعادة استخدام نتيجة البناء المسبق بدل إعادة تحميل اللوحة
+            // واشتقاق صفوفها من جديد في البناء التفاعلي.
+            DashSnapshot? snapshot = null;
+            try { AppState.TryTakeFromJson<DashSnapshot>(DashSnapshotKey, out snapshot); }
+            catch { snapshot = null; }
+
+            if (snapshot != null)
+            {
+                _rows = snapshot.Rows;
+                _needsScript = snapshot.NeedsScript;
+                ComputeAggregates();
+            }
+            else
+            {
+                _persistSubscription = AppState.RegisterOnPersisting(PersistDashSnapshot);
+                await LoadAsync();
+            }
+        }
         _loading = false;
+    }
+
+    // ─── ⚡ لقطة البناء المسبق ────────────────────────────────────
+    private const string DashSnapshotKey = "production-dashboard-v1";
+    private PersistingComponentStateSubscription? _persistSubscription;
+
+    private sealed class DashSnapshot
+    {
+        public List<DashRow> Rows { get; set; } = new();
+        public bool NeedsScript { get; set; }
+    }
+
+    private Task PersistDashSnapshot()
+    {
+        try
+        {
+            AppState.PersistAsJson(DashSnapshotKey, new DashSnapshot
+            {
+                Rows = _rows,
+                NeedsScript = _needsScript
+            });
+        }
+        catch { }
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _persistSubscription?.Dispose();
     }
 
     private async Task LoadAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         var orders = await (
-            from order in Db.ExecutionOrders.AsNoTracking()
-            join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
-            join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+            from order in db.ExecutionOrders.AsNoTracking()
+            join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+            join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where order.Status == "Approved" && invoice.TransactionType == TransactionTypes.Sale && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             select new { order.ExecutionOrderId, order.DueDate, party.PartyName }).ToListAsync();
         var ids = orders.Select(o => o.ExecutionOrderId).ToList();
-        var plans = ids.Count == 0 ? new List<ProductionPlan>() : await Db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
+        var plans = ids.Count == 0 ? new List<ProductionPlan>() : await db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
         var planIds = plans.Select(p => p.PlanId).ToList();
         var stages = new List<ProductionStage>();
         try
         {
             if (planIds.Count > 0)
-                stages = await Db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId)).ToListAsync();
+                stages = await db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId)).ToListAsync();
         }
         catch
         {
@@ -491,7 +548,7 @@ else
         {
             var stageIds = stages.Select(s => s.StageId).ToList();
             if (stageIds.Count > 0)
-                excuses = await Db.ProductionExcuses.AsNoTracking().Where(e => stageIds.Contains(e.StageId) && e.Status != "Closed").ToListAsync();
+                excuses = await db.ProductionExcuses.AsNoTracking().Where(e => stageIds.Contains(e.StageId) && e.Status != "Closed").ToListAsync();
         }
         catch
         {
@@ -507,6 +564,7 @@ else
             row.ExcuseCount = open.Count;
             row.ExcuseText = open.Count == 0 ? "" : string.Join(" · ", open.Select(e => $"{e.Note} — {e.RequestedBy}"));
         }
+        ComputeAggregates();
     }
 
     private static bool FullyClosed(ProductionStage stage) =>

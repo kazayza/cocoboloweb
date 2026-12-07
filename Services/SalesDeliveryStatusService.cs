@@ -122,15 +122,20 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         return rows;
     }
 
-    public async Task<List<VwSalesDeliveryStatus>> GetFilteredAsync(
+    /// <summary>
+    /// ⚡ المسار المشترك الواحد للقائمة والملخص: تحميل الصفوف واشتقاقها مرة
+    /// واحدة بنفس الخطوات حرفيًا (إزاحة مدى المخفيين، تضييق الاستحقاق على
+    /// البنود، الإخفاء، الحالات الفعّالة من أحداث التسليم) — كان كلٌّ من
+    /// GetFilteredAsync وGetSummaryAsync يعيد تحميل السجل كله واشتقاقه من
+    /// جديد، والشاشة تطلبهما معًا في كل فتح فتدفع التكلفة مرتين.
+    /// </summary>
+    private async Task<List<VwSalesDeliveryStatus>> LoadDerivedRowsAsync(
+        db24804Context db,
         DateTime? dateFrom,
         DateTime? dateTo,
         string dateFilterType,
-        string? partyName,
-        string? deliveryStatus)
+        string? partyName)
     {
-        using var db = await _factory.CreateDbContextAsync();
-
         var seeReal = CurrentUserSeesRealDate;
         if (!seeReal)
             (dateFrom, dateTo) = ShiftDueDateRange(dateFrom, dateTo, dateFilterType);
@@ -158,16 +163,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             try
             {
                 rows = await ApplyDuePreFilter(db, query, dateFrom, dateTo)
-                    .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
-                    .ThenByDescending(x => x.TransactionId)
                     .ToListAsync();
             }
             catch (Exception ex) when (IsMissingColumnError(ex))
             {
                 _logger.LogWarning("Line scheduling columns are missing — due filter uses invoice dates (legacy).");
                 rows = await ApplyDateFilter(query, dateFrom, dateTo, dateFilterType)
-                    .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
-                    .ThenByDescending(x => x.TransactionId)
                     .ToListAsync();
             }
 
@@ -176,8 +177,6 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         else
         {
             rows = await ApplyDateFilter(query, dateFrom, dateTo, dateFilterType)
-                .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
-                .ThenByDescending(x => x.TransactionId)
                 .ToListAsync();
         }
 
@@ -185,6 +184,70 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             foreach (var r in rows) MaskRow(r);
 
         await ApplyEffectiveStatusesAsync(rows);
+
+        return rows;
+    }
+
+    private static DeliverySummaryDto BuildSummary(List<VwSalesDeliveryStatus> data) => new()
+    {
+        TotalCount     = data.Count,
+        PendingCount   = data.Count(x => x.DeliveryStatus == "جارى"),
+        PartialCount   = data.Count(x => x.DeliveryStatus == "جزئي"),
+        DeliveredCount = data.Count(x => x.DeliveryStatus == "تم التسليم"),
+        OverdueCount   = data.Count(x => x.DeliveryStatus == "متأخر"),
+        ReturnedCount  = data.Count(x => x.DeliveryStatus == "مرتجع"),
+        TotalGrandTotal = data.Sum(x => x.GrandTotal),
+        TotalPaidAmount = data.Sum(x => x.PaidAmount)
+    };
+
+    /// <summary>
+    /// ⚡ القائمة والملخص من تحميل واحد مشتق: الملخص بفلتر الحالة على مستوى
+    /// الفاتورة كما في GetSummaryAsync حرفيًا، والقائمة بنفس الترتيب وفلتر
+    /// صفوف المواعيد كما في GetFilteredAsync حرفيًا.
+    /// </summary>
+    public async Task<(List<VwSalesDeliveryStatus> Items, DeliverySummaryDto Summary)> GetListAndSummaryAsync(
+        DateTime? dateFrom,
+        DateTime? dateTo,
+        string dateFilterType,
+        string? partyName,
+        string? deliveryStatus)
+    {
+        using var db = await _factory.CreateDbContextAsync();
+
+        var rows = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
+
+        var summaryData = string.IsNullOrWhiteSpace(deliveryStatus)
+            ? rows
+            : rows.Where(x => x.DeliveryStatus == deliveryStatus).ToList();
+        var summary = BuildSummary(summaryData);
+
+        var items = rows
+            .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
+            .ThenByDescending(x => x.TransactionId)
+            .ToList();
+
+        if (!string.IsNullOrWhiteSpace(deliveryStatus))
+            items = await FilterRowsByRowStatusAsync(items, deliveryStatus);
+
+        return (items, summary);
+    }
+
+    public async Task<List<VwSalesDeliveryStatus>> GetFilteredAsync(
+        DateTime? dateFrom,
+        DateTime? dateTo,
+        string dateFilterType,
+        string? partyName,
+        string? deliveryStatus)
+    {
+        using var db = await _factory.CreateDbContextAsync();
+
+        var rows = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
+
+        // نفس ترتيب SQL السابق حرفيًا (مفتاح ترتيب كلي: الاستحقاق ثم رقم الفاتورة)
+        rows = rows
+            .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
+            .ThenByDescending(x => x.TransactionId)
+            .ToList();
 
         // ⭐ فلتر الحالة يُقيَّم على طبقة صفوف المواعيد لا على حالة الفاتورة وحدها:
         // فاتورة حالتها العامة «جارى» ولها موعد بند مبكر فات تظهر في فلتر «متأخر»
@@ -268,65 +331,14 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     {
         using var db = await _factory.CreateDbContextAsync();
 
-        var seeReal = CurrentUserSeesRealDate;
-        if (!seeReal)
-            (dateFrom, dateTo) = ShiftDueDateRange(dateFrom, dateTo, dateFilterType);
-
-        var query = db.VwSalesDeliveryStatuses.AsNoTracking().AsQueryable();
-
-        if (!string.IsNullOrWhiteSpace(partyName))
-        {
-            var term = partyName.Trim();
-            query = query.Where(x => x.PartyName != null && x.PartyName.Contains(term));
-        }
-
-        // ⭐ نفس فلتر الاستحقاق على مستوى البنود في القائمة حرفيًا — حتى لا يختلف
-        // الملخص عنها في أي رقم (تضييق SQL أولي + تدقيق المواعيد الفعّالة)
-        var isDueType = (string.IsNullOrWhiteSpace(dateFilterType)
-            ? DeliveryDateFilterTypes.DueDate : dateFilterType) == DeliveryDateFilterTypes.DueDate;
-
-        List<VwSalesDeliveryStatus> data;
-        if (isDueType)
-        {
-            try
-            {
-                data = await ApplyDuePreFilter(db, query, dateFrom, dateTo).ToListAsync();
-            }
-            catch (Exception ex) when (IsMissingColumnError(ex))
-            {
-                _logger.LogWarning("Line scheduling columns are missing — summary due filter uses invoice dates (legacy).");
-                data = await ApplyDateFilter(query, dateFrom, dateTo, dateFilterType).ToListAsync();
-            }
-
-            data = await FilterRowsByLineDueRangeAsync(db, data, dateFrom, dateTo);
-        }
-        else
-        {
-            data = await ApplyDateFilter(query, dateFrom, dateTo, dateFilterType).ToListAsync();
-        }
-
-        // ⭐ عدّادات الملخص تُحسب من الحالات المعروضة للمخفيين حتى تطابق قائمتهم
-        if (!seeReal)
-            foreach (var r in data) MaskRow(r);
-
-        // ⭐ الحالة الفعّالة من أحداث التسليم (جزئي/مكتمل) قبل العدّ والفلترة —
-        // نفس ترتيب القائمة حرفيًا حتى لا يختلف الملخص عنها أبدًا
-        await ApplyEffectiveStatusesAsync(data);
+        // ⚡ نفس المسار المشتق الواحد (يشمل إخفاء المخفيين والحالات الفعّالة
+        // قبل العدّ والفلترة — حتى لا يختلف الملخص عن القائمة أبدًا)
+        var data = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
 
         if (!string.IsNullOrWhiteSpace(deliveryStatus))
             data = data.Where(x => x.DeliveryStatus == deliveryStatus).ToList();
 
-        return new DeliverySummaryDto
-        {
-            TotalCount     = data.Count,
-            PendingCount   = data.Count(x => x.DeliveryStatus == "جارى"),
-            PartialCount   = data.Count(x => x.DeliveryStatus == "جزئي"),
-            DeliveredCount = data.Count(x => x.DeliveryStatus == "تم التسليم"),
-            OverdueCount   = data.Count(x => x.DeliveryStatus == "متأخر"),
-            ReturnedCount  = data.Count(x => x.DeliveryStatus == "مرتجع"),
-            TotalGrandTotal = data.Sum(x => x.GrandTotal),
-            TotalPaidAmount = data.Sum(x => x.PaidAmount)
-        };
+        return BuildSummary(data);
     }
 
     public async Task<DeliveryDetailDto?> GetDeliveryDetailsAsync(int transactionId)

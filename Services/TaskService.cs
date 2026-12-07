@@ -24,6 +24,46 @@ public class TaskService : ITaskService
         _logger = logger;
     }
 
+    // ⚡ صف موحّد داخلي: تُسقَط عليه المصادر الثلاثة بشكل واحد حتى تُدمج
+    // داخل قاعدة البيانات (UNION ALL) وتُفرز وتُصفّح هناك بدل تحميل الكل.
+    private sealed class UnifiedTaskRow
+    {
+        public int SourceRank { get; set; }
+        public int TaskId { get; set; }
+        public int? OpportunityId { get; set; }
+        public int? PartyId { get; set; }
+        public int? LeadId { get; set; }
+        public bool IsLeadTask { get; set; }
+        public string? ClientName { get; set; }
+        public string? Phone { get; set; }
+        public string? CampaignName { get; set; }
+        public string? Platform { get; set; }
+        public int AssignedTo { get; set; }
+        public string? AssignedToName { get; set; }
+        public int? TaskTypeId { get; set; }
+        public string? TaskTypeName { get; set; }
+        public string? TaskTypeNameAr { get; set; }
+        public string? TaskDescription { get; set; }
+        public DateTime DueDate { get; set; }
+        public TimeOnly? DueTime { get; set; }
+        public string Priority { get; set; } = "Medium";
+        public string Status { get; set; } = "Pending";
+        public DateTime? StartedAt { get; set; }
+        public string? StartedBy { get; set; }
+        public string? StartNotes { get; set; }
+        public DateTime? CompletedDate { get; set; }
+        public string? CompletedBy { get; set; }
+        public string? CompletionNotes { get; set; }
+        public bool ReminderEnabled { get; set; }
+        public int? ReminderMinutes { get; set; }
+        public bool IsActive { get; set; }
+        public string? CreatedBy { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string? AssignmentSource { get; set; }
+        public string? TaskScope { get; set; }
+        public string TaskDueStatus { get; set; } = "";
+        public int? DaysUntilDue { get; set; }
+    }
     public async Task<PagedResult<TaskListDto>> GetTasksAsync(TaskFilterDto filter)
     {
         var crmAccess = _http.GetCrmAccessFrom();
@@ -91,71 +131,51 @@ public class TaskService : ITaskService
                 (t.TaskDescription != null && t.TaskDescription.Contains(s)) ||
                 (t.ClientName != null && t.ClientName.Contains(s)));
         }
-
-        var items = await query
-            .Select(t => new TaskListDto
-            {
-                TaskId = t.TaskId,
-                OpportunityId = t.OpportunityId,
-                PartyId = t.PartyId,
-                ClientName = t.ClientName,
-                Phone = t.Phone,
-                AssignedTo = t.AssignedTo,
-                AssignedToName = t.AssignedToName,
-                TaskTypeId = t.TaskTypeId,
-                TaskTypeName = t.TaskTypeName,
-                TaskTypeNameAr = t.TaskTypeNameAr,
-                TaskDescription = t.TaskDescription,
-                DueDate = t.DueDate,
-                DueTime = t.DueTime,
-                Priority = t.Priority,
-                Status = t.Status,
-                StartedAt = null,
-                StartedBy = null,
-                StartNotes = null,
-                CompletedDate = t.CompletedDate,
-                CompletedBy = t.CompletedBy,
-                CompletionNotes = t.CompletionNotes,
-                ReminderEnabled = t.ReminderEnabled,
-                ReminderMinutes = t.ReminderMinutes,
-                IsActive = t.IsActive,
-                CreatedBy = t.CreatedBy,
-                CreatedAt = t.CreatedAt,
-                TaskDueStatus = t.TaskDueStatus,
-                DaysUntilDue = t.DaysUntilDue
-            }).ToListAsync();
-
-        if (items.Count > 0)
-        {
-            var taskIds = items.Select(i => i.TaskId).Distinct().ToList();
-            var taskMeta = await _db.CrmTasks.AsNoTracking()
-                .Where(t => taskIds.Contains(t.TaskId))
-                .Select(t => new { t.TaskId, t.TaskScope, t.AssignmentSource, t.StartedAt, t.StartedBy, t.StartNotes })
-                .ToListAsync();
-
-            var taskMetaMap = taskMeta.ToDictionary(t => t.TaskId);
-
-            items = items
-                .Where(i => !taskMetaMap.TryGetValue(i.TaskId, out var meta)
-                    || (meta.TaskScope != TaskScopes.General && meta.TaskScope != TaskScopes.Lead))
-                .ToList();
-
-            foreach (var item in items)
-            {
-                if (taskMetaMap.TryGetValue(item.TaskId, out var meta))
-                {
-                    item.TaskScope = meta.TaskScope;
-                    item.AssignmentSource = meta.AssignmentSource;
-                    item.StartedAt = meta.StartedAt;
-                    item.StartedBy = meta.StartedBy;
-                    item.StartNotes = meta.StartNotes;
-                }
-            }
-        }
-
+        // ⚡ المصدر الأول (عرض المهام) مع ربط بيانات البدء من جدول المهام:
+        // نفس استبعاد نطاقي «عام/ليد» ونفس إثراء حقول البدء كما كانا بعد التحميل.
+        var rowsA = from t in query
+                    join m in _db.CrmTasks.AsNoTracking() on t.TaskId equals m.TaskId into metaGroup
+                    from m in metaGroup.DefaultIfEmpty()
+                    where m == null || (m.TaskScope != TaskScopes.General && m.TaskScope != TaskScopes.Lead)
+                    select new UnifiedTaskRow
+                    {
+                        SourceRank = 0,
+                        TaskId = t.TaskId,
+                        OpportunityId = t.OpportunityId,
+                        PartyId = t.PartyId,
+                        LeadId = null,
+                        IsLeadTask = false,
+                        ClientName = t.ClientName,
+                        Phone = t.Phone,
+                        CampaignName = null,
+                        Platform = null,
+                        AssignedTo = t.AssignedTo,
+                        AssignedToName = t.AssignedToName,
+                        TaskTypeId = t.TaskTypeId,
+                        TaskTypeName = t.TaskTypeName,
+                        TaskTypeNameAr = t.TaskTypeNameAr,
+                        TaskDescription = t.TaskDescription,
+                        DueDate = t.DueDate,
+                        DueTime = t.DueTime,
+                        Priority = t.Priority,
+                        Status = t.Status,
+                        StartedAt = m != null ? m.StartedAt : null,
+                        StartedBy = m != null ? m.StartedBy : null,
+                        StartNotes = m != null ? m.StartNotes : null,
+                        CompletedDate = t.CompletedDate,
+                        CompletedBy = t.CompletedBy,
+                        CompletionNotes = t.CompletionNotes,
+                        ReminderEnabled = t.ReminderEnabled,
+                        ReminderMinutes = t.ReminderMinutes,
+                        IsActive = t.IsActive,
+                        CreatedBy = t.CreatedBy,
+                        CreatedAt = t.CreatedAt,
+                        AssignmentSource = m != null ? m.AssignmentSource : null,
+                        TaskScope = m != null ? m.TaskScope : null,
+                        TaskDueStatus = t.TaskDueStatus,
+                        DaysUntilDue = t.DaysUntilDue
+                    };
         var leadQuery = _db.LeadInteractions.AsNoTracking()
-            .Include(i => i.Lead)
-            .Include(i => i.Employee)
             .Where(i => i.NextFollowUpDate.HasValue && !i.IsCompleted && !i.Lead.IsConverted && i.Lead.LeadStatus != "محول" && i.Lead.LeadStatus != "مرفوض");
 
         if (crmAccess.HasValue)
@@ -171,41 +191,50 @@ public class TaskService : ITaskService
                 (i.Summary != null && i.Summary.Contains(s)) ||
                 (i.Lead.FullName != null && i.Lead.FullName.Contains(s)));
         }
-
-        var rawLeads = await leadQuery.ToListAsync();
-
-        var empIds = rawLeads.Where(r => r.Lead?.AssignedEmployeeId != null).Select(r => r.Lead!.AssignedEmployeeId!.Value).Distinct().ToList();
-        var empNames = new Dictionary<int, string>();
-        if (empIds.Count > 0)
-        {
-            empNames = await _db.Employees.AsNoTracking()
-                .Where(e => empIds.Contains(e.EmployeeId))
-                .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
-        }
-
-        var leadTasks = rawLeads.Select(i => new TaskListDto
-        {
-            TaskId = i.LeadInteractionId + 1000000,
-            LeadId = i.LeadId,
-            IsLeadTask = true,
-            ClientName = i.Lead?.FullName ?? "غير محدد",
-            Phone = i.Lead?.Phone ?? "",
-            CampaignName = i.Lead?.CampaignName,
-            Platform = i.Lead?.Platform,
-            AssignedTo = i.Lead?.AssignedEmployeeId ?? i.EmployeeId ?? 0,
-            AssignedToName = i.Lead?.AssignedEmployeeId != null && empNames.TryGetValue(i.Lead.AssignedEmployeeId.Value, out var name) ? name : (i.Employee?.FullName ?? "غير محدد"),
-            TaskDescription = "متابعة Lead: " + (i.Summary ?? "تواصل مستحق"),
-            DueDate = i.NextFollowUpDate!.Value,
-            Priority = "Normal",
-            Status = "Pending",
-            IsActive = true,
-            CreatedBy = i.CreatedBy,
-            CreatedAt = i.CreatedAt
-        }).ToList();
-
+        // ⚡ المصدر الثاني (متابعات الليدز): نفس الحقول والاشتقاقات — اسم
+        // المسؤول من موظف الإسناد عند وجوده وإلا موظف التفاعل كما كان.
+        var rowsB = from i in leadQuery
+                    join ae in _db.Employees.AsNoTracking() on i.Lead.AssignedEmployeeId equals ae.EmployeeId into aeGroup
+                    from ae in aeGroup.DefaultIfEmpty()
+                    select new UnifiedTaskRow
+                    {
+                        SourceRank = 1,
+                        TaskId = i.LeadInteractionId + 1000000,
+                        OpportunityId = null,
+                        PartyId = null,
+                        LeadId = i.LeadId,
+                        IsLeadTask = true,
+                        ClientName = i.Lead.FullName ?? "غير محدد",
+                        Phone = i.Lead.Phone ?? "",
+                        CampaignName = i.Lead.CampaignName,
+                        Platform = i.Lead.Platform,
+                        AssignedTo = i.Lead.AssignedEmployeeId ?? i.EmployeeId ?? 0,
+                        AssignedToName = ae != null ? ae.FullName : (i.Employee != null ? i.Employee.FullName : "غير محدد"),
+                        TaskTypeId = null,
+                        TaskTypeName = null,
+                        TaskTypeNameAr = null,
+                        TaskDescription = "متابعة Lead: " + (i.Summary ?? "تواصل مستحق"),
+                        DueDate = i.NextFollowUpDate!.Value,
+                        DueTime = null,
+                        Priority = "Normal",
+                        Status = "Pending",
+                        StartedAt = null,
+                        StartedBy = null,
+                        StartNotes = null,
+                        CompletedDate = null,
+                        CompletedBy = null,
+                        CompletionNotes = null,
+                        ReminderEnabled = false,
+                        ReminderMinutes = null,
+                        IsActive = true,
+                        CreatedBy = i.CreatedBy,
+                        CreatedAt = i.CreatedAt,
+                        AssignmentSource = null,
+                        TaskScope = null,
+                        TaskDueStatus = "",
+                        DaysUntilDue = null
+                    };
         var leadCrmTaskQuery = _db.CrmTasks.AsNoTracking()
-            .Include(t => t.AssignedToNavigation)
-            .Include(t => t.TaskType)
             .Where(t => t.IsActive && t.LeadId != null && t.TaskScope == TaskScopes.Lead);
 
         if (crmAccess.HasValue)
@@ -228,72 +257,129 @@ public class TaskService : ITaskService
             var s = filter.SearchText.Trim();
             leadCrmTaskQuery = leadCrmTaskQuery.Where(t => t.TaskDescription != null && t.TaskDescription.Contains(s));
         }
+        // ⚡ المصدر الثالث (مهام ليدز CRM): الربط الداخلي مع الليد نفسه شرط
+        // الظهور كما كان (المهمة بلا ليد موجود لا تظهر)، وحالة الاستحقاق
+        // تُحسب بعد التحميل بنفس صيغتها لأنها دالة تاريخ فقط.
+        var rowsC = from t in leadCrmTaskQuery
+                    join l in _db.LeadsCRMs.AsNoTracking() on t.LeadId equals l.LeadId
+                    select new UnifiedTaskRow
+                    {
+                        SourceRank = 2,
+                        TaskId = t.TaskId,
+                        OpportunityId = null,
+                        PartyId = null,
+                        LeadId = t.LeadId,
+                        IsLeadTask = true,
+                        ClientName = l.FullName,
+                        Phone = l.Phone,
+                        CampaignName = l.CampaignName,
+                        Platform = l.Platform,
+                        AssignedTo = t.AssignedTo,
+                        AssignedToName = t.AssignedToNavigation.FullName,
+                        TaskTypeId = t.TaskTypeId,
+                        TaskTypeName = t.TaskType != null ? t.TaskType.TaskTypeName : null,
+                        TaskTypeNameAr = t.TaskType != null ? t.TaskType.TaskTypeNameAr : null,
+                        TaskDescription = t.TaskDescription,
+                        DueDate = t.DueDate,
+                        DueTime = t.DueTime,
+                        Priority = t.Priority,
+                        Status = t.Status,
+                        StartedAt = t.StartedAt,
+                        StartedBy = t.StartedBy,
+                        StartNotes = t.StartNotes,
+                        CompletedDate = t.CompletedDate,
+                        CompletedBy = t.CompletedBy,
+                        CompletionNotes = t.CompletionNotes,
+                        ReminderEnabled = t.ReminderEnabled,
+                        ReminderMinutes = t.ReminderMinutes,
+                        IsActive = t.IsActive,
+                        CreatedBy = t.CreatedBy,
+                        CreatedAt = t.CreatedAt,
+                        AssignmentSource = t.AssignmentSource,
+                        TaskScope = t.TaskScope,
+                        TaskDueStatus = "",
+                        DaysUntilDue = null
+                    };
+        // ⚡ الدمج والفرز والعدّ والتصفح داخل قاعدة البيانات: فلاتر موحدة
+        // على الصف المدمج (الطرف/نطاق الاستحقاق) بنفس معنى فلاتر المستدعين.
+        var unified = rowsA.Concat(rowsB).Concat(rowsC);
 
-        var leadCrmTasksRaw = await leadCrmTaskQuery.ToListAsync();
-        var leadIds = leadCrmTasksRaw.Where(t => t.LeadId.HasValue).Select(t => t.LeadId!.Value).Distinct().ToList();
-        var leadLookup = leadIds.Count > 0
-            ? await _db.LeadsCRMs.AsNoTracking()
-                .Where(l => leadIds.Contains(l.LeadId))
-                .ToDictionaryAsync(l => l.LeadId)
-            : new Dictionary<int, LeadsCrm>();
+        if (filter.PartyId.HasValue)
+            unified = unified.Where(r => r.PartyId == filter.PartyId.Value);
+        if (filter.DateFrom.HasValue)
+            unified = unified.Where(r => r.DueDate.Date >= filter.DateFrom.Value.Date);
+        if (filter.DateTo.HasValue)
+            unified = unified.Where(r => r.DueDate.Date <= filter.DateTo.Value.Date);
 
-        var leadCrmTasks = leadCrmTasksRaw
-            .Where(t => t.LeadId.HasValue && leadLookup.ContainsKey(t.LeadId.Value))
-            .Select(t =>
-            {
-                var lead = leadLookup[t.LeadId!.Value];
-                return new TaskListDto
-                {
-                    TaskId = t.TaskId,
-                    LeadId = t.LeadId,
-                    IsLeadTask = true,
-                    ClientName = lead.FullName,
-                    Phone = lead.Phone,
-                    CampaignName = lead.CampaignName,
-                    Platform = lead.Platform,
-                    AssignedTo = t.AssignedTo,
-                    AssignedToName = t.AssignedToNavigation?.FullName,
-                    TaskTypeId = t.TaskTypeId,
-                    TaskTypeName = t.TaskType?.TaskTypeName,
-                    TaskTypeNameAr = t.TaskType?.TaskTypeNameAr,
-                    TaskDescription = t.TaskDescription,
-                    DueDate = t.DueDate,
-                    DueTime = t.DueTime,
-                    Priority = t.Priority,
-                    Status = t.Status,
-                    StartedAt = t.StartedAt,
-                    StartedBy = t.StartedBy,
-                    StartNotes = t.StartNotes,
-                    CompletedDate = t.CompletedDate,
-                    CompletedBy = t.CompletedBy,
-                    CompletionNotes = t.CompletionNotes,
-                    ReminderEnabled = t.ReminderEnabled,
-                    ReminderMinutes = t.ReminderMinutes,
-                    IsActive = t.IsActive,
-                    CreatedBy = t.CreatedBy,
-                    CreatedAt = t.CreatedAt,
-                    AssignmentSource = t.AssignmentSource,
-                    TaskScope = t.TaskScope,
-                    TaskDueStatus = t.Status == "Completed" ? "Completed" : (t.DueDate.Date < DateTime.Today ? "Overdue" : (t.DueDate.Date == DateTime.Today ? "Today" : "Upcoming")),
-                    DaysUntilDue = (t.DueDate.Date - DateTime.Today).Days
-                };
-            })
-            .ToList();
+        var total = await unified.CountAsync();
 
-        var allItems = items.Concat(leadTasks).Concat(leadCrmTasks).ToList();
-
-        allItems = filter.SortBy switch
+        unified = filter.SortBy switch
         {
-            "DueDate" => filter.SortDescending ? allItems.OrderByDescending(t => t.DueDate).ToList() : allItems.OrderBy(t => t.DueDate).ToList(),
-            "Priority" => filter.SortDescending ? allItems.OrderByDescending(t => t.Priority).ToList() : allItems.OrderBy(t => t.Priority).ToList(),
-            _ => filter.SortDescending ? allItems.OrderByDescending(t => t.CreatedAt).ToList() : allItems.OrderBy(t => t.CreatedAt).ToList()
+            "DueDate" => filter.SortDescending
+                ? unified.OrderByDescending(r => r.DueDate).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
+                : unified.OrderBy(r => r.DueDate).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId),
+            "Priority" => filter.SortDescending
+                ? unified.OrderByDescending(r => r.Priority).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
+                : unified.OrderBy(r => r.Priority).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId),
+            _ => filter.SortDescending
+                ? unified.OrderByDescending(r => r.CreatedAt).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
+                : unified.OrderBy(r => r.CreatedAt).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
         };
 
-        var total = allItems.Count;
-        filter.PageSize = 50000;
-        var pagedItems = allItems.Skip((filter.PageNumber - 1) * filter.PageSize).Take(filter.PageSize).ToList();
+        var pageRows = await unified
+            .Skip((filter.PageNumber - 1) * filter.PageSize)
+            .Take(filter.PageSize)
+            .ToListAsync();
 
-        return new PagedResult<TaskListDto> { Items = pagedItems, TotalCount = total, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
+        var today = DateTime.Today;
+        var items = pageRows.Select(r =>
+        {
+            var dto = new TaskListDto
+            {
+                TaskId = r.TaskId,
+                OpportunityId = r.OpportunityId,
+                PartyId = r.PartyId,
+                LeadId = r.LeadId,
+                IsLeadTask = r.IsLeadTask,
+                ClientName = r.ClientName,
+                Phone = r.Phone,
+                CampaignName = r.CampaignName,
+                Platform = r.Platform,
+                AssignedTo = r.AssignedTo,
+                AssignedToName = r.AssignedToName,
+                TaskTypeId = r.TaskTypeId,
+                TaskTypeName = r.TaskTypeName,
+                TaskTypeNameAr = r.TaskTypeNameAr,
+                TaskDescription = r.TaskDescription,
+                DueDate = r.DueDate,
+                DueTime = r.DueTime,
+                Priority = r.Priority,
+                Status = r.Status,
+                StartedAt = r.StartedAt,
+                StartedBy = r.StartedBy,
+                StartNotes = r.StartNotes,
+                CompletedDate = r.CompletedDate,
+                CompletedBy = r.CompletedBy,
+                CompletionNotes = r.CompletionNotes,
+                ReminderEnabled = r.ReminderEnabled,
+                ReminderMinutes = r.ReminderMinutes,
+                IsActive = r.IsActive,
+                CreatedBy = r.CreatedBy,
+                CreatedAt = r.CreatedAt,
+                AssignmentSource = r.AssignmentSource,
+                TaskScope = r.TaskScope,
+                TaskDueStatus = r.TaskDueStatus,
+                DaysUntilDue = r.DaysUntilDue
+            };
+            if (r.SourceRank == 2)
+            {
+                dto.TaskDueStatus = r.Status == "Completed" ? "Completed" : (r.DueDate.Date < today ? "Overdue" : (r.DueDate.Date == today ? "Today" : "Upcoming"));
+                dto.DaysUntilDue = (r.DueDate.Date - today).Days;
+            }
+            return dto;
+        }).ToList();
+
+        return new PagedResult<TaskListDto> { Items = items, TotalCount = total, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
     }
 
     public async Task<List<TaskListDto>> GetByOpportunityAsync(int opportunityId)

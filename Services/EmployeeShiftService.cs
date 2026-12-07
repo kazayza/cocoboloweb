@@ -7,13 +7,13 @@ namespace COCOBOLOERPNEW.Services;
 
 public class EmployeeShiftService : IEmployeeShiftService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
     private readonly NotificationService _notify;
 
-    public EmployeeShiftService(db24804Context db, IAuditService audit, NotificationService notify)
+    public EmployeeShiftService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit, NotificationService notify)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _audit = audit;
         _notify = notify;
     }
@@ -23,7 +23,8 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<PagedResult<EmployeeShiftListDto>> GetShiftsAsync(EmployeeShiftFilterDto filter)
     {
-        var query = _db.EmployeeShifts.AsNoTracking().AsQueryable();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query = db.EmployeeShifts.AsNoTracking().AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(filter.ShiftType))
             query = query.Where(s => s.ShiftType == filter.ShiftType);
@@ -56,7 +57,7 @@ public class EmployeeShiftService : IEmployeeShiftService
 {
     var s = filter.SearchText.Trim();
     
-    var matchingEmployeeIds = await _db.Employees.AsNoTracking()
+    var matchingEmployeeIds = await db.Employees.AsNoTracking()
         .Where(e => e.FullName.Contains(s)
             || (e.Department != null && e.Department.Contains(s))
             || (e.NationalId != null && e.NationalId.Contains(s))
@@ -102,7 +103,7 @@ public class EmployeeShiftService : IEmployeeShiftService
             .ToListAsync();
 
         var employeeIds = items.Select(i => i.EmployeeId).Distinct().ToList();
-        var employees = await _db.Employees.AsNoTracking()
+        var employees = await db.Employees.AsNoTracking()
             .Where(e => employeeIds.Contains(e.EmployeeId))
             .Select(e => new { e.EmployeeId, e.FullName, e.Department })
             .ToListAsync();
@@ -128,7 +129,8 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<EmployeeShiftFormDto?> GetShiftByIdAsync(int shiftId)
     {
-        var shift = await _db.EmployeeShifts.AsNoTracking()
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var shift = await db.EmployeeShifts.AsNoTracking()
             .FirstOrDefaultAsync(s => s.EmployeeShiftId == shiftId);
 
         if (shift == null) return null;
@@ -153,8 +155,9 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<List<ShiftEmployeeLookupDto>> SearchEmployeesAsync(string search, CancellationToken cancellationToken)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         if (string.IsNullOrWhiteSpace(search))
-            return await _db.Employees.AsNoTracking()
+            return await db.Employees.AsNoTracking()
                 .Where(e => e.Status == "نشط")
                 .OrderBy(e => e.FullName)
                 .Take(20)
@@ -169,7 +172,7 @@ public class EmployeeShiftService : IEmployeeShiftService
                 .ToListAsync(cancellationToken);
 
         var s = search.Trim();
-        return await _db.Employees.AsNoTracking()
+        return await db.Employees.AsNoTracking()
             .Where(e => e.Status == "نشط"
                 && (e.FullName.ContainsArabic(s)
                     || (e.Department != null && e.Department.ContainsArabic(s))
@@ -192,24 +195,25 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<List<EmployeeShiftListDto>> GetMyShiftsAsync(string userName)
 {
+        await using var db = await _dbFactory.CreateDbContextAsync();
     if (string.IsNullOrWhiteSpace(userName))
         return new List<EmployeeShiftListDto>();
 
     userName = userName.Trim();
 
-    var appUser = await _db.Users.AsNoTracking()
+    var appUser = await db.Users.AsNoTracking()
         .FirstOrDefaultAsync(u => u.Username == userName);
 
     if (appUser == null || appUser.EmployeeId == null)
         return new List<EmployeeShiftListDto>();
 
-    var employee = await _db.Employees.AsNoTracking()
+    var employee = await db.Employees.AsNoTracking()
         .FirstOrDefaultAsync(e => e.EmployeeId == appUser.EmployeeId.Value);
 
     if (employee == null)
         return new List<EmployeeShiftListDto>();
 
-    return await _db.EmployeeShifts.AsNoTracking()
+    return await db.EmployeeShifts.AsNoTracking()
         .Where(s => s.EmployeeId == employee.EmployeeId)
         .OrderByDescending(s => s.EffectiveFrom)
         .Select(s => new EmployeeShiftListDto
@@ -238,14 +242,15 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<(bool Success, string Message)> AddShiftAsync(AddEmployeeShiftDto dto, string currentUserName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         if (!dto.EmployeeId.HasValue)
             return (false, "يرجى اختيار الموظف.");
 
-        var employee = await _db.Employees.FindAsync(dto.EmployeeId.Value);
+        var employee = await db.Employees.FindAsync(dto.EmployeeId.Value);
         if (employee == null)
             return (false, "الموظف غير موجود.");
 
-        var hasConflict = await _db.EmployeeShifts
+        var hasConflict = await db.EmployeeShifts
             .AnyAsync(s => s.EmployeeId == dto.EmployeeId.Value
                 && s.EffectiveFrom <= dto.EffectiveFrom
                 && (s.EffectiveTo == null || s.EffectiveTo >= dto.EffectiveFrom));
@@ -270,8 +275,8 @@ public class EmployeeShiftService : IEmployeeShiftService
                 CreatedAt = DateTime.Now
             };
 
-            _db.EmployeeShifts.Add(shift);
-            await _db.SaveChangesAsync();
+            db.EmployeeShifts.Add(shift);
+            await db.SaveChangesAsync();
 
             await _audit.LogAsync<object?>("EmployeeShifts", "Insert",
                 shift.EmployeeShiftId.ToString(), null,
@@ -294,7 +299,8 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<(bool Success, string Message)> UpdateShiftAsync(int shiftId, EmployeeShiftFormDto dto, string currentUserName)
     {
-        var shift = await _db.EmployeeShifts.FindAsync(shiftId);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var shift = await db.EmployeeShifts.FindAsync(shiftId);
         if (shift == null)
             return (false, "الشيفت غير موجود.");
 
@@ -310,7 +316,7 @@ public class EmployeeShiftService : IEmployeeShiftService
             if (dto.BiometricCode.HasValue)
                 shift.BiometricCode = dto.BiometricCode;
 
-            await _db.SaveChangesAsync();
+            await db.SaveChangesAsync();
 
             await _audit.LogAsync<object?>("EmployeeShifts", "Update",
                 shiftId.ToString(), null,
@@ -330,14 +336,15 @@ public class EmployeeShiftService : IEmployeeShiftService
     // ============================================================
     public async Task<(bool Success, string Message)> DeleteShiftAsync(int shiftId, string currentUserName)
     {
-        var shift = await _db.EmployeeShifts.FindAsync(shiftId);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var shift = await db.EmployeeShifts.FindAsync(shiftId);
         if (shift == null)
             return (false, "الشيفت غير موجود.");
 
         try
         {
-            _db.EmployeeShifts.Remove(shift);
-            await _db.SaveChangesAsync();
+            db.EmployeeShifts.Remove(shift);
+            await db.SaveChangesAsync();
 
             await _audit.LogAsync<object?>("EmployeeShifts", "Delete",
                 shiftId.ToString(), new { shift.EmployeeId, shift.ShiftType, shift.EffectiveFrom }, null, currentUserName);
@@ -420,6 +427,7 @@ public class EmployeeShiftService : IEmployeeShiftService
 // ============================================================
 public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, string currentUserName)
 {
+        await using var db = await _dbFactory.CreateDbContextAsync();
     var result = new ShiftImportResultDto();
 
     try
@@ -435,7 +443,7 @@ public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, 
         }
 
         // ✅ جلب الموظفين النشطين بكود البصمة
-        var activeEmployees = await _db.Employees.AsNoTracking()
+        var activeEmployees = await db.Employees.AsNoTracking()
             .Where(e => e.Status == "نشط" && e.BioEmployeeId.HasValue)
             .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId })
             .ToListAsync();
@@ -504,7 +512,7 @@ public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, 
                     effectiveTo = parsedEnd;
 
                 // ✅ Check for existing active shift and close it
-                var existingActiveShift = await _db.EmployeeShifts
+                var existingActiveShift = await db.EmployeeShifts
                     .FirstOrDefaultAsync(s => s.EmployeeId == emp.EmployeeId 
                         && (s.EffectiveTo == null || s.EffectiveTo >= DateTime.Today));
 
@@ -537,8 +545,8 @@ public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, 
 
         if (newShifts.Any())
         {
-            _db.EmployeeShifts.AddRange(newShifts);
-            await _db.SaveChangesAsync();
+            db.EmployeeShifts.AddRange(newShifts);
+            await db.SaveChangesAsync();
         }
 
         result.ErrorCount = result.Errors.Count;
@@ -633,13 +641,14 @@ public async Task<byte[]> GetImportTemplateAsync()
 }
     public async Task<ShiftStatisticsDto> GetStatisticsAsync(int? branchId = null)
 {
+        await using var db = await _dbFactory.CreateDbContextAsync();
     var today = DateTime.Today;
 
-    var query = _db.EmployeeShifts.AsNoTracking().AsQueryable();
+    var query = db.EmployeeShifts.AsNoTracking().AsQueryable();
 
     if (branchId.HasValue)
     {
-        query = query.Where(s => _db.Employees.Any(e => e.EmployeeId == s.EmployeeId && e.BranchId == branchId.Value));
+        query = query.Where(s => db.Employees.Any(e => e.EmployeeId == s.EmployeeId && e.BranchId == branchId.Value));
     }
 
     var stats = await query

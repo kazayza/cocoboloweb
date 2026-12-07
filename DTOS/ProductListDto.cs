@@ -24,6 +24,24 @@ public class ProductListDto
     public string? ResponseTimeClass { get; set; }
 }
 
+/// <summary>إحصائيات قائمة المنتجات — تُحسب بتجميع واحد داخل قاعدة البيانات (نطاق الفرع/المخزن فقط، بلا فلاتر الشاشة).</summary>
+public class ProductListStatsDto
+{
+    public int Total { get; set; }
+    public int Priced { get; set; }
+    public int NoPrice { get; set; }
+    public int Showroom { get; set; }
+    public int LinkedToCustomer { get; set; }
+    public int Website { get; set; }
+}
+
+/// <summary>صفحة منتجات من الخادم: عناصر الصفحة + إجمالي المطابق للفلاتر (للمصفّح).</summary>
+public class ProductsPageResultDto
+{
+    public List<ProductListDto> Items { get; set; } = new();
+    public int TotalCount { get; set; }
+}
+
 public class ProductStockLocationDto
 {
     public int WarehouseId { get; set; }

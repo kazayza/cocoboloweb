@@ -1,0 +1,1820 @@
+diff --git a/Components/Pages/CRM/CrmCustomerProfile.razor b/Components/Pages/CRM/CrmCustomerProfile.razor
+index 4c1484e..35ea5c6 100644
+--- a/Components/Pages/CRM/CrmCustomerProfile.razor
++++ b/Components/Pages/CRM/CrmCustomerProfile.razor
+@@ -2069,9 +2069,11 @@ private void AddTask()
+         if (success)
+         {
+             Snackbar.Add("تم إكمال المهمة ✓", Severity.Success);
+-            var taskFilter = new TaskFilterDto { PageSize = 200 };
++            // ⚡ مهام هذا العميل فقط من قاعدة البيانات مباشرة بدل تحميل كل
++            // المهام وفلترتها في الذاكرة — نفس الصفوف المعروضة وترتيبها.
++            var taskFilter = new TaskFilterDto { PageSize = 50000, PartyId = PartyId };
+             var taskResult = await TaskService.GetTasksAsync(taskFilter);
+-            _tasks = taskResult.Items.Where(t => t.PartyId == PartyId).ToList();
++            _tasks = taskResult.Items.ToList();
+             _activeTaskCount = _tasks.Count(t => t.Status != "Completed" && t.Status != "Cancelled");
+             StateHasChanged();
+         }
+diff --git a/Components/Pages/CRM/CrmTasks.razor b/Components/Pages/CRM/CrmTasks.razor
+index 2991dc5..3d12979 100644
+--- a/Components/Pages/CRM/CrmTasks.razor
++++ b/Components/Pages/CRM/CrmTasks.razor
+@@ -1170,7 +1170,25 @@ else
+         _isLoadingData = true; StateHasChanged();
+         try
+         {
+-            _paged = await TaskService.GetTasksAsync(_filter);
++            // ⚡ الشاشة تصنّف وتجمع كل المهام المطابقة بنفسها (المجموعات
++            // الذكية والإحصائيات على المجموعة كاملة) — تطلبها كاملة صراحة
++            // كما كانت تصلها دائمًا، ونطاق التاريخ لا يُمرَّر (لم يكن مطبقًا).
++            _paged = await TaskService.GetTasksAsync(new TaskFilterDto
++            {
++                SearchText = _filter.SearchText,
++                OpportunityId = _filter.OpportunityId,
++                AssignedTo = _filter.AssignedTo,
++                TaskTypeId = _filter.TaskTypeId,
++                Status = _filter.Status,
++                Priority = _filter.Priority,
++                TaskScope = _filter.TaskScope,
++                CreatedBy = _filter.CreatedBy,
++                IsOverdue = _filter.IsOverdue,
++                PageNumber = 1,
++                PageSize = 50000,
++                SortBy = _filter.SortBy,
++                SortDescending = _filter.SortDescending
++            });
+             CalcStats();
+             await UpdateTabBadge();
+         }
+diff --git a/Components/Pages/CRM/MyCalendar.razor b/Components/Pages/CRM/MyCalendar.razor
+index 56f58b7..d564cfd 100644
+--- a/Components/Pages/CRM/MyCalendar.razor
++++ b/Components/Pages/CRM/MyCalendar.razor
+@@ -307,10 +307,14 @@
+             var startDate = _currentMonth;
+             var endDate = _currentMonth.AddMonths(1).AddDays(-1);
+ 
++            // ⚡ نطاق الشهر يُمرَّر للخدمة فتجلبه من قاعدة البيانات مباشرة
++            // بدل كل مهام الموظف — النتيجة المعروضة هي مهام الشهر نفسه.
+             var filter = new TaskFilterDto
+             {
+                 PageSize = 50000,
+-                AssignedTo = _selectedEmployeeId
++                AssignedTo = _selectedEmployeeId,
++                DateFrom = startDate,
++                DateTo = endDate
+             };
+ 
+             var pagedResult = await TaskService.GetTasksAsync(filter);
+diff --git a/Components/Pages/Home.razor b/Components/Pages/Home.razor
+index 022022b..3d0618c 100644
+--- a/Components/Pages/Home.razor
++++ b/Components/Pages/Home.razor
+@@ -3516,10 +3516,12 @@ if (_p.ViewQuotes)
+             _crmWidget.IsEmployeeLinked = employeeId.HasValue;
+             _crmWidget.EmployeeId = employeeId;
+ 
++            // ⚡ الودجت يجمع عدّاداته على كل المهام المفتوحة (لي ولفريقي) —
++            // يطلب المجموعة كاملة صراحة كما كانت تصله دائمًا.
+             var result = await TaskService.GetTasksAsync(new TaskFilterDto
+             {
+                 PageNumber = 1,
+-                PageSize = 5000,
++                PageSize = 50000,
+                 SortBy = "DueDate",
+                 SortDescending = false
+             });
+diff --git a/Components/Pages/ProductForm.razor b/Components/Pages/ProductForm.razor
+index c330019..e4a377e 100644
+--- a/Components/Pages/ProductForm.razor
++++ b/Components/Pages/ProductForm.razor
+@@ -4507,11 +4507,15 @@ private List<AuditParsedField> _auditNewFields = new();
+ 
+     private async Task LoadLookups()
+     {
+-        _groups       = await Db.ProductGroups.ToListAsync();
+-        _customers    = await Db.Parties.ToListAsync();
+-        _activeMargin = await Db.PricingMargins.FirstOrDefaultAsync(m => m.IsActive);
+-        _statuses     = await Db.ProductPricingStatuses.ToListAsync();
+-        _transitions  = await Db.ProductPricingTransitions.ToListAsync();
++        // ⚡ قوائم مرجعية للعرض والاختيار فقط: بلا تعقّب، والعملاء بالأعمدة
++        // المستخدمة فعليًا (المعرف/الاسم/الهاتف) بدل كل كيانات الأطراف متعقَّبة.
++        _groups       = await Db.ProductGroups.AsNoTracking().ToListAsync();
++        _customers    = await Db.Parties.AsNoTracking()
++            .Select(p => new Party { PartyId = p.PartyId, PartyName = p.PartyName, Phone = p.Phone })
++            .ToListAsync();
++        _activeMargin = await Db.PricingMargins.AsNoTracking().FirstOrDefaultAsync(m => m.IsActive);
++        _statuses     = await Db.ProductPricingStatuses.AsNoTracking().ToListAsync();
++        _transitions  = await Db.ProductPricingTransitions.AsNoTracking().ToListAsync();
+     }
+ 
+     private async Task LoadProduct(int productId)
+@@ -4534,7 +4538,7 @@ private List<AuditParsedField> _auditNewFields = new();
+         _priceHistories = await VisiblePriceHistory(productId).OrderByDescending(ph => ph.ChangedAt).ToListAsync();
+ 
+         // ✅ تحميل سجل المراجعة (Audit Trail)
+-        _auditLogs = await Db.AuditLogs
++        _auditLogs = await Db.AuditLogs.AsNoTracking()
+             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == productId.ToString())
+             .OrderByDescending(a => a.ActionDate)
+             .ToListAsync();
+@@ -5507,10 +5511,21 @@ if (IsAdmin)
+ 
+     private async Task LoadComponentSpecDraftsAsync()
+     {
+-        foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0 && KindOf(c) == ComponentKinds.Piece))
++        // ⚡ تحميل جماعي: إجابات كل القطع وصور متغيراتها في استعلامين بدل
++        // استعلامين واتصالين منفصلين لكل قطعة — التوزيع مطابق حرفيًا.
++        var pieces = _model.ProductComponents.Where(c => c.ComponentId > 0 && KindOf(c) == ComponentKinds.Piece).ToList();
++        if (pieces.Count == 0) return;
++        var ids = pieces.Select(c => c.ComponentId).ToList();
++        var answersByOwner = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Component, ids);
++        var imagesByOwner = await SpecService.GetVariableImagesForOwnersAsync(SpecOwners.Component, ids);
++        foreach (var component in pieces)
+         {
+-            await LoadSpecDraftsAsync(SpecOwners.Component, component.ComponentId, ComponentDrafts(component));
+-            _componentVariableImages[component] = await SpecService.GetVariableImagesAsync(SpecOwners.Component, component.ComponentId);
++            var drafts = ComponentDrafts(component);
++            drafts.Clear();
++            if (answersByOwner.TryGetValue(component.ComponentId, out var answers))
++                foreach (var answer in answers)
++                    drafts[answer.QuestionId] = answer;
++            _componentVariableImages[component] = imagesByOwner.TryGetValue(component.ComponentId, out var images) ? images : new();
+         }
+     }
+ 
+@@ -5518,22 +5533,30 @@ if (IsAdmin)
+     {
+         if (!await SaveComponentLinksAsync())
+             Snackbar.Add("نوع المكون مش اتحفظ. شغّل سكربت ربط المكونات.", Severity.Warning);
++        await DeleteComponentImagesAsync(_removedComponentIds.ToList());
++        await SaveComponentImagesAsync();
++        // ⚡ استبدال جماعي في سياق واحد: إجابات وصور متغيرات كل المكونات
++        // (والمحذوفة مسحًا فقط) — نفس الحالة النهائية لمسح الكل ثم إعادة
++        // الكتابة لكل مكون على حدة كما كان، ونفس رسالة الخطأ عند الفشل.
++        var batch = new List<OwnerSpecReplacement>();
+         foreach (var id in _removedComponentIds)
+-        {
+-            await SpecService.ClearAnswersAsync(SpecOwners.Component, id);
+-            await DeleteComponentImagesAsync(id);
+-        }
++            batch.Add(new OwnerSpecReplacement { OwnerId = id });
+         _removedComponentIds.Clear();
+-        await SaveComponentImagesAsync();
+         foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+         {
+-            await SpecService.ClearAnswersAsync(SpecOwners.Component, component.ComponentId);
++            var item = new OwnerSpecReplacement { OwnerId = component.ComponentId };
+             if (KindOf(component) == ComponentKinds.Piece)
+             {
+-                await SaveSpecDraftsAsync(SpecOwners.Component, component.ComponentId, ComponentDrafts(component));
+-                await SpecService.SaveVariableImagesAsync(SpecOwners.Component, component.ComponentId, ComponentVariableImages(component));
++                item.Answers = ComponentDrafts(component).Values
++                    .Where(x => x.OptionId.HasValue || x.NumberValue.HasValue || !string.IsNullOrWhiteSpace(x.TextValue))
++                    .ToList();
++                item.Images = ComponentVariableImages(component);
+             }
++            batch.Add(item);
+         }
++        var (ok, msg) = await SpecService.ReplaceSpecsForOwnersAsync(SpecOwners.Component, batch);
++        if (!ok && !string.IsNullOrWhiteSpace(msg))
++            Snackbar.Add(msg, Severity.Warning);
+     }
+ 
+     private async Task<bool> SaveComponentLinksAsync()
+@@ -5544,28 +5567,35 @@ if (IsAdmin)
+         if (opened) await conn.OpenAsync();
+         try
+         {
+-            foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
++            // ⚡ كل التحديثات في أمر واحد على نفس الاتصال بدل أمر لكل مكون —
++            // نفس الجمل بنفس الترتيب والقيم، فالنتيجة واحدة.
++            var components = _model.ProductComponents.Where(c => c.ComponentId > 0).ToList();
++            if (components.Count == 0) return true;
++            await using var cmd = conn.CreateCommand();
++            var sql = new System.Text.StringBuilder();
++            for (var i = 0; i < components.Count; i++)
+             {
+-                await using var cmd = conn.CreateCommand();
+-                cmd.CommandText = "UPDATE ProductComponents SET LinkedProductId = @link, ComponentKind = @kind, SpecNote = @note WHERE ComponentID = @id";
++                var component = components[i];
++                sql.Append($"UPDATE ProductComponents SET LinkedProductId = @link{i}, ComponentKind = @kind{i}, SpecNote = @note{i} WHERE ComponentID = @id{i};");
+                 var link = cmd.CreateParameter();
+-                link.ParameterName = "@link";
++                link.ParameterName = $"@link{i}";
+                 link.Value = (object?)component.LinkedProductId ?? DBNull.Value;
+                 cmd.Parameters.Add(link);
+                 var kind = cmd.CreateParameter();
+-                kind.ParameterName = "@kind";
++                kind.ParameterName = $"@kind{i}";
+                 kind.Value = (object?)component.ComponentKind ?? DBNull.Value;
+                 cmd.Parameters.Add(kind);
+                 var note = cmd.CreateParameter();
+-                note.ParameterName = "@note";
++                note.ParameterName = $"@note{i}";
+                 note.Value = (object?)component.SpecNote ?? DBNull.Value;
+                 cmd.Parameters.Add(note);
+                 var id = cmd.CreateParameter();
+-                id.ParameterName = "@id";
++                id.ParameterName = $"@id{i}";
+                 id.Value = component.ComponentId;
+                 cmd.Parameters.Add(id);
+-                await cmd.ExecuteNonQueryAsync();
+             }
++            cmd.CommandText = sql.ToString();
++            await cmd.ExecuteNonQueryAsync();
+             return true;
+         }
+         catch
+@@ -5737,20 +5767,18 @@ if (IsAdmin)
+         }
+     }
+ 
+-    private async Task DeleteComponentImagesAsync(int componentId)
++    private async Task DeleteComponentImagesAsync(IReadOnlyCollection<int> componentIds)
+     {
++        if (componentIds.Count == 0) return;
+         if (!await ComponentImagesTableExistsAsync()) return;
+         var conn = Db.Database.GetDbConnection();
+         var opened = conn.State != System.Data.ConnectionState.Open;
+         if (opened) await conn.OpenAsync();
+         try
+         {
++            // ⚡ حذف واحد لكل المكونات المحذوفة بدل أمر منفصل لكل مكون
+             await using var cmd = conn.CreateCommand();
+-            cmd.CommandText = "DELETE FROM ComponentImages WHERE ComponentId = @id";
+-            var id = cmd.CreateParameter();
+-            id.ParameterName = "@id";
+-            id.Value = componentId;
+-            cmd.Parameters.Add(id);
++            cmd.CommandText = "DELETE FROM ComponentImages WHERE ComponentId IN (" + string.Join(",", componentIds) + ")";
+             await cmd.ExecuteNonQueryAsync();
+         }
+         finally
+@@ -6909,7 +6937,7 @@ private async Task SubmitPeriodChangeRequest()
+         _showPeriodChangeDialog = false;
+         
+         // ✅ إعادة تحميل سجل الأحداث عشان يظهر فوراً
+-        _auditLogs = await Db.AuditLogs
++        _auditLogs = await Db.AuditLogs.AsNoTracking()
+             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == _model.ProductId.ToString())
+             .OrderByDescending(a => a.ActionDate)
+             .ToListAsync();
+@@ -6961,7 +6989,7 @@ private async Task HandlePeriodDecision(bool approved)
+         _showPeriodDecisionDialog = false;
+         
+         // ✅ إعادة تحميل سجل الأحداث عشان يظهر فوراً
+-        _auditLogs = await Db.AuditLogs
++        _auditLogs = await Db.AuditLogs.AsNoTracking()
+             .Where(a => a.TableName == "Products" && a.PrimaryKeyValue == _model.ProductId.ToString())
+             .OrderByDescending(a => a.ActionDate)
+             .ToListAsync();
+diff --git a/Components/Pages/Production/ProductionDashboard.razor b/Components/Pages/Production/ProductionDashboard.razor
+index 4d84b4f..97c054a 100644
+--- a/Components/Pages/Production/ProductionDashboard.razor
++++ b/Components/Pages/Production/ProductionDashboard.razor
+@@ -403,6 +403,9 @@ else
+     private string? _quality;
+     private string _filter = "all";
+     private List<DashRow> _rows = new();
++    private List<string> _qualityOptions = new();
++    private List<LoadItem> _loads = new();
++    private string _bottleneck = "";
+ 
+     private static string RingStyle(DashRow row) => "--p:" + row.Ring.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
+     private int Count(string state) => _rows.Count(r => r.State == state);
+@@ -410,25 +413,29 @@ else
+     private void Set(string key) => _filter = key;
+     private void Reset() { _search = ""; _quality = ""; _filter = "all"; }
+     private bool OpsVisible => !string.IsNullOrWhiteSpace(Bottleneck) || _rows.Any(r => r.ExcuseCount > 0) || Loads.Count > 0;
+-    private List<string> QualityOptions => _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
+-    private List<LoadItem> Loads => _rows.SelectMany(r => r.RunningWorkers)
+-        .Where(n => !string.IsNullOrWhiteSpace(n))
+-        .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+-        .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
+-        .OrderByDescending(x => x.Count)
+-        .Take(8)
+-        .ToList();
+-    private string Bottleneck
++    private List<string> QualityOptions => _qualityOptions;
++    private List<LoadItem> Loads => _loads;
++    private string Bottleneck => _bottleneck;
++
++    // ⚡ هذه التجميعات تعتمد على _rows فقط — كانت تُعاد حسابها مع كل
++    // قراءة أثناء الرسم؛ تُحسب الآن مرة واحدة عند كل تعيين لصفوف اللوحة
++    // بنفس التعبيرات حرفيًا.
++    private void ComputeAggregates()
+     {
+-        get
+-        {
+-            var top = _rows.SelectMany(r => r.LateStageNames)
+-                .Where(n => !string.IsNullOrWhiteSpace(n))
+-                .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+-                .OrderByDescending(g => g.Count())
+-                .FirstOrDefault();
+-            return top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
+-        }
++        _qualityOptions = _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
++        _loads = _rows.SelectMany(r => r.RunningWorkers)
++            .Where(n => !string.IsNullOrWhiteSpace(n))
++            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
++            .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
++            .OrderByDescending(x => x.Count)
++            .Take(8)
++            .ToList();
++        var top = _rows.SelectMany(r => r.LateStageNames)
++            .Where(n => !string.IsNullOrWhiteSpace(n))
++            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
++            .OrderByDescending(g => g.Count())
++            .FirstOrDefault();
++        _bottleneck = top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
+     }
+ 
+     private List<DashRow> Visible
+@@ -474,6 +481,7 @@ else
+             {
+                 _rows = snapshot.Rows;
+                 _needsScript = snapshot.NeedsScript;
++                ComputeAggregates();
+             }
+             else
+             {
+@@ -555,6 +563,7 @@ else
+             row.ExcuseCount = open.Count;
+             row.ExcuseText = open.Count == 0 ? "" : string.Join(" · ", open.Select(e => $"{e.Note} — {e.RequestedBy}"));
+         }
++        ComputeAggregates();
+     }
+ 
+     private static bool FullyClosed(ProductionStage stage) =>
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index 7a77a61..4aa3e26 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -1653,6 +1653,7 @@ else
+     private string _stageName = "";
+     private List<StageNameRow> _stageNames = new();
+     private bool _stageNamesReady;
++    private bool _stageNamesLoaded;
+     private string _newCatalogName = "";
+     private bool _namesDialogOpen;
+     private int? _editNameId;
+@@ -1812,6 +1813,7 @@ else
+     private List<StaffOption> _staff = new();
+     private List<StaffOption> _inviteStaff = new();
+     private List<StaffOption> _officers = new();
++    private bool _staffLoaded;
+     private ProductionPlanMeeting? _meeting;
+     private List<ProductionPlanAttendee> _attendees = new();
+     private List<ProductionPlanMaterialRequest> _materials = new();
+@@ -2014,6 +2016,10 @@ else
+ 
+     private async Task LoadStaffAsync()
+     {
++        // ⚡ قوائم العاملين لا تعتمد على الأمر ولا تتغير بأي إجراء في هذه
++        // الشاشة — تُبنى مرة واحدة في عمر الصفحة بدل إعادة بنائها من كل
++        // المستخدمين مع كل إعادة تحميل. عند الفشل لا تُخزَّن فتُعاد المحاولة.
++        if (_staffLoaded) return;
+         _staff = new();
+         _inviteStaff = new();
+         _officers = new();
+@@ -2095,6 +2101,7 @@ else
+                 .Concat(_officers.Where(o => _staff.All(s => s.UserId != o.UserId) && pmStaff.All(p => p.UserId != o.UserId)))
+                 .OrderBy(s => s.FullName)
+                 .ToList();
++            _staffLoaded = true;
+         }
+         catch
+         {
+@@ -2168,12 +2175,16 @@ else
+         return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
+     }
+ 
+-    private async Task LoadStageNamesAsync()
++    private async Task LoadStageNamesAsync(bool force = false)
+     {
++        // ⚡ كتالوج الأسماء يُحمَّل مرة واحدة في عمر الصفحة ما دام جاهزًا —
++        // إجراءات الكتالوج نفسها تمرّر force فتُعاد قراءته فور تعديلها.
++        if (_stageNamesLoaded && !force) return;
+         try
+         {
+             _stageNamesReady = await Schedule.StageNamesReadyAsync();
+             _stageNames = _stageNamesReady ? await Schedule.StageNamesAsync() : new();
++            _stageNamesLoaded = _stageNamesReady;
+         }
+         catch
+         {
+@@ -2190,7 +2201,7 @@ else
+         if (!result.Ok) return;
+         _stageName = _newCatalogName.Trim();
+         _newCatalogName = "";
+-        await LoadStageNamesAsync();
++        await LoadStageNamesAsync(force: true);
+     }
+ 
+     private void BeginRename(StageNameRow row)
+@@ -2207,7 +2218,7 @@ else
+         Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+         if (!result.Ok) return;
+         _editNameId = null;
+-        await LoadStageNamesAsync();
++        await LoadStageNamesAsync(force: true);
+     }
+ 
+     private async Task DeleteCatalogName(int id)
+@@ -2218,7 +2229,7 @@ else
+         if (!result.Ok) return;
+         _confirmDeleteId = null;
+         if (_editNameId == id) _editNameId = null;
+-        await LoadStageNamesAsync();
++        await LoadStageNamesAsync(force: true);
+     }
+ 
+     private async Task AddStage()
+diff --git a/Components/Pages/Sales/JobSpec.razor b/Components/Pages/Sales/JobSpec.razor
+index 56225d7..5e1c180 100644
+--- a/Components/Pages/Sales/JobSpec.razor
++++ b/Components/Pages/Sales/JobSpec.razor
+@@ -1469,7 +1469,7 @@ else
+                 return true;
+             }
+             await LoadSharedAsync();
+-            _cards.Add(await BuildCardAsync(product));
++            _cards.AddRange(await BuildCardsAsync(new List<Product> { product }));
+             await AttachInvoicesAsync();
+             await AttachNotesAsync();
+             await AttachChangesAsync();
+@@ -1499,8 +1499,7 @@ else
+             .OrderByDescending(p => p.CreatedAt)
+             .ThenByDescending(p => p.ProductId)
+             .ToListAsync();
+-        foreach (var product in products)
+-            _cards.Add(await BuildCardAsync(product));
++        _cards.AddRange(await BuildCardsAsync(products));
+         await AttachInvoicesAsync();
+         await AttachNotesAsync();
+         await AttachChangesAsync();
+@@ -1516,99 +1515,137 @@ else
+                 .ToDictionaryAsync(s => s.PricingStatusId, s => s.StatusName);
+     }
+ 
+-    private async Task<ProductCard> BuildCardAsync(Product product)
++    // ⚡ بناء بطاقات كل المنتجات بتحميل جماعي: استعلام واحد لكل نوع بيانات
++    // (صور المنتجات/المكونات/روابط المكونات وصورها/البدائل وصورها/إجابات
++    // المواصفات) بدل استعلامات منفصلة لكل منتج ولكل مكون ولكل بديل.
++    // البطاقات الناتجة مطابقة تمامًا لبناء كل منتج على حدة كما كان.
++    private async Task<List<ProductCard>> BuildCardsAsync(List<Product> products)
+     {
+-        var images = await Db.ProductImages.AsNoTracking()
+-            .Where(i => i.ProductId == product.ProductId)
+-            .OrderByDescending(i => i.IsPrimary)
++        var cards = new List<ProductCard>();
++        if (products.Count == 0) return cards;
++        var productIds = products.Select(p => p.ProductId).ToList();
++
++        var allImages = await Db.ProductImages.AsNoTracking()
++            .Where(i => productIds.Contains(i.ProductId))
++            .OrderBy(i => i.ProductId)
++            .ThenByDescending(i => i.IsPrimary)
+             .ThenBy(i => i.ProductImagesId)
+             .ToListAsync();
+-        var components = await Db.ProductComponents.AsNoTracking().Where(c => c.ProductId == product.ProductId).ToListAsync();
+-        var links = await LoadComponentLinksAsync(components);
+-        var partImages = await LoadComponentImagesAsync(components);
++        var imagesByProduct = allImages.GroupBy(i => i.ProductId)
++            .ToDictionary(g => g.Key, g => g.ToList());
++
++        var allComponents = await Db.ProductComponents.AsNoTracking()
++            .Where(c => productIds.Contains(c.ProductId))
++            .OrderBy(c => c.ProductId)
++            .ThenBy(c => c.ComponentId)
++            .ToListAsync();
++        var componentsByProduct = allComponents.GroupBy(c => c.ProductId)
++            .ToDictionary(g => g.Key, g => g.ToList());
++
++        var links = await LoadComponentLinksAsync(allComponents);
++        var partImages = await LoadComponentImagesAsync(allComponents);
+         var linkedIds = links.Values.Where(x => x.HasValue).Select(x => x!.Value).Distinct().ToList();
+         var linkedNames = linkedIds.Count == 0
+             ? new Dictionary<int, string>()
+             : await Db.Products.AsNoTracking().Where(p => linkedIds.Contains(p.ProductId))
+                 .ToDictionaryAsync(p => p.ProductId, p => p.ProductName);
+-        var parts = new List<ComponentVm>();
+-        foreach (var component in components)
+-        {
+-            links.TryGetValue(component.ComponentId, out var linkedId);
+-            var part = new ComponentVm
+-            {
+-                ComponentId = component.ComponentId,
+-                Name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName,
+-                Quantity = component.Quantity,
+-                KindLabel = linkedId.HasValue ? "منتج مرتبط" : "قطعة مخصصة",
+-                Images = partImages.TryGetValue(component.ComponentId, out var pics) ? pics : new()
+-            };
+-            if (linkedId.HasValue)
+-            {
+-                part.LinkedName = linkedNames.TryGetValue(linkedId.Value, out var linkedName) ? linkedName : null;
+-                part.LinkedSpecs = await SpecLinesAsync(SpecOwners.Product, linkedId.Value);
+-            }
+-            else if (component.ComponentId > 0)
+-                part.OwnSpecs = await SpecLinesAsync(SpecOwners.Component, component.ComponentId);
+-            parts.Add(part);
+-        }
+ 
+-        var alternatives = await Db.ProductFactoryAlternatives.AsNoTracking()
+-            .Where(a => a.ProductId == product.ProductId && a.Status != ProductFactoryAlternativeStatuses.Rejected)
++        var allAlternatives = await Db.ProductFactoryAlternatives.AsNoTracking()
++            .Where(a => productIds.Contains(a.ProductId) && a.Status != ProductFactoryAlternativeStatuses.Rejected)
++            .OrderBy(a => a.ProductId)
++            .ThenBy(a => a.AlternativeId)
+             .ToListAsync();
+-        var altIds = alternatives.Select(a => a.AlternativeId).ToList();
++        var alternativesByProduct = allAlternatives.GroupBy(a => a.ProductId)
++            .ToDictionary(g => g.Key, g => g.ToList());
++        var altIds = allAlternatives.Select(a => a.AlternativeId).ToList();
+         var altImages = altIds.Count == 0
+             ? new List<ProductFactoryAlternativeImage>()
+             : await Db.ProductFactoryAlternativeImages.AsNoTracking().Where(i => altIds.Contains(i.AlternativeId)).ToListAsync();
+-        var alts = new List<AltVm>();
+-        foreach (var alt in alternatives)
++
++        var productAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Product, productIds.Concat(linkedIds).ToList());
++        var componentAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Component, allComponents.Select(c => c.ComponentId).ToList());
++        var altAnswers = await SpecService.GetAnswersForOwnersAsync(SpecOwners.Alternative, altIds);
++
++        List<string> Lines(Dictionary<int, List<SpecAnswerDto>> map, int ownerId)
++            => ownerId > 0 && map.TryGetValue(ownerId, out var list) ? SpecLines(list) : new();
++
++        foreach (var product in products)
+         {
+-            alts.Add(new AltVm
++            var components = componentsByProduct.TryGetValue(product.ProductId, out var cl) ? cl : new List<ProductComponent>();
++            var parts = new List<ComponentVm>();
++            foreach (var component in components)
++            {
++                links.TryGetValue(component.ComponentId, out var linkedId);
++                var part = new ComponentVm
++                {
++                    ComponentId = component.ComponentId,
++                    Name = string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName,
++                    Quantity = component.Quantity,
++                    KindLabel = linkedId.HasValue ? "منتج مرتبط" : "قطعة مخصصة",
++                    Images = partImages.TryGetValue(component.ComponentId, out var pics) ? pics : new()
++                };
++                if (linkedId.HasValue)
++                {
++                    part.LinkedName = linkedNames.TryGetValue(linkedId.Value, out var linkedName) ? linkedName : null;
++                    part.LinkedSpecs = Lines(productAnswers, linkedId.Value);
++                }
++                else if (component.ComponentId > 0)
++                    part.OwnSpecs = Lines(componentAnswers, component.ComponentId);
++                parts.Add(part);
++            }
++
++            var alternatives = alternativesByProduct.TryGetValue(product.ProductId, out var al) ? al : new List<ProductFactoryAlternative>();
++            var alts = new List<AltVm>();
++            foreach (var alt in alternatives)
+             {
+-                AlternativeId = alt.AlternativeId,
+-                Name = alt.AlternativeName,
+-                Summary = alt.SpecificationSummary,
+-                Manufacturing = alt.ManufacturingDescription,
+-                Period = alt.Period,
+-                IsApproved = alt.Status == ProductFactoryAlternativeStatuses.Approved,
+-                Images = altImages.Where(i => i.AlternativeId == alt.AlternativeId).Select(i => i.ImagePath).Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
+-                Specs = await SpecLinesAsync(SpecOwners.Alternative, alt.AlternativeId)
++                alts.Add(new AltVm
++                {
++                    AlternativeId = alt.AlternativeId,
++                    Name = alt.AlternativeName,
++                    Summary = alt.SpecificationSummary,
++                    Manufacturing = alt.ManufacturingDescription,
++                    Period = alt.Period,
++                    IsApproved = alt.Status == ProductFactoryAlternativeStatuses.Approved,
++                    Images = altImages.Where(i => i.AlternativeId == alt.AlternativeId).Select(i => i.ImagePath).Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
++                    Specs = Lines(altAnswers, alt.AlternativeId)
++                });
++            }
++
++            var images = imagesByProduct.TryGetValue(product.ProductId, out var il) ? il : new List<ProductImage>();
++            cards.Add(new ProductCard
++            {
++                ProductId = product.ProductId,
++                Name = product.ProductName,
++                Description = product.ProductDescription,
++                Manufacturing = product.ManufacturingDescription,
++                PeriodText = product.Period.HasValue ? $"{product.Period} يوم" : "غير محددة",
++                CreatedText = product.CreatedAt.HasValue ? product.CreatedAt.Value.ToString("dd/MM/yyyy") : "بدون تاريخ",
++                StatusName = TranslateStatus(product.PricingStatusId, _statusNames.TryGetValue(product.PricingStatusId, out var status) ? status : null),
++                IsPriced = product.PricingStatusId is 3 or 5,
++                CannotPrice = product.PricingStatusId == 6,
++                HadPreviousPrice = (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0
++                    || (product.SuggestedSalePrice ?? 0) > 0 || (product.SuggestedSalePriceCClass ?? 0) > 0 || (product.SuggestedSalePriceElite ?? 0) > 0,
++                NeedsReply = product.PricingStatusId is 2 or 4 or 7 or 8,
++                PricingStatusId = product.PricingStatusId,
++                CostC = product.PurchasePriceCClass ?? 0,
++                CostP = product.PurchasePrice ?? 0,
++                CostE = product.PurchasePriceElite ?? 0,
++                PeriodValue = product.Period,
++                CreatedBy = product.CreatedBy,
++                Images = images.Select(i => i.ProductImagesId > 0 ? $"/api/product-image-by-id/{i.ProductImagesId}" : i.ImagePath)
++                    .Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
++                Specs = Lines(productAnswers, product.ProductId),
++                Components = parts,
++                Alternatives = alts
+             });
+         }
++        return cards;
++    }
+ 
+-        return new ProductCard
+-        {
+-            ProductId = product.ProductId,
+-            Name = product.ProductName,
+-            Description = product.ProductDescription,
+-            Manufacturing = product.ManufacturingDescription,
+-            PeriodText = product.Period.HasValue ? $"{product.Period} يوم" : "غير محددة",
+-            CreatedText = product.CreatedAt.HasValue ? product.CreatedAt.Value.ToString("dd/MM/yyyy") : "بدون تاريخ",
+-            StatusName = TranslateStatus(product.PricingStatusId, _statusNames.TryGetValue(product.PricingStatusId, out var status) ? status : null),
+-            IsPriced = product.PricingStatusId is 3 or 5,
+-            CannotPrice = product.PricingStatusId == 6,
+-            HadPreviousPrice = (product.PurchasePrice ?? 0) > 0 || (product.PurchasePriceCClass ?? 0) > 0 || (product.PurchasePriceElite ?? 0) > 0
+-                || (product.SuggestedSalePrice ?? 0) > 0 || (product.SuggestedSalePriceCClass ?? 0) > 0 || (product.SuggestedSalePriceElite ?? 0) > 0,
+-            NeedsReply = product.PricingStatusId is 2 or 4 or 7 or 8,
+-            PricingStatusId = product.PricingStatusId,
+-            CostC = product.PurchasePriceCClass ?? 0,
+-            CostP = product.PurchasePrice ?? 0,
+-            CostE = product.PurchasePriceElite ?? 0,
+-            PeriodValue = product.Period,
+-            CreatedBy = product.CreatedBy,
+-            Images = images.Select(i => i.ProductImagesId > 0 ? $"/api/product-image-by-id/{i.ProductImagesId}" : i.ImagePath)
+-                .Where(x => !string.IsNullOrWhiteSpace(x)).ToList()!,
+-            Specs = await SpecLinesAsync(SpecOwners.Product, product.ProductId),
+-            Components = parts,
+-            Alternatives = alts
+-        };
+-    }
+-
+-    private async Task<List<string>> SpecLinesAsync(string owner, int ownerId)
+-    {
+-        if (ownerId <= 0 || _questions.Count == 0) return new();
+-        var answers = await SpecService.GetAnswersAsync(owner, ownerId);
++    private List<string> SpecLines(List<SpecAnswerDto> answers)
++    {
+         var lines = new List<string>();
++        if (_questions.Count == 0) return lines;
+         foreach (var question in _questions)
+         {
+             var answer = answers.FirstOrDefault(a => a.QuestionId == question.QuestionId);
+diff --git a/DTOS/CrmDtos.cs b/DTOS/CrmDtos.cs
+index ac416f9..289973e 100644
+--- a/DTOS/CrmDtos.cs
++++ b/DTOS/CrmDtos.cs
+@@ -307,6 +307,7 @@ public class TaskFilterDto
+ {
+     public string? SearchText { get; set; }
+     public int? OpportunityId { get; set; }
++    public int? PartyId { get; set; }
+     public int? AssignedTo { get; set; }
+     public int? TaskTypeId { get; set; }
+     public string? Status { get; set; }
+diff --git a/Services/CrmDashboardService.cs b/Services/CrmDashboardService.cs
+index e9e35d6..63b1687 100644
+--- a/Services/CrmDashboardService.cs
++++ b/Services/CrmDashboardService.cs
+@@ -88,15 +88,20 @@ public class CrmDashboardService : ICrmDashboardService
+         q = ApplyDateFilter(q, hasRange, from, to);
+         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
+ 
+-        var opps = await q.Select(o => new { o.OpportunityId, o.StageId, o.ExpectedValue }).ToListAsync();
+-        if (!opps.Any()) return (0, 0, 0, 0, 0, 0);
++        // ⚡ تجميع حسب المرحلة داخل قاعدة البيانات بدل تحميل كل الفرص —
++        // الأرقام النهائية محسوبة من التجميعات بنفس الشروط حرفيًا.
++        var perStage = await q
++            .GroupBy(o => o.StageId)
++            .Select(g => new { StageId = g.Key, Count = g.Count(), Value = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
++            .ToListAsync();
++        if (!perStage.Any()) return (0, 0, 0, 0, 0, 0);
+ 
+-        var total = opps.Count;
+-        var won   = opps.Count(o => wonIds.Contains(o.StageId));
+-        var lost  = opps.Count(o => lostIds.Contains(o.StageId));
++        var total = perStage.Sum(x => x.Count);
++        var won   = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count);
++        var lost  = perStage.Where(x => lostIds.Contains(x.StageId)).Sum(x => x.Count);
+         var open  = total - won - lost;
+-        var pipe  = opps.Where(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)).Sum(o => o.ExpectedValue ?? 0);
+-        var wonV  = opps.Where(o => wonIds.Contains(o.StageId)).Sum(o => o.ExpectedValue ?? 0);
++        var pipe  = perStage.Where(x => !wonIds.Contains(x.StageId) && !lostIds.Contains(x.StageId)).Sum(x => x.Value);
++        var wonV  = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Value);
+         return (total, open, won, lost, pipe, wonV);
+     }
+ 
+@@ -148,17 +153,22 @@ public class CrmDashboardService : ICrmDashboardService
+         q = ApplyDateFilter(q, hasRange, from, to);
+         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
+ 
+-        var opps = await q.Select(o => new { o.CreatedAt.Year, o.CreatedAt.Month, o.StageId }).ToListAsync();
++        // ⚡ تجميع حسب (السنة/الشهر/المرحلة) داخل قاعدة البيانات بدل تحميل
++        // كل الفرص — التوزيع الشهري النهائي محسوب من التجميعات نفسها.
++        var perMonth = await q
++            .GroupBy(o => new { o.CreatedAt.Year, o.CreatedAt.Month, o.StageId })
++            .Select(g => new { g.Key.Year, g.Key.Month, g.Key.StageId, Count = g.Count() })
++            .ToListAsync();
+ 
+         var ar = new[] { "", "يناير", "فبراير", "مارس", "إبريل", "مايو", "يونيو",
+             "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر" };
+ 
+         return months.Select(m =>
+         {
+-            var sub = opps.Where(o => o.Year == m.Year && o.Month == m.Month).ToList();
+-            var newCount = sub.Count;
+-            var wonCount = sub.Count(o => wonIds.Contains(o.StageId));
+-            var lostCnt  = sub.Count(o => lostIds.Contains(o.StageId));
++            var sub = perMonth.Where(o => o.Year == m.Year && o.Month == m.Month).ToList();
++            var newCount = sub.Sum(x => x.Count);
++            var wonCount = sub.Where(o => wonIds.Contains(o.StageId)).Sum(x => x.Count);
++            var lostCnt  = sub.Where(o => lostIds.Contains(o.StageId)).Sum(x => x.Count);
+             return new CrmMonthlyTrendDto
+             {
+                 Month = $"{m.Year}-{m.Month:D2}", MonthAr = ar[m.Month],
+@@ -179,23 +189,28 @@ public class CrmDashboardService : ICrmDashboardService
+         q = ApplyDateFilter(q, hasRange, from, to);
+         if (crmAccess.HasValue) q = q.Where(o => o.CreatedAt >= crmAccess.Value);
+ 
+-        var opps = await q.Select(o => new { o.EmployeeId, o.StageId, Expected = (decimal?)(o.ExpectedValue ?? 0) }).ToListAsync();
+-        if (!opps.Any()) return new();
++        // ⚡ تجميع حسب (الموظف/المرحلة) داخل قاعدة البيانات بدل تحميل كل
++        // الفرص — أرقام كل موظف محسوبة من التجميعات بنفس الشروط حرفيًا.
++        var perEmpStage = await q
++            .GroupBy(o => new { o.EmployeeId, o.StageId })
++            .Select(g => new { g.Key.EmployeeId, g.Key.StageId, Count = g.Count(), Expected = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
++            .ToListAsync();
++        if (!perEmpStage.Any()) return new();
+ 
+-        var empIds = opps.Select(o => o.EmployeeId!.Value).Distinct().ToList();
++        var empIds = perEmpStage.Select(o => o.EmployeeId!.Value).Distinct().ToList();
+         var emps = await _db.Employees.AsNoTracking()
+             .Where(e => empIds.Contains(e.EmployeeId)).Select(e => new { e.EmployeeId, e.FullName }).ToListAsync();
+         var empDict = emps.ToDictionary(e => e.EmployeeId, e => e.FullName ?? "—");
+ 
+-        return opps.GroupBy(o => o.EmployeeId!.Value).Select(g => new EmployeePerformanceDto
++        return perEmpStage.GroupBy(o => o.EmployeeId!.Value).Select(g => new EmployeePerformanceDto
+         {
+             EmployeeId        = g.Key,
+             EmployeeName      = empDict.TryGetValue(g.Key, out var n) ? n : "—",
+-            TotalOpportunities = g.Count(),
+-            OpenOpportunities  = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)),
+-            WonCount          = g.Count(o => wonIds.Contains(o.StageId)),
+-            WonValue          = g.Where(o => wonIds.Contains(o.StageId)).Sum(o => o.Expected) ?? 0,
+-            ConversionRate    = g.Count() > 0 ? Math.Round((decimal)g.Count(o => wonIds.Contains(o.StageId)) / g.Count() * 100, 1) : 0
++            TotalOpportunities = g.Sum(x => x.Count),
++            OpenOpportunities  = g.Where(x => !wonIds.Contains(x.StageId) && !lostIds.Contains(x.StageId)).Sum(x => x.Count),
++            WonCount          = g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count),
++            WonValue          = g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Expected),
++            ConversionRate    = g.Sum(x => x.Count) > 0 ? Math.Round((decimal)g.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Count) / g.Sum(x => x.Count) * 100, 1) : 0
+         }).OrderByDescending(e => e.WonCount).ThenByDescending(e => e.WonValue).Take(6).ToList();
+     }
+ 
+diff --git a/Services/ISpecService.cs b/Services/ISpecService.cs
+index 2121a7c..6b86bb7 100644
+--- a/Services/ISpecService.cs
++++ b/Services/ISpecService.cs
+@@ -25,4 +25,17 @@ public interface ISpecService
+     Task RemoveAnswersAsync(string ownerType, int ownerId, IReadOnlyList<int> questionIds);
+     Task<List<SpecVariableImageDto>> GetVariableImagesAsync(string ownerType, int ownerId);
+     Task SaveVariableImagesAsync(string ownerType, int ownerId, IReadOnlyList<SpecVariableImageDto> images);
++    // ⚡ تحميل جماعي لعدة مالكين في استعلام واحد (نفس نتائج الاستدعاء الفردي لكل مالك)
++    Task<Dictionary<int, List<SpecAnswerDto>>> GetAnswersForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds);
++    Task<Dictionary<int, List<SpecVariableImageDto>>> GetVariableImagesForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds);
++    // ⚡ استبدال إجابات/صور عدة مالكين في سياق واحد (نفس الحالة النهائية لمسح الكل ثم الحفظ لكل مالك)
++    Task<(bool Ok, string Message)> ReplaceSpecsForOwnersAsync(string ownerType, IReadOnlyList<OwnerSpecReplacement> items);
++}
++
++/// <summary>حزمة استبدال لمالك واحد: Answers=null تعني مسح فقط، وImages=null تعني عدم مساس الصور.</summary>
++public sealed class OwnerSpecReplacement
++{
++    public int OwnerId { get; set; }
++    public IReadOnlyList<SpecAnswerDto>? Answers { get; set; }
++    public IReadOnlyList<SpecVariableImageDto>? Images { get; set; }
+ }
+diff --git a/Services/InvoiceService.cs b/Services/InvoiceService.cs
+index 46365a5..665e659 100644
+--- a/Services/InvoiceService.cs
++++ b/Services/InvoiceService.cs
+@@ -631,18 +631,33 @@ public class InvoiceService : IInvoiceService
+             query = await ApplyInvoiceFiltersAsync(query, filter);
+ 
+             var today = DateTime.Today;
++            // ⚡ استعلام تجميعي واحد بدل سبعة استعلامات منفصلة على نفس
++            // الفلتر — كل رقم بنفس شرطه حرفيًا كما كان.
++            var agg = await query
++                .GroupBy(_ => 1)
++                .Select(g => new
++                {
++                    TotalCount = g.Count(),
++                    TotalSales = g.Sum(t => (decimal?)t.GrandTotal),
++                    TotalPaid = g.Sum(t => (decimal?)t.PaidAmount),
++                    TodayCount = g.Count(t => t.TransactionDate.Date == today),
++                    TodaySales = g.Sum(t => t.TransactionDate.Date == today ? (decimal?)t.GrandTotal : null),
++                    OpenCount = g.Count(t => t.GrandTotal > t.PaidAmount),
++                    OverdueCount = g.Count(t =>
++                        t.GrandTotal > t.PaidAmount &&
++                        t.DueDate.HasValue && t.DueDate.Value < today)
++                })
++                .FirstOrDefaultAsync();
++
+             var stats = new InvoiceStatsDto
+             {
+-                TotalCount = await query.CountAsync(),
+-                TotalSales = await query.SumAsync(t => (decimal?)t.GrandTotal) ?? 0,
+-                TotalPaid = await query.SumAsync(t => (decimal?)t.PaidAmount) ?? 0,
+-                TodayCount = await query.CountAsync(t => t.TransactionDate.Date == today),
+-                TodaySales = await query.Where(t => t.TransactionDate.Date == today)
+-                    .SumAsync(t => (decimal?)t.GrandTotal) ?? 0,
+-                OpenCount = await query.CountAsync(t => t.GrandTotal > t.PaidAmount),
+-                OverdueCount = await query.CountAsync(t =>
+-                    t.GrandTotal > t.PaidAmount &&
+-                    t.DueDate.HasValue && t.DueDate.Value < today)
++                TotalCount = agg?.TotalCount ?? 0,
++                TotalSales = agg?.TotalSales ?? 0,
++                TotalPaid = agg?.TotalPaid ?? 0,
++                TodayCount = agg?.TodayCount ?? 0,
++                TodaySales = agg?.TodaySales ?? 0,
++                OpenCount = agg?.OpenCount ?? 0,
++                OverdueCount = agg?.OverdueCount ?? 0
+             };
+ 
+             stats.TotalRemaining = stats.TotalSales - stats.TotalPaid;
+@@ -656,13 +671,20 @@ public class InvoiceService : IInvoiceService
+             {
+                 var sv = filter.SearchText.Trim();
+ 
+-                // ⭐ جلب كل العملاء ثم فلترة بالعربي
+-                var allParties = await _db.Parties
++                // ⚡ ترشيح داخل قاعدة البيانات بنفس توحيد الحروف في
++                // NormalizeArabic بدل تحميل جدول الأطراف كله: تُجلب الصفوف
++                // المرشحة فقط، ثم يُعاد التحقق منها بنفس ContainsArabic
++                // حرفيًا في الذاكرة فتبقى المعرفات المطابقة مطابقة تمامًا.
++                var ns = sv.NormalizeArabic().ToLowerInvariant();
++                var candidates = await _db.Parties
+                     .AsNoTracking()
++                    .Where(p =>
++                        (p.PartyName != null && p.PartyName.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)) ||
++                        (p.Phone != null && p.Phone.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)))
+                     .Select(p => new { p.PartyId, p.PartyName, p.Phone })
+                     .ToListAsync();
+ 
+-                var matchingPartyIds = allParties
++                var matchingPartyIds = candidates
+                     .Where(p => (p.PartyName ?? "").ContainsArabic(sv) ||
+                                 (p.Phone ?? "").ContainsArabic(sv))
+                     .Select(p => p.PartyId)
+diff --git a/Services/LeadsCrmService.cs b/Services/LeadsCrmService.cs
+index face76e..99e6bc5 100644
+--- a/Services/LeadsCrmService.cs
++++ b/Services/LeadsCrmService.cs
+@@ -973,16 +973,31 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
+             query = query.Where(l => l.CreatedAt <= filter.DateTo.Value);
+     }
+ 
+-    var leadsData = await query
+-        .Select(l => new
++    // ⚡ تجميع واحد داخل قاعدة البيانات بكل العدّادات بدل تحميل كل الصفوف
++    // المطابقة وعدّها في الذاكرة — شروط كل عدّاد مطابقة لما كانت حرفيًا.
++    var agg = await query
++        .GroupBy(_ => 1)
++        .Select(g => new
+         {
+-            l.LeadStatus,
+-            l.IsDuplicate,
+-            l.IsConverted,
+-            l.LastContactDate,
+-            l.CreatedAt
++            Total = g.Count(),
++            New = g.Count(l => l.LeadStatus == "جديد"),
++            Assigned = g.Count(l => l.LeadStatus == "تم الإسناد"),
++            Contacted = g.Count(l => l.LeadStatus == "تم التواصل"),
++            Qualified = g.Count(l => l.LeadStatus == "مؤهل"),
++            Converted = g.Count(l => l.LeadStatus == "محول"),
++            Rejected = g.Count(l => l.LeadStatus == "مرفوض"),
++            LateFollowUp = g.Count(l =>
++                !l.IsConverted &&
++                l.LeadStatus != "محول" &&
++                l.LeadStatus != "مرفوض" &&
++                !l.LastContactDate.HasValue &&
++                l.CreatedAt <= lateCutoff),
++            Duplicate = g.Count(l => l.IsDuplicate),
++            Today = g.Count(l => l.CreatedAt >= today),
++            ThisWeek = g.Count(l => l.CreatedAt >= weekStart),
++            ThisMonth = g.Count(l => l.CreatedAt >= monthStart)
+         })
+-        .ToListAsync();
++        .FirstOrDefaultAsync();
+ 
+     var campaignData = await query
+         .Where(l => l.CampaignName != null)
+@@ -1009,23 +1024,18 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
+ 
+     return new LeadsCrmStatsDto
+     {
+-        TotalLeads = leadsData.Count,
+-        NewLeads = leadsData.Count(l => l.LeadStatus == "جديد"),
+-        AssignedLeads = leadsData.Count(l => l.LeadStatus == "تم الإسناد"),
+-        ContactedLeads = leadsData.Count(l => l.LeadStatus == "تم التواصل"),
+-        QualifiedLeads = leadsData.Count(l => l.LeadStatus == "مؤهل"),
+-        ConvertedLeads = leadsData.Count(l => l.LeadStatus == "محول"),
+-        RejectedLeads = leadsData.Count(l => l.LeadStatus == "مرفوض"),
+-        LateFollowUpLeads = leadsData.Count(l =>
+-            !l.IsConverted &&
+-            l.LeadStatus != "محول" &&
+-            l.LeadStatus != "مرفوض" &&
+-            !l.LastContactDate.HasValue &&
+-            l.CreatedAt <= lateCutoff),
+-        DuplicateLeads = leadsData.Count(l => l.IsDuplicate),
+-        TodayLeads = leadsData.Count(l => l.CreatedAt >= today),
+-        ThisWeekLeads = leadsData.Count(l => l.CreatedAt >= weekStart),
+-        ThisMonthLeads = leadsData.Count(l => l.CreatedAt >= monthStart),
++        TotalLeads = agg?.Total ?? 0,
++        NewLeads = agg?.New ?? 0,
++        AssignedLeads = agg?.Assigned ?? 0,
++        ContactedLeads = agg?.Contacted ?? 0,
++        QualifiedLeads = agg?.Qualified ?? 0,
++        ConvertedLeads = agg?.Converted ?? 0,
++        RejectedLeads = agg?.Rejected ?? 0,
++        LateFollowUpLeads = agg?.LateFollowUp ?? 0,
++        DuplicateLeads = agg?.Duplicate ?? 0,
++        TodayLeads = agg?.Today ?? 0,
++        ThisWeekLeads = agg?.ThisWeek ?? 0,
++        ThisMonthLeads = agg?.ThisMonth ?? 0,
+         ByCampaign = campaignData,
+         ByPlatform = platformData
+     };
+diff --git a/Services/OpportunityService.cs b/Services/OpportunityService.cs
+index aa4bf62..3fdadf2 100644
+--- a/Services/OpportunityService.cs
++++ b/Services/OpportunityService.cs
+@@ -347,42 +347,36 @@ public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter
+             q = ApplyB2bOppScope(q, statsB2bKind, statsB2bEmp, statsB2bIds);
+         }
+ 
+-        var opps = await q
+-            .Select(o => new 
+-            { 
+-                o.StageId, 
+-                o.ExpectedValue, 
+-                o.ActualValue,
+-                o.NextFollowUpDate,
+-                o.TransactionId
+-            })
+-            .ToListAsync();
+-
+         var today = DateTime.Today;
+         var tomorrow = today.AddDays(1);
+ 
++        // ⚡ تجميع واحد داخل قاعدة البيانات بدل تحميل كل الفرص المطابقة
++        // وحساب الأرقام في الذاكرة — شروط كل رقم مطابقة لما كانت حرفيًا.
++        var agg = await q
++            .GroupBy(_ => 1)
++            .Select(g => new
++            {
++                Total = g.Count(),
++                Open = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)),
++                Won = g.Count(o => wonIds.Contains(o.StageId)),
++                Lost = g.Count(o => lostIds.Contains(o.StageId)),
++                PipelineValue = g.Sum(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
++                ActualValue = g.Sum(o => wonIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
++                OverdueFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today),
++                TodayFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow)
++            })
++            .FirstOrDefaultAsync();
++
+         return new OpportunityStatsDto
+         {
+-            TotalCount = opps.Count,
+-            OpenCount = opps.Count(o => 
+-                !wonIds.Contains(o.StageId) && 
+-                !lostIds.Contains(o.StageId)),
+-            WonCount = opps.Count(o => wonIds.Contains(o.StageId)),
+-            LostCount = opps.Count(o => lostIds.Contains(o.StageId)),
+-            PipelineValue = opps
+-                .Where(o => !wonIds.Contains(o.StageId) && 
+-                            !lostIds.Contains(o.StageId))
+-                .Sum(o => o.ExpectedValue ?? 0),
+-            ActualValue = opps
+-    .Where(o => wonIds.Contains(o.StageId))
+-    .Sum(o => o.ExpectedValue ?? 0),
+-            OverdueFollowUpCount = opps.Count(o => 
+-                o.NextFollowUpDate.HasValue && 
+-                o.NextFollowUpDate.Value < today),
+-            TodayFollowUpCount = opps.Count(o => 
+-                o.NextFollowUpDate.HasValue && 
+-                o.NextFollowUpDate.Value >= today && 
+-                o.NextFollowUpDate.Value < tomorrow)
++            TotalCount = agg?.Total ?? 0,
++            OpenCount = agg?.Open ?? 0,
++            WonCount = agg?.Won ?? 0,
++            LostCount = agg?.Lost ?? 0,
++            PipelineValue = agg?.PipelineValue ?? 0,
++            ActualValue = agg?.ActualValue ?? 0,
++            OverdueFollowUpCount = agg?.OverdueFollowUp ?? 0,
++            TodayFollowUpCount = agg?.TodayFollowUp ?? 0
+         };
+     }
+     catch (Exception ex)
+diff --git a/Services/ProductionStageScheduleService.cs b/Services/ProductionStageScheduleService.cs
+index ae13162..a154086 100644
+--- a/Services/ProductionStageScheduleService.cs
++++ b/Services/ProductionStageScheduleService.cs
+@@ -545,9 +545,14 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+             return snapshot;
+         }
+         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
++        var today = DateTime.Today;
+         List<StageFollowRow> raw;
+         try
+         {
++            // ⚡ شرط «تحتاج متابعة» نفسه (NeedsFollow) داخل الاستعلام بدل
++            // تحميل كل مراحل الخطط المحفوظة وترشيحها في الذاكرة: مرحلة
++            // منتهية غير مغلقة بالكامل، أو بادئة متجاوزة تاريخ نهايتها.
++            // يبقى ترشيح الذاكرة بعده كما هو تأكيدًا إضافيًا.
+             raw = await (
+                 from stage in db.ProductionStages.AsNoTracking()
+                 join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+@@ -558,6 +563,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+                     && order.Status == "Approved"
+                     && invoice.TransactionType == TransactionTypes.Sale
+                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
++                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null))
++                        || (stage.Status == "Started" && stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date < today))
+                 select new StageFollowRow
+                 {
+                     StageId = stage.StageId,
+diff --git a/Services/QuotationService.cs b/Services/QuotationService.cs
+index 1a223a0..772ca71 100644
+--- a/Services/QuotationService.cs
++++ b/Services/QuotationService.cs
+@@ -874,46 +874,51 @@ if (canViewCost && quoteIds.Any())
+             var today = DateTime.Today;
+ 
+             // ✅ نجيب البيانات الخام بـ nullable casts
+-            var raw = await query.Select(q => new
+-            {
+-                q.PartyId,
+-                Total = (decimal?)q.TotalAmount,
+-                Grand = q.GrandTotal,
+-                Stat = q.Status,
+-                InvId = q.InvoiceId,
+-                Valid = q.ValidUntil
+-            }).ToListAsync();
+-
+-            // ✅ نحسب الإحصائيات في الذاكرة - مفيش أي مشكلة nulls
+-            var total = raw.Count;
+-            var distinctCustomers = raw.Select(x => x.PartyId).Distinct().Count();
+-            var converted = raw.Count(x => x.InvId != null);
+-            var totalValue = raw.Sum(x => x.Grand ?? x.Total ?? 0m);
+-            var convertedValue = raw.Where(x => x.InvId != null).Sum(x => x.Grand ?? x.Total ?? 0m);
++            // ⚡ تجميع داخل قاعدة البيانات بدل تحميل كل العروض المطابقة
++            // وحساب الإحصائيات في الذاكرة — شروط كل رقم مطابقة لما كانت.
++            var agg = await query
++                .GroupBy(_ => 1)
++                .Select(g => new
++                {
++                    Total = g.Count(),
++                    Converted = g.Count(q => q.InvoiceId != null),
++                    TotalValue = g.Sum(q => q.GrandTotal ?? (decimal?)q.TotalAmount ?? 0m),
++                    ConvertedValue = g.Sum(q => q.InvoiceId != null ? (q.GrandTotal ?? (decimal?)q.TotalAmount ?? 0m) : 0m),
++                    Draft = g.Count(q => q.Status == null || q.Status == "" || q.Status == QuotationStatuses.Draft),
++                    Sent = g.Count(q => q.Status == QuotationStatuses.Sent),
++                    Accepted = g.Count(q => q.Status == QuotationStatuses.Accepted),
++                    Rejected = g.Count(q => q.Status == QuotationStatuses.Rejected),
++                    SentBase = g.Count(q => q.InvoiceId != null
++                        || (q.Status != null && q.Status != "" && q.Status != QuotationStatuses.Draft)),
++                    Expired = g.Count(q => q.ValidUntil.HasValue && q.ValidUntil.Value < today && q.InvoiceId == null
++                        && (q.Status == null || q.Status == "" || q.Status == QuotationStatuses.Draft || q.Status == QuotationStatuses.Sent))
++                })
++                .FirstOrDefaultAsync();
++
++            var total = agg?.Total ?? 0;
++            var converted = agg?.Converted ?? 0;
++            var totalValue = agg?.TotalValue ?? 0m;
++            var convertedValue = agg?.ConvertedValue ?? 0m;
+ 
++            // ⭐ العملاء المميزون — عدّ مميز داخل قاعدة البيانات أيضًا
++            var distinctCustomers = await query.Select(q => q.PartyId).Distinct().CountAsync();
+             // ⭐ 12-ح5: تحويل العملاء — العميل مبيتكررش (5 فواتير = عميل واحد)
+-            var convertedCustomers = raw.Where(x => x.InvId != null).Select(x => x.PartyId).Distinct().Count();
++            var convertedCustomers = await query.Where(q => q.InvoiceId != null).Select(q => q.PartyId).Distinct().CountAsync();
+             // الفرص «المرسلة» = كل العروض عدا مسودة لم تُحوّل (مسودة اتحولت = فرصة حقيقية حصلت)
+-            var sentBase = raw.Count(x => x.InvId != null
+-                || (!string.IsNullOrEmpty(x.Stat) && x.Stat != QuotationStatuses.Draft));
++            var sentBase = agg?.SentBase ?? 0;
+ 
+             var stats = new QuotationStatsDto
+             {
+                 TotalCount = total,
+                 DistinctCustomersCount = distinctCustomers,
+                 TotalValue = totalValue,
+-                DraftCount = raw.Count(x => string.IsNullOrEmpty(x.Stat) || x.Stat == QuotationStatuses.Draft),
+-                SentCount = raw.Count(x => x.Stat == QuotationStatuses.Sent),
+-                AcceptedCount = raw.Count(x => x.Stat == QuotationStatuses.Accepted),
+-                RejectedCount = raw.Count(x => x.Stat == QuotationStatuses.Rejected),
++                DraftCount = agg?.Draft ?? 0,
++                SentCount = agg?.Sent ?? 0,
++                AcceptedCount = agg?.Accepted ?? 0,
++                RejectedCount = agg?.Rejected ?? 0,
+                 ConvertedCount = converted,
+                 ConvertedValue = convertedValue,
+-                ExpiredCount = raw.Count(x => x.Valid.HasValue
+-                                              && x.Valid.Value < today
+-                                              && x.InvId == null
+-                                              && (string.IsNullOrEmpty(x.Stat)
+-                                                  || x.Stat == QuotationStatuses.Draft
+-                                                  || x.Stat == QuotationStatuses.Sent)),
++                ExpiredCount = agg?.Expired ?? 0,
+                 ConversionRate = total == 0 ? 0 : Math.Round(((decimal)converted / total) * 100, 1),
+                 ConvertedCustomersCount = convertedCustomers,
+                 CustomerConversionRate = distinctCustomers == 0 ? 0 : Math.Round((decimal)convertedCustomers / distinctCustomers * 100, 1),
+diff --git a/Services/SpecService.cs b/Services/SpecService.cs
+index aa0faff..63e8582 100644
+--- a/Services/SpecService.cs
++++ b/Services/SpecService.cs
+@@ -444,6 +444,181 @@ public class SpecService : ISpecService
+         }
+     }
+ 
++    // ⚡ نفس GetAnswersAsync لكن لعدة مالكين دفعة واحدة: استعلام واحد لكل دفعة
++    // معرفات بدل استعلام واتصال جديد لكل مالك — القوائم لكل مالك مطابقة حرفيًا.
++    public async Task<Dictionary<int, List<SpecAnswerDto>>> GetAnswersForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds)
++    {
++        var result = new Dictionary<int, List<SpecAnswerDto>>();
++        var ids = ownerIds.Where(id => id > 0).Distinct().ToList();
++        if (ids.Count == 0) return result;
++        try
++        {
++            await using var db = await _dbFactory.CreateDbContextAsync();
++            foreach (var chunk in ids.Chunk(700))
++            {
++                var chunkList = chunk.ToList();
++                var rows = await db.SpecAnswers.AsNoTracking()
++                    .Where(a => a.OwnerType == ownerType && chunkList.Contains(a.OwnerId))
++                    .Select(a => new
++                    {
++                        a.OwnerId,
++                        Answer = new SpecAnswerDto
++                        {
++                            QuestionId = a.QuestionId,
++                            OptionId = a.OptionId,
++                            NumberValue = a.NumberValue,
++                            TextValue = a.TextValue
++                        }
++                    })
++                    .ToListAsync();
++                foreach (var row in rows)
++                {
++                    if (!result.TryGetValue(row.OwnerId, out var list))
++                        result[row.OwnerId] = list = new();
++                    list.Add(row.Answer);
++                }
++            }
++        }
++        catch (Exception)
++        {
++            return new();
++        }
++        return result;
++    }
++
++    // ⚡ نفس GetVariableImagesAsync لكن لعدة مالكين في أمر واحد — الترتيب حسب
++    // ImageId كما في الاستدعاء الفردي، والتوزيع على المالكين في الذاكرة.
++    public async Task<Dictionary<int, List<SpecVariableImageDto>>> GetVariableImagesForOwnersAsync(string ownerType, IReadOnlyCollection<int> ownerIds)
++    {
++        var result = new Dictionary<int, List<SpecVariableImageDto>>();
++        var ids = ownerIds.Where(id => id > 0).Distinct().ToList();
++        if (ids.Count == 0) return result;
++        try
++        {
++            await using var db = await _dbFactory.CreateDbContextAsync();
++            var conn = db.Database.GetDbConnection();
++            var opened = conn.State != ConnectionState.Open;
++            if (opened) await conn.OpenAsync();
++            try
++            {
++                await using var cmd = conn.CreateCommand();
++                cmd.CommandText = "SELECT ImageId, OwnerId, QuestionId, ImagePath FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId IN ("
++                    + string.Join(",", ids) + ") ORDER BY ImageId";
++                AddParam(cmd, "@owner", ownerType);
++                await using var reader = await cmd.ExecuteReaderAsync();
++                while (await reader.ReadAsync())
++                {
++                    var ownerId = reader.GetInt32(1);
++                    if (!result.TryGetValue(ownerId, out var list))
++                        result[ownerId] = list = new();
++                    list.Add(new SpecVariableImageDto
++                    {
++                        ImageId = reader.GetInt32(0),
++                        QuestionId = reader.GetInt32(2),
++                        Path = reader.IsDBNull(3) ? "" : reader.GetString(3)
++                    });
++                }
++            }
++            finally { if (opened) await conn.CloseAsync(); }
++        }
++        catch { }
++        return result;
++    }
++
++    // ⚡ استبدال جماعي: لكل مالك في القائمة تُمسح إجاباته كلها ثم تُكتب الإجابات
++    // المعطاة (نفس الحالة النهائية لتسلسل ClearAnswers ثم SaveAnswers لكل مالك)،
++    // ومن أعطى Images تُستبدل صوره كذلك (نفس SaveVariableImagesAsync). كله في
++    // سياق واحد واتصال واحد بدل سياق جديد لكل مالك ولكل خطوة.
++    public async Task<(bool Ok, string Message)> ReplaceSpecsForOwnersAsync(string ownerType, IReadOnlyList<OwnerSpecReplacement> items)
++    {
++        var valid = items.Where(i => i.OwnerId > 0).ToList();
++        if (valid.Count == 0) return (true, "");
++        db24804Context db;
++        try
++        {
++            db = await _dbFactory.CreateDbContextAsync();
++        }
++        catch (Exception ex) when (IsUnavailable(ex))
++        {
++            return (true, "");
++        }
++        await using (db)
++        {
++            try
++            {
++                var ids = valid.Select(i => i.OwnerId).Distinct().ToList();
++                var existing = await db.SpecAnswers
++                    .Where(a => a.OwnerType == ownerType && ids.Contains(a.OwnerId))
++                    .ToListAsync();
++                db.SpecAnswers.RemoveRange(existing);
++                foreach (var item in valid)
++                {
++                    if (item.Answers == null) continue;
++                    foreach (var answer in item.Answers)
++                    {
++                        db.SpecAnswers.Add(new SpecAnswer
++                        {
++                            OwnerType = ownerType,
++                            OwnerId = item.OwnerId,
++                            QuestionId = answer.QuestionId,
++                            OptionId = answer.OptionId,
++                            NumberValue = answer.NumberValue,
++                            TextValue = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim()
++                        });
++                    }
++                }
++                await db.SaveChangesAsync();
++            }
++            catch (Exception ex) when (IsUnavailable(ex))
++            {
++                return (true, "");
++            }
++            catch (Exception ex)
++            {
++                return (false, "تعذر حفظ المتغيرات: " + (ex.InnerException?.Message ?? ex.Message));
++            }
++
++            // الصور: نفس صمت SaveVariableImagesAsync عند أي خطأ
++            try
++            {
++                var withImages = valid.Where(i => i.Images != null).ToList();
++                if (withImages.Count > 0)
++                {
++                    var conn = db.Database.GetDbConnection();
++                    var opened = conn.State != ConnectionState.Open;
++                    if (opened) await conn.OpenAsync();
++                    try
++                    {
++                        await using var delete = conn.CreateCommand();
++                        delete.CommandText = "DELETE FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId IN ("
++                            + string.Join(",", withImages.Select(i => i.OwnerId).Distinct()) + ")";
++                        AddParam(delete, "@owner", ownerType);
++                        await delete.ExecuteNonQueryAsync();
++                        foreach (var item in withImages)
++                        {
++                            foreach (var image in item.Images!.Where(i => !string.IsNullOrWhiteSpace(i.Path)))
++                            {
++                                await using var insert = conn.CreateCommand();
++                                insert.CommandText = """
++                                    INSERT INTO dbo.SpecVariableImages (OwnerType, OwnerId, QuestionId, ImagePath)
++                                    VALUES (@owner, @id, @question, @path)
++                                    """;
++                                AddParam(insert, "@owner", ownerType);
++                                AddParam(insert, "@id", item.OwnerId);
++                                AddParam(insert, "@question", image.QuestionId);
++                                AddParam(insert, "@path", image.Path.Trim());
++                                await insert.ExecuteNonQueryAsync();
++                            }
++                        }
++                    }
++                    finally { if (opened) await conn.CloseAsync(); }
++                }
++            }
++            catch { }
++        }
++        return (true, "");
++    }
++
+     public async Task<(bool Ok, string Message)> SaveAnswersAsync(string ownerType, int ownerId, IReadOnlyList<SpecAnswerDto> answers)
+     {
+         if (ownerId <= 0) return (false, "احفظ السجل أولاً ثم سجّل المتغيرات.");
+diff --git a/Services/TaskService.cs b/Services/TaskService.cs
+index 110d3ca..39aa666 100644
+--- a/Services/TaskService.cs
++++ b/Services/TaskService.cs
+@@ -24,6 +24,46 @@ public class TaskService : ITaskService
+         _logger = logger;
+     }
+ 
++    // ⚡ صف موحّد داخلي: تُسقَط عليه المصادر الثلاثة بشكل واحد حتى تُدمج
++    // داخل قاعدة البيانات (UNION ALL) وتُفرز وتُصفّح هناك بدل تحميل الكل.
++    private sealed class UnifiedTaskRow
++    {
++        public int SourceRank { get; set; }
++        public int TaskId { get; set; }
++        public int? OpportunityId { get; set; }
++        public int? PartyId { get; set; }
++        public int? LeadId { get; set; }
++        public bool IsLeadTask { get; set; }
++        public string? ClientName { get; set; }
++        public string? Phone { get; set; }
++        public string? CampaignName { get; set; }
++        public string? Platform { get; set; }
++        public int AssignedTo { get; set; }
++        public string? AssignedToName { get; set; }
++        public int? TaskTypeId { get; set; }
++        public string? TaskTypeName { get; set; }
++        public string? TaskTypeNameAr { get; set; }
++        public string? TaskDescription { get; set; }
++        public DateTime DueDate { get; set; }
++        public TimeOnly? DueTime { get; set; }
++        public string Priority { get; set; } = "Medium";
++        public string Status { get; set; } = "Pending";
++        public DateTime? StartedAt { get; set; }
++        public string? StartedBy { get; set; }
++        public string? StartNotes { get; set; }
++        public DateTime? CompletedDate { get; set; }
++        public string? CompletedBy { get; set; }
++        public string? CompletionNotes { get; set; }
++        public bool ReminderEnabled { get; set; }
++        public int? ReminderMinutes { get; set; }
++        public bool IsActive { get; set; }
++        public string? CreatedBy { get; set; }
++        public DateTime CreatedAt { get; set; }
++        public string? AssignmentSource { get; set; }
++        public string? TaskScope { get; set; }
++        public string TaskDueStatus { get; set; } = "";
++        public int? DaysUntilDue { get; set; }
++    }
+     public async Task<PagedResult<TaskListDto>> GetTasksAsync(TaskFilterDto filter)
+     {
+         var crmAccess = _http.GetCrmAccessFrom();
+@@ -91,68 +131,50 @@ public class TaskService : ITaskService
+                 (t.TaskDescription != null && t.TaskDescription.Contains(s)) ||
+                 (t.ClientName != null && t.ClientName.Contains(s)));
+         }
+-
+-        var items = await query
+-            .Select(t => new TaskListDto
+-            {
+-                TaskId = t.TaskId,
+-                OpportunityId = t.OpportunityId,
+-                PartyId = t.PartyId,
+-                ClientName = t.ClientName,
+-                Phone = t.Phone,
+-                AssignedTo = t.AssignedTo,
+-                AssignedToName = t.AssignedToName,
+-                TaskTypeId = t.TaskTypeId,
+-                TaskTypeName = t.TaskTypeName,
+-                TaskTypeNameAr = t.TaskTypeNameAr,
+-                TaskDescription = t.TaskDescription,
+-                DueDate = t.DueDate,
+-                DueTime = t.DueTime,
+-                Priority = t.Priority,
+-                Status = t.Status,
+-                StartedAt = null,
+-                StartedBy = null,
+-                StartNotes = null,
+-                CompletedDate = t.CompletedDate,
+-                CompletedBy = t.CompletedBy,
+-                CompletionNotes = t.CompletionNotes,
+-                ReminderEnabled = t.ReminderEnabled,
+-                ReminderMinutes = t.ReminderMinutes,
+-                IsActive = t.IsActive,
+-                CreatedBy = t.CreatedBy,
+-                CreatedAt = t.CreatedAt,
+-                TaskDueStatus = t.TaskDueStatus,
+-                DaysUntilDue = t.DaysUntilDue
+-            }).ToListAsync();
+-
+-        if (items.Count > 0)
+-        {
+-            var taskIds = items.Select(i => i.TaskId).Distinct().ToList();
+-            var taskMeta = await _db.CrmTasks.AsNoTracking()
+-                .Where(t => taskIds.Contains(t.TaskId))
+-                .Select(t => new { t.TaskId, t.TaskScope, t.AssignmentSource, t.StartedAt, t.StartedBy, t.StartNotes })
+-                .ToListAsync();
+-
+-            var taskMetaMap = taskMeta.ToDictionary(t => t.TaskId);
+-
+-            items = items
+-                .Where(i => !taskMetaMap.TryGetValue(i.TaskId, out var meta)
+-                    || (meta.TaskScope != TaskScopes.General && meta.TaskScope != TaskScopes.Lead))
+-                .ToList();
+-
+-            foreach (var item in items)
+-            {
+-                if (taskMetaMap.TryGetValue(item.TaskId, out var meta))
+-                {
+-                    item.TaskScope = meta.TaskScope;
+-                    item.AssignmentSource = meta.AssignmentSource;
+-                    item.StartedAt = meta.StartedAt;
+-                    item.StartedBy = meta.StartedBy;
+-                    item.StartNotes = meta.StartNotes;
+-                }
+-            }
+-        }
+-
++        // ⚡ المصدر الأول (عرض المهام) مع ربط بيانات البدء من جدول المهام:
++        // نفس استبعاد نطاقي «عام/ليد» ونفس إثراء حقول البدء كما كانا بعد التحميل.
++        var rowsA = from t in query
++                    join m in _db.CrmTasks.AsNoTracking() on t.TaskId equals m.TaskId into metaGroup
++                    from m in metaGroup.DefaultIfEmpty()
++                    where m == null || (m.TaskScope != TaskScopes.General && m.TaskScope != TaskScopes.Lead)
++                    select new UnifiedTaskRow
++                    {
++                        SourceRank = 0,
++                        TaskId = t.TaskId,
++                        OpportunityId = t.OpportunityId,
++                        PartyId = t.PartyId,
++                        LeadId = null,
++                        IsLeadTask = false,
++                        ClientName = t.ClientName,
++                        Phone = t.Phone,
++                        CampaignName = null,
++                        Platform = null,
++                        AssignedTo = t.AssignedTo,
++                        AssignedToName = t.AssignedToName,
++                        TaskTypeId = t.TaskTypeId,
++                        TaskTypeName = t.TaskTypeName,
++                        TaskTypeNameAr = t.TaskTypeNameAr,
++                        TaskDescription = t.TaskDescription,
++                        DueDate = t.DueDate,
++                        DueTime = t.DueTime,
++                        Priority = t.Priority,
++                        Status = t.Status,
++                        StartedAt = m != null ? m.StartedAt : null,
++                        StartedBy = m != null ? m.StartedBy : null,
++                        StartNotes = m != null ? m.StartNotes : null,
++                        CompletedDate = t.CompletedDate,
++                        CompletedBy = t.CompletedBy,
++                        CompletionNotes = t.CompletionNotes,
++                        ReminderEnabled = t.ReminderEnabled,
++                        ReminderMinutes = t.ReminderMinutes,
++                        IsActive = t.IsActive,
++                        CreatedBy = t.CreatedBy,
++                        CreatedAt = t.CreatedAt,
++                        AssignmentSource = m != null ? m.AssignmentSource : null,
++                        TaskScope = m != null ? m.TaskScope : null,
++                        TaskDueStatus = t.TaskDueStatus,
++                        DaysUntilDue = t.DaysUntilDue
++                    };
+         var leadQuery = _db.LeadInteractions.AsNoTracking()
+             .Where(i => i.NextFollowUpDate.HasValue && !i.IsCompleted && !i.Lead.IsConverted && i.Lead.LeadStatus != "محول" && i.Lead.LeadStatus != "مرفوض");
+ 
+@@ -169,57 +191,49 @@ public class TaskService : ITaskService
+                 (i.Summary != null && i.Summary.Contains(s)) ||
+                 (i.Lead.FullName != null && i.Lead.FullName.Contains(s)));
+         }
+-
+-        // ⚡ إسقاط الأعمدة المطلوبة فقط بدل تحميل كيانات التفاعل والليد والموظف
+-        // كاملة بالضم — نفس الحقول ونفس الاشتقاق حرفيًا، بلا كيانات متعقَّبة زائدة
+-        var rawLeads = await leadQuery
+-            .Select(i => new
+-            {
+-                i.LeadInteractionId,
+-                i.LeadId,
+-                i.Summary,
+-                i.NextFollowUpDate,
+-                i.CreatedBy,
+-                i.CreatedAt,
+-                i.EmployeeId,
+-                LeadFullName = i.Lead.FullName,
+-                LeadPhone = i.Lead.Phone,
+-                LeadCampaignName = i.Lead.CampaignName,
+-                LeadPlatform = i.Lead.Platform,
+-                LeadAssignedEmployeeId = i.Lead.AssignedEmployeeId,
+-                EmployeeFullName = i.Employee != null ? i.Employee.FullName : null
+-            })
+-            .ToListAsync();
+-
+-        var empIds = rawLeads.Where(r => r.LeadAssignedEmployeeId != null).Select(r => r.LeadAssignedEmployeeId!.Value).Distinct().ToList();
+-        var empNames = new Dictionary<int, string>();
+-        if (empIds.Count > 0)
+-        {
+-            empNames = await _db.Employees.AsNoTracking()
+-                .Where(e => empIds.Contains(e.EmployeeId))
+-                .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
+-        }
+-
+-        var leadTasks = rawLeads.Select(i => new TaskListDto
+-        {
+-            TaskId = i.LeadInteractionId + 1000000,
+-            LeadId = i.LeadId,
+-            IsLeadTask = true,
+-            ClientName = i.LeadFullName ?? "غير محدد",
+-            Phone = i.LeadPhone ?? "",
+-            CampaignName = i.LeadCampaignName,
+-            Platform = i.LeadPlatform,
+-            AssignedTo = i.LeadAssignedEmployeeId ?? i.EmployeeId ?? 0,
+-            AssignedToName = i.LeadAssignedEmployeeId != null && empNames.TryGetValue(i.LeadAssignedEmployeeId.Value, out var name) ? name : (i.EmployeeFullName ?? "غير محدد"),
+-            TaskDescription = "متابعة Lead: " + (i.Summary ?? "تواصل مستحق"),
+-            DueDate = i.NextFollowUpDate!.Value,
+-            Priority = "Normal",
+-            Status = "Pending",
+-            IsActive = true,
+-            CreatedBy = i.CreatedBy,
+-            CreatedAt = i.CreatedAt
+-        }).ToList();
+-
++        // ⚡ المصدر الثاني (متابعات الليدز): نفس الحقول والاشتقاقات — اسم
++        // المسؤول من موظف الإسناد عند وجوده وإلا موظف التفاعل كما كان.
++        var rowsB = from i in leadQuery
++                    join ae in _db.Employees.AsNoTracking() on i.Lead.AssignedEmployeeId equals ae.EmployeeId into aeGroup
++                    from ae in aeGroup.DefaultIfEmpty()
++                    select new UnifiedTaskRow
++                    {
++                        SourceRank = 1,
++                        TaskId = i.LeadInteractionId + 1000000,
++                        OpportunityId = null,
++                        PartyId = null,
++                        LeadId = i.LeadId,
++                        IsLeadTask = true,
++                        ClientName = i.Lead.FullName ?? "غير محدد",
++                        Phone = i.Lead.Phone ?? "",
++                        CampaignName = i.Lead.CampaignName,
++                        Platform = i.Lead.Platform,
++                        AssignedTo = i.Lead.AssignedEmployeeId ?? i.EmployeeId ?? 0,
++                        AssignedToName = ae != null ? ae.FullName : (i.Employee != null ? i.Employee.FullName : "غير محدد"),
++                        TaskTypeId = null,
++                        TaskTypeName = null,
++                        TaskTypeNameAr = null,
++                        TaskDescription = "متابعة Lead: " + (i.Summary ?? "تواصل مستحق"),
++                        DueDate = i.NextFollowUpDate!.Value,
++                        DueTime = null,
++                        Priority = "Normal",
++                        Status = "Pending",
++                        StartedAt = null,
++                        StartedBy = null,
++                        StartNotes = null,
++                        CompletedDate = null,
++                        CompletedBy = null,
++                        CompletionNotes = null,
++                        ReminderEnabled = false,
++                        ReminderMinutes = null,
++                        IsActive = true,
++                        CreatedBy = i.CreatedBy,
++                        CreatedAt = i.CreatedAt,
++                        AssignmentSource = null,
++                        TaskScope = null,
++                        TaskDueStatus = "",
++                        DaysUntilDue = null
++                    };
+         var leadCrmTaskQuery = _db.CrmTasks.AsNoTracking()
+             .Where(t => t.IsActive && t.LeadId != null && t.TaskScope == TaskScopes.Lead);
+ 
+@@ -243,112 +257,129 @@ public class TaskService : ITaskService
+             var s = filter.SearchText.Trim();
+             leadCrmTaskQuery = leadCrmTaskQuery.Where(t => t.TaskDescription != null && t.TaskDescription.Contains(s));
+         }
++        // ⚡ المصدر الثالث (مهام ليدز CRM): الربط الداخلي مع الليد نفسه شرط
++        // الظهور كما كان (المهمة بلا ليد موجود لا تظهر)، وحالة الاستحقاق
++        // تُحسب بعد التحميل بنفس صيغتها لأنها دالة تاريخ فقط.
++        var rowsC = from t in leadCrmTaskQuery
++                    join l in _db.LeadsCRMs.AsNoTracking() on t.LeadId equals l.LeadId
++                    select new UnifiedTaskRow
++                    {
++                        SourceRank = 2,
++                        TaskId = t.TaskId,
++                        OpportunityId = null,
++                        PartyId = null,
++                        LeadId = t.LeadId,
++                        IsLeadTask = true,
++                        ClientName = l.FullName,
++                        Phone = l.Phone,
++                        CampaignName = l.CampaignName,
++                        Platform = l.Platform,
++                        AssignedTo = t.AssignedTo,
++                        AssignedToName = t.AssignedToNavigation.FullName,
++                        TaskTypeId = t.TaskTypeId,
++                        TaskTypeName = t.TaskType != null ? t.TaskType.TaskTypeName : null,
++                        TaskTypeNameAr = t.TaskType != null ? t.TaskType.TaskTypeNameAr : null,
++                        TaskDescription = t.TaskDescription,
++                        DueDate = t.DueDate,
++                        DueTime = t.DueTime,
++                        Priority = t.Priority,
++                        Status = t.Status,
++                        StartedAt = t.StartedAt,
++                        StartedBy = t.StartedBy,
++                        StartNotes = t.StartNotes,
++                        CompletedDate = t.CompletedDate,
++                        CompletedBy = t.CompletedBy,
++                        CompletionNotes = t.CompletionNotes,
++                        ReminderEnabled = t.ReminderEnabled,
++                        ReminderMinutes = t.ReminderMinutes,
++                        IsActive = t.IsActive,
++                        CreatedBy = t.CreatedBy,
++                        CreatedAt = t.CreatedAt,
++                        AssignmentSource = t.AssignmentSource,
++                        TaskScope = t.TaskScope,
++                        TaskDueStatus = "",
++                        DaysUntilDue = null
++                    };
++        // ⚡ الدمج والفرز والعدّ والتصفح داخل قاعدة البيانات: فلاتر موحدة
++        // على الصف المدمج (الطرف/نطاق الاستحقاق) بنفس معنى فلاتر المستدعين.
++        var unified = rowsA.Concat(rowsB).Concat(rowsC);
++
++        if (filter.PartyId.HasValue)
++            unified = unified.Where(r => r.PartyId == filter.PartyId.Value);
++        if (filter.DateFrom.HasValue)
++            unified = unified.Where(r => r.DueDate.Date >= filter.DateFrom.Value.Date);
++        if (filter.DateTo.HasValue)
++            unified = unified.Where(r => r.DueDate.Date <= filter.DateTo.Value.Date);
++
++        var total = await unified.CountAsync();
++
++        unified = filter.SortBy switch
++        {
++            "DueDate" => filter.SortDescending
++                ? unified.OrderByDescending(r => r.DueDate).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
++                : unified.OrderBy(r => r.DueDate).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId),
++            "Priority" => filter.SortDescending
++                ? unified.OrderByDescending(r => r.Priority).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
++                : unified.OrderBy(r => r.Priority).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId),
++            _ => filter.SortDescending
++                ? unified.OrderByDescending(r => r.CreatedAt).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
++                : unified.OrderBy(r => r.CreatedAt).ThenBy(r => r.SourceRank).ThenBy(r => r.TaskId)
++        };
+ 
+-        // ⚡ إسقاط أعمدة فقط (مع اسمي المكلَّف ونوع المهمة) بدل كيانات كاملة بالضم
+-        var leadCrmTasksRaw = await leadCrmTaskQuery
+-            .Select(t => new
+-            {
+-                t.TaskId,
+-                t.LeadId,
+-                t.AssignedTo,
+-                AssignedToName = t.AssignedToNavigation.FullName,
+-                t.TaskTypeId,
+-                TaskTypeName = t.TaskType != null ? t.TaskType.TaskTypeName : null,
+-                TaskTypeNameAr = t.TaskType != null ? t.TaskType.TaskTypeNameAr : null,
+-                t.TaskDescription,
+-                t.DueDate,
+-                t.DueTime,
+-                t.Priority,
+-                t.Status,
+-                t.StartedAt,
+-                t.StartedBy,
+-                t.StartNotes,
+-                t.CompletedDate,
+-                t.CompletedBy,
+-                t.CompletionNotes,
+-                t.ReminderEnabled,
+-                t.ReminderMinutes,
+-                t.IsActive,
+-                t.CreatedBy,
+-                t.CreatedAt,
+-                t.AssignmentSource,
+-                t.TaskScope
+-            })
++        var pageRows = await unified
++            .Skip((filter.PageNumber - 1) * filter.PageSize)
++            .Take(filter.PageSize)
+             .ToListAsync();
+-        var leadIds = leadCrmTasksRaw.Where(t => t.LeadId.HasValue).Select(t => t.LeadId!.Value).Distinct().ToList();
+-        // ⚡ بيانات الليد المطلوبة للعرض فقط بدل كيانات LeadsCrm كاملة
+-        var leadLookup = new Dictionary<int, (string? FullName, string? Phone, string? CampaignName, string? Platform)>();
+-        if (leadIds.Count > 0)
+-        {
+-            var leadRows = await _db.LeadsCRMs.AsNoTracking()
+-                .Where(l => leadIds.Contains(l.LeadId))
+-                .Select(l => new { l.LeadId, l.FullName, l.Phone, l.CampaignName, l.Platform })
+-                .ToListAsync();
+-            foreach (var l in leadRows)
+-                leadLookup[l.LeadId] = (l.FullName, l.Phone, l.CampaignName, l.Platform);
+-        }
+-
+-        var leadCrmTasks = leadCrmTasksRaw
+-            .Where(t => t.LeadId.HasValue && leadLookup.ContainsKey(t.LeadId.Value))
+-            .Select(t =>
+-            {
+-                var lead = leadLookup[t.LeadId!.Value];
+-                return new TaskListDto
+-                {
+-                    TaskId = t.TaskId,
+-                    LeadId = t.LeadId,
+-                    IsLeadTask = true,
+-                    ClientName = lead.FullName,
+-                    Phone = lead.Phone,
+-                    CampaignName = lead.CampaignName,
+-                    Platform = lead.Platform,
+-                    AssignedTo = t.AssignedTo,
+-                    AssignedToName = t.AssignedToName,
+-                    TaskTypeId = t.TaskTypeId,
+-                    TaskTypeName = t.TaskTypeName,
+-                    TaskTypeNameAr = t.TaskTypeNameAr,
+-                    TaskDescription = t.TaskDescription,
+-                    DueDate = t.DueDate,
+-                    DueTime = t.DueTime,
+-                    Priority = t.Priority,
+-                    Status = t.Status,
+-                    StartedAt = t.StartedAt,
+-                    StartedBy = t.StartedBy,
+-                    StartNotes = t.StartNotes,
+-                    CompletedDate = t.CompletedDate,
+-                    CompletedBy = t.CompletedBy,
+-                    CompletionNotes = t.CompletionNotes,
+-                    ReminderEnabled = t.ReminderEnabled,
+-                    ReminderMinutes = t.ReminderMinutes,
+-                    IsActive = t.IsActive,
+-                    CreatedBy = t.CreatedBy,
+-                    CreatedAt = t.CreatedAt,
+-                    AssignmentSource = t.AssignmentSource,
+-                    TaskScope = t.TaskScope,
+-                    TaskDueStatus = t.Status == "Completed" ? "Completed" : (t.DueDate.Date < DateTime.Today ? "Overdue" : (t.DueDate.Date == DateTime.Today ? "Today" : "Upcoming")),
+-                    DaysUntilDue = (t.DueDate.Date - DateTime.Today).Days
+-                };
+-            })
+-            .ToList();
+ 
+-        var allItems = items.Concat(leadTasks).Concat(leadCrmTasks).ToList();
+-
+-        allItems = filter.SortBy switch
++        var today = DateTime.Today;
++        var items = pageRows.Select(r =>
+         {
+-            "DueDate" => filter.SortDescending ? allItems.OrderByDescending(t => t.DueDate).ToList() : allItems.OrderBy(t => t.DueDate).ToList(),
+-            "Priority" => filter.SortDescending ? allItems.OrderByDescending(t => t.Priority).ToList() : allItems.OrderBy(t => t.Priority).ToList(),
+-            _ => filter.SortDescending ? allItems.OrderByDescending(t => t.CreatedAt).ToList() : allItems.OrderBy(t => t.CreatedAt).ToList()
+-        };
+-
+-        var total = allItems.Count;
+-        // ⚡ عقد المستدعين الحالي: كل النتائج المطابقة تُعاد في صفحة واحدة (الشاشات
+-        // والتقويم والتصدير وزكي تستهلك المجموعة كاملة وتفرز/تعدّ بنفسها). لا نعدّل
+-        // كائن الفلتر الخاص بالمستدعي كما كان يحدث — نحسب الترحيل محليًا بنفس
+-        // القيم حرفيًا فتبقى النتائج والترتيب والعدد مطابقة تمامًا.
+-        const int effectivePageSize = 50000;
+-        var pagedItems = allItems.Skip((filter.PageNumber - 1) * effectivePageSize).Take(effectivePageSize).ToList();
++            var dto = new TaskListDto
++            {
++                TaskId = r.TaskId,
++                OpportunityId = r.OpportunityId,
++                PartyId = r.PartyId,
++                LeadId = r.LeadId,
++                IsLeadTask = r.IsLeadTask,
++                ClientName = r.ClientName,
++                Phone = r.Phone,
++                CampaignName = r.CampaignName,
++                Platform = r.Platform,
++                AssignedTo = r.AssignedTo,
++                AssignedToName = r.AssignedToName,
++                TaskTypeId = r.TaskTypeId,
++                TaskTypeName = r.TaskTypeName,
++                TaskTypeNameAr = r.TaskTypeNameAr,
++                TaskDescription = r.TaskDescription,
++                DueDate = r.DueDate,
++                DueTime = r.DueTime,
++                Priority = r.Priority,
++                Status = r.Status,
++                StartedAt = r.StartedAt,
++                StartedBy = r.StartedBy,
++                StartNotes = r.StartNotes,
++                CompletedDate = r.CompletedDate,
++                CompletedBy = r.CompletedBy,
++                CompletionNotes = r.CompletionNotes,
++                ReminderEnabled = r.ReminderEnabled,
++                ReminderMinutes = r.ReminderMinutes,
++                IsActive = r.IsActive,
++                CreatedBy = r.CreatedBy,
++                CreatedAt = r.CreatedAt,
++                AssignmentSource = r.AssignmentSource,
++                TaskScope = r.TaskScope,
++                TaskDueStatus = r.TaskDueStatus,
++                DaysUntilDue = r.DaysUntilDue
++            };
++            if (r.SourceRank == 2)
++            {
++                dto.TaskDueStatus = r.Status == "Completed" ? "Completed" : (r.DueDate.Date < today ? "Overdue" : (r.DueDate.Date == today ? "Today" : "Upcoming"));
++                dto.DaysUntilDue = (r.DueDate.Date - today).Days;
++            }
++            return dto;
++        }).ToList();
+ 
+-        return new PagedResult<TaskListDto> { Items = pagedItems, TotalCount = total, PageNumber = filter.PageNumber, PageSize = effectivePageSize };
++        return new PagedResult<TaskListDto> { Items = items, TotalCount = total, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
+     }
+ 
+     public async Task<List<TaskListDto>> GetByOpportunityAsync(int opportunityId)

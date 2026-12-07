@@ -6,18 +6,19 @@ namespace COCOBOLOERPNEW.Services;
 
 public class WarehouseService : IWarehouseService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
 
-    public WarehouseService(db24804Context db, IAuditService audit)
+    public WarehouseService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _audit = audit;
     }
 
     public async Task<List<WarehouseListDto>> GetWarehousesAsync()
     {
-        return await _db.Warehouses
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Warehouses
             .AsNoTracking()
             .Include(x => x.Branch)
             .OrderByDescending(x => x.IsActive)
@@ -40,7 +41,8 @@ public class WarehouseService : IWarehouseService
 
     public async Task<WarehouseFormDto?> GetWarehouseForEditAsync(int warehouseId)
     {
-        return await _db.Warehouses
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Warehouses
             .AsNoTracking()
             .Where(x => x.WarehouseId == warehouseId)
             .Select(x => new WarehouseFormDto
@@ -57,7 +59,8 @@ public class WarehouseService : IWarehouseService
 
     public async Task<List<Branch>> GetBranchesAsync()
     {
-        return await _db.Branches
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Branches
             .AsNoTracking()
             .Where(x => x.IsActive)
             .OrderBy(x => x.BranchNameAr)
@@ -66,6 +69,7 @@ public class WarehouseService : IWarehouseService
 
     public async Task<(bool Success, string Message, int? WarehouseId)> SaveWarehouseAsync(WarehouseFormDto dto, string currentUserName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var name = dto.WarehouseName?.Trim();
 
         if (string.IsNullOrWhiteSpace(name))
@@ -74,11 +78,11 @@ public class WarehouseService : IWarehouseService
         if (!dto.BranchId.HasValue || dto.BranchId.Value <= 0)
             return (false, "اختيار الفرع مطلوب.", null);
 
-        var branchExists = await _db.Branches.AsNoTracking().AnyAsync(x => x.BranchId == dto.BranchId.Value);
+        var branchExists = await db.Branches.AsNoTracking().AnyAsync(x => x.BranchId == dto.BranchId.Value);
         if (!branchExists)
             return (false, "الفرع المختار غير موجود.", null);
 
-        var duplicate = await _db.Warehouses
+        var duplicate = await db.Warehouses
             .AsNoTracking()
             .AnyAsync(x => x.WarehouseName == name && x.BranchId == dto.BranchId && x.WarehouseId != dto.WarehouseId);
 
@@ -97,11 +101,11 @@ public class WarehouseService : IWarehouseService
                 CreatedBy = currentUserName,
                 IsActive = true
             };
-            _db.Warehouses.Add(entity);
+            db.Warehouses.Add(entity);
         }
         else
         {
-            entity = await _db.Warehouses.FirstOrDefaultAsync(x => x.WarehouseId == dto.WarehouseId)
+            entity = await db.Warehouses.FirstOrDefaultAsync(x => x.WarehouseId == dto.WarehouseId)
                 ?? throw new Exception("المخزن غير موجود.");
 
             oldData = new
@@ -121,7 +125,7 @@ public class WarehouseService : IWarehouseService
         entity.Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
         entity.IsActive = dto.IsActive;
 
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new
         {
@@ -146,7 +150,8 @@ public class WarehouseService : IWarehouseService
 
     public async Task<(bool Success, string Message)> ToggleWarehouseStatusAsync(int warehouseId, bool isActive, string currentUserName)
     {
-        var entity = await _db.Warehouses.FirstOrDefaultAsync(x => x.WarehouseId == warehouseId);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var entity = await db.Warehouses.FirstOrDefaultAsync(x => x.WarehouseId == warehouseId);
         if (entity == null)
             return (false, "المخزن غير موجود.");
 
@@ -157,7 +162,7 @@ public class WarehouseService : IWarehouseService
         };
 
         entity.IsActive = isActive;
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new
         {

@@ -8,7 +8,7 @@
 @using Microsoft.EntityFrameworkCore
 @using System.Security.Claims
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -207,19 +207,20 @@ else
 
     private async Task LoadAsync()
     {
-        var order = await Db.ExecutionOrders.AsNoTracking().FirstOrDefaultAsync(o => o.ExecutionOrderId == OrderId && o.Status == "Approved");
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var order = await db.ExecutionOrders.AsNoTracking().FirstOrDefaultAsync(o => o.ExecutionOrderId == OrderId && o.Status == "Approved");
         if (order == null)
         {
             _missing = true;
             return;
         }
-        var invoice = await Db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == order.TransactionId);
+        var invoice = await db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == order.TransactionId);
         if (invoice == null || invoice.TransactionType != TransactionTypes.Sale || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
         {
             _missing = true;
             return;
         }
-        var party = await Db.Parties.AsNoTracking().Where(p => p.PartyId == invoice.PartyId)
+        var party = await db.Parties.AsNoTracking().Where(p => p.PartyId == invoice.PartyId)
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
         _number = $"EXE-{order.ExecutionOrderId:D5}";
         _customer = party?.PartyName ?? "عميل";
@@ -229,11 +230,11 @@ else
         _documentNo = string.IsNullOrWhiteSpace(invoice.ReferenceNumber) ? invoice.TransactionId.ToString() : invoice.ReferenceNumber;
         _due = order.DueDate;
         _sample = await Samples.GetByOrderAsync(order.ExecutionOrderId);
-        var lines = await Db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
+        var lines = await db.ExecutionOrderLines.AsNoTracking().Where(l => l.ExecutionOrderId == order.ExecutionOrderId).ToListAsync();
         var productIds = lines.Select(l => l.ProductId).Distinct().ToList();
         var altIds = lines.Where(l => l.AlternativeId.HasValue).Select(l => l.AlternativeId!.Value).Distinct().ToList();
-        var photos = productIds.Count == 0 ? new List<ProductImage>() : await Db.ProductImages.AsNoTracking().Where(i => productIds.Contains(i.ProductId)).ToListAsync();
-        var altPhotos = altIds.Count == 0 ? new List<ProductFactoryAlternativeImage>() : await Db.ProductFactoryAlternativeImages.AsNoTracking().Where(i => altIds.Contains(i.AlternativeId) && i.ImagePath != "").ToListAsync();
+        var photos = productIds.Count == 0 ? new List<ProductImage>() : await db.ProductImages.AsNoTracking().Where(i => productIds.Contains(i.ProductId)).ToListAsync();
+        var altPhotos = altIds.Count == 0 ? new List<ProductFactoryAlternativeImage>() : await db.ProductFactoryAlternativeImages.AsNoTracking().Where(i => altIds.Contains(i.AlternativeId) && i.ImagePath != "").ToListAsync();
         _lines = lines.Select(l => new LineRow
         {
             ProductId = l.ProductId,

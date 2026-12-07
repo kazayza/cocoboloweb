@@ -1,4 +1,5 @@
 @page "/products"
+@implements IDisposable
 @using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
 @using COCOBOLOERPNEW.Models
@@ -14,9 +15,10 @@
 @inject IProductImportService ImportService
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject IJSRuntime JS
 @inject IServiceScopeFactory ScopeFactory
+@inject PersistentComponentState AppState
 
 <div class="products-page">
 
@@ -239,7 +241,7 @@
                 <p>جاري تحميل البيانات...</p>
             </div>
         }
-        else if (!_filteredProducts.Any())
+        else if (_filteredCount == 0)
         {
             <div class="empty-state">
                 <MudIcon Icon="@Icons.Material.Filled.Inventory2" Size="Size.Large" />
@@ -711,7 +713,7 @@
     <!-- ✅ Pagination -->
     <div class="pagination-bar">
         <MudText Typo="Typo.body2" Color="Color.Secondary">
-            عرض @(_pageStart) - @(_pageEnd) من @(_filteredProducts.Count) منتج
+            عرض @(_pageStart) - @(_pageEnd) من @(_filteredCount) منتج
         </MudText>
         <MudPagination T="int"
                        Count="@_totalPages"
@@ -2197,9 +2199,9 @@
 
 @code {
     // ==================== STATE ====================
-    private List<ProductListDto> _allProducts = new();
     private string _viewMode = "table"; // ⭐ "table" or "grid"
-    private List<ProductListDto> _filteredProducts = new();
+    // ⚡ لم تعد القائمة كاملة تُحمّل: الصفحة الحالية من الخادم + إجمالي المطابق
+    private int _filteredCount = 0;
     private List<ProductListDto> _pagedProducts = new();
 
     private string? _searchText;
@@ -2311,9 +2313,9 @@
     // ==================== PAGINATION ====================
     private int _currentPage = 1;
     private int _pageSize = 20;
-    private int _totalPages => (int)Math.Ceiling(_filteredProducts.Count / (double)_pageSize);
-    private int _pageStart => _filteredProducts.Count == 0 ? 0 : ((_currentPage - 1) * _pageSize) + 1;
-    private int _pageEnd => Math.Min(_currentPage * _pageSize, _filteredProducts.Count);
+    private int _totalPages => (int)Math.Ceiling(_filteredCount / (double)_pageSize);
+    private int _pageStart => _filteredCount == 0 ? 0 : ((_currentPage - 1) * _pageSize) + 1;
+    private int _pageEnd => Math.Min(_currentPage * _pageSize, _filteredCount);
 
     // ==================== PERMISSIONS ====================
     private string? _currentRole;
@@ -2343,7 +2345,7 @@ private bool _isLoadingHistory = false;
         {
             _searchText = value;
             _currentPage = 1;
-            ApplyFilter();
+            _ = ApplyFilterAsync();
         }
     }
 
@@ -2379,11 +2381,27 @@ private bool _isLoadingHistory = false;
             || user.IsInRole(SystemRoles.FactoryManager)
             || user.IsInRole("factory");
 
-        await ResolvePreferredBranchAsync();
-        await LoadBranchAwareLookupsAsync();
+        // ⚡ إعادة استخدام نتيجة البناء المسبق (Prerender) بدل تكرار استعلامات
+        // التحميل مرتين: اللقطة تُستهلك فقط إن طابقت فلاترها الفلاتر المستعادة
+        // حاليًا (في البناء المسبق لا يعمل JS فتبقى الفلاتر افتراضية هناك).
+        ProductsSnapshot? snapshot = null;
+        try { AppState.TryTakeFromJson<ProductsSnapshot>(ProductsSnapshotKey, out snapshot); }
+        catch { snapshot = null; }
 
         // ✅ تحميل الفلتر المحفوظ من sessionStorage
         await RestoreFilterState();
+
+        if (snapshot != null && SnapshotMatchesFilters(snapshot))
+        {
+            ApplyProductsSnapshot(snapshot);
+            _isLoading = false;
+            return;
+        }
+
+        _persistSubscription = AppState.RegisterOnPersisting(PersistProductsSnapshot);
+
+        await ResolvePreferredBranchAsync();
+        await LoadBranchAwareLookupsAsync();
 
         // ✅ قرار المستخدم: الشاشة تفتح على «كل الفروع» افتراضيًا — الفلتر المحفوظ من الجلسة يُحترم إن وجد
 
@@ -2393,22 +2411,109 @@ private bool _isLoadingHistory = false;
         await LoadData();
     }
 
+    // ─── ⚡ لقطة البناء المسبق ────────────────────────────────────
+    private const string ProductsSnapshotKey = "products-page-v1";
+    private PersistingComponentStateSubscription? _persistSubscription;
+
+    private sealed class ProductsSnapshot
+    {
+        public string? SearchText { get; set; }
+        public int? StatusFilter { get; set; }
+        public int? BranchId { get; set; }
+        public int? WarehouseId { get; set; }
+        public string Ownership { get; set; } = "all";
+        public string StatFilter { get; set; } = "all";
+        public int CurrentPage { get; set; } = 1;
+        public int? PreferredBranchId { get; set; }
+        public List<BranchListDto> Branches { get; set; } = new();
+        public List<WarehouseListDto> Warehouses { get; set; } = new();
+        public ProductListStatsDto Stats { get; set; } = new();
+        public int FilteredCount { get; set; }
+        public List<ProductListDto> Items { get; set; } = new();
+        public List<JobOrderCustomerOptionVm> JobOrderCustomers { get; set; } = new();
+    }
+
+    private bool SnapshotMatchesFilters(ProductsSnapshot s) =>
+        s.SearchText == _searchText
+        && s.StatusFilter == _statusFilter
+        && s.BranchId == _selectedBranchId
+        && s.WarehouseId == _selectedWarehouseId
+        && s.Ownership == _ownershipFilter
+        && s.StatFilter == _activeStatFilter
+        && s.CurrentPage == _currentPage;
+
+    private void ApplyProductsSnapshot(ProductsSnapshot s)
+    {
+        _preferredBranchId = s.PreferredBranchId;
+        _branches = s.Branches;
+        _warehouseLookups = s.Warehouses;
+        _totalCount = s.Stats.Total;
+        _pricedCount = s.Stats.Priced;
+        _noPriceCount = s.Stats.NoPrice;
+        _showroomCount = s.Stats.Showroom;
+        _linkedToCustomerCount = s.Stats.LinkedToCustomer;
+        _websiteCount = s.Stats.Website;
+        _filteredCount = s.FilteredCount;
+        _pagedProducts = s.Items;
+        _jobOrderCustomers = s.JobOrderCustomers;
+    }
+
+    private Task PersistProductsSnapshot()
+    {
+        try
+        {
+            AppState.PersistAsJson(ProductsSnapshotKey, new ProductsSnapshot
+            {
+                SearchText = _searchText,
+                StatusFilter = _statusFilter,
+                BranchId = _selectedBranchId,
+                WarehouseId = _selectedWarehouseId,
+                Ownership = _ownershipFilter,
+                StatFilter = _activeStatFilter,
+                CurrentPage = _currentPage,
+                PreferredBranchId = _preferredBranchId,
+                Branches = _branches,
+                Warehouses = _warehouseLookups,
+                Stats = new ProductListStatsDto
+                {
+                    Total = _totalCount,
+                    Priced = _pricedCount,
+                    NoPrice = _noPriceCount,
+                    Showroom = _showroomCount,
+                    LinkedToCustomer = _linkedToCustomerCount,
+                    Website = _websiteCount
+                },
+                FilteredCount = _filteredCount,
+                Items = _pagedProducts,
+                JobOrderCustomers = _jobOrderCustomers
+            });
+        }
+        catch { }
+        return Task.CompletedTask;
+    }
+
+    public void Dispose()
+    {
+        _persistSubscription?.Dispose();
+    }
+
     // ==================== DATA ====================
     private async Task ResolvePreferredBranchAsync()
     {
         if (string.IsNullOrWhiteSpace(_currentUserName))
             return;
 
-        _preferredBranchId = await Db.Users.AsNoTracking()
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _preferredBranchId = await db.Users.AsNoTracking()
             .Where(u => u.Username == _currentUserName)
             .Select(u => u.DefaultBranchId)
             .FirstOrDefaultAsync();
 
         if (!_preferredBranchId.HasValue)
         {
-            _preferredBranchId = await Db.Users.AsNoTracking()
+            _preferredBranchId = await db.Users.AsNoTracking()
                 .Where(u => u.Username == _currentUserName && u.EmployeeId.HasValue)
-                .Join(Db.Employees.AsNoTracking(),
+                .Join(db.Employees.AsNoTracking(),
                     u => u.EmployeeId,
                     e => (int?)e.EmployeeId,
                     (u, e) => e.BranchId)
@@ -2429,25 +2534,25 @@ private bool _isLoadingHistory = false;
 
         try
         {
-            _allProducts = await ProductService.GetProductsAsync(null, _selectedBranchId, _selectedWarehouseId);
-            _totalCount = _allProducts.Count;
+            // ⚡ الإحصائيات بتجميع واحد داخل قاعدة البيانات بدل تحميل كل المنتجات وعدّها في الذاكرة
+            var stats = await ProductService.GetProductsStatsAsync(_selectedBranchId, _selectedWarehouseId);
+            _totalCount = stats.Total;
 
             // ✅ إحصائيات — مسعّر = عنده C Class أو Premium أو Elite
-            _pricedCount = _allProducts.Count(HasAnySalePrice);
-            _noPriceCount = _allProducts.Count(p => !HasAnySalePrice(p));
-            _showroomCount = _allProducts.Count(p => !p.Customer.HasValue && !p.IsWebsite);   // ⭐ نفس تعريف الفلتر بالظبط
-            _linkedToCustomerCount = _allProducts.Count(p => p.Customer.HasValue);
-            _websiteCount = _allProducts.Count(p => p.IsWebsite);
+            _pricedCount = stats.Priced;
+            _noPriceCount = stats.NoPrice;
+            _showroomCount = stats.Showroom;   // ⭐ نفس تعريف الفلتر بالظبط
+            _linkedToCustomerCount = stats.LinkedToCustomer;
+            _websiteCount = stats.Website;
 
             if (_canJobOrderAccess)
                 await LoadJobOrderCustomersAsync();
 
-            ApplyFilter();
+            await ApplyFilterAsync();
         }
         catch
         {
-            _allProducts = new();
-            _filteredProducts = new();
+            _filteredCount = 0;
             _pagedProducts = new();
         }
         finally
@@ -2458,62 +2563,50 @@ private bool _isLoadingHistory = false;
     }
 
     // ==================== FILTER & PAGINATION ====================
-    private void ApplyFilter()
+    // ⚡ الفلاتر والفرز والتصفح صارت عند الخادم: كل تغيير يجلب الصفحة المطلوبة
+    // فقط بدل تحميل الكل. الطلبات تُسلسَل عبر سلسلة واحدة وبنسخة فلتر متزايدة —
+    // فلا تتداخل عمليتان على نفس اتصال القاعدة، ولا تظهر نتيجة طلب قديم فوق أحدث.
+    private int _filterVersion;
+    private Task _filterChain = Task.CompletedTask;
+
+    private Task ApplyFilterAsync()
     {
-        var query = _allProducts.AsEnumerable();
+        var version = ++_filterVersion;
+        _filterChain = RunFilterAsync(_filterChain, version);
+        return _filterChain;
+    }
 
-        // Search filter
-        if (!string.IsNullOrWhiteSpace(_searchText))
-        {
-            query = query.Where(p =>
-                (p.ProductName != null && p.ProductName.ContainsArabic(_searchText)) ||
-                (p.CustomerName != null && p.CustomerName.ContainsArabic(_searchText)) ||
-                p.ProductId.ToString().Contains(_searchText));
-        }
+    private async Task RunFilterAsync(Task previous, int version)
+    {
+        try { await previous; } catch { }
 
-        // Status filter
-        if (_statusFilter.HasValue)
-        {
-            query = query.Where(p => p.PricingStatusId == _statusFilter.Value);
-        }
+        if (version != _filterVersion) return; // طلب أحدث تجاوز هذا الطلب
 
-        if (_ownershipFilter == "showroom")
+        try
         {
-            query = query.Where(p => !p.Customer.HasValue && !p.IsWebsite);   // ⭐ المعرض = بلا عميل وَمش موقع (منتجات الموقع ليها فلتر مستقل)
-        }
-        else if (_ownershipFilter == "linked")
-        {
-            query = query.Where(p => p.Customer.HasValue);
-        }
-        else if (_ownershipFilter == "website")
-        {
-            query = query.Where(p => p.IsWebsite);
-        }
+            var result = await ProductService.GetProductsPageAsync(
+                _selectedBranchId, _selectedWarehouseId,
+                _statusFilter, _ownershipFilter, _activeStatFilter, _searchText,
+                _currentPage, _pageSize);
 
-        // ✅ Stat filter (مسعّرة = عندها أي باقة / بدون سعر = لا يوجد أي سعر بيع)
-        if (_activeStatFilter == "priced")
-        {
-            query = query.Where(HasAnySalePrice);
+            if (version != _filterVersion) return;
+
+            _pagedProducts = result.Items;
+            _filteredCount = result.TotalCount;
         }
-        else if (_activeStatFilter == "unpriced")
+        catch
         {
-            query = query.Where(p => !HasAnySalePrice(p));
+            if (version == _filterVersion)
+            {
+                _pagedProducts = new();
+                _filteredCount = 0;
+            }
         }
 
-        _filteredProducts = query.ToList();
-        UpdatePage();
         StateHasChanged();
 
         // ✅ حفظ حالة الفلتر
         _ = SaveFilterState();
-    }
-
-    private void UpdatePage()
-    {
-        _pagedProducts = _filteredProducts
-            .Skip((_currentPage - 1) * _pageSize)
-            .Take(_pageSize)
-            .ToList();
     }
     // ⭐ Pricing History
 private async Task OpenPricingHistory(ProductListDto product)
@@ -2526,7 +2619,8 @@ private async Task OpenPricingHistory(ProductListDto product)
 
     try
     {
-        _pricingHistories = await Db.PriceHistories
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _pricingHistories = await db.PriceHistories
             .Where(ph => ph.ProductId == product.ProductId)
             .OrderByDescending(ph => ph.ChangedAt)
             .ToListAsync();
@@ -2626,26 +2720,24 @@ private string FormatPrice(object? price)
     return price.ToString() ?? "0";
 }
 
-    private void OnPageChanged(int page)
+    private async Task OnPageChanged(int page)
     {
         _currentPage = page;
-        UpdatePage();
-        _ = SaveFilterState();
-        StateHasChanged();
+        await ApplyFilterAsync();
     }
 
-    private void OnStatusFilterChanged(int? value)
+    private async Task OnStatusFilterChanged(int? value)
     {
         _statusFilter = value;
         _currentPage = 1;
-        ApplyFilter();
+        await ApplyFilterAsync();
     }
 
-    private void OnOwnershipFilterChanged(string? value)
+    private async Task OnOwnershipFilterChanged(string? value)
     {
         _ownershipFilter = string.IsNullOrWhiteSpace(value) ? "all" : value;
         _currentPage = 1;
-        ApplyFilter();
+        await ApplyFilterAsync();
     }
 
     private async Task OnBranchFilterChanged(int? value)
@@ -2740,7 +2832,7 @@ private void SetViewMode(string mode)
 }
 
     // ==================== STAT FILTER ====================
-    private void FilterByStat(string filter)
+    private async Task FilterByStat(string filter)
     {
         // ✅ لو ضغط نفس الفلتر تاني → شيله
         if (_activeStatFilter == filter && filter != "all")
@@ -2752,7 +2844,7 @@ private void SetViewMode(string mode)
             _activeStatFilter = filter;
         }
         _currentPage = 1;
-        ApplyFilter();
+        await ApplyFilterAsync();
     }
 
     private async Task ClearAllFilters()
@@ -2770,9 +2862,10 @@ private void SetViewMode(string mode)
 
     private async Task LoadJobOrderCustomersAsync()
     {
-        _jobOrderCustomers = await (from p in Db.Products.AsNoTracking()
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _jobOrderCustomers = await (from p in db.Products.AsNoTracking()
                                     where p.Customer.HasValue
-                                    join c in Db.Parties.AsNoTracking() on p.Customer equals c.PartyId
+                                    join c in db.Parties.AsNoTracking() on p.Customer equals c.PartyId
                                     group p by new { c.PartyId, c.PartyName, c.Phone } into g
                                     orderby g.Key.PartyName
                                     select new JobOrderCustomerOptionVm
@@ -2825,9 +2918,10 @@ private void SetViewMode(string mode)
 
     private async Task LoadJobSpecCustomersAsync()
     {
-        _jobSpecCustomers = await (from p in Db.Products.AsNoTracking()
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _jobSpecCustomers = await (from p in db.Products.AsNoTracking()
                                    where p.Customer.HasValue
-                                   join c in Db.Parties.AsNoTracking() on p.Customer equals c.PartyId
+                                   join c in db.Parties.AsNoTracking() on p.Customer equals c.PartyId
                                    group p by new { c.PartyId, c.PartyName, c.Phone } into g
                                    orderby g.Key.PartyName
                                    select new JobOrderCustomerOptionVm
@@ -3001,6 +3095,11 @@ private void SetViewMode(string mode)
     // ==================== EXPORT ====================
     private async Task ExportToExcel()
     {
+        // ⚡ التصدير يحتاج كل المطابق للفلاتر — يُجلب عند الطلب فقط بلا تصفح
+        var exportItems = await ProductService.GetProductsFilteredAsync(
+            _selectedBranchId, _selectedWarehouseId,
+            _statusFilter, _ownershipFilter, _activeStatFilter, _searchText);
+
         var html = new System.Text.StringBuilder();
         html.Append("<meta charset='utf-8'>");
         html.Append("<table border='1' style='direction:rtl; font-family:Tahoma; border-collapse:collapse;'>");
@@ -3018,7 +3117,7 @@ private void SetViewMode(string mode)
         html.Append("<th style='padding:8px;'>العميل</th>");
         html.Append("</tr>");
 
-        foreach (var p in _filteredProducts)
+        foreach (var p in exportItems)
         {
             html.Append("<tr>");
             html.Append($"<td style='padding:6px; text-align:center;'>{p.ProductId}</td>");
@@ -3061,7 +3160,8 @@ private void SetViewMode(string mode)
 
         try
         {
-            var product = await Db.Products
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var product = await db.Products
                 .Include(p => p.ProductComponents)
                 .Include(p => p.ProductImages)
                 .FirstOrDefaultAsync(p => p.ProductId == _productToDelete.ProductId);
@@ -3074,20 +3174,20 @@ private void SetViewMode(string mode)
 
             // حذف المكونات والصور وسجل التسعير
             if (product.ProductComponents.Any())
-                Db.ProductComponents.RemoveRange(product.ProductComponents);
+                db.ProductComponents.RemoveRange(product.ProductComponents);
 
             if (product.ProductImages.Any())
-                Db.ProductImages.RemoveRange(product.ProductImages);
+                db.ProductImages.RemoveRange(product.ProductImages);
 
-            var priceHistories = await Db.PriceHistories
+            var priceHistories = await db.PriceHistories
                 .Where(ph => ph.ProductId == product.ProductId)
                 .ToListAsync();
 
             if (priceHistories.Any())
-                Db.PriceHistories.RemoveRange(priceHistories);
+                db.PriceHistories.RemoveRange(priceHistories);
 
-            Db.Products.Remove(product);
-            await Db.SaveChangesAsync();
+            db.Products.Remove(product);
+            await db.SaveChangesAsync();
 
             _deleteDialogOpen = false;
             await LoadData();

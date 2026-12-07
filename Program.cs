@@ -15,6 +15,7 @@ using COCOBOLOERPNEW.Endpoints;
 using QuestPDF.Infrastructure;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Extensions.Caching.Memory;
 QuestPDF.Settings.License = LicenseType.Community;
 
@@ -164,6 +165,8 @@ builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
+builder.Services.AddSingleton<NotificationPushQueue>();
+builder.Services.AddHostedService<NotificationPushWorker>(); // 📲 إرسال إشعارات الهاتف في الخلفية بدل مسار طلب المستخدم
 builder.Services.AddScoped<ZakiUsageReportService>();
 builder.Services.AddScoped<ZakiGoldenSetService>();
 builder.Services.AddScoped<ZakiBalancesService>();
@@ -242,6 +245,13 @@ builder.Services.AddScoped<IPurchaseReceiptStatusService, PurchaseReceiptStatusS
 
 
 
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+    options.Providers.Add<BrotliCompressionProvider>();
+    options.Providers.Add<GzipCompressionProvider>();
+});
+
 var app = builder.Build();
 
 if (!app.Environment.IsDevelopment())
@@ -253,6 +263,7 @@ if (!app.Environment.IsDevelopment())
 app.UseRateLimiter();
 
 app.UseHttpsRedirection();
+app.UseResponseCompression();
 app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
@@ -565,8 +576,7 @@ app.MapGet("/api/product-images/{productId:int}", async (
     db24804Context db,
     IWebHostEnvironment env, HttpContext http) =>
 {
-    //http.Response.Headers.CacheControl = "private, max-age=86400";
-    http.Response.Headers.CacheControl = "no-cache";
+    http.Response.Headers.CacheControl = "private, max-age=86400";
     // 1) جيب الصورة الرئيسية أولاً، وإلا الأحدث
     var image = await db.ProductImages
         .AsNoTracking()
@@ -574,6 +584,7 @@ app.MapGet("/api/product-images/{productId:int}", async (
         .OrderByDescending(im => im.IsPrimary)
         .ThenByDescending(im => im.CreatedAt)
         .ThenByDescending(im => im.ProductImagesId)
+        .Select(im => new { im.ProductImagesId, im.ImagePath, im.IsPrimary, im.CreatedAt })
         .FirstOrDefaultAsync();
 
     if (image == null)
@@ -588,16 +599,29 @@ app.MapGet("/api/product-images/{productId:int}", async (
         if (File.Exists(fullPath))
         {
             var mimeType = GetMimeTypeFromExtension(fullPath);
-            var fileBytes = await File.ReadAllBytesAsync(fullPath);
-            return Results.File(fileBytes, mimeType, enableRangeProcessing: true);
+            var fileInfo = new FileInfo(fullPath);
+            var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return Results.Stream(stream, mimeType,
+                lastModified: fileInfo.LastWriteTimeUtc,
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + fileInfo.Length.ToString("x") + "-" + fileInfo.LastWriteTimeUtc.Ticks.ToString("x") + "\""),
+                enableRangeProcessing: true);
         }
     }
 
     // 3) لو فيه ImageProduct (صورة قديمة من الداتابيز)
-    if (image.ImageProduct != null && image.ImageProduct.Length > 0)
+    var imageBlob = await db.ProductImages
+        .AsNoTracking()
+        .Where(im => im.ProductImagesId == image.ProductImagesId)
+        .Select(im => im.ImageProduct)
+        .FirstOrDefaultAsync();
+
+    if (imageBlob != null && imageBlob.Length > 0)
     {
-        var mimeType = DetectMimeType(image.ImageProduct);
-        return Results.File(image.ImageProduct, mimeType);
+        var mimeType = DetectMimeType(imageBlob);
+        return Results.File(imageBlob, mimeType,
+            lastModified: image.CreatedAt,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + image.ProductImagesId.ToString("x") + "-" + imageBlob.Length.ToString("x") + "-" + (image.CreatedAt?.Ticks ?? 0).ToString("x") + "\""),
+            enableRangeProcessing: true);
     }
 
     // 4) مفيش صورة صالحة
@@ -617,6 +641,7 @@ app.MapGet("/api/public/product-images/{productId:int}", async (
         .OrderByDescending(im => im.IsPrimary)
         .ThenByDescending(im => im.CreatedAt)
         .ThenByDescending(im => im.ProductImagesId)
+        .Select(im => new { im.ProductImagesId, im.ImagePath, im.IsPrimary, im.CreatedAt })
         .FirstOrDefaultAsync();
 
     if (image == null)
@@ -630,15 +655,28 @@ app.MapGet("/api/public/product-images/{productId:int}", async (
         if (File.Exists(fullPath))
         {
             var mimeType = GetMimeTypeFromExtension(fullPath);
-            var fileBytes = await File.ReadAllBytesAsync(fullPath);
-            return Results.File(fileBytes, mimeType, enableRangeProcessing: true);
+            var fileInfo = new FileInfo(fullPath);
+            var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return Results.Stream(stream, mimeType,
+                lastModified: fileInfo.LastWriteTimeUtc,
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + fileInfo.Length.ToString("x") + "-" + fileInfo.LastWriteTimeUtc.Ticks.ToString("x") + "\""),
+                enableRangeProcessing: true);
         }
     }
 
-    if (image.ImageProduct != null && image.ImageProduct.Length > 0)
+    var imageBlob = await db.ProductImages
+        .AsNoTracking()
+        .Where(im => im.ProductImagesId == image.ProductImagesId)
+        .Select(im => im.ImageProduct)
+        .FirstOrDefaultAsync();
+
+    if (imageBlob != null && imageBlob.Length > 0)
     {
-        var mimeType = DetectMimeType(image.ImageProduct);
-        return Results.File(image.ImageProduct, mimeType);
+        var mimeType = DetectMimeType(imageBlob);
+        return Results.File(imageBlob, mimeType,
+            lastModified: image.CreatedAt,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + image.ProductImagesId.ToString("x") + "-" + imageBlob.Length.ToString("x") + "-" + (image.CreatedAt?.Ticks ?? 0).ToString("x") + "\""),
+            enableRangeProcessing: true);
     }
 
     return await GetDefaultProductImageResultAsync(env);
@@ -649,12 +687,14 @@ app.MapGet("/api/public/product-images/{productId:int}", async (
 app.MapGet("/api/product-image-by-id/{productImagesId:int}", async (
     int productImagesId,
     db24804Context db,
-    IWebHostEnvironment env) =>
+    IWebHostEnvironment env, HttpContext http) =>
 {
+    http.Response.Headers.CacheControl = "private, max-age=86400";
     // جيب الصورة بالـ ID
     var image = await db.ProductImages
         .AsNoTracking()
         .Where(im => im.ProductImagesId == productImagesId)
+        .Select(im => new { im.ProductImagesId, im.ImagePath, im.IsPrimary, im.CreatedAt })
         .FirstOrDefaultAsync();
 
     if (image == null)
@@ -669,16 +709,29 @@ app.MapGet("/api/product-image-by-id/{productImagesId:int}", async (
         if (File.Exists(fullPath))
         {
             var mimeType = GetMimeTypeFromExtension(fullPath);
-            var fileBytes = await File.ReadAllBytesAsync(fullPath);
-            return Results.File(fileBytes, mimeType, enableRangeProcessing: true);
+            var fileInfo = new FileInfo(fullPath);
+            var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return Results.Stream(stream, mimeType,
+                lastModified: fileInfo.LastWriteTimeUtc,
+                entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + fileInfo.Length.ToString("x") + "-" + fileInfo.LastWriteTimeUtc.Ticks.ToString("x") + "\""),
+                enableRangeProcessing: true);
         }
     }
 
     // 2) لو فيه ImageProduct (صورة قديمة من الداتابيز)
-    if (image.ImageProduct != null && image.ImageProduct.Length > 0)
+    var imageBlob = await db.ProductImages
+        .AsNoTracking()
+        .Where(im => im.ProductImagesId == image.ProductImagesId)
+        .Select(im => im.ImageProduct)
+        .FirstOrDefaultAsync();
+
+    if (imageBlob != null && imageBlob.Length > 0)
     {
-        var mimeType = DetectMimeType(image.ImageProduct);
-        return Results.File(image.ImageProduct, mimeType);
+        var mimeType = DetectMimeType(imageBlob);
+        return Results.File(imageBlob, mimeType,
+            lastModified: image.CreatedAt,
+            entityTag: new Microsoft.Net.Http.Headers.EntityTagHeaderValue("\"" + image.ProductImagesId.ToString("x") + "-" + imageBlob.Length.ToString("x") + "-" + (image.CreatedAt?.Ticks ?? 0).ToString("x") + "\""),
+            enableRangeProcessing: true);
     }
 
     // 3) مفيش صورة صالحة
@@ -899,15 +952,15 @@ app.Run();
 // ============================================================
 // Helpers
 // ============================================================
-static async Task<IResult> GetDefaultProductImageResultAsync(IWebHostEnvironment env)
+static Task<IResult> GetDefaultProductImageResultAsync(IWebHostEnvironment env)
 {
     var fullPath = Path.Combine(env.WebRootPath, "images", "no-product.svg");
 
     if (!File.Exists(fullPath))
-        return Results.NotFound();
+        return Task.FromResult<IResult>(Results.NotFound());
 
-    var fileBytes = await File.ReadAllBytesAsync(fullPath);
-    return Results.File(fileBytes, "image/svg+xml", enableRangeProcessing: true);
+    var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+    return Task.FromResult<IResult>(Results.Stream(stream, "image/svg+xml", enableRangeProcessing: true));
 }
 
 static bool IsApiRequest(HttpRequest request)

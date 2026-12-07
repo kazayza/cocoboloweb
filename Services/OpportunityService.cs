@@ -347,42 +347,36 @@ public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter
             q = ApplyB2bOppScope(q, statsB2bKind, statsB2bEmp, statsB2bIds);
         }
 
-        var opps = await q
-            .Select(o => new 
-            { 
-                o.StageId, 
-                o.ExpectedValue, 
-                o.ActualValue,
-                o.NextFollowUpDate,
-                o.TransactionId
-            })
-            .ToListAsync();
-
         var today = DateTime.Today;
         var tomorrow = today.AddDays(1);
 
+        // ⚡ تجميع واحد داخل قاعدة البيانات بدل تحميل كل الفرص المطابقة
+        // وحساب الأرقام في الذاكرة — شروط كل رقم مطابقة لما كانت حرفيًا.
+        var agg = await q
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                Open = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId)),
+                Won = g.Count(o => wonIds.Contains(o.StageId)),
+                Lost = g.Count(o => lostIds.Contains(o.StageId)),
+                PipelineValue = g.Sum(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
+                ActualValue = g.Sum(o => wonIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
+                OverdueFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today),
+                TodayFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow)
+            })
+            .FirstOrDefaultAsync();
+
         return new OpportunityStatsDto
         {
-            TotalCount = opps.Count,
-            OpenCount = opps.Count(o => 
-                !wonIds.Contains(o.StageId) && 
-                !lostIds.Contains(o.StageId)),
-            WonCount = opps.Count(o => wonIds.Contains(o.StageId)),
-            LostCount = opps.Count(o => lostIds.Contains(o.StageId)),
-            PipelineValue = opps
-                .Where(o => !wonIds.Contains(o.StageId) && 
-                            !lostIds.Contains(o.StageId))
-                .Sum(o => o.ExpectedValue ?? 0),
-            ActualValue = opps
-    .Where(o => wonIds.Contains(o.StageId))
-    .Sum(o => o.ExpectedValue ?? 0),
-            OverdueFollowUpCount = opps.Count(o => 
-                o.NextFollowUpDate.HasValue && 
-                o.NextFollowUpDate.Value < today),
-            TodayFollowUpCount = opps.Count(o => 
-                o.NextFollowUpDate.HasValue && 
-                o.NextFollowUpDate.Value >= today && 
-                o.NextFollowUpDate.Value < tomorrow)
+            TotalCount = agg?.Total ?? 0,
+            OpenCount = agg?.Open ?? 0,
+            WonCount = agg?.Won ?? 0,
+            LostCount = agg?.Lost ?? 0,
+            PipelineValue = agg?.PipelineValue ?? 0,
+            ActualValue = agg?.ActualValue ?? 0,
+            OverdueFollowUpCount = agg?.OverdueFollowUp ?? 0,
+            TodayFollowUpCount = agg?.TodayFollowUp ?? 0
         };
     }
     catch (Exception ex)

@@ -14,6 +14,7 @@
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Nav
 @inject IJSRuntime JS
+@inject PersistentComponentState AppState
 
 @attribute [Authorize]
 @implements IDisposable
@@ -547,7 +548,69 @@
     {
         await LoadPermissionsAsync();
         await RestoreFilterStateAsync();
+
+        // ⚡ إعادة استخدام نتيجة البناء المسبق بدل إعادة تحميل السجل واشتقاقه
+        // من جديد — اللقطة تُقبل فقط إن طابقت بصمتها الفلاتر المستعادة حاليًا،
+        // وأي اختلاف يعيد التحميل الكامل كما كان.
+        DeliverySnapshot? snapshot = null;
+        try { AppState.TryTakeFromJson<DeliverySnapshot>(DeliverySnapshotKey, out snapshot); }
+        catch { snapshot = null; }
+
+        if (snapshot != null && snapshot.Fingerprint == DeliveryFingerprint())
+        {
+            _items       = snapshot.Items;
+            _summary     = snapshot.Summary;
+            _permStates  = snapshot.PermStates;
+            _schedStates = snapshot.SchedStates;
+            _progress    = snapshot.Progress;
+            _schedules   = snapshot.Schedules;
+            _loading     = false;
+            return;
+        }
+
+        _persistSubscription = AppState.RegisterOnPersisting(PersistDeliverySnapshot);
         await RefreshAsync();
+    }
+
+    // ─── ⚡ لقطة البناء المسبق ───────────────────────────────
+    private const string DeliverySnapshotKey = "sales-delivery-status-v1";
+    private PersistingComponentStateSubscription? _persistSubscription;
+
+    private sealed class DeliverySnapshot
+    {
+        public string Fingerprint { get; set; } = "";
+        public List<VwSalesDeliveryStatus> Items { get; set; } = new();
+        public DeliverySummaryDto Summary { get; set; } = new();
+        public Dictionary<int, DeliveryPermissionStateDto> PermStates { get; set; } = new();
+        public Dictionary<int, ScheduleChangePendingStateDto> SchedStates { get; set; } = new();
+        public Dictionary<int, DeliveryProgressSummaryDto> Progress { get; set; } = new();
+        public Dictionary<int, InvoiceScheduleSummaryDto> Schedules { get; set; } = new();
+    }
+
+    private string DeliveryFingerprint() => string.Join("|",
+        _from?.ToString("yyyy-MM-dd") ?? "-",
+        _to?.ToString("yyyy-MM-dd") ?? "-",
+        _dateFilterType ?? "",
+        _search ?? "",
+        _status ?? "");
+
+    private Task PersistDeliverySnapshot()
+    {
+        try
+        {
+            AppState.PersistAsJson(DeliverySnapshotKey, new DeliverySnapshot
+            {
+                Fingerprint  = DeliveryFingerprint(),
+                Items        = _items,
+                Summary      = _summary,
+                PermStates   = _permStates,
+                SchedStates  = _schedStates,
+                Progress     = _progress,
+                Schedules    = _schedules
+            });
+        }
+        catch { }
+        return Task.CompletedTask;
     }
 
     private async Task LoadPermissionsAsync()
@@ -582,6 +645,7 @@
 
     public void Dispose()
     {
+        _persistSubscription?.Dispose();
         _cts?.Cancel();
         _cts?.Dispose();
     }
@@ -598,19 +662,17 @@
 
         try
         {
-            var itemsTask   = DeliveryService.GetFilteredAsync(_from, _to, _dateFilterType, _search, _status);
-            var summaryTask = DeliveryService.GetSummaryAsync(_from, _to, _dateFilterType, _search, _status);
-
-            await Task.WhenAll(itemsTask, summaryTask);
+            // ⚡ تحميل واحد مشتق يغذي القائمة والملخص معًا بدل تحميلين كاملين
+            var (loadedItems, loadedSummary) = await DeliveryService.GetListAndSummaryAsync(_from, _to, _dateFilterType, _search, _status);
 
             if (token.IsCancellationRequested) return;
 
-            _items   = (await itemsTask)
+            _items   = loadedItems
                 .OrderBy(i => i.DeliveryStatus == StatusDelivered)   // غير المسلَّمة أولاً
                 .ThenBy(i => i.DueDate ?? DateTime.MaxValue)         // ثم الأقرب استحقاقاً
                 .ThenByDescending(i => i.TransactionId)
                 .ToList();
-            _summary = await summaryTask;
+            _summary = loadedSummary;
 
             // حالات إذن التسليم (طلبات معلقة / أذون ممنوحة)
             try
@@ -880,6 +942,13 @@
             _status = saved.Status;
             _debtFilter = string.IsNullOrWhiteSpace(saved.DebtFilter) ? "all" : saved.DebtFilter;
             _multiOnly = saved.MultiOnly;
+        }
+        catch (InvalidOperationException)
+        {
+            // ⚡ أثناء البناء المسبق لا يعمل JS فلا تُقرأ الحالة المحفوظة —
+            // نطبّق نفس افتراضي «أول فتح» (هذا الشهر) حتى تطابق بصمة لقطة
+            // البناء المسبق ما تستعيده الجلسة التفاعلية بلا حالة محفوظة.
+            (_from, _to) = PeriodRange("month");
         }
         catch { }
     }

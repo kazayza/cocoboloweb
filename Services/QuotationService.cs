@@ -874,46 +874,51 @@ if (canViewCost && quoteIds.Any())
             var today = DateTime.Today;
 
             // ✅ نجيب البيانات الخام بـ nullable casts
-            var raw = await query.Select(q => new
-            {
-                q.PartyId,
-                Total = (decimal?)q.TotalAmount,
-                Grand = q.GrandTotal,
-                Stat = q.Status,
-                InvId = q.InvoiceId,
-                Valid = q.ValidUntil
-            }).ToListAsync();
+            // ⚡ تجميع داخل قاعدة البيانات بدل تحميل كل العروض المطابقة
+            // وحساب الإحصائيات في الذاكرة — شروط كل رقم مطابقة لما كانت.
+            var agg = await query
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    Total = g.Count(),
+                    Converted = g.Count(q => q.InvoiceId != null),
+                    TotalValue = g.Sum(q => q.GrandTotal ?? (decimal?)q.TotalAmount ?? 0m),
+                    ConvertedValue = g.Sum(q => q.InvoiceId != null ? (q.GrandTotal ?? (decimal?)q.TotalAmount ?? 0m) : 0m),
+                    Draft = g.Count(q => q.Status == null || q.Status == "" || q.Status == QuotationStatuses.Draft),
+                    Sent = g.Count(q => q.Status == QuotationStatuses.Sent),
+                    Accepted = g.Count(q => q.Status == QuotationStatuses.Accepted),
+                    Rejected = g.Count(q => q.Status == QuotationStatuses.Rejected),
+                    SentBase = g.Count(q => q.InvoiceId != null
+                        || (q.Status != null && q.Status != "" && q.Status != QuotationStatuses.Draft)),
+                    Expired = g.Count(q => q.ValidUntil.HasValue && q.ValidUntil.Value < today && q.InvoiceId == null
+                        && (q.Status == null || q.Status == "" || q.Status == QuotationStatuses.Draft || q.Status == QuotationStatuses.Sent))
+                })
+                .FirstOrDefaultAsync();
 
-            // ✅ نحسب الإحصائيات في الذاكرة - مفيش أي مشكلة nulls
-            var total = raw.Count;
-            var distinctCustomers = raw.Select(x => x.PartyId).Distinct().Count();
-            var converted = raw.Count(x => x.InvId != null);
-            var totalValue = raw.Sum(x => x.Grand ?? x.Total ?? 0m);
-            var convertedValue = raw.Where(x => x.InvId != null).Sum(x => x.Grand ?? x.Total ?? 0m);
+            var total = agg?.Total ?? 0;
+            var converted = agg?.Converted ?? 0;
+            var totalValue = agg?.TotalValue ?? 0m;
+            var convertedValue = agg?.ConvertedValue ?? 0m;
 
+            // ⭐ العملاء المميزون — عدّ مميز داخل قاعدة البيانات أيضًا
+            var distinctCustomers = await query.Select(q => q.PartyId).Distinct().CountAsync();
             // ⭐ 12-ح5: تحويل العملاء — العميل مبيتكررش (5 فواتير = عميل واحد)
-            var convertedCustomers = raw.Where(x => x.InvId != null).Select(x => x.PartyId).Distinct().Count();
+            var convertedCustomers = await query.Where(q => q.InvoiceId != null).Select(q => q.PartyId).Distinct().CountAsync();
             // الفرص «المرسلة» = كل العروض عدا مسودة لم تُحوّل (مسودة اتحولت = فرصة حقيقية حصلت)
-            var sentBase = raw.Count(x => x.InvId != null
-                || (!string.IsNullOrEmpty(x.Stat) && x.Stat != QuotationStatuses.Draft));
+            var sentBase = agg?.SentBase ?? 0;
 
             var stats = new QuotationStatsDto
             {
                 TotalCount = total,
                 DistinctCustomersCount = distinctCustomers,
                 TotalValue = totalValue,
-                DraftCount = raw.Count(x => string.IsNullOrEmpty(x.Stat) || x.Stat == QuotationStatuses.Draft),
-                SentCount = raw.Count(x => x.Stat == QuotationStatuses.Sent),
-                AcceptedCount = raw.Count(x => x.Stat == QuotationStatuses.Accepted),
-                RejectedCount = raw.Count(x => x.Stat == QuotationStatuses.Rejected),
+                DraftCount = agg?.Draft ?? 0,
+                SentCount = agg?.Sent ?? 0,
+                AcceptedCount = agg?.Accepted ?? 0,
+                RejectedCount = agg?.Rejected ?? 0,
                 ConvertedCount = converted,
                 ConvertedValue = convertedValue,
-                ExpiredCount = raw.Count(x => x.Valid.HasValue
-                                              && x.Valid.Value < today
-                                              && x.InvId == null
-                                              && (string.IsNullOrEmpty(x.Stat)
-                                                  || x.Stat == QuotationStatuses.Draft
-                                                  || x.Stat == QuotationStatuses.Sent)),
+                ExpiredCount = agg?.Expired ?? 0,
                 ConversionRate = total == 0 ? 0 : Math.Round(((decimal)converted / total) * 100, 1),
                 ConvertedCustomersCount = convertedCustomers,
                 CustomerConversionRate = distinctCustomers == 0 ? 0 : Math.Round((decimal)convertedCustomers / distinctCustomers * 100, 1),

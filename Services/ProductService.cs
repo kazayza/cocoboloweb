@@ -59,50 +59,46 @@ public class ProductService : IProductService
 
     private const string AlternativeDeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على بدائل المصنع.";
 
-        public async Task<List<ProductListDto>> GetProductsAsync(string? search, int? branchId = null, int? warehouseId = null)
+    // ⚡ استعلام القاعدة الموحّد لقائمة المنتجات (منتج ⋈ عميل اختياري) بإسقاط
+    // مباشر إلى DTO — الإثراء (مخزون/أقدم PDF/تاريخ التسعير/زمن الاستجابة) يُحسب
+    // لاحقًا للصفوف المطلوبة فقط عبر EnrichProductsAsync.
+    private IQueryable<ProductListDto> BuildProductRowsQuery()
     {
-        var query = from p in _context.Products.AsNoTracking()
-                    join c in _context.Parties.AsNoTracking()
-                        on p.Customer equals c.PartyId into pc
-                    from customer in pc.DefaultIfEmpty()
-                    select new
-                    {
-                        p.ProductId,
-                        p.ProductName,
-                        p.ProductDescription,
-                        p.Customer,
-                        CustomerName = customer != null ? customer.PartyName : null,
-                        p.PricingType,
-                        p.PricingStatusId,
-                        p.SuggestedSalePriceCClass,
-                        p.SuggestedSalePrice,
-                        p.SuggestedSalePriceElite,
-                        p.PdfPath,
-                        p.IsWebsite,
-                        p.CreatedAt
-                    };
+        return from p in _context.Products.AsNoTracking()
+               join c in _context.Parties.AsNoTracking()
+                   on p.Customer equals c.PartyId into pc
+               from customer in pc.DefaultIfEmpty()
+               select new ProductListDto
+               {
+                   ProductId = p.ProductId,
+                   ProductName = p.ProductName,
+                   ProductDescription = p.ProductDescription,
+                   Customer = p.Customer,
+                   CustomerName = customer != null ? customer.PartyName : null,
+                   PricingType = p.PricingType,
+                   PricingStatusId = p.PricingStatusId,
+                   SuggestedSalePriceCClass = p.SuggestedSalePriceCClass,
+                   SuggestedSalePrice = p.SuggestedSalePrice,
+                   SuggestedSalePriceElite = p.SuggestedSalePriceElite,
+                   PdfPath = p.PdfPath,
+                   IsWebsite = p.IsWebsite,
+                   CreatedAt = p.CreatedAt
+               };
+    }
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            search = search.Trim();
+    // ⚡ إثراء صفوف محمّلة: نفس الاستعلامات الثلاثة ونفس الاشتقاق الذي كان يتم
+    // على القائمة كاملة — الآن على معرفات الصفوف المطلوبة فقط.
+    private async Task<List<ProductListDto>> EnrichProductsAsync(List<ProductListDto> rows, int? branchId, int? warehouseId)
+    {
+        if (rows.Count == 0) return rows;
 
-            query = query.Where(x =>
-                x.ProductId.ToString().Contains(search) ||
-                x.ProductName.Contains(search) ||
-                (x.CustomerName != null && x.CustomerName.Contains(search))
-            );
-        }
-
-        var rawProducts = await query
-            .OrderByDescending(x => x.ProductId)
-            .ToListAsync();
-
-        var productIds = rawProducts.Select(p => p.ProductId).ToList();
+        var productIds = rows.Select(p => p.ProductId).ToList();
 
         var idsWithOldPdf = await _context.Products
             .Where(p => p.Pdffile != null && productIds.Contains(p.ProductId))
             .Select(p => p.ProductId)
             .ToListAsync();
+        var oldPdfSet = new HashSet<int>(idsWithOldPdf);
 
         var stockQuery = _context.StockLevels
             .AsNoTracking()
@@ -127,7 +123,7 @@ public class ProductService : IProductService
             .ToDictionaryAsync(x => x.ProductId, x => x.PricedAt);
 
         var now = DateTime.Now;
-        var products = rawProducts.Select(p =>
+        foreach (var p in rows)
         {
             DateTime? pricedAt = factoryPricedDates.TryGetValue(p.ProductId, out var dt) ? dt : null;
             if (!pricedAt.HasValue && (p.PricingStatusId == 3 ||
@@ -167,33 +163,177 @@ public class ProductService : IProductService
                 }
             }
 
-            return new ProductListDto
-            {
-                ProductId = p.ProductId,
-                ProductName = p.ProductName,
-                ProductDescription = p.ProductDescription,
-                Customer = p.Customer,
-                CustomerName = p.CustomerName,
-                PricingType = p.PricingType,
-                PricingStatusId = p.PricingStatusId,
-                SuggestedSalePriceCClass = p.SuggestedSalePriceCClass,
-                SuggestedSalePrice = p.SuggestedSalePrice,
-                SuggestedSalePriceElite = p.SuggestedSalePriceElite,
-                PdfPath = p.PdfPath,
-                IsWebsite = p.IsWebsite,
-                HasOldPdf = idsWithOldPdf.Contains(p.ProductId),
-                StockQuantity = stockMap.TryGetValue(p.ProductId, out var qty) ? qty : 0,
-                CreatedAt = p.CreatedAt,
-                FactoryPricedAt = pricedAt,
-                ResponseTimeText = delayText,
-                ResponseTimeClass = delayClass
-            };
-        });
+            p.HasOldPdf = oldPdfSet.Contains(p.ProductId);
+            p.StockQuantity = stockMap.TryGetValue(p.ProductId, out var qty) ? qty : 0;
+            p.FactoryPricedAt = pricedAt;
+            p.ResponseTimeText = delayText;
+            p.ResponseTimeClass = delayClass;
+        }
+
+        return rows;
+    }
+
+    // ⭐ فلتر نطاق الفرع/المخزن داخل SQL بنفس معنى الفلتر اليدوي في GetProductsAsync
+    // حرفيًا: منتج العميل يبقى دائمًا، وغيره يحتاج رصيد مخزون موجبًا داخل النطاق
+    // (غياب صفوف المخزون = مجموع فارغ = لا يبقى، كما كان qty = 0).
+    private IQueryable<ProductListDto> ApplyStockScope(IQueryable<ProductListDto> query, int? branchId, int? warehouseId)
+    {
+        if (warehouseId.HasValue)
+        {
+            var wid = warehouseId.Value;
+            return query.Where(x => x.Customer.HasValue
+                || _context.StockLevels.Where(s => s.ProductId == x.ProductId && s.WarehouseId == wid)
+                    .Sum(s => (int?)s.Quantity) > 0);
+        }
+
+        if (branchId.HasValue)
+        {
+            var bid = branchId.Value;
+            return query.Where(x => x.Customer.HasValue
+                || _context.StockLevels.Where(s => s.ProductId == x.ProductId && s.Warehouse.BranchId == bid)
+                    .Sum(s => (int?)s.Quantity) > 0);
+        }
+
+        return query;
+    }
+
+    // فلاتر الشاشة (حالة التسعير/الملكية/المسعّرة) كتعبيرات SQL — بنفس معاني
+    // فلاتر الذاكرة في الشاشة حرفيًا (الأسعار الفارغة ليست «مسعّرة» ولا تُبقي
+    // صف «غير المسعّر» خارجًا كما يفعل HasAnySalePrice).
+    private static IQueryable<ProductListDto> ApplyScreenFilters(IQueryable<ProductListDto> query, int? pricingStatusId, string? ownership, string? statFilter)
+    {
+        if (pricingStatusId.HasValue)
+            query = query.Where(x => x.PricingStatusId == pricingStatusId.Value);
+
+        if (ownership == "showroom")
+            query = query.Where(x => !x.Customer.HasValue && !x.IsWebsite);
+        else if (ownership == "linked")
+            query = query.Where(x => x.Customer.HasValue);
+        else if (ownership == "website")
+            query = query.Where(x => x.IsWebsite);
+
+        if (statFilter == "priced")
+            query = query.Where(x => x.SuggestedSalePriceCClass > 0 || x.SuggestedSalePrice > 0 || x.SuggestedSalePriceElite > 0);
+        else if (statFilter == "unpriced")
+            query = query.Where(x => (x.SuggestedSalePriceCClass ?? 0) <= 0 && (x.SuggestedSalePrice ?? 0) <= 0 && (x.SuggestedSalePriceElite ?? 0) <= 0);
+
+        return query;
+    }
+
+        public async Task<List<ProductListDto>> GetProductsAsync(string? search, int? branchId = null, int? warehouseId = null)
+    {
+        var query = BuildProductRowsQuery();
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            search = search.Trim();
+
+            query = query.Where(x =>
+                x.ProductId.ToString().Contains(search) ||
+                x.ProductName.Contains(search) ||
+                (x.CustomerName != null && x.CustomerName.Contains(search))
+            );
+        }
+
+        var rawProducts = await query
+            .OrderByDescending(x => x.ProductId)
+            .ToListAsync();
+
+        var products = await EnrichProductsAsync(rawProducts, branchId, warehouseId);
 
         if (branchId.HasValue || warehouseId.HasValue)
-            products = products.Where(p => p.StockQuantity > 0 || p.Customer.HasValue);   // ⭐ منتجات العميل تُصنع بأمر تشغيل (غالبًا بلا مخزون) — لا تُقصى بفلتر مخزون الفرع (إصلاح فلتر «مرتبطة بعميل»)
+            products = products.Where(p => p.StockQuantity > 0 || p.Customer.HasValue).ToList();   // ⭐ منتجات العميل تُصنع بأمر تشغيل (غالبًا بلا مخزون) — لا تُقصى بفلتر مخزون الفرع (إصلاح فلتر «مرتبطة بعميل»)
 
-        return products.ToList();
+        return products;
+    }
+
+    // ⚡ إحصائيات القائمة بتجميع واحد داخل قاعدة البيانات على نطاق الفرع/المخزن
+    // (نفس مجموعة GetProductsAsync بعد فلتر النطاق — بلا فلاتر الشاشة كما كانت
+    // الشاشة تحسبها على القائمة الكاملة).
+    public async Task<ProductListStatsDto> GetProductsStatsAsync(int? branchId = null, int? warehouseId = null)
+    {
+        var query = ApplyStockScope(BuildProductRowsQuery(), branchId, warehouseId);
+
+        var agg = await query
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Total = g.Count(),
+                Priced = g.Count(x => x.SuggestedSalePriceCClass > 0 || x.SuggestedSalePrice > 0 || x.SuggestedSalePriceElite > 0),
+                Showroom = g.Count(x => !x.Customer.HasValue && !x.IsWebsite),
+                Linked = g.Count(x => x.Customer.HasValue),
+                Website = g.Count(x => x.IsWebsite)
+            })
+            .FirstOrDefaultAsync();
+
+        return new ProductListStatsDto
+        {
+            Total = agg?.Total ?? 0,
+            Priced = agg?.Priced ?? 0,
+            NoPrice = (agg?.Total ?? 0) - (agg?.Priced ?? 0),
+            Showroom = agg?.Showroom ?? 0,
+            LinkedToCustomer = agg?.Linked ?? 0,
+            Website = agg?.Website ?? 0
+        };
+    }
+
+    // ⚡ صفحة منتجات حقيقية من الخادم: الفرز (الكود تنازليًا) والفلاتر والتصفح
+    // داخل قاعدة البيانات، والإثراء لعناصر الصفحة فقط.
+    public async Task<ProductsPageResultDto> GetProductsPageAsync(int? branchId, int? warehouseId, int? pricingStatusId, string? ownership, string? statFilter, string? searchText, int pageNumber, int pageSize)
+    {
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            // البحث العربي المطبّع (ContainsArabic) لا يُترجم إلى SQL — نجلب
+            // المرشحين بباقي الفلاتر من القاعدة ثم نطابق ونصفّح في الذاكرة
+            // بنفس منطق الشاشة القديم حرفيًا.
+            var all = await GetProductsFilteredAsync(branchId, warehouseId, pricingStatusId, ownership, statFilter, searchText);
+            return new ProductsPageResultDto
+            {
+                Items = all.Skip((pageNumber - 1) * pageSize).Take(pageSize).ToList(),
+                TotalCount = all.Count
+            };
+        }
+
+        var query = ApplyStockScope(
+            ApplyScreenFilters(BuildProductRowsQuery(), pricingStatusId, ownership, statFilter),
+            branchId, warehouseId);
+
+        var total = await query.CountAsync();
+        var rows = await query
+            .OrderByDescending(x => x.ProductId)
+            .Skip((pageNumber - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync();
+
+        var items = await EnrichProductsAsync(rows, branchId, warehouseId);
+        return new ProductsPageResultDto { Items = items, TotalCount = total };
+    }
+
+    // ⚡ كل المنتجات المطابقة للفلاتر بلا تصفح (لمسار البحث العربي والتصدير) —
+    // نفس مجموعة الشاشة القديمة ونفس ترتيبها حرفيًا.
+    public async Task<List<ProductListDto>> GetProductsFilteredAsync(int? branchId, int? warehouseId, int? pricingStatusId, string? ownership, string? statFilter, string? searchText)
+    {
+        var query = ApplyScreenFilters(BuildProductRowsQuery(), pricingStatusId, ownership, statFilter);
+
+        var rows = await query
+            .OrderByDescending(x => x.ProductId)
+            .ToListAsync();
+
+        var products = await EnrichProductsAsync(rows, branchId, warehouseId);
+
+        IEnumerable<ProductListDto> result = products;
+        if (branchId.HasValue || warehouseId.HasValue)
+            result = result.Where(p => p.StockQuantity > 0 || p.Customer.HasValue);
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            result = result.Where(p =>
+                (p.ProductName != null && p.ProductName.ContainsArabic(searchText)) ||
+                (p.CustomerName != null && p.CustomerName.ContainsArabic(searchText)) ||
+                p.ProductId.ToString().Contains(searchText));
+        }
+
+        return result.ToList();
     }
 
     public async Task<List<ProductStockLocationDto>> GetProductStockLocationsAsync(int productId)

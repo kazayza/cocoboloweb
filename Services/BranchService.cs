@@ -6,18 +6,19 @@ namespace COCOBOLOERPNEW.Services;
 
 public class BranchService : IBranchService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
 
-    public BranchService(db24804Context db, IAuditService audit)
+    public BranchService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _audit = audit;
     }
 
     public async Task<List<BranchListDto>> GetBranchesAsync()
     {
-        return await _db.Branches
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Branches
             .AsNoTracking()
             .OrderByDescending(x => x.IsActive)
             .ThenBy(x => x.BranchNameAr)
@@ -40,7 +41,8 @@ public class BranchService : IBranchService
 
     public async Task<BranchFormDto?> GetBranchForEditAsync(int branchId)
     {
-        return await _db.Branches
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Branches
             .AsNoTracking()
             .Where(x => x.BranchId == branchId)
             .Select(x => new BranchFormDto
@@ -59,7 +61,8 @@ public class BranchService : IBranchService
 
     public async Task<List<Employee>> GetManagersAsync()
     {
-        return await _db.Employees
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Employees
             .AsNoTracking()
             .Where(x => x.Status == "نشط")
             .OrderBy(x => x.FullName)
@@ -75,6 +78,7 @@ public class BranchService : IBranchService
 
     public async Task<(bool Success, string Message, int? BranchId)> SaveBranchAsync(BranchFormDto dto, string currentUserName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var code = dto.BranchCode?.Trim();
         var nameAr = dto.BranchNameAr?.Trim();
 
@@ -86,14 +90,14 @@ public class BranchService : IBranchService
 
         code = code.ToUpperInvariant();
 
-        var duplicateCode = await _db.Branches
+        var duplicateCode = await db.Branches
             .AsNoTracking()
             .AnyAsync(x => x.BranchCode == code && x.BranchId != dto.BranchId);
 
         if (duplicateCode)
             return (false, "كود الفرع مستخدم بالفعل.", null);
 
-        var duplicateName = await _db.Branches
+        var duplicateName = await db.Branches
             .AsNoTracking()
             .AnyAsync(x => x.BranchNameAr == nameAr && x.BranchId != dto.BranchId);
 
@@ -112,11 +116,11 @@ public class BranchService : IBranchService
                 CreatedBy = currentUserName,
                 IsActive = true
             };
-            _db.Branches.Add(entity);
+            db.Branches.Add(entity);
         }
         else
         {
-            entity = await _db.Branches.FirstOrDefaultAsync(x => x.BranchId == dto.BranchId)
+            entity = await db.Branches.FirstOrDefaultAsync(x => x.BranchId == dto.BranchId)
                 ?? throw new Exception("الفرع غير موجود.");
 
             oldData = new
@@ -140,7 +144,7 @@ public class BranchService : IBranchService
         entity.ManagerEmployeeId = dto.ManagerEmployeeId;
         entity.IsActive = dto.IsActive;
 
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new
         {
@@ -167,14 +171,15 @@ public class BranchService : IBranchService
 
     public async Task<(bool Success, string Message)> ToggleBranchStatusAsync(int branchId, bool isActive, string currentUserName)
     {
-        var entity = await _db.Branches.FirstOrDefaultAsync(x => x.BranchId == branchId);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var entity = await db.Branches.FirstOrDefaultAsync(x => x.BranchId == branchId);
         if (entity == null)
             return (false, "الفرع غير موجود.");
 
         var oldData = new { entity.BranchId, entity.IsActive };
 
         entity.IsActive = isActive;
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
 
         var newData = new { entity.BranchId, entity.IsActive };
 
@@ -194,7 +199,8 @@ public class BranchService : IBranchService
     // ============================================================
     public async Task<List<BranchOptionDto>> GetBranchesForFilterAsync()
     {
-        return await _db.Branches
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.Branches
             .AsNoTracking()
             .Where(x => x.IsActive)
             .OrderBy(x => x.BranchNameAr)

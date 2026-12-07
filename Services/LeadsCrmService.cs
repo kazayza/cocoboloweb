@@ -973,16 +973,31 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
             query = query.Where(l => l.CreatedAt <= filter.DateTo.Value);
     }
 
-    var leadsData = await query
-        .Select(l => new
+    // ⚡ تجميع واحد داخل قاعدة البيانات بكل العدّادات بدل تحميل كل الصفوف
+    // المطابقة وعدّها في الذاكرة — شروط كل عدّاد مطابقة لما كانت حرفيًا.
+    var agg = await query
+        .GroupBy(_ => 1)
+        .Select(g => new
         {
-            l.LeadStatus,
-            l.IsDuplicate,
-            l.IsConverted,
-            l.LastContactDate,
-            l.CreatedAt
+            Total = g.Count(),
+            New = g.Count(l => l.LeadStatus == "جديد"),
+            Assigned = g.Count(l => l.LeadStatus == "تم الإسناد"),
+            Contacted = g.Count(l => l.LeadStatus == "تم التواصل"),
+            Qualified = g.Count(l => l.LeadStatus == "مؤهل"),
+            Converted = g.Count(l => l.LeadStatus == "محول"),
+            Rejected = g.Count(l => l.LeadStatus == "مرفوض"),
+            LateFollowUp = g.Count(l =>
+                !l.IsConverted &&
+                l.LeadStatus != "محول" &&
+                l.LeadStatus != "مرفوض" &&
+                !l.LastContactDate.HasValue &&
+                l.CreatedAt <= lateCutoff),
+            Duplicate = g.Count(l => l.IsDuplicate),
+            Today = g.Count(l => l.CreatedAt >= today),
+            ThisWeek = g.Count(l => l.CreatedAt >= weekStart),
+            ThisMonth = g.Count(l => l.CreatedAt >= monthStart)
         })
-        .ToListAsync();
+        .FirstOrDefaultAsync();
 
     var campaignData = await query
         .Where(l => l.CampaignName != null)
@@ -1009,23 +1024,18 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
 
     return new LeadsCrmStatsDto
     {
-        TotalLeads = leadsData.Count,
-        NewLeads = leadsData.Count(l => l.LeadStatus == "جديد"),
-        AssignedLeads = leadsData.Count(l => l.LeadStatus == "تم الإسناد"),
-        ContactedLeads = leadsData.Count(l => l.LeadStatus == "تم التواصل"),
-        QualifiedLeads = leadsData.Count(l => l.LeadStatus == "مؤهل"),
-        ConvertedLeads = leadsData.Count(l => l.LeadStatus == "محول"),
-        RejectedLeads = leadsData.Count(l => l.LeadStatus == "مرفوض"),
-        LateFollowUpLeads = leadsData.Count(l =>
-            !l.IsConverted &&
-            l.LeadStatus != "محول" &&
-            l.LeadStatus != "مرفوض" &&
-            !l.LastContactDate.HasValue &&
-            l.CreatedAt <= lateCutoff),
-        DuplicateLeads = leadsData.Count(l => l.IsDuplicate),
-        TodayLeads = leadsData.Count(l => l.CreatedAt >= today),
-        ThisWeekLeads = leadsData.Count(l => l.CreatedAt >= weekStart),
-        ThisMonthLeads = leadsData.Count(l => l.CreatedAt >= monthStart),
+        TotalLeads = agg?.Total ?? 0,
+        NewLeads = agg?.New ?? 0,
+        AssignedLeads = agg?.Assigned ?? 0,
+        ContactedLeads = agg?.Contacted ?? 0,
+        QualifiedLeads = agg?.Qualified ?? 0,
+        ConvertedLeads = agg?.Converted ?? 0,
+        RejectedLeads = agg?.Rejected ?? 0,
+        LateFollowUpLeads = agg?.LateFollowUp ?? 0,
+        DuplicateLeads = agg?.Duplicate ?? 0,
+        TodayLeads = agg?.Today ?? 0,
+        ThisWeekLeads = agg?.ThisWeek ?? 0,
+        ThisMonthLeads = agg?.ThisMonth ?? 0,
         ByCampaign = campaignData,
         ByPlatform = platformData
     };

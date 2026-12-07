@@ -21,6 +21,7 @@
 @inject ISnackbar                Snackbar
 @inject IJSRuntime               JS
 @inject ISalesDeliveryStatusService DeliveryService
+@inject PersistentComponentState AppState
 
 <PageTitle>الرئيسية — COCOBOLO ERP</PageTitle>
 
@@ -2736,6 +2737,21 @@ else
                 AddInspection  = user.HasClaim("Permission", "frmInspectionCharge:Add")  || user.IsInRole("Admin"),
             };
 
+            // ⚡ إعادة استخدام نتيجة البناء المسبق: الصفحة تُبنى مرتين (بناء
+            // مسبق ثم تفاعلي) فكانت كل استعلامات التحميل تُنفَّذ مرتين في كل
+            // فتح — اللقطة تحمل بيانات البناء الأول فلا يُعاد أي استعلام.
+            HomeSnapshot? snapshot = null;
+            try { AppState.TryTakeFromJson<HomeSnapshot>(HomeSnapshotKey, out snapshot); }
+            catch { snapshot = null; }
+
+            if (snapshot != null)
+            {
+                ApplyHomeSnapshot(snapshot);
+                return;
+            }
+
+            _persistSubscription = AppState.RegisterOnPersisting(PersistHomeSnapshot);
+
             // تحميلات آمنة بالتوازي (كل واحدة تستخدم DbContext مستقل من الـ Factory)
             await Task.WhenAll(
                 LoadRecentInvoices(),
@@ -2759,6 +2775,96 @@ else
         {
             _isLoading = false;
         }
+    }
+
+    // ─── ⚡ لقطة البناء المسبق ────────────────────────────────────
+    private const string HomeSnapshotKey = "home-page-v1";
+    private PersistingComponentStateSubscription? _persistSubscription;
+
+    private sealed class HomeSnapshot
+    {
+        public KpiData Kpi { get; set; } = new();
+        public List<RecentInvoice> RecentInvoices { get; set; } = new();
+        public List<RecentQuote> RecentQuotes { get; set; } = new();
+        public List<SliceData> QuotesDonut { get; set; } = new();
+        public List<AttentionItem> AttentionItems { get; set; } = new();
+        public List<PriorityItem> PriorityItems { get; set; } = new();
+        public List<DayData> SalesChart { get; set; } = new();
+        public List<DayData> ExpensesChart { get; set; } = new();
+        public int ChartRenderKey { get; set; }
+        public DeliveryWidgetData DeliveryWidget { get; set; } = new();
+        public FinanceWidgetData FinanceWidget { get; set; } = new();
+        public List<UpcomingDeliveryAppointmentDto> UpcomingDeliveries { get; set; } = new();
+        public List<Notification> Notifications { get; set; } = new();
+        public int UnreadNotifications { get; set; }
+        public CrmWidgetData CrmWidget { get; set; } = new();
+        public CrmTeamWidgetData CrmTeamWidget { get; set; } = new();
+        public List<CrmTeamMemberItem> CrmTeamMembers { get; set; } = new();
+        public List<TaskListDto> CrmUpcomingTasks { get; set; } = new();
+        public MyTasksSummaryDto MyTasksSummary { get; set; } = new();
+        public bool MyTasksLoaded { get; set; }
+        public bool CrmHomeLoadFailed { get; set; }
+        public bool CrmTeamLoadFailed { get; set; }
+    }
+
+    private void ApplyHomeSnapshot(HomeSnapshot s)
+    {
+        _kpi                 = s.Kpi;
+        _recentInvoices      = s.RecentInvoices;
+        _recentQuotes        = s.RecentQuotes;
+        _quotesDonut         = s.QuotesDonut;
+        _attentionItems      = s.AttentionItems;
+        _priorityItems       = s.PriorityItems;
+        _salesChart          = s.SalesChart;
+        _expensesChart       = s.ExpensesChart;
+        _chartRenderKey      = s.ChartRenderKey;
+        _deliveryWidget      = s.DeliveryWidget;
+        _financeWidget       = s.FinanceWidget;
+        _upcomingDeliveries  = s.UpcomingDeliveries;
+        _notifications       = s.Notifications;
+        _unreadNotifications = s.UnreadNotifications;
+        _crmWidget           = s.CrmWidget;
+        _crmTeamWidget       = s.CrmTeamWidget;
+        _crmTeamMembers      = s.CrmTeamMembers;
+        _crmUpcomingTasks    = s.CrmUpcomingTasks;
+        _myTasksSummary      = s.MyTasksSummary;
+        _myTasksLoaded       = s.MyTasksLoaded;
+        _crmHomeLoadFailed   = s.CrmHomeLoadFailed;
+        _crmTeamLoadFailed   = s.CrmTeamLoadFailed;
+    }
+
+    private Task PersistHomeSnapshot()
+    {
+        try
+        {
+            AppState.PersistAsJson(HomeSnapshotKey, new HomeSnapshot
+            {
+                Kpi                 = _kpi,
+                RecentInvoices      = _recentInvoices,
+                RecentQuotes        = _recentQuotes,
+                QuotesDonut         = _quotesDonut,
+                AttentionItems      = _attentionItems,
+                PriorityItems       = _priorityItems,
+                SalesChart          = _salesChart,
+                ExpensesChart       = _expensesChart,
+                ChartRenderKey      = _chartRenderKey,
+                DeliveryWidget      = _deliveryWidget,
+                FinanceWidget       = _financeWidget,
+                UpcomingDeliveries  = _upcomingDeliveries,
+                Notifications       = _notifications,
+                UnreadNotifications = _unreadNotifications,
+                CrmWidget           = _crmWidget,
+                CrmTeamWidget       = _crmTeamWidget,
+                CrmTeamMembers      = _crmTeamMembers,
+                CrmUpcomingTasks    = _crmUpcomingTasks,
+                MyTasksSummary      = _myTasksSummary,
+                MyTasksLoaded       = _myTasksLoaded,
+                CrmHomeLoadFailed   = _crmHomeLoadFailed,
+                CrmTeamLoadFailed   = _crmTeamLoadFailed
+            });
+        }
+        catch { }
+        return Task.CompletedTask;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -2800,7 +2906,11 @@ else
         }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
     }
 
-    public void Dispose() => _refreshTimer?.Dispose();
+    public void Dispose()
+    {
+        _persistSubscription?.Dispose();
+        _refreshTimer?.Dispose();
+    }
 
     // ── Quick Links ────────────────────────────────────────────────
     private List<QuickLink> BuildQuickLinks()
@@ -3406,10 +3516,12 @@ if (_p.ViewQuotes)
             _crmWidget.IsEmployeeLinked = employeeId.HasValue;
             _crmWidget.EmployeeId = employeeId;
 
+            // ⚡ الودجت يجمع عدّاداته على كل المهام المفتوحة (لي ولفريقي) —
+            // يطلب المجموعة كاملة صراحة كما كانت تصله دائمًا.
             var result = await TaskService.GetTasksAsync(new TaskFilterDto
             {
                 PageNumber = 1,
-                PageSize = 5000,
+                PageSize = 50000,
                 SortBy = "DueDate",
                 SortDescending = false
             });
@@ -3897,12 +4009,20 @@ if (_p.ViewQuotes)
 
     private class KpiData
     {
-        public decimal SalesThisMonth, SalesGrowth, CashBalance, ExpensesThisMonth;
-        public int     QuotesTotal, QuotesPending;
-        public int     CustomersTotal, CustomersActive;
-        public int     ProductsTotal, ProductsPendingPrice;
-        public int     EmployeesTotal;
-        public int ComplaintsThisMonth, ComplaintsActive;
+        // ⚡ خصائص لا حقول: حتى تُحفظ وتُستعاد في لقطة البناء المسبق (JSON)
+        public decimal SalesThisMonth { get; set; }
+        public decimal SalesGrowth { get; set; }
+        public decimal CashBalance { get; set; }
+        public decimal ExpensesThisMonth { get; set; }
+        public int     QuotesTotal { get; set; }
+        public int     QuotesPending { get; set; }
+        public int     CustomersTotal { get; set; }
+        public int     CustomersActive { get; set; }
+        public int     ProductsTotal { get; set; }
+        public int     ProductsPendingPrice { get; set; }
+        public int     EmployeesTotal { get; set; }
+        public int ComplaintsThisMonth { get; set; }
+        public int ComplaintsActive { get; set; }
     }
 
     private class RecentInvoice

@@ -7,7 +7,7 @@
 @using COCOBOLOERPNEW.Services
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Components.Authorization
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 
@@ -348,11 +348,12 @@
 
     private async Task LoadPermissions()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         _isLoading = true;
         _isError = false;
         try
         {
-            _allPermissions = await Db.Permissions.AsNoTracking().OrderBy(p => p.Category).ThenBy(p => p.PermissionName).ToListAsync();
+            _allPermissions = await db.Permissions.AsNoTracking().OrderBy(p => p.Category).ThenBy(p => p.PermissionName).ToListAsync();
             ApplyFilters();
         }
         catch (Exception ex)
@@ -362,7 +363,7 @@
         }
         try
         {
-            _usage = await Db.UserPermissions.AsNoTracking()
+            _usage = await db.UserPermissions.AsNoTracking()
                 .GroupBy(up => up.PermissionId)
                 .Select(g => new { g.Key, Count = g.Select(x => x.UserId).Distinct().Count() })
                 .ToDictionaryAsync(x => x.Key, x => x.Count);
@@ -476,9 +477,10 @@
         _isSaving = true;
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
             if (_editingPermission != null)
             {
-                var entity = await Db.Permissions.FirstOrDefaultAsync(p => p.PermissionId == _editingPermission.PermissionId);
+                var entity = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionId == _editingPermission.PermissionId);
                 if (entity == null) { _formError = "الصلاحية غير موجودة."; return; }
                 entity.PermissionName = name;
                 entity.FormName = form;
@@ -487,7 +489,7 @@
             }
             else
             {
-                Db.Permissions.Add(new Permission
+                db.Permissions.Add(new Permission
                 {
                     PermissionName = name,
                     FormName = form,
@@ -497,7 +499,7 @@
                     CreatedAt = DateTime.Now
                 });
             }
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             CloseForm();
             _isError = false;
             _message = "تم حفظ الصلاحية";
@@ -531,11 +533,12 @@
         }
         try
         {
-            var entity = await Db.Permissions.FirstOrDefaultAsync(p => p.PermissionId == _permToDelete.PermissionId);
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var entity = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionId == _permToDelete.PermissionId);
             if (entity != null)
             {
-                Db.Permissions.Remove(entity);
-                await Db.SaveChangesAsync();
+                db.Permissions.Remove(entity);
+                await db.SaveChangesAsync();
             }
             _isError = false;
             _message = "تم حذف الصلاحية";

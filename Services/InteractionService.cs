@@ -7,17 +7,18 @@ namespace COCOBOLOERPNEW.Services;
 
 public class InteractionService : IInteractionService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IHttpContextAccessor _http;
     private readonly RecoveryService _recovery;
 
-    public InteractionService(db24804Context db, IHttpContextAccessor http, RecoveryService recovery)
-    { _db = db; _http = http; _recovery = recovery; }
+    public InteractionService(IDbContextFactory<db24804Context> dbFactory, IHttpContextAccessor http, RecoveryService recovery)
+    { _dbFactory = dbFactory; _http = http; _recovery = recovery; }
 
     public async Task<PagedResult<InteractionListDto>> GetInteractionsAsync(InteractionFilterDto filter)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var crmAccess = _http.GetCrmAccessFrom();
-        var query = _db.VwCustomerInteractions.AsNoTracking().AsQueryable();
+        var query = db.VwCustomerInteractions.AsNoTracking().AsQueryable();
 
         if (crmAccess.HasValue)
             query = query.Where(i => i.InteractionDate >= crmAccess.Value);
@@ -26,7 +27,7 @@ public class InteractionService : IInteractionService
         var kind = B2bViewScope.KindOf(_http?.HttpContext?.User);
         if (kind != B2bViewScope.Kind.All)
         {
-            var b2b = await B2bViewScope.ResolveB2bAsync(_db);
+            var b2b = await B2bViewScope.ResolveB2bAsync(db);
             switch (kind)
             {
                 case B2bViewScope.Kind.ExcludeB2B:
@@ -36,14 +37,14 @@ public class InteractionService : IInteractionService
                     query = query.Where(i => b2b.PartyIds.Contains(i.PartyId) || b2b.OpportunityIds.Contains(i.OpportunityId));
                     break;
                 case B2bViewScope.Kind.OwnB2B:
-                    var emp = await B2bViewScope.ResolveEmployeeIdAsync(_db, _http?.HttpContext?.User);
+                    var emp = await B2bViewScope.ResolveEmployeeIdAsync(db, _http?.HttpContext?.User);
                     if (emp <= 0)
                     {
                         query = query.Where(i => false);
                     }
                     else
                     {
-                        var ownOpps = await B2bViewScope.ResolveOwnB2bOpportunitiesAsync(_db, b2b.PartyIds, emp);
+                        var ownOpps = await B2bViewScope.ResolveOwnB2bOpportunitiesAsync(db, b2b.PartyIds, emp);
                         query = query.Where(i =>
                             ownOpps.Contains(i.OpportunityId)
                             || (b2b.PartyIds.Contains(i.PartyId) && i.EmployeeId == emp));
@@ -118,7 +119,8 @@ public class InteractionService : IInteractionService
 
     public async Task<List<InteractionListDto>> GetByOpportunityAsync(int opportunityId)
     {
-        return await _db.VwCustomerInteractions.AsNoTracking()
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await db.VwCustomerInteractions.AsNoTracking()
             .Where(i => i.OpportunityId == opportunityId)
             .OrderByDescending(i => i.InteractionDate).ThenByDescending(i => i.InteractionId)
             .Select(i => new InteractionListDto
@@ -136,9 +138,9 @@ public class InteractionService : IInteractionService
     }
 
     /// <summary>🏢 هل يمكن للمستخدم الحالي تسجيل/تغيير صفوف على فرصة/عميل B2B؟</summary>
-    private async Task<bool> CanWriteOnB2bOpportunityAsync(SalesOpportunity opp)
+    private async Task<bool> CanWriteOnB2bOpportunityAsync(db24804Context db, SalesOpportunity opp)
     {
-        var isB2bParty = await _db.Parties.AsNoTracking()
+        var isB2bParty = await db.Parties.AsNoTracking()
             .AnyAsync(p => p.PartyId == opp.PartyId && p.IsB2B);
         if (!isB2bParty) return true;
 
@@ -146,7 +148,7 @@ public class InteractionService : IInteractionService
         if (B2bCrmPermissions.CanManage(user)) return true;                 // المدراء/المختص
         if (B2bCrmPermissions.IsB2bSpecialist(user))                          // المختص: فرصه فقط
         {
-            var emp = await B2bViewScope.ResolveEmployeeIdAsync(_db, user);
+            var emp = await B2bViewScope.ResolveEmployeeIdAsync(db, user);
             return emp > 0 && opp.EmployeeId == emp;
         }
         return false;
@@ -154,12 +156,13 @@ public class InteractionService : IInteractionService
 
     public async Task<(bool Success, string Message)> AddQuickAsync(QuickInteractionDto dto, string userName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         try
         {
-            var opp = await _db.SalesOpportunities.FindAsync(dto.OpportunityId);
+            var opp = await db.SalesOpportunities.FindAsync(dto.OpportunityId);
             if (opp == null) return (false, "الفرصة غير موجودة");
 
-            if (!await CanWriteOnB2bOpportunityAsync(opp))
+            if (!await CanWriteOnB2bOpportunityAsync(db, opp))
                 return (false, "لا يمكنك تسجيل تواصل على ملف B2B — تحتاج صلاحية B2B.");
 
             if (!dto.SourceId.HasValue)
@@ -172,7 +175,7 @@ public class InteractionService : IInteractionService
 
             if ((newStageId == 4 || newStageId == 5) && !CanDirectCloseOpportunities())
             {
-                approvedClosureRequest = await GetApprovedClosureExecutionRequestAsync(dto.OpportunityId, newStageId, userName, oldStageId);
+                approvedClosureRequest = await GetApprovedClosureExecutionRequestAsync(db, dto.OpportunityId, newStageId, userName, oldStageId);
                 if (approvedClosureRequest == null)
                     return (false, "هذا الإجراء يحتاج إرسال طلب موافقة إلى مدير المبيعات أو المدير العام.");
 
@@ -207,13 +210,13 @@ public class InteractionService : IInteractionService
                 CreatedBy = userName,
                 CreatedAt = now
             };
-            _db.CustomerInteractions.Add(interaction);
+            db.CustomerInteractions.Add(interaction);
 
             // إغلاق مهام المتابعة القديمة وتحديثها
             if (newStageId == 4 || newStageId == 5)
             {
                 var label = newStageId == 4 ? "خسارة" : "غير مهتم";
-                var tasks = await _db.CrmTasks
+                var tasks = await db.CrmTasks
                     .Where(t => t.OpportunityId == dto.OpportunityId && (t.Status == "Pending" || t.Status == "In Progress"))
                     .ToListAsync();
                 foreach (var t in tasks)
@@ -226,7 +229,7 @@ public class InteractionService : IInteractionService
             }
             else if (newStageId == 3)
             {
-                var tasks = await _db.CrmTasks
+                var tasks = await db.CrmTasks
                     .Where(t => t.OpportunityId == dto.OpportunityId && (t.Status == "Pending" || t.Status == "In Progress"))
                     .ToListAsync();
                 foreach (var t in tasks)
@@ -239,7 +242,7 @@ public class InteractionService : IInteractionService
             }
             else if (dto.NextFollowUpDate.HasValue)
             {
-                var oldTasks = await _db.CrmTasks
+                var oldTasks = await db.CrmTasks
                     .Where(t => t.OpportunityId == dto.OpportunityId && (t.Status == "Pending" || t.Status == "In Progress"))
                     .ToListAsync();
                 foreach (var t in oldTasks)
@@ -266,7 +269,7 @@ public class InteractionService : IInteractionService
                     CreatedBy = userName,
                     CreatedAt = now
                 };
-                _db.CrmTasks.Add(newTask);
+                db.CrmTasks.Add(newTask);
             }
 
             // Update opportunity stage + followup + lost info
@@ -295,16 +298,16 @@ public class InteractionService : IInteractionService
             opp.LastUpdatedAt = now;
 
             if (newStageId == 4 || newStageId == 5)
-                await SyncLeadStatusForExitStageAsync(dto.OpportunityId, newStageId, userName, now);
+                await SyncLeadStatusForExitStageAsync(db, dto.OpportunityId, newStageId, userName, now);
 
             if (approvedClosureRequest != null)
                 approvedClosureRequest.Status = OpportunityClosureApprovalStatuses.Executed;
 
             // Update party
-            var party = await _db.Parties.FindAsync(dto.PartyId);
+            var party = await db.Parties.FindAsync(dto.PartyId);
             if (party != null) party.LastContactDate = now;
 
-            await _db.SaveChangesAsync();
+            await db.SaveChangesAsync();
 
             // 🔁 تحويل للخسارة/غير المهتم → إشعار + مهمة لخدمة العملاء فورًا
             if (newStageId == 4 || newStageId == 5)
@@ -318,12 +321,12 @@ public class InteractionService : IInteractionService
         }
     }
 
-    private async Task<OpportunityClosureApprovalRequest?> GetApprovedClosureExecutionRequestAsync(int opportunityId, int requestedStageId, string userName, int currentStageId)
+    private async Task<OpportunityClosureApprovalRequest?> GetApprovedClosureExecutionRequestAsync(db24804Context db, int opportunityId, int requestedStageId, string userName, int currentStageId)
     {
         if (opportunityId <= 0 || requestedStageId <= 0 || currentStageId <= 0 || string.IsNullOrWhiteSpace(userName))
             return null;
 
-        return await _db.OpportunityClosureApprovalRequests
+        return await db.OpportunityClosureApprovalRequests
             .Where(r => r.OpportunityId == opportunityId
                 && r.Status == OpportunityClosureApprovalStatuses.Approved
                 && r.RequestedStageId == requestedStageId
@@ -333,9 +336,9 @@ public class InteractionService : IInteractionService
             .FirstOrDefaultAsync();
     }
 
-    private async Task SyncLeadStatusForExitStageAsync(int opportunityId, int stageId, string userName, DateTime now)
+    private async Task SyncLeadStatusForExitStageAsync(db24804Context db, int opportunityId, int stageId, string userName, DateTime now)
     {
-        var linkedLead = await _db.LeadsCRMs
+        var linkedLead = await db.LeadsCRMs
             .FirstOrDefaultAsync(l => l.ConvertedOpportunityId == opportunityId);
 
         if (linkedLead == null || linkedLead.LeadStatus != "محول")
@@ -347,7 +350,7 @@ public class InteractionService : IInteractionService
         linkedLead.LeadStatus = "مرفوض";
         linkedLead.RejectedReason = $"الفرصة المرتبطة أصبحت {reasonText} بعد تنفيذ الإغلاق المعتمد";
 
-        _db.LeadInteractions.Add(new LeadInteraction
+        db.LeadInteractions.Add(new LeadInteraction
         {
             LeadId = linkedLead.LeadId,
             EmployeeId = linkedLead.AssignedEmployeeId,

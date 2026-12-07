@@ -6,19 +6,20 @@ namespace COCOBOLOERPNEW.Services;
 
 public class PersonalAccountService : IPersonalAccountService
 {
-    private readonly db24804Context _db;
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
 
-    public PersonalAccountService(db24804Context db, IAuditService audit)
+    public PersonalAccountService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit)
     {
-        _db = db;
+        _dbFactory = dbFactory;
         _audit = audit;
     }
 
     public async Task<PagedResult<PersonalAccountListDto>> GetAccountsAsync(
         PersonalAccountFilterDto filter)
     {
-        var query = _db.PersonalAccounts.AsNoTracking().AsQueryable();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query = db.PersonalAccounts.AsNoTracking().AsQueryable();
 
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
@@ -45,7 +46,7 @@ public class PersonalAccountService : IPersonalAccountService
 
         var items = new List<PersonalAccountListDto>();
         foreach (var a in accounts)
-            items.Add(await BuildAccountDtoAsync(a));
+            items.Add(await BuildAccountDtoAsync(db, a));
 
         if (!string.IsNullOrWhiteSpace(filter.BalanceFilter) && filter.BalanceFilter != "All")
         {
@@ -69,7 +70,8 @@ public class PersonalAccountService : IPersonalAccountService
 
     public async Task<List<PersonalAccountListDto>> GetAccountsLookupAsync(string? search = null)
     {
-        var query = _db.PersonalAccounts.AsNoTracking().Where(a => a.IsActive);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query = db.PersonalAccounts.AsNoTracking().Where(a => a.IsActive);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -81,20 +83,22 @@ public class PersonalAccountService : IPersonalAccountService
         var accounts = await query.OrderBy(a => a.AccountName).Take(20).ToListAsync();
         var items = new List<PersonalAccountListDto>();
         foreach (var a in accounts)
-            items.Add(await BuildAccountDtoAsync(a));
+            items.Add(await BuildAccountDtoAsync(db, a));
         return items;
     }
 
     public async Task<PersonalAccountListDto?> GetAccountByIdAsync(int id)
     {
-        var a = await _db.PersonalAccounts.AsNoTracking()
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var a = await db.PersonalAccounts.AsNoTracking()
             .FirstOrDefaultAsync(x => x.PersonalAccountId == id);
-        return a == null ? null : await BuildAccountDtoAsync(a);
+        return a == null ? null : await BuildAccountDtoAsync(db, a);
     }
 
     public async Task<PersonalAccountFormDto?> GetAccountForEditAsync(int id)
     {
-        var a = await _db.PersonalAccounts.AsNoTracking()
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var a = await db.PersonalAccounts.AsNoTracking()
             .FirstOrDefaultAsync(x => x.PersonalAccountId == id);
         if (a == null) return null;
 
@@ -117,6 +121,7 @@ public class PersonalAccountService : IPersonalAccountService
     public async Task<(bool Success, string Message, int? Id)> SaveAccountAsync(
         PersonalAccountFormDto dto, string userName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         if (string.IsNullOrWhiteSpace(dto.AccountName))
             return (false, "اسم الحساب مطلوب", null);
 
@@ -132,11 +137,11 @@ public class PersonalAccountService : IPersonalAccountService
                     CreatedBy = userName,
                     CreatedAt = DateTime.Now
                 };
-                _db.PersonalAccounts.Add(entity);
+                db.PersonalAccounts.Add(entity);
             }
             else
             {
-                entity = await _db.PersonalAccounts.FindAsync(dto.PersonalAccountId)
+                entity = await db.PersonalAccounts.FindAsync(dto.PersonalAccountId)
                     ?? throw new Exception("الحساب غير موجود");
                 entity.LastUpdatedBy = userName;
                 entity.LastUpdatedAt = DateTime.Now;
@@ -153,7 +158,7 @@ public class PersonalAccountService : IPersonalAccountService
             entity.OpeningType = dto.OpeningType;
             entity.IsActive = dto.IsActive;
 
-            await _db.SaveChangesAsync();
+            await db.SaveChangesAsync();
             await _audit.LogAsync<object>("PersonalAccounts", isNew ? "Insert" : "Update",
                 entity.PersonalAccountId.ToString(), null, entity, userName);
 
@@ -167,16 +172,17 @@ public class PersonalAccountService : IPersonalAccountService
 
     public async Task<(bool Success, string Message)> DeleteAccountAsync(int id, string userName)
     {
-        var acc = await _db.PersonalAccounts.FindAsync(id);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var acc = await db.PersonalAccounts.FindAsync(id);
         if (acc == null) return (false, "الحساب غير موجود");
 
-        var hasTrans = await _db.CashboxTransactions.AnyAsync(t =>
+        var hasTrans = await db.CashboxTransactions.AnyAsync(t =>
             t.ReferenceType == CashBoxRefTypes.Loan && t.ReferenceId == id);
         if (hasTrans)
             return (false, "لا يمكن حذف حساب به حركات. عطّله بدلاً من ذلك.");
 
-        _db.PersonalAccounts.Remove(acc);
-        await _db.SaveChangesAsync();
+        db.PersonalAccounts.Remove(acc);
+        await db.SaveChangesAsync();
         await _audit.LogAsync<object>("PersonalAccounts", "Delete",
             id.ToString(), acc, null, userName);
 
@@ -186,6 +192,7 @@ public class PersonalAccountService : IPersonalAccountService
     public async Task<PersonalAccountStatementDto?> GetStatementAsync(
         int accountId, DateTime? from = null, DateTime? to = null)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         var account = await GetAccountByIdAsync(accountId);
         if (account == null) return null;
 
@@ -202,13 +209,13 @@ public class PersonalAccountService : IPersonalAccountService
 
         if (from.HasValue)
         {
-            var beforeIn = await _db.CashboxTransactions.AsNoTracking()
+            var beforeIn = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                     && t.ReferenceId == accountId
                     && t.TransactionType == "قبض"
                     && t.TransactionDate < from.Value.Date)
                 .SumAsync(t => (decimal?)t.Amount) ?? 0;
-            var beforeOut = await _db.CashboxTransactions.AsNoTracking()
+            var beforeOut = await db.CashboxTransactions.AsNoTracking()
                 .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                     && t.ReferenceId == accountId
                     && t.TransactionType == "صرف"
@@ -220,7 +227,7 @@ public class PersonalAccountService : IPersonalAccountService
 
         dto.OpeningBalanceAtStart = openingAtStart;
 
-        var query = _db.CashboxTransactions.AsNoTracking()
+        var query = db.CashboxTransactions.AsNoTracking()
             .Where(t => t.ReferenceType == CashBoxRefTypes.Loan && t.ReferenceId == accountId);
 
         if (from.HasValue) query = query.Where(t => t.TransactionDate >= from.Value.Date);
@@ -237,7 +244,7 @@ public class PersonalAccountService : IPersonalAccountService
                 t.CashBoxId,
                 t.Notes,
                 t.CreatedBy,
-                CashBoxName = _db.CashBoxes.Where(c => c.CashBoxId == t.CashBoxId)
+                CashBoxName = db.CashBoxes.Where(c => c.CashBoxId == t.CashBoxId)
                     .Select(c => c.CashBoxName).FirstOrDefault()
             })
             .ToListAsync();
@@ -270,10 +277,11 @@ public class PersonalAccountService : IPersonalAccountService
     public async Task<(bool Success, string Message, int? Id)> CreateLoanTransactionAsync(
         PersonalAccountTransactionFormDto dto, string userName)
     {
+        await using var db = await _dbFactory.CreateDbContextAsync();
         if (dto.Amount <= 0) return (false, "المبلغ يجب أن يكون أكبر من صفر", null);
         if (dto.CashBoxId == null) return (false, "الخزينة مطلوبة", null);
 
-        var account = await _db.PersonalAccounts.FindAsync(dto.PersonalAccountId);
+        var account = await db.PersonalAccounts.FindAsync(dto.PersonalAccountId);
         if (account == null) return (false, "الحساب غير موجود", null);
         if (!account.IsActive) return (false, "الحساب غير نشط", null);
 
@@ -283,10 +291,10 @@ public class PersonalAccountService : IPersonalAccountService
 
             if (transType == "صرف")
             {
-                var totalIn = await _db.CashboxTransactions
+                var totalIn = await db.CashboxTransactions
                     .Where(t => t.CashBoxId == dto.CashBoxId.Value && t.TransactionType == "قبض")
                     .SumAsync(t => (decimal?)t.Amount) ?? 0;
-                var totalOut = await _db.CashboxTransactions
+                var totalOut = await db.CashboxTransactions
                     .Where(t => t.CashBoxId == dto.CashBoxId.Value && t.TransactionType == "صرف")
                     .SumAsync(t => (decimal?)t.Amount) ?? 0;
                 var balance = totalIn - totalOut;
@@ -308,8 +316,8 @@ public class PersonalAccountService : IPersonalAccountService
                 CreatedBy = userName,
                 CreatedAt = DateTime.Now
             };
-            _db.CashboxTransactions.Add(entity);
-            await _db.SaveChangesAsync();
+            db.CashboxTransactions.Add(entity);
+            await db.SaveChangesAsync();
 
             await _audit.LogAsync<object>("CashboxTransactions", "Loan",
                 entity.CashboxTransactionId.ToString(), null, entity, userName);
@@ -326,12 +334,13 @@ public class PersonalAccountService : IPersonalAccountService
 
     public async Task<(decimal TotalCreditors, decimal TotalDebtors)> GetTotalBalancesAsync()
     {
-        var accounts = await _db.PersonalAccounts.AsNoTracking().ToListAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var accounts = await db.PersonalAccounts.AsNoTracking().ToListAsync();
         decimal creditors = 0, debtors = 0;
 
         foreach (var a in accounts)
         {
-            var dto = await BuildAccountDtoAsync(a);
+            var dto = await BuildAccountDtoAsync(db, a);
             if (dto.CurrentBalance > 0) creditors += dto.CurrentBalance;
             else if (dto.CurrentBalance < 0) debtors += Math.Abs(dto.CurrentBalance);
         }
@@ -341,12 +350,13 @@ public class PersonalAccountService : IPersonalAccountService
 
     public async Task<List<PersonalAccountSummaryDto>> GetTopAccountsAsync(int max = 5)
     {
-        var accounts = await _db.PersonalAccounts.AsNoTracking().ToListAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var accounts = await db.PersonalAccounts.AsNoTracking().ToListAsync();
         var list = new List<PersonalAccountSummaryDto>();
 
         foreach (var a in accounts)
         {
-            var dto = await BuildAccountDtoAsync(a);
+            var dto = await BuildAccountDtoAsync(db, a);
             list.Add(new PersonalAccountSummaryDto
             {
                 PersonalAccountId = dto.PersonalAccountId,
@@ -362,25 +372,25 @@ public class PersonalAccountService : IPersonalAccountService
             .Take(max).ToList();
     }
 
-    private async Task<PersonalAccountListDto> BuildAccountDtoAsync(PersonalAccount a)
+    private async Task<PersonalAccountListDto> BuildAccountDtoAsync(db24804Context db, PersonalAccount a)
     {
-        var totalIn = await _db.CashboxTransactions.AsNoTracking()
+        var totalIn = await db.CashboxTransactions.AsNoTracking()
             .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                 && t.ReferenceId == a.PersonalAccountId
                 && t.TransactionType == "قبض")
             .SumAsync(t => (decimal?)t.Amount) ?? 0;
-        var totalOut = await _db.CashboxTransactions.AsNoTracking()
+        var totalOut = await db.CashboxTransactions.AsNoTracking()
             .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                 && t.ReferenceId == a.PersonalAccountId
                 && t.TransactionType == "صرف")
             .SumAsync(t => (decimal?)t.Amount) ?? 0;
-        var lastDate = await _db.CashboxTransactions.AsNoTracking()
+        var lastDate = await db.CashboxTransactions.AsNoTracking()
             .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                 && t.ReferenceId == a.PersonalAccountId)
             .OrderByDescending(t => t.TransactionDate)
             .Select(t => (DateTime?)t.TransactionDate)
             .FirstOrDefaultAsync();
-        var count = await _db.CashboxTransactions.AsNoTracking()
+        var count = await db.CashboxTransactions.AsNoTracking()
             .Where(t => t.ReferenceType == CashBoxRefTypes.Loan
                 && t.ReferenceId == a.PersonalAccountId)
             .CountAsync();

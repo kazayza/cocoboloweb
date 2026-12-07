@@ -631,18 +631,33 @@ public class InvoiceService : IInvoiceService
             query = await ApplyInvoiceFiltersAsync(query, filter);
 
             var today = DateTime.Today;
+            // ⚡ استعلام تجميعي واحد بدل سبعة استعلامات منفصلة على نفس
+            // الفلتر — كل رقم بنفس شرطه حرفيًا كما كان.
+            var agg = await query
+                .GroupBy(_ => 1)
+                .Select(g => new
+                {
+                    TotalCount = g.Count(),
+                    TotalSales = g.Sum(t => (decimal?)t.GrandTotal),
+                    TotalPaid = g.Sum(t => (decimal?)t.PaidAmount),
+                    TodayCount = g.Count(t => t.TransactionDate.Date == today),
+                    TodaySales = g.Sum(t => t.TransactionDate.Date == today ? (decimal?)t.GrandTotal : null),
+                    OpenCount = g.Count(t => t.GrandTotal > t.PaidAmount),
+                    OverdueCount = g.Count(t =>
+                        t.GrandTotal > t.PaidAmount &&
+                        t.DueDate.HasValue && t.DueDate.Value < today)
+                })
+                .FirstOrDefaultAsync();
+
             var stats = new InvoiceStatsDto
             {
-                TotalCount = await query.CountAsync(),
-                TotalSales = await query.SumAsync(t => (decimal?)t.GrandTotal) ?? 0,
-                TotalPaid = await query.SumAsync(t => (decimal?)t.PaidAmount) ?? 0,
-                TodayCount = await query.CountAsync(t => t.TransactionDate.Date == today),
-                TodaySales = await query.Where(t => t.TransactionDate.Date == today)
-                    .SumAsync(t => (decimal?)t.GrandTotal) ?? 0,
-                OpenCount = await query.CountAsync(t => t.GrandTotal > t.PaidAmount),
-                OverdueCount = await query.CountAsync(t =>
-                    t.GrandTotal > t.PaidAmount &&
-                    t.DueDate.HasValue && t.DueDate.Value < today)
+                TotalCount = agg?.TotalCount ?? 0,
+                TotalSales = agg?.TotalSales ?? 0,
+                TotalPaid = agg?.TotalPaid ?? 0,
+                TodayCount = agg?.TodayCount ?? 0,
+                TodaySales = agg?.TodaySales ?? 0,
+                OpenCount = agg?.OpenCount ?? 0,
+                OverdueCount = agg?.OverdueCount ?? 0
             };
 
             stats.TotalRemaining = stats.TotalSales - stats.TotalPaid;
@@ -656,13 +671,20 @@ public class InvoiceService : IInvoiceService
             {
                 var sv = filter.SearchText.Trim();
 
-                // ⭐ جلب كل العملاء ثم فلترة بالعربي
-                var allParties = await _db.Parties
+                // ⚡ ترشيح داخل قاعدة البيانات بنفس توحيد الحروف في
+                // NormalizeArabic بدل تحميل جدول الأطراف كله: تُجلب الصفوف
+                // المرشحة فقط، ثم يُعاد التحقق منها بنفس ContainsArabic
+                // حرفيًا في الذاكرة فتبقى المعرفات المطابقة مطابقة تمامًا.
+                var ns = sv.NormalizeArabic().ToLowerInvariant();
+                var candidates = await _db.Parties
                     .AsNoTracking()
+                    .Where(p =>
+                        (p.PartyName != null && p.PartyName.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)) ||
+                        (p.Phone != null && p.Phone.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)))
                     .Select(p => new { p.PartyId, p.PartyName, p.Phone })
                     .ToListAsync();
 
-                var matchingPartyIds = allParties
+                var matchingPartyIds = candidates
                     .Where(p => (p.PartyName ?? "").ContainsArabic(sv) ||
                                 (p.Phone ?? "").ContainsArabic(sv))
                     .Select(p => p.PartyId)

@@ -8,7 +8,7 @@
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Components.Authorization
 @using COCOBOLOERPNEW.Services
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject NavigationManager Navigation
 @inject AuthenticationStateProvider AuthStateProvider
 
@@ -261,12 +261,13 @@
 
     private async Task LoadLookups()
     {
-        _employees = await Db.Employees.AsNoTracking()
+        await using var db = await DbFactory.CreateDbContextAsync();
+        _employees = await db.Employees.AsNoTracking()
             .Where(e => e.EndDate == null || e.EndDate > DateTime.Today)
             .OrderBy(e => e.FullName)
             .Select(e => new EmployeeOption { Id = e.EmployeeId, Name = e.FullName, Title = e.JobTitle, BranchId = e.BranchId })
             .ToListAsync();
-        _branches = await Db.Branches.AsNoTracking()
+        _branches = await db.Branches.AsNoTracking()
             .Where(b => b.IsActive)
             .OrderBy(b => b.BranchNameAr)
             .Select(b => new BranchOption { Id = b.BranchId, Name = b.BranchNameAr })
@@ -275,7 +276,8 @@
 
     private async Task LoadUser(int id)
     {
-        var user = await Db.Users.FirstOrDefaultAsync(u => u.UserId == id);
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var user = await db.Users.FirstOrDefaultAsync(u => u.UserId == id);
         if (user == null)
         {
             _isError = true;
@@ -296,7 +298,7 @@
         };
         if (user.EmployeeId is int linked && _employees.All(e => e.Id != linked))
         {
-            var ended = await Db.Employees.AsNoTracking()
+            var ended = await db.Employees.AsNoTracking()
                 .Where(e => e.EmployeeId == linked)
                 .Select(e => new EmployeeOption { Id = e.EmployeeId, Name = e.FullName, Title = e.JobTitle, BranchId = e.BranchId })
                 .FirstOrDefaultAsync();
@@ -304,7 +306,7 @@
         }
         if (user.DefaultBranchId is int branchId && _branches.All(b => b.Id != branchId))
         {
-            var branch = await Db.Branches.AsNoTracking()
+            var branch = await db.Branches.AsNoTracking()
                 .Where(b => b.BranchId == branchId)
                 .Select(b => new BranchOption { Id = b.BranchId, Name = b.BranchNameAr })
                 .FirstOrDefaultAsync();
@@ -325,9 +327,10 @@
 
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
             if (_isEdit)
             {
-                var user = await Db.Users.FirstOrDefaultAsync(u => u.UserId == _model.UserId);
+                var user = await db.Users.FirstOrDefaultAsync(u => u.UserId == _model.UserId);
                 if (user == null) { Fail("المستخدم غير موجود"); return; }
                 user.FullName = _model.FullName.Trim();
                 user.Email = BlankToNull(_model.Email);
@@ -336,13 +339,13 @@
                 user.EmployeeId = _model.EmployeeId;
                 user.DefaultBranchId = ResolveBranch();
                 ApplyPassword(user);
-                await Db.SaveChangesAsync();
+                await db.SaveChangesAsync();
                 _message = "تم تحديث المستخدم";
             }
             else
             {
                 var username = _model.Username.Trim();
-                if (await Db.Users.AnyAsync(u => u.Username == username)) { Fail("اسم المستخدم موجود بالفعل"); return; }
+                if (await db.Users.AnyAsync(u => u.Username == username)) { Fail("اسم المستخدم موجود بالفعل"); return; }
                 var user = new User
                 {
                     Username = username,
@@ -356,8 +359,8 @@
                     CreatedBy = _currentUser?.Identity?.Name ?? "System"
                 };
                 ApplyPassword(user);
-                Db.Users.Add(user);
-                await Db.SaveChangesAsync();
+                db.Users.Add(user);
+                await db.SaveChangesAsync();
                 _message = "تم إضافة المستخدم";
             }
             await Task.Delay(600);

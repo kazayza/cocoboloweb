@@ -101,6 +101,11 @@ window.printPage = function () { window.print(); };
     };
 })();
 
+// هل تبويبة المتصفح مخفية؟ (جرس الإشعارات يوقف سؤاله الدوري وهي مخفية)
+window.cocoboloPageHidden = function () {
+    return document.hidden;
+};
+
 
 // ═══════════════════════════════════════════
 // ⭐ Idle Logout - تسجيل خروج تلقائي

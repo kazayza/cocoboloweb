@@ -5,7 +5,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.EntityFrameworkCore
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject ISnackbar Snackbar
 @inject IAuditService AuditService
@@ -648,11 +648,12 @@
 
     private async Task LoadData()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         _isLoading = true;
         StateHasChanged();
         try
         {
-            _allMargins = await Db.PricingMargins
+            _allMargins = await db.PricingMargins
                 .OrderByDescending(m => m.ChangedAt)
                 .ToListAsync();
 
@@ -701,8 +702,9 @@
 
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
             // 1. نعمل الـ records القديمة inactive
-            var oldActive = await Db.PricingMargins.Where(m => m.IsActive).ToListAsync();
+            var oldActive = await db.PricingMargins.Where(m => m.IsActive).ToListAsync();
             foreach (var old in oldActive)
                 old.IsActive = false;
 
@@ -720,8 +722,8 @@
                 ChangedBy       = _currentUserName ?? "System",
                 ChangedAt       = DateTime.Now
             };
-            Db.PricingMargins.Add(newMargin);
-            await Db.SaveChangesAsync();
+            db.PricingMargins.Add(newMargin);
+            await db.SaveChangesAsync();
 
             // 3. Audit
             await AuditService.LogAsync(

@@ -11,7 +11,7 @@
 @using Microsoft.Extensions.Configuration
 @using ClosedXML.Excel
 
-@inject db24804Context Db
+@inject IDbContextFactory<db24804Context> DbFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -597,6 +597,7 @@ else
 
     private async Task LoadCoreAsync()
     {
+        await using var db = await DbFactory.CreateDbContextAsync();
         try
         {
             _isLoading = true;
@@ -605,7 +606,7 @@ else
             if (_overdueOnly)
                 _deliveryFilter = DefaultDeliveryFilter;
 
-            var query = Db.Transactions
+            var query = db.Transactions
                 .AsNoTracking()
                 .Where(t => t.InvoiceStatus != InvoiceStatuses.Cancelled
                     && ((t.TransactionType == TransactionTypes.Sale)
@@ -631,7 +632,7 @@ else
 
             // أعداد الكروت من قاعدة البيانات ضمن سياق النوع ونطاق التاريخ والبحث فقط،
             // دون أبعاد الحالة السريعة (التسليم/المتأخرة/البدائل) حتى يمثل كل كارت إجمالي بعده.
-            await LoadCountsAsync(query);
+            await LoadCountsAsync(query, db);
 
             if (_overdueOnly)
             {
@@ -652,7 +653,7 @@ else
             }
 
             if (_alternativesOnly)
-                query = query.Where(t => Db.TransactionDetails.Any(d =>
+                query = query.Where(t => db.TransactionDetails.Any(d =>
                     d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null));
 
             var projected = query.Select(t => new JobOrderRowVm
@@ -665,12 +666,12 @@ else
                 DueDate = t.DueDate,
                 RealDueDate = t.DueDate,
                 IsDelivered = t.IsDelivered == true,
-                PartyName = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
-                Phone = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
-                EmpName = t.EmpId == null ? null : Db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
+                PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
+                EmpName = t.EmpId == null ? null : db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
                 GrandTotal = t.GrandTotal,
-                ItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
-                AlternativeItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
+                ItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
+                AlternativeItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
             });
 
             var rows = await projected
@@ -707,7 +708,7 @@ else
         }
     }
 
-    private async Task LoadCountsAsync(IQueryable<Transaction> contextQuery)
+    private async Task LoadCountsAsync(IQueryable<Transaction> contextQuery, db24804Context db)
     {
         // عدد «متأخرة» يتبع دلالة التاريخ المعروض للمستخدم الحالي (إزاحة الهامش للمخفيين).
         var overdueThreshold = OverdueThreshold;
@@ -721,11 +722,11 @@ else
                 .Select(t => new JobOrderCountVm
                 {
                     ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
-                    PartyName = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
-                    Phone = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
+                    PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                    Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
                     IsDelivered = t.IsDelivered == true,
                     DueDate = t.DueDate,
-                    HasAlternatives = Db.TransactionDetails.Any(d =>
+                    HasAlternatives = db.TransactionDetails.Any(d =>
                         d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
                 })
                 .ToListAsync();
@@ -752,7 +753,7 @@ else
         _countOverdue = await contextQuery.CountAsync(t => t.DueDate.HasValue
             && t.DueDate.Value.Date < overdueThreshold
             && t.IsDelivered != true);
-        _countAlternatives = await contextQuery.CountAsync(t => Db.TransactionDetails.Any(d =>
+        _countAlternatives = await contextQuery.CountAsync(t => db.TransactionDetails.Any(d =>
             d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null));
     }
 
@@ -938,7 +939,8 @@ else
         await _dbGate.WaitAsync();
         try
         {
-            var query = Db.Transactions
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var query = db.Transactions
                 .AsNoTracking()
                 .Where(t => t.InvoiceStatus != InvoiceStatuses.Cancelled
                     && ((t.TransactionType == TransactionTypes.Sale)
@@ -980,7 +982,7 @@ else
             }
 
             if (_alternativesOnly)
-                query = query.Where(t => Db.TransactionDetails.Any(d =>
+                query = query.Where(t => db.TransactionDetails.Any(d =>
                     d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null));
 
             // ⭐ القناع على مستوى البيانات: GrandTotal لا يُختار من قاعدة البيانات نهائياً
@@ -993,11 +995,11 @@ else
                 DueDate = t.DueDate,
                 RealDueDate = t.DueDate,
                 IsDelivered = t.IsDelivered == true,
-                PartyName = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
-                Phone = Db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
-                EmpName = t.EmpId == null ? null : Db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
-                ItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
-                AlternativeItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
+                PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
+                EmpName = t.EmpId == null ? null : db.Employees.Where(e => e.EmployeeId == t.EmpId).Select(e => e.FullName).FirstOrDefault(),
+                ItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId),
+                AlternativeItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
             });
 
             var rows = await projected
@@ -1170,10 +1172,11 @@ else
         await _dbGate.WaitAsync();
         try
         {
+            await using var db = await DbFactory.CreateDbContextAsync();
             var auth = await AuthProvider.GetAuthenticationStateAsync();
             var actor = auth.User.Identity?.Name ?? "System";
 
-            var transaction = await Db.Transactions.FirstOrDefaultAsync(t => t.TransactionId == _editTransactionId
+            var transaction = await db.Transactions.FirstOrDefaultAsync(t => t.TransactionId == _editTransactionId
                 && (t.TransactionType == TransactionTypes.Sale || t.TransactionType == TransactionTypes.Purchase));
             if (transaction == null)
             {
@@ -1189,9 +1192,9 @@ else
 
             var oldDueDate = transaction.DueDate;
             transaction.DueDate = _editDueDate;
-            await Db.SaveChangesAsync();
+            await db.SaveChangesAsync();
 
-            var partyName = await Db.Parties
+            var partyName = await db.Parties
                 .Where(p => p.PartyId == transaction.PartyId)
                 .Select(p => p.PartyName)
                 .FirstOrDefaultAsync() ?? "غير محدد";
