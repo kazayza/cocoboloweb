@@ -10,6 +10,8 @@ public class MaterialDto
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
     public string Unit { get; set; } = "";
+    /// <summary>الحد الأدنى (نقطة إعادة الطلب) — اختياري.</summary>
+    public decimal? MinLevel { get; set; }
     public bool IsActive { get; set; } = true;
     public string? Notes { get; set; }
     public string? CreatedBy { get; set; }
@@ -35,6 +37,10 @@ public class MaterialStockLevelDto
     public string Unit { get; set; } = "";
     public int WarehouseId { get; set; }
     public decimal Quantity { get; set; }
+    /// <summary>الحد الأدنى المضبوط للخامة (إن وُجد) — لمقارنة الرصيد به.</summary>
+    public decimal? MinLevel { get; set; }
+    /// <summary>الرصيد منخفض: حد أدنى مضبوط والكمية الحالية دونه.</summary>
+    public bool IsLow => MinLevel.HasValue && Quantity < MinLevel.Value;
     public DateTime LastUpdatedAt { get; set; }
 }
 

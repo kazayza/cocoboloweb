@@ -44,6 +44,11 @@ else
                 <div class="mat-stats">
                     <div><span>الأرصدة</span><strong>@_levels.Count</strong></div>
                     <div><span>الحركات</span><strong>@_movements.Count</strong></div>
+                    <div><span>رصيد منخفض</span><strong>@_levels.Count(l => l.IsLow)</strong></div>
+                    @if (_stockValue.HasValue)
+                    {
+                        <div><span>قيمة المخزون (بآخر سعر شراء)</span><strong>@_stockValue.Value.ToString("N2")</strong></div>
+                    }
                 </div>
             </div>
         </header>
@@ -89,7 +94,13 @@ else
                                 <MudTd>@context.MaterialCode</MudTd>
                                 <MudTd><strong>@context.MaterialName</strong></MudTd>
                                 <MudTd>@context.Unit</MudTd>
-                                <MudTd>@context.Quantity.ToString("N3")</MudTd>
+                                <MudTd>
+                                    @context.Quantity.ToString("N3")
+                                    @if (context.IsLow)
+                                    {
+                                        <span class="mat-low-badge">رصيد منخفض</span>
+                                    }
+                                </MudTd>
                                 <MudTd>@context.LastUpdatedAt.ToString("yyyy/MM/dd HH:mm")</MudTd>
                             </RowTemplate>
                             <NoRecordsContent>
@@ -179,6 +190,7 @@ else
     .mat-dir.out { color: var(--mud-palette-error); background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent); }
     .mat-qty-in { color: var(--mud-palette-success); }
     .mat-qty-out { color: var(--mud-palette-error); }
+    .mat-low-badge { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.22rem 0.7rem; font-size: 0.8rem; font-weight: 800; color: var(--mud-palette-warning); background: color-mix(in srgb, var(--mud-palette-warning) 14%, transparent); margin-inline-start: 0.5rem; }
     .mat-reason { display: inline-flex; align-items: center; border-radius: 999px; padding: 0.22rem 0.7rem; font-size: 0.8rem; font-weight: 800; background: var(--gold-subtle); color: var(--mud-palette-text-primary); }
     .mat-state { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; text-align: center; color: var(--mud-palette-text-secondary); padding: 1.5rem; }
     .mat-state h3 { margin: 0; color: var(--mud-palette-text-primary); }
@@ -201,6 +213,7 @@ else
     private bool _isLoading = true;
     private bool _canView;
     private bool _canSeePrices;
+    private decimal? _stockValue;
     private int _warehouseId;
     private List<MaterialWarehouseDto> _warehouses = new();
     private List<MaterialStockLevelDto> _levels = new();
@@ -213,6 +226,8 @@ else
         _canSeePrices = MaterialGates.CanSeeMovementPrices(user);
         if (_canView)
         {
+            // قيمة المخزون ترجع null من الخدمة لمن لا يحق له رؤيتها فلا تُرسم بلاطتها.
+            _stockValue = await MaterialService.GetTotalStockValueAsync();
             _warehouses = await MaterialService.GetDesignatedWarehousesAsync();
             if (_warehouses.Count > 0)
             {

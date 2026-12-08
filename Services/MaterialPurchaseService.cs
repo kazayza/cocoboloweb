@@ -21,14 +21,35 @@ public class MaterialPurchaseService : IMaterialPurchaseService
 
     private ClaimsPrincipal? CurrentUser => _http.HttpContext?.User;
 
+    // ==================== آخر سعر شراء ====================
+
+    /// <summary>
+    /// آخر سعر شراء للخامة (تلميح قراءة فقط في شاشة الفاتورة).
+    /// بوابة العرض نفسها: من لا يرى فواتير الشراء يرجع له لا شيء — السعر لا يغادر الخدمة.
+    /// </summary>
+    public async Task<decimal?> GetLastPurchasePriceAsync(int materialId)
+    {
+        if (!MaterialGates.CanViewPurchaseInvoices(CurrentUser)) return null;
+        return await MaterialPriceLookup.GetLastPurchasePriceAsync(_db, materialId);
+    }
+
     // ==================== منتقِيات مساعدة ====================
 
     public async Task<List<PartyLookupDto>> SearchSuppliersAsync(string? search, int max = 30)
     {
         if (!MaterialGates.CanWritePurchaseInvoices(CurrentUser)) return new List<PartyLookupDto>();
 
+        // البحث عن المورّدين فقط: أنواع الأطراف التي تحمل «مورد» أو "Supplier" في اسمها،
+        // تُحسم وقت التشغيل من جدول الأنواع. إن لم يوجد نوع مورّد فالقائمة فارغة — لا رجوع لكل الأطراف.
+        var supplierTypeIds = (await _db.PartyTypes.AsNoTracking().ToListAsync())
+            .Where(t => (t.PartyTypeName ?? "").Contains("مورد")
+                     || (t.PartyTypeName ?? "").Contains("Supplier", StringComparison.OrdinalIgnoreCase))
+            .Select(t => t.PartyTypeId)
+            .ToList();
+        if (supplierTypeIds.Count == 0) return new List<PartyLookupDto>();
+
         var list = await _db.Parties.AsNoTracking()
-            .Where(p => p.IsActive == true)
+            .Where(p => p.IsActive == true && p.PartyId != 11 && supplierTypeIds.Contains(p.PartyType))
             .OrderBy(p => p.PartyName)
             .Select(p => new PartyLookupDto
             {

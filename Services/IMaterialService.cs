@@ -18,4 +18,7 @@ public interface IMaterialService
     // الأرصدة والحركات
     Task<List<MaterialStockLevelDto>> GetStockLevelsAsync(int warehouseId);
     Task<List<MaterialStockMovementDto>> GetStockMovementsAsync(int warehouseId);
+
+    // قيمة المخزون الإجمالية بآخر سعر شراء — للأدمن ومدير الحسابات والمحاسب فقط، ولغيرهم null
+    Task<decimal?> GetTotalStockValueAsync();
 }

@@ -53,6 +53,10 @@ public static class MaterialGates
     public static bool CanSeeMovementPrices(ClaimsPrincipal? user)
         => In(user, SystemRoles.Admin, SystemRoles.AccountManager, SystemRoles.Account);
 
+    /// <summary>قيمة مخزون الخامات الإجمالية: الأدمن ومدير الحسابات والمحاسب فقط.</summary>
+    public static bool CanSeeStockValue(ClaimsPrincipal? user)
+        => In(user, SystemRoles.Admin, SystemRoles.AccountManager, SystemRoles.Account);
+
     public const string DeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على الخامات.";
 }
 
@@ -105,6 +109,7 @@ public class MaterialService : IMaterialService
                 Code = m.Code,
                 Name = m.Name,
                 Unit = m.Unit,
+                MinLevel = m.MinLevel,
                 IsActive = m.IsActive,
                 Notes = m.Notes,
                 CreatedBy = m.CreatedBy,
@@ -129,6 +134,7 @@ public class MaterialService : IMaterialService
                 Code = m.Code,
                 Name = m.Name,
                 Unit = m.Unit,
+                MinLevel = m.MinLevel,
                 IsActive = m.IsActive,
                 Notes = m.Notes,
                 CreatedBy = m.CreatedBy,
@@ -142,24 +148,22 @@ public class MaterialService : IMaterialService
         if (!MaterialGates.CanManageCatalog(CurrentUser))
             return (false, MaterialGates.DeniedMessage, null);
 
-        var code = (dto.Code ?? "").Trim();
         var name = (dto.Name ?? "").Trim();
         var unit = (dto.Unit ?? "").Trim();
-        if (string.IsNullOrWhiteSpace(code)) return (false, "كود الخامة مطلوب.", null);
         if (string.IsNullOrWhiteSpace(name)) return (false, "اسم الخامة مطلوب.", null);
         if (string.IsNullOrWhiteSpace(unit)) return (false, "وحدة الخامة مطلوبة.", null);
-
-        var duplicate = await _db.Materials
-            .AnyAsync(m => m.Code == code && m.MaterialId != dto.MaterialId);
-        if (duplicate) return (false, "كود الخامة مستخدم من قبل. اختر كودًا آخر.", null);
+        if (dto.MinLevel.HasValue && dto.MinLevel.Value < 0)
+            return (false, "الحد الأدنى لا يمكن أن يكون سالبًا.", null);
 
         if (dto.MaterialId == 0)
         {
+            // كود الخامة يُولّد تلقائيًا في الخادم عند الإنشاء، ولا يُقبل من الشاشة.
             var material = new Material
             {
-                Code = code,
+                Code = await GenerateMaterialCodeAsync(),
                 Name = name,
                 Unit = unit,
+                MinLevel = dto.MinLevel,
                 IsActive = dto.IsActive,
                 Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim(),
                 CreatedBy = currentUserName,
@@ -170,16 +174,46 @@ public class MaterialService : IMaterialService
             return (true, "تمت إضافة الخامة بنجاح.", material.MaterialId);
         }
 
+        var code = (dto.Code ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(code)) return (false, "كود الخامة مطلوب.", null);
+
+        var duplicate = await _db.Materials
+            .AnyAsync(m => m.Code == code && m.MaterialId != dto.MaterialId);
+        if (duplicate) return (false, "كود الخامة مستخدم من قبل. اختر كودًا آخر.", null);
+
         var existing = await _db.Materials.FirstOrDefaultAsync(m => m.MaterialId == dto.MaterialId);
         if (existing == null) return (false, "الخامة غير موجودة.", null);
 
         existing.Code = code;
         existing.Name = name;
         existing.Unit = unit;
+        existing.MinLevel = dto.MinLevel;
         existing.IsActive = dto.IsActive;
         existing.Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
         await _db.SaveChangesAsync();
         return (true, "تم حفظ تعديلات الخامة بنجاح.", existing.MaterialId);
+    }
+
+    /// <summary>توليد كود الخامة التالي: «M-» + تسلسل رقمي بأربعة أرقام (M-0001، M-0002، …) = أكبر لاحقة رقمية قائمة + 1.</summary>
+    private async Task<string> GenerateMaterialCodeAsync()
+    {
+        var codes = await _db.Materials.AsNoTracking()
+            .Where(m => m.Code.StartsWith("M-"))
+            .Select(m => m.Code)
+            .ToListAsync();
+
+        var max = 0;
+        foreach (var existingCode in codes)
+        {
+            if (existingCode.Length > 2
+                && int.TryParse(existingCode.AsSpan(2), out var suffix)
+                && suffix > max)
+            {
+                max = suffix;
+            }
+        }
+
+        return $"M-{max + 1:D4}";
     }
 
     // ==================== تعيين مخازن الخامات ====================
@@ -302,8 +336,42 @@ public class MaterialService : IMaterialService
                           Unit = m.Unit,
                           WarehouseId = l.WarehouseId,
                           Quantity = l.Quantity,
+                          MinLevel = m.MinLevel,
                           LastUpdatedAt = l.LastUpdatedAt
                       }).ToListAsync();
+    }
+
+    /// <summary>
+    /// قيمة مخزون الخامات الإجمالية بآخر سعر شراء — تُحسب في الخادم ولا تخرج إلا
+    /// للأدمن ومدير الحسابات والمحاسب؛ لغيرهم ترجع لا شيء فلا تُرسم البلاطة أصلًا.
+    /// الأساس: رصيد كل خامة في مخازن الخامات المعيّنة × آخر سعر شراء لها،
+    /// والخامة بلا أي شراء سابق قيمتها صفر.
+    /// </summary>
+    public async Task<decimal?> GetTotalStockValueAsync()
+    {
+        if (!MaterialGates.CanSeeStockValue(CurrentUser)) return null;
+
+        var designatedIds = await _db.MaterialWarehouses.AsNoTracking()
+            .Select(w => w.WarehouseId)
+            .ToListAsync();
+        if (designatedIds.Count == 0) return 0m;
+
+        var balances = await _db.MaterialStockLevels.AsNoTracking()
+            .Where(l => designatedIds.Contains(l.WarehouseId))
+            .Select(l => new { l.MaterialId, l.Quantity })
+            .ToListAsync();
+        if (balances.Count == 0) return 0m;
+
+        var prices = await MaterialPriceLookup.GetLastPurchasePricesAsync(
+            _db, balances.Select(b => b.MaterialId));
+
+        var total = 0m;
+        foreach (var balance in balances)
+        {
+            if (prices.TryGetValue(balance.MaterialId, out var price))
+                total += balance.Quantity * price;
+        }
+        return total;
     }
 
     public async Task<List<MaterialStockMovementDto>> GetStockMovementsAsync(int warehouseId)

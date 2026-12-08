@@ -6,6 +6,9 @@ public interface IMaterialPurchaseService
 {
     Task<List<PartyLookupDto>> SearchSuppliersAsync(string? search, int max = 30);
 
+    // آخر سعر شراء للخامة — تلميح قراءة فقط، وبوابته بوابة عرض الفواتير
+    Task<decimal?> GetLastPurchasePriceAsync(int materialId);
+
     // القائمة والتفاصيل (مجموعة رؤية الفواتير فقط)
     Task<List<MaterialPurchaseInvoiceListDto>> GetInvoicesAsync(
         DateTime? from = null, DateTime? to = null, int? partyId = null, bool? isReceived = null);

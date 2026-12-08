@@ -88,6 +88,9 @@ public class ProductionMaterialIssue
     [Key]
     public int IssueId { get; set; }
     public int StageId { get; set; }
+    // تجهيز المرحلة الثانية: الخامة المرمّزة المصروفة ومخزن الصرف (اختياريان).
+    public int? MaterialId { get; set; }
+    public int? WarehouseId { get; set; }
     [MaxLength(200)]
     public string MaterialName { get; set; } = "";
     [Column(TypeName = "decimal(18,3)")]
@@ -184,6 +187,8 @@ public class ProductionPlanMaterialRequest
     public int? StageId { get; set; }
     [MaxLength(200)]
     public string? SourceKey { get; set; }
+    // تجهيز المرحلة الثانية: الخامة المرمّزة المرتبطة من كتالوج الخامات (اختياري).
+    public int? MaterialId { get; set; }
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAt { get; set; }
 }

@@ -23,6 +23,10 @@ public class Material
     [MaxLength(50)]
     public string Unit { get; set; } = "";
 
+    /// <summary>الحد الأدنى (نقطة إعادة الطلب) — اختياري؛ يُنبَّه عند نزول الرصيد عنه.</summary>
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal? MinLevel { get; set; }
+
     public bool IsActive { get; set; } = true;
 
     [MaxLength(500)]

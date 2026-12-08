@@ -206,26 +206,40 @@ else
                         }
                         else
                         {
-                            <MudSelect T="int" Value="context.MaterialId" ValueChanged="@(v => OnLineMaterialChanged(context, v))" Variant="Variant.Outlined" Dense="true">
-                                @foreach (var m in _materials)
-                                {
-                                    <MudSelectItem T="int" Value="@m.MaterialId">@m.Code — @m.Name</MudSelectItem>
-                                }
-                            </MudSelect>
+                            <div class="mat-field-box">
+                                <MudSelect T="int" Value="context.MaterialId" ValueChanged="@(v => OnLineMaterialChanged(context, v))" Variant="Variant.Text" Dense="true" Class="bare-field">
+                                    @foreach (var m in _materials)
+                                    {
+                                        <MudSelectItem T="int" Value="@m.MaterialId">@m.Code — @m.Name</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                            @if (_lastPrices.TryGetValue(context.MaterialId, out var lastPrice))
+                            {
+                                <span class="mat-field-help">آخر سعر شراء: @lastPrice.ToString("N2")</span>
+                            }
                         }
                     </MudTd>
                     <MudTd>
-                        <MudNumericField T="decimal" @bind-Value="context.Quantity" Variant="Variant.Outlined" Dense="true" Min="0" Disabled="_readOnly" />
+                        <div class="mat-field-box">
+                            <MudNumericField T="decimal" @bind-Value="context.Quantity" Variant="Variant.Text" Dense="true" Min="0" Disabled="_readOnly" Class="bare-field" />
+                        </div>
                     </MudTd>
                     <MudTd>
-                        <MudTextField T="string" @bind-Value="context.Unit" Variant="Variant.Outlined" Dense="true" Disabled="_readOnly" />
+                        <div class="mat-field-box">
+                            <MudTextField T="string" @bind-Value="context.Unit" Variant="Variant.Text" Dense="true" Disabled="_readOnly" Class="bare-field" />
+                        </div>
                     </MudTd>
                     <MudTd>
-                        <MudNumericField T="decimal" @bind-Value="context.UnitPrice" Variant="Variant.Outlined" Dense="true" Min="0" Disabled="_readOnly" />
+                        <div class="mat-field-box">
+                            <MudNumericField T="decimal" @bind-Value="context.UnitPrice" Variant="Variant.Text" Dense="true" Min="0" Disabled="_readOnly" Class="bare-field" />
+                        </div>
                     </MudTd>
                     <MudTd>@((context.Quantity * context.UnitPrice).ToString("N2"))</MudTd>
                     <MudTd>
-                        <MudTextField T="string" @bind-Value="context.Notes" Variant="Variant.Outlined" Dense="true" Disabled="_readOnly" />
+                        <div class="mat-field-box">
+                            <MudTextField T="string" @bind-Value="context.Notes" Variant="Variant.Text" Dense="true" Disabled="_readOnly" Class="bare-field" />
+                        </div>
                     </MudTd>
                     @if (!_readOnly)
                     {
@@ -294,6 +308,7 @@ else
     .mat-section { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); padding: 1.25rem; box-shadow: var(--shadow-sm); }
     .mat-section-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 800; font-size: 1.05rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--mud-palette-divider); margin-bottom: 1rem; }
     .mat-field-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary); font-size: 0.75rem; font-weight: 800; }
+    .mat-field-help { display: block; margin: 0.35rem 0.15rem 0; color: var(--mud-palette-text-secondary); font-size: 0.72rem; }
     .mat-field-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; transition: var(--transition); }
     .mat-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
     .mat-field-icon { color: var(--gold); font-size: 1.15rem; flex: none; }
@@ -337,6 +352,8 @@ else
     private DateTime? _invoiceDate = DateTime.Today;
     private List<MaterialWarehouseDto> _warehouses = new();
     private List<MaterialDto> _materials = new();
+    // آخر سعر شراء لكل خامة مختارة في البنود — تلميح قراءة فقط، لا يملأ حقل السعر أبدًا.
+    private readonly Dictionary<int, decimal> _lastPrices = new();
     private bool _isSaving;
 
     private bool _readOnly => !_canWrite || (Id > 0 && (_invoice.IsReceived || _invoice.Status == "Cancelled"));
@@ -376,6 +393,10 @@ else
             {
                 _warehouses = await MaterialService.GetDesignatedWarehousesAsync();
                 _materials = await MaterialService.GetActiveMaterialsAsync();
+
+                // بنود فاتورة قائمة: اجلب آخر سعر شراء لخاماتها المختارة من قبل.
+                foreach (var materialId in _invoice.Lines.Select(l => l.MaterialId).Where(i => i > 0).Distinct())
+                    await LoadLastPriceAsync(materialId);
             }
         }
         _isLoading = false;
@@ -402,7 +423,14 @@ else
 
     private void RemoveLine(MaterialPurchaseLineDto line) => _invoice.Lines.Remove(line);
 
-    private void OnLineMaterialChanged(MaterialPurchaseLineDto line, int materialId)
+    private async Task LoadLastPriceAsync(int materialId)
+    {
+        if (materialId <= 0 || _lastPrices.ContainsKey(materialId)) return;
+        var price = await PurchaseService.GetLastPurchasePriceAsync(materialId);
+        if (price.HasValue) _lastPrices[materialId] = price.Value;
+    }
+
+    private async Task OnLineMaterialChanged(MaterialPurchaseLineDto line, int materialId)
     {
         line.MaterialId = materialId;
         var material = _materials.FirstOrDefault(m => m.MaterialId == materialId);
@@ -413,6 +441,7 @@ else
             if (string.IsNullOrWhiteSpace(line.Unit))
                 line.Unit = material.Unit;
         }
+        await LoadLastPriceAsync(materialId);
     }
 
     private async Task SaveAsync()

@@ -636,6 +636,10 @@ else
                                 <div class="fpx-mat">
                                     <div>
                                         <strong>@item.MaterialName</strong>
+                                        @if (item.MaterialId is int linkedMatId && _materialCodes.TryGetValue(linkedMatId, out var linkedMatCode))
+                                        {
+                                            <span class="fpx-mat-code">@linkedMatCode</span>
+                                        }
                                         @if (item.StageId is int matStageId)
                                         {
                                             <small class="fpx-mat-stage">مرحلة: @StageNameOf(matStageId)</small>
@@ -1474,6 +1478,7 @@ else
     .fpx-mat.head { border-top: 0; padding: .45rem .15rem; font-size: .75rem; font-weight: 800; color: var(--fpx-muted); background: var(--fpx-panel2); border-radius: 8px; }
     .fpx-mat span { color: var(--fpx-ink2); font-size: .85rem; }
     .fpx-mat-stage { display: block; color: var(--fpx-gold); font-size: .72rem; font-weight: 700; }
+    .fpx-mat .fpx-mat-code { display: inline-flex; align-items: center; background: var(--fpx-gold-soft); color: var(--fpx-gold); border-radius: 999px; padding: .08rem .5rem; font-weight: 800; font-size: .7rem; margin-inline-start: .45rem; white-space: nowrap; vertical-align: middle; }
     .fpx-empty { min-height: 120px; display: grid; place-items: center; color: var(--fpx-muted); }
 
     /* Rail: vertical stepper */
@@ -1817,6 +1822,8 @@ else
     private ProductionPlanMeeting? _meeting;
     private List<ProductionPlanAttendee> _attendees = new();
     private List<ProductionPlanMaterialRequest> _materials = new();
+    // أكواد الخامات المرمّزة المرتبطة بطلبات الخامات (لعرض الكود شيبًا بجانب الاسم).
+    private Dictionary<int, string> _materialCodes = new();
     private List<ProductionPlanSampleBatch> _sampleBatches = new();
     private IReadOnlyCollection<int> _inviteIds = new HashSet<int>();
     private string _materialName = "";
@@ -2693,6 +2700,10 @@ else
             _meeting = await Db.ProductionPlanMeetings.AsNoTracking().FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
             _attendees = _meeting == null ? new() : await Db.ProductionPlanAttendees.AsNoTracking().Where(a => a.MeetingId == _meeting.MeetingId).ToListAsync();
             _materials = _meeting == null ? new() : await Db.ProductionPlanMaterialRequests.AsNoTracking().Where(m => m.MeetingId == _meeting.MeetingId).ToListAsync();
+            var linkedMaterialIds = _materials.Where(m => m.MaterialId.HasValue).Select(m => m.MaterialId!.Value).Distinct().ToList();
+            _materialCodes = linkedMaterialIds.Count == 0
+                ? new Dictionary<int, string>()
+                : await Db.Materials.AsNoTracking().Where(m => linkedMaterialIds.Contains(m.MaterialId)).ToDictionaryAsync(m => m.MaterialId, m => m.Code);
             if (_meeting?.MeetingAt is DateTime meetingAt)
             {
                 _meetingDate = meetingAt.Date;
@@ -3070,6 +3081,29 @@ else
                 Snackbar.Add("لا توجد خامات جديدة للتوليد من المواصفات.", Severity.Info);
                 return;
             }
+
+            // ربط تلقائي بكتالوج الخامات المرمّزة: مطابقة تامة للاسم بعد التطبيع العربي
+            // مع خامة نشطة واحدة فقط. الاسم المكرر بين خامات نشطة أو بلا تطابق يبقى
+            // بلا ربط — التخمين ممنوع، والربط اليدوي يأتي في مرحلة لاحقة.
+            var activeMaterials = await Db.Materials.AsNoTracking()
+                .Where(m => m.IsActive)
+                .Select(m => new { m.MaterialId, m.Name })
+                .ToListAsync();
+            var materialIdByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var catalogMaterial in activeMaterials)
+            {
+                var nameKey = catalogMaterial.Name.Trim().NormalizeArabic();
+                if (nameKey.Length == 0) continue;
+                // القيمة -1 علامة اسم مكرر: لا يُربط أبدًا.
+                materialIdByName[nameKey] = materialIdByName.ContainsKey(nameKey) ? -1 : catalogMaterial.MaterialId;
+            }
+            foreach (var row in added)
+            {
+                var nameKey = row.MaterialName.Trim().NormalizeArabic();
+                if (materialIdByName.TryGetValue(nameKey, out var linkedId) && linkedId > 0)
+                    row.MaterialId = linkedId;
+            }
+
             Db.ProductionPlanMaterialRequests.AddRange(added);
             await Db.SaveChangesAsync();
             Snackbar.Add($"تم توليد {added.Count} خامة من المواصفات. حدّد الكميات والوحدات من قائمة الخامات.", Severity.Success);
