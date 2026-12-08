@@ -357,6 +357,20 @@ WHERE PartyId = @party AND FollowUpSentAt IS NULL
         return await RoleUsernamesAsync(db, SystemRoles.DesignEngineer, branch);
     }
 
+    public async Task<List<string>> ExecutionReviewRecipientsAsync(int partyId)
+    {
+        if (partyId <= 0)
+            return new List<string>();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var assigned = await AssignedUsernameAsync(db, partyId, "ExecutionEmployeeId");
+        if (!string.IsNullOrWhiteSpace(assigned))
+            return new List<string> { assigned };
+        var branch = await DealBranchAsync(db, partyId);
+        if (!branch.HasValue)
+            return new List<string>();
+        return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, branch);
+    }
+
     private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)
     {
         var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");

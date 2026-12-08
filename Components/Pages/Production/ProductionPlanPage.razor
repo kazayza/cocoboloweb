@@ -33,7 +33,7 @@ else if (_denied)
 {
     <MudAlert Severity="Severity.Warning" Class="ma-4">هذه الخطة ليست ضمن تعيينك.</MudAlert>
 }
-else if (!_canView && !_assignedViewer && !_isDesign)
+else if (!_canView && !_assignedViewer && !_isDesign && !_isExecution)
 {
     <MudAlert Severity="Severity.Error" Class="ma-4">خطة الإنتاج لطاقم المصنع فقط. فروع المعرض لا تفتحها.</MudAlert>
 }
@@ -845,7 +845,7 @@ else
                     <p class="fpx-quiet">@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
                     @if (_attendees.Count == 0)
                     {
-                        <p class="fpx-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
+                        <p class="fpx-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم أو مهندس التنفيذ من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
                     }
                     else
                     {
@@ -1616,6 +1616,7 @@ else
     private bool _canView;
     private bool _isAdmin;
     private bool _isDesign;
+    private bool _isExecution;
     private bool _canInvite;
     private bool _canPlan;
     private bool _canEditPlan;
@@ -1853,6 +1854,7 @@ else
         var planning = user.IsInRole(SystemRoles.PlanningManager);
         _isAdmin = admin;
         _isDesign = user.IsInRole(SystemRoles.DesignEngineer);
+        _isExecution = user.IsInRole(SystemRoles.ExecutionEngineer);
         _canView = admin || factory || production || planning || officer;
         _canInvite = admin;
         _canPlan = admin || production;
@@ -1871,7 +1873,7 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_authChecked || (!_canView && !_isDesign && OrderId <= 0))
+        if (!_authChecked || (!_canView && !_isDesign && !_isExecution && OrderId <= 0))
         {
             _loading = false;
             return;
@@ -1930,7 +1932,7 @@ else
         var invoice = await Db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == _order.TransactionId);
         var partyId = invoice?.PartyId ?? 0;
         var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
-        _canInvite = _isAdmin || await IsDesignSenderAsync(partyId);
+        _canInvite = _isAdmin || await IsDesignSenderAsync(partyId) || await IsExecutionSenderAsync(partyId);
         if (_canInvite && !_canView)
             _assignedViewer = true;
         _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
@@ -2160,7 +2162,9 @@ else
         var rows = new List<OrderRow>();
         foreach (var row in raw)
         {
-            if (_isDesign && !_canView && !await IsDesignSenderAsync(row.PartyId))
+            if ((_isDesign || _isExecution) && !_canView
+                && !(_isDesign && await IsDesignSenderAsync(row.PartyId))
+                && !(_isExecution && await IsExecutionSenderAsync(row.PartyId)))
                 continue;
             rows.Add(new OrderRow
             {
@@ -2179,6 +2183,14 @@ else
         if (!_isDesign || partyId <= 0)
             return false;
         var people = await Reviews.DesignReviewRecipientsAsync(partyId);
+        return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task<bool> IsExecutionSenderAsync(int partyId)
+    {
+        if (!_isExecution || partyId <= 0)
+            return false;
+        var people = await Reviews.ExecutionReviewRecipientsAsync(partyId);
         return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
     }
 

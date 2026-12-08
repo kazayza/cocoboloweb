@@ -40,7 +40,7 @@ else if (!_canView)
 }
 else if (_missing)
 {
-    <MudAlert Severity="Severity.Warning">@(_scopeDenied ? "الملف غير موجود أو غير مسند إليك." : _partyId > 0 ? "العميل غير موجود." : "المنتج غير موجود.")</MudAlert>
+    <MudAlert Severity="Severity.Warning">@(_partyId > 0 ? "العميل غير موجود." : "المنتج غير موجود.")</MudAlert>
 }
 else if (_searchMode)
 {
@@ -1255,10 +1255,7 @@ else
 
     private bool _loading = true;
     private bool _canView;
-    private bool _engineerScoped;
     private bool _isEngineerAccount;
-    private bool _scopeDenied;
-    private readonly List<string> _engineerSeats = new();
     private bool _canSeeInvoices;
     private bool _canOpenExecution;
     private bool _reviewExpanded;
@@ -1334,22 +1331,15 @@ else
         var unrestrictedJobView = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")
             || user.IsInRole(SystemRoles.SalesManager) || user.IsInRole(SystemRoles.Sales)
             || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole(SystemRoles.GeneralManager)
-            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.FactoryManager)
+            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.ProductionOfficer)
+            || user.IsInRole(SystemRoles.FactoryManager)
             || user.IsInRole("factory");
         try { _isEngineerAccount = await Engineers.UserCanOpenJobAsync(_userName); }
         catch { _isEngineerAccount = false; }
         var hasEngineerRole = user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer);
-        _engineerScoped = !unrestrictedJobView && (hasEngineerRole || _isEngineerAccount);
-        if (_engineerScoped)
-        {
-            // The service checks the account's actual seat and assignment; keeping both candidates here
-            // also fails closed if the role claim and the stored user role are temporarily out of sync.
-            _engineerSeats.Add(JobOrderEngineerService.DesignSeat);
-            _engineerSeats.Add(JobOrderEngineerService.ExecutionSeat);
-        }
-        _canView = unrestrictedJobView || _engineerScoped;
+        _canView = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || hasEngineerRole || _isEngineerAccount;
         _canSeeInvoices = user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
-        _canOpenExecution = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || _engineerScoped;
+        _canOpenExecution = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || hasEngineerRole || _isEngineerAccount;
         _authChecked = true;
     }
 
@@ -1421,7 +1411,6 @@ else
     private async Task<bool> LoadAsync()
     {
         _missing = false;
-        _scopeDenied = false;
         _searchMode = false;
         _cards.Clear();
         _partyId = 0;
@@ -1439,27 +1428,9 @@ else
 
         if (!customerRoute)
         {
-            if (_engineerScoped)
-            {
-                var assignedPartyId = await Db.Products.AsNoTracking()
-                    .Where(product => product.ProductId == ProductId)
-                    .Select(product => product.Customer)
-                    .FirstOrDefaultAsync();
-                if (assignedPartyId is not int authorizedCustomerId || authorizedCustomerId <= 0
-                    || !await EngineerAssignedToPartyAsync(authorizedCustomerId))
-                {
-                    _scopeDenied = true;
-                    _missing = true;
-                    return false;
-                }
-                Navigation.NavigateTo($"/customers/{authorizedCustomerId}/job-spec?product={ProductId}", replace: true);
-                return true;
-            }
-
             var product = await Db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == ProductId);
             if (product == null)
             {
-                _scopeDenied = _engineerScoped;
                 _missing = true;
                 return false;
             }
@@ -1473,13 +1444,6 @@ else
             await AttachInvoicesAsync();
             await AttachNotesAsync();
             await AttachChangesAsync();
-            return false;
-        }
-
-        if (_engineerScoped && !await EngineerAssignedToPartyAsync(PartyId))
-        {
-            _scopeDenied = true;
-            _missing = true;
             return false;
         }
 
@@ -1720,36 +1684,6 @@ else
 
     private async Task LoadCustomerChoicesAsync()
     {
-        if (_engineerScoped)
-        {
-            var assignedPartyIds = await AssignedEngineerPartyIdsAsync();
-            if (assignedPartyIds.Count == 0)
-            {
-                _customerChoices = new();
-                return;
-            }
-
-            var assignedChoices = new List<CustomerPick>();
-            for (var i = 0; i < assignedPartyIds.Count; i += 700)
-            {
-                var chunk = assignedPartyIds.Skip(i).Take(700).ToList();
-                assignedChoices.AddRange(await (from product in Db.Products.AsNoTracking()
-                                                where product.Customer.HasValue && chunk.Contains(product.Customer.Value)
-                                                join party in Db.Parties.AsNoTracking() on product.Customer equals party.PartyId
-                                                group product by new { party.PartyId, party.PartyName, party.Phone } into g
-                                                orderby g.Key.PartyName
-                                                select new CustomerPick
-                                                {
-                                                    PartyId = g.Key.PartyId,
-                                                    PartyName = g.Key.PartyName,
-                                                    Phone = g.Key.Phone,
-                                                    ProductCount = g.Count()
-                                                }).ToListAsync());
-            }
-            _customerChoices = assignedChoices.OrderBy(choice => choice.PartyName).ToList();
-            return;
-        }
-
         _customerChoices = await (from product in Db.Products.AsNoTracking()
                                   where product.Customer.HasValue
                                   join party in Db.Parties.AsNoTracking() on product.Customer equals party.PartyId
@@ -1762,31 +1696,6 @@ else
                                       Phone = g.Key.Phone,
                                       ProductCount = g.Count()
                                   }).ToListAsync();
-    }
-
-    private async Task<List<int>> AssignedEngineerPartyIdsAsync()
-    {
-        try
-        {
-            var partyIds = new HashSet<int>();
-            foreach (var seat in _engineerSeats)
-                partyIds.UnionWith(await Engineers.AssignedPartyIdsAsync(_userName, seat));
-            return partyIds.ToList();
-        }
-        catch { return new(); }
-    }
-
-    private async Task<bool> EngineerAssignedToPartyAsync(int partyId)
-    {
-        if (!_engineerScoped) return true;
-        try
-        {
-            foreach (var seat in _engineerSeats)
-                if (await Engineers.IsAssignedToSeatAsync(partyId, _userName, seat))
-                    return true;
-        }
-        catch { return false; }
-        return false;
     }
 
     private List<CustomerPick> FilteredCustomers
@@ -2947,13 +2856,9 @@ else
 
     private async Task LoadEngineersAsync()
     {
-        // Opening an assigned file must not silently claim another, unassigned engineer seat.
-        if (!_engineerScoped && !_isEngineerAccount)
-        {
-            var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
-            if (!string.IsNullOrWhiteSpace(claim.Note))
-                Snackbar.Add(claim.Note, Severity.Warning);
-        }
+        var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
+        if (!string.IsNullOrWhiteSpace(claim.Note))
+            Snackbar.Add(claim.Note, Severity.Warning);
         var view = await Engineers.GetAsync(_partyId, _userName);
         _engineersReady = view.Ready;
         _designEngineerName = view.DesignName;
