@@ -1883,27 +1883,8 @@ else
                 }
                 else
                 {
-                    <FactoryCostGrid Standard="SheetOf(FactoryCostMath.CClass)" Premium="SheetOf(FactoryCostMath.Premium)" Elite="SheetOf(FactoryCostMath.Elite)" Names="_costNames" Changed="OnProductGridChanged" />
-                    @if (_model.ProductComponents.Any(c => c.ComponentId > 0))
-                    {
-                        <div class="fcs-roll-row">
-                            <span>المكونات</span>
-                            <strong>@ComponentTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
-                            <strong>@ComponentTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
-                            <strong>@ComponentTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
-                            <span></span>
-                        </div>
-                    }
-                    @if (AnyCombinedData())
-                    {
-                        <div class="fcs-roll-row fcs-roll-total">
-                            <span>تكلفة المنتج</span>
-                            <strong>@CombinedTierTotal(FactoryCostMath.CClass).ToString("N2")</strong>
-                            <strong>@CombinedTierTotal(FactoryCostMath.Premium).ToString("N2")</strong>
-                            <strong>@CombinedTierTotal(FactoryCostMath.Elite).ToString("N2")</strong>
-                            <span></span>
-                        </div>
-                    }
+                    <FactoryCostGrid Standard="MergedSheet(FactoryCostMath.CClass)" Premium="MergedSheet(FactoryCostMath.Premium)" Elite="MergedSheet(FactoryCostMath.Elite)" Names="_costNames" ReadOnly="true" />
+                    <small class="pf-hint">عرض مدمج للقراءة فقط: كل بند هو مجموع البند نفسه من المنتج ومكوناته — التعديل من «بالمكونات».</small>
                 }
                 <button type="button" class="fcs-apply" @onclick="ApplyAllAndClose">تطبيق الثلاث باقات على خانات التكلفة</button>
             </div>
@@ -4209,13 +4190,39 @@ private List<AuditParsedField> _auditNewFields = new();
         => _componentSheets.Values.Any(x => x.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.Touched));
 
     private decimal CombinedTierTotal(string tier)
+        => FactoryCostMath.Round(FactoryCostMath.Total(MergedSheet(tier)));
+
+    private FactoryCostTierSheet MergedSheet(string tier)
     {
-        decimal total = 0;
-        if (_costSheets.TryGetValue(tier, out var sheet) && (sheet.HasAmounts || sheet.Touched))
-            total += FactoryCostMath.Total(sheet);
-        if (TierHasPartData(tier))
-            total += ComponentTierTotal(tier);
-        return FactoryCostMath.Round(total);
+        var own = SheetOf(tier);
+        var merged = new FactoryCostTierSheet
+        {
+            Tier = tier,
+            Packaging = own.Packaging,
+            InternalTransport = own.InternalTransport,
+            Delivery = own.Delivery,
+            LoadedWithData = own.LoadedWithData
+        };
+        foreach (var line in own.Lines)
+            merged.Lines.Add(new FactoryCostLine { Name = line.Name, Statement = line.Statement, Notes = line.Notes, Amount = line.Amount });
+        foreach (var component in _model.ProductComponents.Where(c => c.ComponentId > 0))
+        {
+            var qty = PartQty(component);
+            var part = PartSheet(component.ComponentId, tier);
+            merged.Packaging += part.Packaging * qty;
+            merged.InternalTransport += part.InternalTransport * qty;
+            merged.Delivery += part.Delivery * qty;
+            foreach (var line in part.Lines)
+            {
+                var key = (line.Name ?? "").Trim();
+                var existing = merged.Lines.FirstOrDefault(x => string.Equals((x.Name ?? "").Trim(), key, StringComparison.OrdinalIgnoreCase));
+                if (existing != null)
+                    existing.Amount += line.Amount * qty;
+                else
+                    merged.Lines.Add(new FactoryCostLine { Name = line.Name, Statement = line.Statement, Notes = line.Notes, Amount = line.Amount * qty });
+            }
+        }
+        return merged;
     }
 
     private bool AnyCombinedData()

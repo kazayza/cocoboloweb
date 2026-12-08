@@ -786,24 +786,8 @@ else
                     }
                     else
                     {
-                        <FactoryCostGrid Standard="JobSheet(FactoryCostMath.CClass)" Premium="JobSheet(FactoryCostMath.Premium)" Elite="JobSheet(FactoryCostMath.Elite)" Names="_jobNames" Changed="OnJobProductChanged" />
-                        @if (priceCard.Components.Any(c => c.ComponentId > 0))
-                        {
-                            <div class="fcs-roll-row">
-                                <span>المكونات</span>
-                                <strong>@(priceCard.Components.Where(c => c.ComponentId > 0).Sum(c => JobPartLine(c, FactoryCostMath.CClass)).ToString("N2"))</strong>
-                                <strong>@(priceCard.Components.Where(c => c.ComponentId > 0).Sum(c => JobPartLine(c, FactoryCostMath.Premium)).ToString("N2"))</strong>
-                                <strong>@(priceCard.Components.Where(c => c.ComponentId > 0).Sum(c => JobPartLine(c, FactoryCostMath.Elite)).ToString("N2"))</strong>
-                                <span></span>
-                            </div>
-                            <div class="fcs-roll-row fcs-roll-total">
-                                <span>تكلفة المنتج</span>
-                                <strong>@((JobTierTotal(FactoryCostMath.CClass) ?? 0).ToString("N2"))</strong>
-                                <strong>@((JobTierTotal(FactoryCostMath.Premium) ?? 0).ToString("N2"))</strong>
-                                <strong>@((JobTierTotal(FactoryCostMath.Elite) ?? 0).ToString("N2"))</strong>
-                                <span></span>
-                            </div>
-                        }
+                        <FactoryCostGrid Standard="JobMergedSheet(FactoryCostMath.CClass)" Premium="JobMergedSheet(FactoryCostMath.Premium)" Elite="JobMergedSheet(FactoryCostMath.Elite)" Names="_jobNames" ReadOnly="true" />
+                        <p class="js-hint">عرض مدمج للقراءة فقط: كل بند هو مجموع البند نفسه من المنتج ومكوناته — التعديل من «بالمكونات».</p>
                     }
                     <label class="js-label" for="js-price-period">مدة التصنيع باليوم</label>
                     <input id="js-price-period" class="js-target" type="number" min="1" @bind="_jobPeriod" />
@@ -1830,27 +1814,49 @@ else
         return FactoryCostMath.Round(FactoryCostMath.Total(JobPartSheet(component.ComponentId, tier)) * qty);
     }
 
-    private decimal? JobTierTotal(string tier)
+    private FactoryCostTierSheet JobMergedSheet(string tier)
     {
-        decimal total = 0;
-        var any = false;
-        var sheet = JobSheet(tier);
-        if (sheet.Touched || sheet.HasAmounts || sheet.LoadedWithData)
+        var own = JobSheet(tier);
+        var merged = new FactoryCostTierSheet
         {
-            total += FactoryCostMath.Total(sheet);
-            any = true;
-        }
-        if (_jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched)))
+            Tier = tier,
+            Packaging = own.Packaging,
+            InternalTransport = own.InternalTransport,
+            Delivery = own.Delivery,
+            LoadedWithData = own.LoadedWithData
+        };
+        foreach (var line in own.Lines)
+            merged.Lines.Add(new FactoryCostLine { Name = line.Name, Statement = line.Statement, Notes = line.Notes, Amount = line.Amount });
+        var card = JobPriceCard;
+        if (card != null)
         {
-            var card = JobPriceCard;
-            if (card != null)
+            foreach (var component in card.Components.Where(c => c.ComponentId > 0))
             {
-                foreach (var component in card.Components.Where(c => c.ComponentId > 0))
-                    total += JobPartLine(component, tier);
-                any = true;
+                var qty = component.Quantity > 0 ? component.Quantity : 1;
+                var part = JobPartSheet(component.ComponentId, tier);
+                merged.Packaging += part.Packaging * qty;
+                merged.InternalTransport += part.InternalTransport * qty;
+                merged.Delivery += part.Delivery * qty;
+                foreach (var line in part.Lines)
+                {
+                    var key = (line.Name ?? "").Trim();
+                    var existing = merged.Lines.FirstOrDefault(x => string.Equals((x.Name ?? "").Trim(), key, StringComparison.OrdinalIgnoreCase));
+                    if (existing != null)
+                        existing.Amount += line.Amount * qty;
+                    else
+                        merged.Lines.Add(new FactoryCostLine { Name = line.Name, Statement = line.Statement, Notes = line.Notes, Amount = line.Amount * qty });
+                }
             }
         }
-        return any ? FactoryCostMath.Round(total) : null;
+        return merged;
+    }
+
+    private decimal? JobTierTotal(string tier)
+    {
+        var sheet = JobSheet(tier);
+        var any = sheet.Touched || sheet.HasAmounts || sheet.LoadedWithData
+            || _jobParts.Values.Any(x => x.TryGetValue(tier, out var part) && (part.HasAmounts || part.LoadedWithData || part.Touched));
+        return any ? FactoryCostMath.Round(FactoryCostMath.Total(JobMergedSheet(tier))) : null;
     }
 
     private async Task SaveJobPricing()
