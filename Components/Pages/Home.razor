@@ -13,6 +13,7 @@
 @using COCOBOLOERPNEW.Helpers
 
 @inject NotificationService      NotificationService
+@inject Microsoft.Extensions.DependencyInjection.IServiceScopeFactory ScopeFactory
 @inject AuthenticationStateProvider AuthProvider
 @inject IDbContextFactory<db24804Context> DbFactory
 @inject ICashBoxService          CashBoxService
@@ -2753,21 +2754,19 @@ else
             _persistSubscription = AppState.RegisterOnPersisting(PersistHomeSnapshot);
 
             // تحميلات آمنة بالتوازي (كل واحدة تستخدم DbContext مستقل من الـ Factory)
-            var perfHome = COCOBOLOERPNEW.Helpers.PerfLog.Start();
             await Task.WhenAll(
-                COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadRecentInvoices", LoadRecentInvoices),
-                COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadRecentQuotes", LoadRecentQuotes),
-                COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadAttentionItems", LoadAttentionItems),
-                COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadChartData", LoadChartData)
+                LoadRecentInvoices(),
+                LoadRecentQuotes(),
+                LoadAttentionItems(),
+                LoadChartData()
             );
 
             // تحميلات الخدمات المشتركة بالتتابع لتجنب تعارض DbContext داخل نفس الـ scope
-            await COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadKpi", LoadKpi);
-            await COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadNotifications", LoadNotifications);
-            await COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadPersonalizedInsights", LoadPersonalizedInsights);
-            await COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadCrmHomeInsights", LoadCrmHomeInsights);
-            await COCOBOLOERPNEW.Helpers.PerfLog.TimeAsync("Home.LoadMyTasksSummaryAsync", LoadMyTasksSummaryAsync);
-            COCOBOLOERPNEW.Helpers.PerfLog.Stop($"Home.TOTAL user={_currentUserName}", perfHome);
+            await LoadKpi();
+            await LoadNotifications();
+            await LoadPersonalizedInsights();
+            await LoadCrmHomeInsights();
+            await LoadMyTasksSummaryAsync();
         }
         catch (Exception ex)
         {
@@ -2898,9 +2897,15 @@ else
         {
             try
             {
-                await InvokeAsync(async () =>
+                // scope مستقل (زي جرس الإشعارات) عشان التايمر ميلمسش الـ DbContext المشترك مع باقي الصفحة
+                using var scope = ScopeFactory.CreateScope();
+                var svc = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<NotificationService>(scope.ServiceProvider);
+                var unread = await svc.GetUnreadCountAsync(_currentUserName, _currentUserRole);
+                var latest = await svc.GetLatestAsync(_currentUserName, _currentUserRole, 5);
+                await InvokeAsync(() =>
                 {
-                    await LoadNotifications();
+                    _unreadNotifications = unread;
+                    _notifications       = latest;
                     StateHasChanged();
                 });
             }
@@ -3237,10 +3242,9 @@ if (_p.ViewQuotes)
                 if (pending > 0)
                     items.Add(new() { Emoji = "⏳", Title = $"{pending} عرض سعر في انتظار رد", Description = "تابع مع العملاء", Link = "/quotations", Severity = "medium" });
 
-                var soon = DateTime.Today.AddDays(3);
+                var soon = DateTime.Today.AddDays(4); // ⚡ مقارنة مجال بدل CONVERT(date) عشان الاستعلام يستخدم الفهرس
                 var exp  = await db.Quotations.AsNoTracking()
-                    .CountAsync(q => q.ValidUntil.HasValue && q.ValidUntil.Value.Date >= DateTime.Today
-                                  && q.ValidUntil.Value.Date <= soon
+                    .CountAsync(q => q.ValidUntil >= DateTime.Today && q.ValidUntil < soon
                                   && q.InvoiceId == null && q.Status != "Rejected" && q.Status != "Expired");
                 if (exp > 0)
                     items.Add(new() { Emoji = "⚠️", Title = $"{exp} عرض ينتهي خلال 3 أيام", Description = "تواصل مع العملاء قبل الانتهاء", Link = "/quotations", Severity = "high" });
@@ -3251,7 +3255,7 @@ if (_p.ViewQuotes)
                     items.Add(new() { Emoji = "✅", Title = $"{accepted} عرض مقبول جاهز للتحويل", Description = "حوّلها لفواتير الآن", Link = "/quotations", Severity = "high" });
 
                 var expired = await db.Quotations.AsNoTracking()
-                    .CountAsync(q => q.ValidUntil.HasValue && q.ValidUntil.Value.Date < DateTime.Today
+                    .CountAsync(q => q.ValidUntil < DateTime.Today
                                   && q.InvoiceId == null && q.Status != "Rejected" && q.Status != "Expired");
                 if (expired > 0)
                     items.Add(new() { Emoji = "⏰", Title = $"{expired} عرض منتهي الصلاحية", Description = "يحتاج مراجعة", Link = "/quotations", Severity = "low" });
@@ -3333,6 +3337,7 @@ if (_p.ViewQuotes)
             var tomorrow = today.AddDays(1);
             var thisMonthStart = new DateTime(today.Year, today.Month, 1);
             var soon = today.AddDays(3);
+            var soonEnd = today.AddDays(4); // ⚡ نهاية مجال "ينتهي خلال 3 أيام" بدل CONVERT(date)
 
             var priorityItems = new List<PriorityItem>();
 
@@ -3349,9 +3354,8 @@ if (_p.ViewQuotes)
                     priorityItems.Add(new("عروض جاهزة للتحويل", acceptedQuotes, "حوّل العروض المقبولة إلى فواتير", "/quotations", Icons.Material.Filled.ReceiptLong, "#10b981", "high", 95));
 
                 var expiringQuotes = await db.Quotations.AsNoTracking()
-                    .CountAsync(q => q.ValidUntil.HasValue
-                                  && q.ValidUntil.Value.Date >= today
-                                  && q.ValidUntil.Value.Date <= soon
+                    .CountAsync(q => q.ValidUntil >= today
+                                  && q.ValidUntil < soonEnd
                                   && q.InvoiceId == null
                                   && (q.Status == QuotationStatuses.Draft || q.Status == QuotationStatuses.Sent));
                 if (expiringQuotes > 0)
@@ -3523,7 +3527,7 @@ if (_p.ViewQuotes)
             var result = await TaskService.GetTasksAsync(new TaskFilterDto
             {
                 PageNumber = 1,
-                PageSize = 50000,
+                PageSize = 5000,
                 SortBy = "DueDate",
                 SortDescending = false
             });

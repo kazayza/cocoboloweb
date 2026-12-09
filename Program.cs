@@ -21,19 +21,26 @@ QuestPDF.Settings.License = LicenseType.Community;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ── قياس أداء اختياري (مغلق افتراضيًا) — شوف Helpers/PerfLog.cs ──
-PerfLog.Configure(
-    builder.Configuration.GetValue<bool>("PerfLog:Enabled"),
-    builder.Configuration.GetValue<int?>("PerfLog:SlowMs") ?? 200,
-    builder.Environment.ContentRootPath);
-if (PerfLog.Enabled)
-    builder.Services.AddScoped<Microsoft.AspNetCore.Components.Server.Circuits.CircuitHandler, PerfCircuitHandler>();
-
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "DataProtection-Keys")))
     .SetApplicationName("COCOBOLOERP");
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents();
+    .AddInteractiveServerComponents(options =>
+    {
+        // يظهر سبب أي استثناء داخل الدائرة في الكونسول وقت التطوير فقط
+        options.DetailedErrors = builder.Environment.IsDevelopment();
+        // تبويب في الخلفية/سكرين نايم: الدائرة تفضل محفوظة 10 دقايق بدل 3 للرجوع
+        options.DisconnectedCircuitRetentionPeriod = TimeSpan.FromMinutes(10);
+    })
+    .AddHubOptions(options =>
+    {
+        // تحمّل صمت العميل لحد دقيقتين (الافتراضي 30 ث) قبل ما السيرفر يقفل الاتصال
+        options.ClientTimeoutInterval = TimeSpan.FromMinutes(2);
+        options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        // الحالة المحفوظة من البناء المسبق بتتبعت مع بداية الدائرة وكانت أكبر من حد SignalR الافتراضي 32KB
+        // فالسيرفر كان يقفل الدائرة بعد ثانية من الاتصال. نرفع الحد لـ 2MB.
+        options.MaximumReceiveMessageSize = 2 * 1024 * 1024;
+    });
 
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddMudServices();
@@ -70,7 +77,6 @@ builder.Services.AddScoped<CacheService>();
 builder.Services.AddDbContextFactory<db24804Context>(options =>
 {
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"));
-    if (PerfLog.Enabled) options.AddInterceptors(new PerfSlowQueryInterceptor());
 });
 
 builder.Services.AddScoped(sp => 
