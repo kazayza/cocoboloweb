@@ -304,6 +304,27 @@ else
             </section>
         }
 
+        @if (_order != null && _isDesignSeat && _executionSeatEmployeeId is null)
+        {
+            <section class="ex-sample">
+                <span>إسناد مهندس التنفيذ</span>
+                @if (_execOptions.Count == 0)
+                {
+                    <small>لا يوجد مستخدمون بدور ExecutionEngineer مرتبطون بموظفين.</small>
+                }
+                else
+                {
+                    <select class="ex-select" @bind="_assignExecEmployeeId">
+                        <option value="">اختر مهندس التنفيذ</option>
+                        @foreach (var option in _execOptions)
+                        {
+                            <option value="@option.EmployeeId">@option.Name</option>
+                        }
+                    </select>
+                    <button type="button" class="ex-gold" disabled="@_assignSaving" @onclick="AssignExecution">@(_assignSaving ? "جارٍ الحفظ..." : "حفظ الإسناد")</button>
+                }
+            </section>
+        }
         <section class="ex-panel ex-panel-dates">
             <h3>بيانات الأمر</h3>
         <div class="ex-metrics">
@@ -444,9 +465,27 @@ else
                 <p>دفعات لها تاريخ خاص ستتزحل بنفس عدد أيام الفرق. الدفعة التي سُلّمت كاملة لا تتحرك، وسجل التسليم المنفّذ لا يُعاد كتابته.</p>
             }
             <p class="ex-meta">تاريخ البيع لا يتغير. أي تعديل بعد الاعتماد يتم من طلب مواعيد التسليم، لا من هذه الشاشة.</p>
+            @if (_isDesignSeat)
+            {
+                <div class="ex-alert">أنت صاحب مقعد التصميم على ملف هذا العميل. إسناد مهندس التنفيذ إلزامي مع الاعتماد ويُحفظ معه.</div>
+                @if (_execOptions.Count == 0)
+                {
+                    <p class="ex-meta">لا يوجد مستخدمون بدور ExecutionEngineer مرتبطون بموظفين. اربط المستخدمين بالموظفين أولًا ثم أعد المحاولة.</p>
+                }
+                else
+                {
+                    <select class="ex-select" @bind="_selectedExecEmployeeId">
+                        <option value="">اختر مهندس التنفيذ (إلزامي)</option>
+                        @foreach (var option in _execOptions)
+                        {
+                            <option value="@option.EmployeeId">@option.Name</option>
+                        }
+                    </select>
+                }
+            }
             <div class="ex-modal-actions">
-                <button type="button" class="ex-gold" disabled="@_saving" @onclick="ConfirmApprove">تأكيد الاعتماد</button>
-                <button type="button" class="ex-cancel" @onclick="CloseApprove">إلغاء</button>
+                <button type="button" class="ex-gold" disabled="@(_saving || (_isDesignSeat && _execOptions.Count == 0))" @onclick="ConfirmApprove">@(_saving ? "جارٍ الحفظ..." : "تأكيد الاعتماد")</button>
+                <button type="button" class="ex-cancel" disabled="@_saving" @onclick="CloseApprove">إلغاء</button>
             </div>
         </section>
     </div>
@@ -544,6 +583,7 @@ else
     .ex-sample button { border: 1px solid #e7e1d1; border-radius: 999px; background: #fff; color: #1a2842; font-weight: 800; padding: .28rem .7rem; cursor: pointer; }
     .ex-sample button.on { border-color: transparent; background: linear-gradient(180deg, #ffe9a3, #d4af37); }
     .ex-sample-note { flex: 1 1 220px; min-height: 40px; border: 1px solid #e7e1d1; border-radius: 10px; padding: .4rem .6rem; }
+    .ex-select { flex: 1 1 220px; min-height: 40px; border: 1px solid #e7e1d1; border-radius: 10px; padding: .4rem .6rem; background: #fff; }
     .ex-sample-img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
     .ex-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .45rem; }
     .ex-metrics article { background: #fff; border: 1px solid #e7e1d1; border-right: 3px solid #d4af37; border-radius: 12px; padding: .5rem .7rem; }
@@ -998,6 +1038,13 @@ else
                 _designName = seat.Design;
                 _executionName = seat.Execution;
             }
+            _isDesignSeat = await Reviews.IsDesignSeatHolderAsync(invoice.PartyId, _userName);
+            _executionSeatEmployeeId = await Reviews.ExecutionSeatEmployeeIdAsync(invoice.PartyId);
+            if (_isDesignSeat)
+            {
+                _execOptions = await Reviews.ExecutionEngineerOptionsAsync();
+                _selectedExecEmployeeId = _executionSeatEmployeeId;
+            }
             var sales = await SalesLabelsAsync(new[] { invoice.CreatedBy });
             if (!string.IsNullOrWhiteSpace(invoice.CreatedBy) && sales.TryGetValue(invoice.CreatedBy, out var salesName))
                 _salesName = salesName;
@@ -1177,11 +1224,44 @@ else
 
     private void CloseApprove() => _showApprove = false;
 
+    private bool _isDesignSeat;
+    private int? _executionSeatEmployeeId;
+    private List<ExecutionEngineerOption> _execOptions = new();
+    private int? _selectedExecEmployeeId;
+    private int? _assignExecEmployeeId;
+    private bool _assignSaving;
+
+    private async Task AssignExecution()
+    {
+        if (!_isDesignSeat || _assignSaving) return;
+        if (_assignExecEmployeeId is not > 0)
+        {
+            Snackbar.Add("اختر مهندس التنفيذ.", Severity.Warning);
+            return;
+        }
+        _assignSaving = true;
+        try
+        {
+            var result = await Reviews.AssignExecutionSeatAsync(_partyId, _assignExecEmployeeId.Value, _userName);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                _assignExecEmployeeId = null;
+                await LoadOrderAsync();
+            }
+        }
+        finally { _assignSaving = false; }
+    }
+
     private async Task ConfirmApprove()
     {
         if (!_canApprove || _saving || _deliveryFinished) return;
         if (_order != null && !_changePending) return;
-        _showApprove = false;
+        if (_isDesignSeat && _selectedExecEmployeeId is not > 0)
+        {
+            Snackbar.Add("اختر مهندس التنفيذ. الإسناد إلزامي مع اعتمادك.", Severity.Warning);
+            return;
+        }
         await ApproveOrder(DateTime.Today);
     }
 
@@ -1290,7 +1370,24 @@ else
             if (freeze.Freeze != null)
                 await Samples.WriteSnapshotAsync(order.ExecutionOrderId, freeze.Freeze, order.CreatedAt);
             await AuditService.LogAsync("Transactions", "ExecutionApprovalDate", InvoiceId.ToString(), _deliveryAuditOld, _deliveryAuditNew, _userName);
-            await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName);
+            await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName, reapprove ? _sample.Required : _sampleRequired);
+            if (_isDesignSeat && _selectedExecEmployeeId is int execEmployeeId)
+            {
+                var assign = await Reviews.AssignExecutionSeatAsync(_partyId, execEmployeeId, _userName);
+                if (!assign.Ok)
+                    Snackbar.Add(assign.Message, Severity.Warning);
+                else
+                    _executionSeatEmployeeId = execEmployeeId;
+            }
+            else if (!_isDesignSeat && _executionSeatEmployeeId is null)
+            {
+                var designHolder = await Reviews.DesignSeatHolderUsernameAsync(_partyId);
+                if (!string.IsNullOrWhiteSpace(designHolder) && !string.Equals(designHolder, _userName, StringComparison.OrdinalIgnoreCase))
+                    await NotificationService.AddAsync("إسناد مهندس التنفيذ",
+                        $"{_invoiceNo}: اعتُمد أمر التنفيذ للعميل {_partyName} ولم يُسنَّد مهندس تنفيذ بعد. عيّن مهندس التنفيذ من صفحة أمر التنفيذ.",
+                        designHolder, _userName, $"sales/invoices/{InvoiceId}/execution", "Transactions", InvoiceId);
+            }
+            _showApprove = false;
             if (reapprove && !string.IsNullOrWhiteSpace(changeRequester)
                 && !string.Equals(changeRequester, _userName, StringComparison.OrdinalIgnoreCase))
             {

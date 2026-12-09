@@ -56,6 +56,9 @@ public class ProductionStage
     [MaxLength(100)]
     public string? FactoryApprovedBy { get; set; }
     public DateTime? FactoryApprovedAt { get; set; }
+    [MaxLength(100)]
+    public string? ExecutionApprovedBy { get; set; }
+    public DateTime? ExecutionApprovedAt { get; set; }
     [MaxLength(20)]
     public string? OverlapChoice { get; set; }
     [MaxLength(100)]
@@ -165,6 +168,9 @@ public class ProductionPlanAttendee
     [MaxLength(500)]
     public string? Note { get; set; }
     public DateTime? DecidedAt { get; set; }
+    [MaxLength(500)]
+    public string? PostponeNote { get; set; }
+    public DateTime? PostponeAt { get; set; }
 }
 
 [Table("ProductionPlanMaterialRequests")]

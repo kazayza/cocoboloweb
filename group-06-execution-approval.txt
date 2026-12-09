@@ -1,0 +1,291 @@
+From 21129f26cf6246b34e4565139fa3cf5d558d3de3 Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Wed, 9 Dec 2026 05:33:05 +0200
+Subject: [PATCH] round2 group6: approval saving state, sample line in approval
+ notification, mandatory execution engineer assignment by design seat
+
+---
+ .../Pages/Sales/ExecutionOrderPage.razor      | 105 +++++++++++++++++-
+ Services/JobOrderReviewService.cs             |  92 ++++++++++++++-
+ 2 files changed, 191 insertions(+), 6 deletions(-)
+
+diff --git a/Components/Pages/Sales/ExecutionOrderPage.razor b/Components/Pages/Sales/ExecutionOrderPage.razor
+index 23cdb73..83e6be5 100644
+--- a/Components/Pages/Sales/ExecutionOrderPage.razor
++++ b/Components/Pages/Sales/ExecutionOrderPage.razor
+@@ -304,6 +304,27 @@ else
+             </section>
+         }
+ 
++        @if (_order != null && _isDesignSeat && _executionSeatEmployeeId is null)
++        {
++            <section class="ex-sample">
++                <span>إسناد مهندس التنفيذ</span>
++                @if (_execOptions.Count == 0)
++                {
++                    <small>لا يوجد مستخدمون بدور ExecutionEngineer مرتبطون بموظفين.</small>
++                }
++                else
++                {
++                    <select class="ex-select" @bind="_assignExecEmployeeId">
++                        <option value="">اختر مهندس التنفيذ</option>
++                        @foreach (var option in _execOptions)
++                        {
++                            <option value="@option.EmployeeId">@option.Name</option>
++                        }
++                    </select>
++                    <button type="button" class="ex-gold" disabled="@_assignSaving" @onclick="AssignExecution">@(_assignSaving ? "جارٍ الحفظ..." : "حفظ الإسناد")</button>
++                }
++            </section>
++        }
+         <section class="ex-panel ex-panel-dates">
+             <h3>بيانات الأمر</h3>
+         <div class="ex-metrics">
+@@ -444,9 +465,27 @@ else
+                 <p>دفعات لها تاريخ خاص ستتزحل بنفس عدد أيام الفرق. الدفعة التي سُلّمت كاملة لا تتحرك، وسجل التسليم المنفّذ لا يُعاد كتابته.</p>
+             }
+             <p class="ex-meta">تاريخ البيع لا يتغير. أي تعديل بعد الاعتماد يتم من طلب مواعيد التسليم، لا من هذه الشاشة.</p>
++            @if (_isDesignSeat)
++            {
++                <div class="ex-alert">أنت صاحب مقعد التصميم على ملف هذا العميل. إسناد مهندس التنفيذ إلزامي مع الاعتماد ويُحفظ معه.</div>
++                @if (_execOptions.Count == 0)
++                {
++                    <p class="ex-meta">لا يوجد مستخدمون بدور ExecutionEngineer مرتبطون بموظفين. اربط المستخدمين بالموظفين أولًا ثم أعد المحاولة.</p>
++                }
++                else
++                {
++                    <select class="ex-select" @bind="_selectedExecEmployeeId">
++                        <option value="">اختر مهندس التنفيذ (إلزامي)</option>
++                        @foreach (var option in _execOptions)
++                        {
++                            <option value="@option.EmployeeId">@option.Name</option>
++                        }
++                    </select>
++                }
++            }
+             <div class="ex-modal-actions">
+-                <button type="button" class="ex-gold" disabled="@_saving" @onclick="ConfirmApprove">تأكيد الاعتماد</button>
+-                <button type="button" class="ex-cancel" @onclick="CloseApprove">إلغاء</button>
++                <button type="button" class="ex-gold" disabled="@(_saving || (_isDesignSeat && _execOptions.Count == 0))" @onclick="ConfirmApprove">@(_saving ? "جارٍ الحفظ..." : "تأكيد الاعتماد")</button>
++                <button type="button" class="ex-cancel" disabled="@_saving" @onclick="CloseApprove">إلغاء</button>
+             </div>
+         </section>
+     </div>
+@@ -544,6 +583,7 @@ else
+     .ex-sample button { border: 1px solid #e7e1d1; border-radius: 999px; background: #fff; color: #1a2842; font-weight: 800; padding: .28rem .7rem; cursor: pointer; }
+     .ex-sample button.on { border-color: transparent; background: linear-gradient(180deg, #ffe9a3, #d4af37); }
+     .ex-sample-note { flex: 1 1 220px; min-height: 40px; border: 1px solid #e7e1d1; border-radius: 10px; padding: .4rem .6rem; }
++    .ex-select { flex: 1 1 220px; min-height: 40px; border: 1px solid #e7e1d1; border-radius: 10px; padding: .4rem .6rem; background: #fff; }
+     .ex-sample-img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
+     .ex-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .45rem; }
+     .ex-metrics article { background: #fff; border: 1px solid #e7e1d1; border-right: 3px solid #d4af37; border-radius: 12px; padding: .5rem .7rem; }
+@@ -998,6 +1038,13 @@ else
+                 _designName = seat.Design;
+                 _executionName = seat.Execution;
+             }
++            _isDesignSeat = await Reviews.IsDesignSeatHolderAsync(invoice.PartyId, _userName);
++            _executionSeatEmployeeId = await Reviews.ExecutionSeatEmployeeIdAsync(invoice.PartyId);
++            if (_isDesignSeat)
++            {
++                _execOptions = await Reviews.ExecutionEngineerOptionsAsync();
++                _selectedExecEmployeeId = _executionSeatEmployeeId;
++            }
+             var sales = await SalesLabelsAsync(new[] { invoice.CreatedBy });
+             if (!string.IsNullOrWhiteSpace(invoice.CreatedBy) && sales.TryGetValue(invoice.CreatedBy, out var salesName))
+                 _salesName = salesName;
+@@ -1177,11 +1224,44 @@ else
+ 
+     private void CloseApprove() => _showApprove = false;
+ 
++    private bool _isDesignSeat;
++    private int? _executionSeatEmployeeId;
++    private List<ExecutionEngineerOption> _execOptions = new();
++    private int? _selectedExecEmployeeId;
++    private int? _assignExecEmployeeId;
++    private bool _assignSaving;
++
++    private async Task AssignExecution()
++    {
++        if (!_isDesignSeat || _assignSaving) return;
++        if (_assignExecEmployeeId is not > 0)
++        {
++            Snackbar.Add("اختر مهندس التنفيذ.", Severity.Warning);
++            return;
++        }
++        _assignSaving = true;
++        try
++        {
++            var result = await Reviews.AssignExecutionSeatAsync(_partyId, _assignExecEmployeeId.Value, _userName);
++            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
++            if (result.Ok)
++            {
++                _assignExecEmployeeId = null;
++                await LoadOrderAsync();
++            }
++        }
++        finally { _assignSaving = false; }
++    }
++
+     private async Task ConfirmApprove()
+     {
+         if (!_canApprove || _saving || _deliveryFinished) return;
+         if (_order != null && !_changePending) return;
+-        _showApprove = false;
++        if (_isDesignSeat && _selectedExecEmployeeId is not > 0)
++        {
++            Snackbar.Add("اختر مهندس التنفيذ. الإسناد إلزامي مع اعتمادك.", Severity.Warning);
++            return;
++        }
+         await ApproveOrder(DateTime.Today);
+     }
+ 
+@@ -1290,7 +1370,24 @@ else
+             if (freeze.Freeze != null)
+                 await Samples.WriteSnapshotAsync(order.ExecutionOrderId, freeze.Freeze, order.CreatedAt);
+             await AuditService.LogAsync("Transactions", "ExecutionApprovalDate", InvoiceId.ToString(), _deliveryAuditOld, _deliveryAuditNew, _userName);
+-            await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName);
++            await Reviews.NotifyApprovedAsync(_partyId, _partyName, _invoiceNo, order.DueDate, order.ExecutionOrderId, InvoiceId, _userName, reapprove ? _sample.Required : _sampleRequired);
++            if (_isDesignSeat && _selectedExecEmployeeId is int execEmployeeId)
++            {
++                var assign = await Reviews.AssignExecutionSeatAsync(_partyId, execEmployeeId, _userName);
++                if (!assign.Ok)
++                    Snackbar.Add(assign.Message, Severity.Warning);
++                else
++                    _executionSeatEmployeeId = execEmployeeId;
++            }
++            else if (!_isDesignSeat && _executionSeatEmployeeId is null)
++            {
++                var designHolder = await Reviews.DesignSeatHolderUsernameAsync(_partyId);
++                if (!string.IsNullOrWhiteSpace(designHolder) && !string.Equals(designHolder, _userName, StringComparison.OrdinalIgnoreCase))
++                    await NotificationService.AddAsync("إسناد مهندس التنفيذ",
++                        $"{_invoiceNo}: اعتُمد أمر التنفيذ للعميل {_partyName} ولم يُسنَّد مهندس تنفيذ بعد. عيّن مهندس التنفيذ من صفحة أمر التنفيذ.",
++                        designHolder, _userName, $"sales/invoices/{InvoiceId}/execution", "Transactions", InvoiceId);
++            }
++            _showApprove = false;
+             if (reapprove && !string.IsNullOrWhiteSpace(changeRequester)
+                 && !string.Equals(changeRequester, _userName, StringComparison.OrdinalIgnoreCase))
+             {
+diff --git a/Services/JobOrderReviewService.cs b/Services/JobOrderReviewService.cs
+index e2b20ac..9bff21a 100644
+--- a/Services/JobOrderReviewService.cs
++++ b/Services/JobOrderReviewService.cs
+@@ -189,7 +189,7 @@ WHERE PartyId = @party AND Phase = @follow",
+     }
+ 
+     public async Task NotifyApprovedAsync(
+-        int partyId, string? customerName, string? invoiceNo, DateTime? due, int executionOrderId, int invoiceId, string? actor)
++        int partyId, string? customerName, string? invoiceNo, DateTime? due, int executionOrderId, int invoiceId, string? actor, bool sampleRequired)
+     {
+         try
+         {
+@@ -197,7 +197,8 @@ WHERE PartyId = @party AND Phase = @follow",
+             var name = string.IsNullOrWhiteSpace(customerName) ? "العميل" : customerName.Trim();
+             var number = string.IsNullOrWhiteSpace(invoiceNo) ? $"#{invoiceId}" : invoiceNo.Trim();
+             var dueText = due.HasValue ? due.Value.ToString("yyyy/MM/dd") : "غير محدد";
+-            var message = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. حضّروا اجتماع الخطة في أقرب وقت. الدعوة يرسلها مهندس التنفيذ أو الأدمن.";
++            var sampleLine = sampleRequired ? "العينة: مطلوبة." : "العينة: غير مطلوبة.";
++            var message = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. {sampleLine} حضّروا اجتماع الخطة في أقرب وقت. الدعوة يرسلها مهندس التنفيذ أو الأدمن.";
+             var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim();
+             var executionForm = $"sales/invoices/{invoiceId}/execution";
+             await SendRoleAsync(db, SystemRoles.FactoryManager, "اعتماد أمر التنفيذ", message, by, executionForm, "Transactions", invoiceId);
+@@ -371,6 +372,87 @@ WHERE PartyId = @party AND FollowUpSentAt IS NULL
+         return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, branch);
+     }
+ 
++    public async Task<bool> IsDesignSeatHolderAsync(int partyId, string? username)
++    {
++        if (partyId <= 0 || string.IsNullOrWhiteSpace(username)) return false;
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        if (!await TableExistsAsync(db, "JobOrderEngineers")) return false;
++        var employeeId = await db.Users.AsNoTracking()
++            .Where(u => u.Username == username && u.IsActive != false)
++            .Select(u => u.EmployeeId)
++            .FirstOrDefaultAsync();
++        if (employeeId is not int id) return false;
++        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
++        return designEmployee == id;
++    }
++
++    public async Task<int?> ExecutionSeatEmployeeIdAsync(int partyId)
++    {
++        if (partyId <= 0) return null;
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        if (!await TableExistsAsync(db, "JobOrderEngineers")) return null;
++        return await ScalarAsync<int?>(db, "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
++    }
++
++    public async Task<string?> DesignSeatHolderUsernameAsync(int partyId)
++    {
++        if (partyId <= 0) return null;
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        return await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
++    }
++
++    public async Task<List<ExecutionEngineerOption>> ExecutionEngineerOptionsAsync()
++    {
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        var users = await db.Users.AsNoTracking()
++            .Where(u => u.IsActive != false && u.EmployeeId != null)
++            .Select(u => new { EmployeeId = u.EmployeeId!.Value, u.Role })
++            .ToListAsync();
++        var wanted = SystemRoles.ExecutionEngineer.Replace(" ", "");
++        var ids = users
++            .Where(u => (u.Role ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
++            .Select(u => u.EmployeeId)
++            .Distinct()
++            .ToList();
++        if (ids.Count == 0) return new List<ExecutionEngineerOption>();
++        var names = await db.Employees.AsNoTracking()
++            .Where(e => ids.Contains(e.EmployeeId))
++            .GroupBy(e => e.EmployeeId)
++            .Select(g => new { EmployeeId = g.Key, FullName = g.Select(e => e.FullName).FirstOrDefault() })
++            .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
++        return ids.Where(names.ContainsKey)
++            .Select(id => new ExecutionEngineerOption { EmployeeId = id, Name = names[id] ?? "" })
++            .OrderBy(o => o.Name)
++            .ToList();
++    }
++
++    public async Task<(bool Ok, string Message)> AssignExecutionSeatAsync(int partyId, int employeeId, string? actor)
++    {
++        if (partyId <= 0 || employeeId <= 0) return (false, "اختر مهندس التنفيذ.");
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        if (!await TableExistsAsync(db, "JobOrderEngineers"))
++            return (false, "شغّل سكربت مهندسي الجوب أوردر مرة واحدة.");
++        var holder = await db.Users.AsNoTracking()
++            .Where(u => u.EmployeeId == employeeId && u.IsActive != false)
++            .Select(u => u.Role)
++            .FirstOrDefaultAsync();
++        var wanted = SystemRoles.ExecutionEngineer.Replace(" ", "");
++        if (holder == null || !(holder ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
++            return (false, "المهندس المختار ليس له دور ExecutionEngineer أو غير مربوط بموظف.");
++        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
++        if (designEmployee == employeeId)
++            return (false, "مهندس التصميم ومهندس التنفيذ لا يكونان نفس الشخص.");
++        await ExecAsync(db, @"
++IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
++    INSERT INTO dbo.JobOrderEngineers (PartyId) VALUES (@party)", ("@party", partyId));
++        await ExecAsync(db, @"
++UPDATE dbo.JobOrderEngineers
++SET ExecutionEmployeeId = @emp, ExecutionAssignedAt = GETDATE(), ExecutionAssignedBy = @by
++WHERE PartyId = @party",
++            ("@emp", employeeId), ("@by", string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim()), ("@party", partyId));
++        return (true, "تم إسناد مهندس التنفيذ.");
++    }
++
+     private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)
+     {
+         var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
+@@ -859,3 +941,9 @@ public sealed class JobOrderReviewEntry
+         _ => Kind
+     };
+ }
++
++public sealed class ExecutionEngineerOption
++{
++    public int EmployeeId { get; set; }
++    public string Name { get; set; } = "";
++}
+-- 
+2.34.1
+

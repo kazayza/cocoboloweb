@@ -64,6 +64,8 @@ public class ProductionStageScheduleService
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames")) return new();
+        var extended = await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays")
+            && await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder");
         var rows = new List<StageNameRow>();
         var connection = db.Database.GetDbConnection();
         var opened = connection.State != ConnectionState.Open;
@@ -71,16 +73,39 @@ public class ProductionStageScheduleService
         try
         {
             await using var cmd = connection.CreateCommand();
-            cmd.CommandText = "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
+            cmd.CommandText = extended
+                ? "SELECT Id, Name, StandardDays, SortOrder FROM dbo.ProductionStageNames ORDER BY CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, Name"
+                : "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
-                rows.Add(new StageNameRow { Id = reader.GetInt32(0), Name = reader.GetString(1) });
+            {
+                var row = new StageNameRow { Id = reader.GetInt32(0), Name = reader.GetString(1) };
+                if (extended)
+                {
+                    row.StandardDays = reader.IsDBNull(2) ? null : reader.GetInt32(2);
+                    row.SortOrder = reader.IsDBNull(3) ? null : reader.GetInt32(3);
+                }
+                rows.Add(row);
+            }
         }
         finally
         {
             if (opened) await connection.CloseAsync();
         }
         return rows;
+    }
+
+    public async Task<(bool Ok, string Message)> SaveStageNameStandardDaysAsync(int id, int? days)
+    {
+        if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
+        if (days is < 0) return (false, "الحد المعياري لا يكون سالبًا.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays"))
+            return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
+        await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET StandardDays = @days WHERE Id = @id",
+            ("@days", (object?)days ?? DBNull.Value), ("@id", id));
+        return (true, days is > 0 ? "تم حفظ الحد المعياري." : "أُزيل الحد المعياري؛ لا تنبيه لهذا الاسم.");
     }
 
     public async Task<(bool Ok, string Message)> AddStageNameAsync(string? name)
@@ -539,7 +564,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         var snapshot = new StageFollowSnapshot();
-        if (!await ColumnReadyAsync(db, "ProductionStages", "ProductionApprovedAt"))
+        if (!await ColumnReadyAsync(db, "ProductionStages", "ProductionApprovedAt") || !await ColumnReadyAsync(db, "ProductionStages", "ExecutionApprovedAt"))
         {
             snapshot.NeedsScript = true;
             return snapshot;
@@ -564,7 +589,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     && order.Status == "Approved"
                     && invoice.TransactionType == TransactionTypes.Sale
                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
-                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null))
+                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null && stage.ExecutionApprovedAt != null))
                         || (stage.Status == "Started" && stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date < today))
                 select new StageFollowRow
                 {
@@ -580,7 +605,10 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     WorkerUserId = stage.WorkerUserId,
                     PlannedEnd = stage.PlannedEnd,
                     ProductionApprovedAt = stage.ProductionApprovedAt,
-                    FactoryApprovedAt = stage.FactoryApprovedAt
+                    FactoryApprovedAt = stage.FactoryApprovedAt,
+                    ExecutionApprovedBy = stage.ExecutionApprovedBy,
+                    ExecutionApprovedAt = stage.ExecutionApprovedAt,
+                    PartyId = party.PartyId
                 }).ToListAsync();
             // عرض «كل المراحل»: الاستعلام الأساسي نفسه — بوابات الخطة والأمر
             // والفاتورة والتجميع ذاتها — لكن دون قيد «تحتاج متابعة»، فيشمل
@@ -609,7 +637,10 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     WorkerUserId = stage.WorkerUserId,
                     PlannedEnd = stage.PlannedEnd,
                     ProductionApprovedAt = stage.ProductionApprovedAt,
-                    FactoryApprovedAt = stage.FactoryApprovedAt
+                    FactoryApprovedAt = stage.FactoryApprovedAt,
+                    ExecutionApprovedBy = stage.ExecutionApprovedBy,
+                    ExecutionApprovedAt = stage.ExecutionApprovedAt,
+                    PartyId = party.PartyId
                 }).ToListAsync();
         }
         catch (Exception ex) when (ex.ToString().Contains("Invalid column", StringComparison.OrdinalIgnoreCase))
@@ -659,9 +690,9 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         return (true, "تم اعتماد الجودة. اعتماد مدير المصنع ضغطة مستقلة.");
     }
 
-    public async Task<(bool Ok, string Message)> SubstituteQualityAsync(int stageId, string username, bool factoryManager)
+    public async Task<(bool Ok, string Message)> SubstituteQualityAsync(int stageId, string username, bool factoryManager, bool productionOfficer)
     {
-        if (!factoryManager) return (false, "بدل الجودة لمدير المصنع فقط.");
+        if (!factoryManager && !productionOfficer) return (false, "اعتماد بدل الجودة لمسؤول الإنتاج أو مدير المصنع فقط.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
         if (stage == null || stage.QualityStatus == "Approved") return (false, "لا يوجد اعتماد جودة معلّق.");
@@ -680,8 +711,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         if (!production && !factoryManager) return (false, "اعتماد مدير المصنع لصاحب الدور فقط.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
-        if (stage == null || stage.QualityStatus != "Approved")
-            return (false, "اعتماد المديرين بعد اعتماد الجودة أو بدلها.");
+        if (stage == null)
+            return (false, "المرحلة ليست منتهية.");
         if (production)
         {
             if (stage.ProductionApprovedAt.HasValue) return (false, "اعتماد مدير الإنتاج مسجّل.");
@@ -698,6 +729,19 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         return (true, production ? "تم اعتماد مدير الإنتاج." : "تم اعتماد مدير المصنع.");
     }
 
+    public async Task<(bool Ok, string Message)> ApproveExecutionAsync(int stageId, string username, bool executionEngineer)
+    {
+        if (!executionEngineer) return (false, "اعتماد مهندس التنفيذ لصاحب مقعد التنفيذ على هذا الأمر فقط.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
+        if (stage == null) return (false, "المرحلة ليست منتهية.");
+        if (stage.ExecutionApprovedAt.HasValue) return (false, "اعتماد مهندس التنفيذ مسجّل.");
+        stage.ExecutionApprovedBy = username;
+        stage.ExecutionApprovedAt = DateTime.Now;
+        await db.SaveChangesAsync();
+        return (true, "تم اعتماد مهندس التنفيذ.");
+    }
+
     public async Task<(bool Ok, string Message)> ReturnToWorkAsync(int stageId, string reason, string username, int userId, bool factoryManager, bool productionManager)
     {
         var note = reason?.Trim() ?? "";
@@ -708,8 +752,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             return (false, "شغّل سكربت ProductionStageReturn.sql مرة واحدة.");
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
         if (stage == null) return (false, "المرحلة ليست منتهية.");
-        if (stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue)
-            return (false, "المرحلة مقفولة. لا تُرجع بعد اعتماد الجودة والمديرين.");
+        if (stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue)
+            return (false, "المرحلة مقفولة. لا تُرجع بعد اكتمال الاعتمادات الأربعة.");
         var qualityCan = stage.QualityUserId == userId && stage.QualityStatus != "Approved";
         var productionCan = productionManager && stage.QualityStatus == "Approved";
         if (!qualityCan && !factoryManager && !productionCan)
@@ -725,6 +769,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.ProductionApprovedAt = null;
         stage.FactoryApprovedBy = null;
         stage.FactoryApprovedAt = null;
+        stage.ExecutionApprovedBy = null;
+        stage.ExecutionApprovedAt = null;
         db.ProductionStageReturns.Add(new ProductionStageReturn
         {
             StageId = stageId,
@@ -895,9 +941,12 @@ public sealed class StageFollowRow
     public DateTime? PlannedEnd { get; set; }
     public DateTime? ProductionApprovedAt { get; set; }
     public DateTime? FactoryApprovedAt { get; set; }
+    public string? ExecutionApprovedBy { get; set; }
+    public DateTime? ExecutionApprovedAt { get; set; }
+    public int PartyId { get; set; }
     public string? LastReturnReason { get; set; }
     public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
-    public bool WaitingManagers => Status == "Done" && QualityStatus == "Approved" && (ProductionApprovedAt == null || FactoryApprovedAt == null);
+    public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null || ExecutionApprovedAt == null);
     public bool IsLate => PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today && (Status == "Started" || WaitingQuality || WaitingManagers);
     public bool NeedsFollow => (Status == "Started" && IsLate) || WaitingQuality || WaitingManagers;
 }
@@ -906,6 +955,8 @@ public sealed class StageNameRow
 {
     public int Id { get; set; }
     public string Name { get; set; } = "";
+    public int? StandardDays { get; set; }
+    public int? SortOrder { get; set; }
 }
 
 public sealed class CarpentryOverlap

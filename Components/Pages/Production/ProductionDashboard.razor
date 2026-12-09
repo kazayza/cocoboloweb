@@ -1,5 +1,4 @@
 @page "/factory/production-dashboard"
-@implements IDisposable
 @attribute [Authorize]
 
 @using COCOBOLOERPNEW.DTOs
@@ -7,10 +6,9 @@
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.EntityFrameworkCore
 
-@inject IDbContextFactory<db24804Context> DbFactory
+@inject db24804Context Db
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
-@inject PersistentComponentState AppState
 
 <PageTitle>متابعة التصنيع</PageTitle>
 
@@ -66,6 +64,33 @@ else
                 </MudTooltip>
             </div>
         </header>
+
+        <section class="fpd-views">
+            <div class="fpd-seg">
+                <button type="button" class="@ViewOn("cards")" @onclick='() => SetView("cards")'>بطاقات</button>
+                <button type="button" class="@ViewOn("calendar")" @onclick='() => SetView("calendar")'>تقويم</button>
+                <button type="button" class="@ViewOn("board")" @onclick='() => SetView("board")'>البورد</button>
+                <button type="button" class="@ViewOn("timeline")" @onclick='() => SetView("timeline")'>تايم لاين</button>
+            </div>
+            @if (_view == "calendar")
+            {
+                <div class="fpd-nav">
+                    <button type="button" @onclick="PrevMonth" title="الشهر السابق"><MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" /></button>
+                    <strong>@_month.ToString("yyyy/MM")</strong>
+                    <button type="button" @onclick="NextMonth" title="الشهر التالي"><MudIcon Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" /></button>
+                    <button type="button" class="today" @onclick="ThisMonth">النهارده</button>
+                </div>
+            }
+            @if (_view == "board" || _view == "timeline")
+            {
+                <div class="fpd-nav">
+                    <button type="button" @onclick="PrevWindow" title="الفترة السابقة"><MudIcon Icon="@Icons.Material.Filled.ChevronRight" Size="Size.Small" /></button>
+                    <strong>@_winStart.ToString("dd/MM") - @_winStart.AddDays(13).ToString("dd/MM")</strong>
+                    <button type="button" @onclick="NextWindow" title="الفترة التالية"><MudIcon Icon="@Icons.Material.Filled.ChevronLeft" Size="Size.Small" /></button>
+                    <button type="button" class="today" @onclick="ThisWindow">النهارده</button>
+                </div>
+            }
+        </section>
 
         <div class="fpd-toolbar">
             <div class="fpd-search">
@@ -130,7 +155,7 @@ else
         {
             <div class="fpd-empty">لا توجد أوامر في هذا العرض.</div>
         }
-        else
+        else if (_view == "cards")
         {
             <div class="fpd-board">
                 @foreach (var row in Visible)
@@ -274,6 +299,146 @@ else
                 }
             </div>
         }
+        else if (_view == "calendar")
+        {
+            <div class="fpd-cal">
+                <div class="fpd-cal-week">
+                    @foreach (var dn in DayNames)
+                    {
+                        <span>@dn</span>
+                    }
+                </div>
+                @foreach (var week in CalendarWeeks)
+                {
+                    <div class="fpd-cal-row">
+                        @foreach (var day in week)
+                        {
+                            <div class="fpd-cal-day @CalDayCls(day)">
+                                <span class="n">@day.Day</span>
+                                <div class="chips">
+                                    @foreach (var chip in CalChips(day))
+                                    {
+                                        <button type="button" class="cc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.OrderId)">@chip.Text</button>
+                                    }
+                                    @if (CalOverflow(day) > 0)
+                                    {
+                                        <span class="more">+@CalOverflow(day) حركات تانية</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+            <div class="fpd-legend2">
+                <span><i style="background:#14243C"></i>✦ تسليم</span>
+                <span><i style="background:#7A5C9E"></i>بداية مرحلة (بلون المرحلة)</span>
+                <span><i style="background:#B3402A"></i>متأخر</span>
+                <span>الجمعة = إجازة أسبوعية · الضغط على أي شريحة يفتح الأمر</span>
+            </div>
+        }
+        else if (_view == "board")
+        {
+            <div class="fpd-bwrap">
+                <table class="fpd-btable">
+                    <thead>
+                        <tr>
+                            <th class="dt">التاريخ</th>
+                            @foreach (var st in StageColumns)
+                            {
+                                <th><i style="background:@StageColor(st)"></i>@st</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var day in WindowDays)
+                        {
+                            <tr class="@BoardRowCls(day)">
+                                <th class="dt">
+                                    @ArabicDay(day)
+                                    <small>@day.ToString("dd/MM")@(day.DayOfWeek == DayOfWeek.Friday ? " · إجازة" : "")</small>
+                                    @if (day == DateTime.Today)
+                                    {
+                                        <span class="tg">اليوم</span>
+                                    }
+                                </th>
+                                @foreach (var st in StageColumns)
+                                {
+                                    <td>
+                                        @foreach (var chip in BoardChips(day, st))
+                                        {
+                                            <button type="button" class="oc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.OrderId)">
+                                                <b>@chip.Text</b>
+                                                @if (chip.Sub != "")
+                                                {
+                                                    <span>@chip.Sub</span>
+                                                }
+                                                @if (chip.Tag != "")
+                                                {
+                                                    <em class="@chip.TagCls">@chip.Tag</em>
+                                                }
+                                            </button>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="fpd-legend2">
+                <span><i style="background:#fff;border:1px solid #E4D7BB"></i>في المعاد</span>
+                <span><i style="background:#FBE9E4;border:1px solid #B3402A"></i>متأخر: موجود فعليا في مرحلة قبل المخطط</span>
+                <span><i style="background:rgba(154,116,32,.15);border:1px solid #C8A24B"></i>بانتظار اعتماد</span>
+                <span>صف النهارده مظلل بالدهبي · الضغط على أي أمر يفتحه</span>
+            </div>
+        }
+        else
+        {
+            <div class="fpd-tl">
+                <table>
+                    <thead>
+                        <tr>
+                            <th class="ord">الأمر · العميل · التسليم</th>
+                            @foreach (var day in WindowDays)
+                            {
+                                <th class="@TlColCls(day)"><small>@ArabicDay(day)</small>@day.Day</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tr in TlModel)
+                        {
+                            <tr>
+                                <td class="ord" title="@tr.Tip" @onclick="() => Open(tr.OrderId)">
+                                    <b>@tr.Customer</b>
+                                    <span>@tr.Sub</span>
+                                    @if (tr.Badge != "")
+                                    {
+                                        <em class="bdg @tr.BadgeCls">@tr.Badge</em>
+                                    }
+                                </td>
+                                @foreach (var cell in tr.Cells)
+                                {
+                                    <td class="@cell.TdCls" title="@cell.Tip" @onclick="() => Open(tr.OrderId)">
+                                        @if (cell.Show)
+                                        {
+                                            <div class="sg @cell.SgCls" style="@cell.Style"><span>@cell.Text</span></div>
+                                        }
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="fpd-legend2">
+                <span><i style="background:#8B5E34"></i>المرحلة المخططة (بلونها)</span>
+                <span><i style="background:repeating-linear-gradient(45deg,#F5D7CF,#F5D7CF 4px,#EBB9AE 4px,#EBB9AE 8px);border:1px dashed #B3402A"></i>المفروض يكون هنا النهارده (متأخر)</span>
+                <span><i style="background:#14243C"></i>✦ معاد التسليم</span>
+                <span>العمود الدهبي = النهارده · الضغط على أي صف يفتح الأمر</span>
+            </div>
+        }
     </div>
 }
 
@@ -386,6 +551,84 @@ else
     .fpd-tip { display: flex; flex-direction: column; gap: .12rem; min-width: 190px; text-align: right; line-height: 1.55; }
     .fpd-tip .warn { color: #fecaca; font-weight: 800; }
     .fpd-empty { min-height: 180px; display: grid; place-items: center; color: var(--mud-palette-text-secondary); background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; }
+    .fpd-views { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; background: #14243C; border-radius: 14px; padding: .5rem .7rem; margin-bottom: .9rem; }
+    .fpd-seg { display: flex; background: rgba(255,255,255,.07); border: 1px solid rgba(200,162,75,.4); border-radius: 10px; overflow: hidden; }
+    .fpd-seg button { border: none; background: transparent; color: #CBBFA6; font: inherit; font-size: .8rem; font-weight: 700; padding: .35rem 1rem; cursor: pointer; border-inline-start: 1px solid rgba(200,162,75,.25); }
+    .fpd-seg button:first-child { border-inline-start: none; }
+    .fpd-seg button.on { background: #C8A24B; color: #14243C; }
+    .fpd-nav { display: flex; align-items: center; gap: .45rem; color: #F4E9CF; }
+    .fpd-nav strong { font-size: .85rem; font-variant-numeric: tabular-nums; }
+    .fpd-nav button { width: 30px; height: 30px; border-radius: 8px; border: 1px solid rgba(200,162,75,.4); background: transparent; color: #C8A24B; cursor: pointer; display: grid; place-items: center; }
+    .fpd-nav button.today { width: auto; padding: 0 .7rem; font: inherit; font-size: .74rem; font-weight: 800; height: 30px; }
+    .fpd-legend2 { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; margin-top: .55rem; color: var(--mud-palette-text-secondary); font-size: .72rem; font-weight: 800; }
+    .fpd-legend2 span { display: inline-flex; align-items: center; gap: .35rem; }
+    .fpd-legend2 i { width: 14px; height: 10px; border-radius: 3px; display: inline-block; }
+    .fpd-cal { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: .7rem; }
+    .fpd-cal-week { display: grid; grid-template-columns: repeat(7, 1fr); gap: .4rem; margin-bottom: .4rem; }
+    .fpd-cal-week span { text-align: center; font-size: .74rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .fpd-cal-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: .4rem; margin-bottom: .4rem; }
+    .fpd-cal-day { background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 10px; min-height: 108px; padding: .3rem .35rem; display: flex; flex-direction: column; gap: .25rem; }
+    .fpd-cal-day .n { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .fpd-cal-day.out { opacity: .45; }
+    .fpd-cal-day.fri { background: transparent; border-style: dashed; }
+    .fpd-cal-day.today { border: 1.5px solid #C8A24B; background: rgba(154,116,32,.1); }
+    .fpd-cal-day.today .n { color: #9A7420; }
+    .fpd-cal-day .chips { display: flex; flex-direction: column; gap: 3px; }
+    .fpd-cal-day .cc { border: none; cursor: pointer; font: inherit; border-radius: 6px; font-size: .66rem; font-weight: 700; color: #fff; padding: 1px 7px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+    .fpd-cal-day .cc.dlv { background: #14243C; }
+    .fpd-cal-day .cc.late { background: #B3402A; }
+    .fpd-cal-day .more { color: var(--mud-palette-text-secondary); font-size: .62rem; padding: 0 4px; }
+    .fpd-bwrap { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: .6rem; overflow-x: auto; }
+    .fpd-btable { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 1200px; }
+    .fpd-btable th, .fpd-btable td { border-inline-start: 1px solid var(--mud-palette-divider); border-bottom: 1px solid var(--mud-palette-divider); vertical-align: top; }
+    .fpd-btable th:first-child, .fpd-btable td:first-child { border-inline-start: none; }
+    .fpd-btable thead th { background: #14243C; color: #F4E9CF; font-size: .74rem; font-weight: 800; padding: .5rem .35rem; text-align: center; }
+    .fpd-btable thead th i { display: inline-block; width: 8px; height: 8px; border-radius: 99px; margin-inline-end: .35rem; }
+    .fpd-btable thead th.dt, .fpd-btable tbody th.dt { width: 104px; }
+    .fpd-btable tbody th.dt { background: var(--mud-palette-background); font-size: .76rem; font-weight: 800; padding: .45rem .35rem; text-align: center; }
+    .fpd-btable tbody th.dt small { display: block; color: var(--mud-palette-text-secondary); font-size: .66rem; font-weight: 700; margin-top: 2px; }
+    .fpd-btable tbody th.dt .tg { display: inline-block; background: #9A7420; color: #fff; font-size: .62rem; border-radius: 5px; padding: 0 7px; line-height: 16px; margin-top: 3px; }
+    .fpd-btable td { padding: 3px; min-height: 54px; height: 54px; }
+    .fpd-btable tr:nth-child(even) td { background: rgba(154,116,32,.04); }
+    .fpd-btable tr.today td, .fpd-btable tr.today th.dt { background: rgba(154,116,32,.1); }
+    .fpd-btable tr.today th.dt { border-inline-start: 3px solid #9A7420; }
+    .fpd-btable tr.fri td { background: transparent; }
+    .fpd-btable .oc { display: block; width: 100%; text-align: right; cursor: pointer; font: inherit; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-inline-start: 4px solid #999; border-radius: 8px; padding: 2px 7px; margin-bottom: 3px; line-height: 1.45; }
+    .fpd-btable .oc b { font-size: .72rem; font-weight: 800; display: block; }
+    .fpd-btable .oc span { font-size: .64rem; color: var(--mud-palette-text-secondary); display: block; }
+    .fpd-btable .oc em { display: inline-block; font-style: normal; color: #fff; background: #B3402A; border-radius: 5px; font-size: .6rem; font-weight: 800; padding: 0 6px; line-height: 15px; margin-top: 2px; }
+    .fpd-btable .oc em.g { background: #9A7420; }
+    .fpd-btable .oc em.e { background: #C77F1A; }
+    .fpd-btable .oc.late { background: #FBE9E4; border-color: #E4B7AC; }
+    .fpd-btable .oc.late b { color: #B3402A; }
+    .fpd-btable .oc.ghost { opacity: .5; border-style: dashed; }
+    .fpd-btable .oc.wait { background: rgba(154,116,32,.08); }
+    .fpd-tl { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: .6rem; overflow-x: auto; }
+    .fpd-tl table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; min-width: 1100px; }
+    .fpd-tl th, .fpd-tl td { border-inline-start: 1px solid var(--mud-palette-divider); border-bottom: 1px solid var(--mud-palette-divider); }
+    .fpd-tl th:first-child, .fpd-tl td:first-child { border-inline-start: none; }
+    .fpd-tl thead th { font-size: .66rem; font-weight: 800; color: var(--mud-palette-text-secondary); padding: .35rem .1rem; text-align: center; background: var(--mud-palette-background); }
+    .fpd-tl thead th small { display: block; font-size: .6rem; font-weight: 700; }
+    .fpd-tl thead th.today { background: rgba(154,116,32,.12); color: #9A7420; }
+    .fpd-tl thead th.ord { width: 220px; background: #14243C; color: #F4E9CF; font-size: .74rem; text-align: right; padding: .5rem .6rem; }
+    .fpd-tl td.ord { background: var(--mud-palette-surface); padding: .35rem .6rem; cursor: pointer; vertical-align: middle; }
+    .fpd-tl td.ord b { font-size: .76rem; font-weight: 800; display: block; }
+    .fpd-tl td.ord span { font-size: .64rem; color: var(--mud-palette-text-secondary); display: block; }
+    .fpd-tl td.ord .bdg { display: inline-block; font-style: normal; color: #fff; border-radius: 5px; font-size: .6rem; font-weight: 800; padding: 0 6px; line-height: 15px; margin-top: 2px; }
+    .fpd-tl td.ord .bdg.r { background: #B3402A; }
+    .fpd-tl td.ord .bdg.g { background: #9A7420; }
+    .fpd-tl td.ord .bdg.e { background: #C77F1A; }
+    .fpd-tl td.d { padding: 2px; height: 40px; text-align: center; vertical-align: middle; }
+    .fpd-tl tr:nth-child(even) td { background: rgba(154,116,32,.04); }
+    .fpd-tl td.d.today { background: rgba(154,116,32,.12); }
+    .fpd-tl td.d.fri { background: transparent; }
+    .fpd-tl td.d { cursor: pointer; }
+    .fpd-tl .sg { height: 20px; border-radius: 5px; margin: 1px 2px; position: relative; }
+    .fpd-tl .sg span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: .6rem; font-weight: 800; color: #fff; white-space: nowrap; overflow: hidden; }
+    .fpd-tl .sg.future { opacity: .45; }
+    .fpd-tl .sg.behind { background: repeating-linear-gradient(45deg, #F5D7CF, #F5D7CF 4px, #EBB9AE 4px, #EBB9AE 8px) !important; border: 1.5px dashed #B3402A; }
+    .fpd-tl .sg.behind span { color: #B3402A; }
+    .fpd-tl .sg.dlv { background: #14243C; }
     @@media (max-width: 980px) {
         .fpd-page { padding: .7rem; }
         .fpd-stats, .fpd-top, .fpd-metrics { grid-template-columns: 1fr 1fr; }
@@ -403,9 +646,6 @@ else
     private string? _quality;
     private string _filter = "all";
     private List<DashRow> _rows = new();
-    private List<string> _qualityOptions = new();
-    private List<LoadItem> _loads = new();
-    private string _bottleneck = "";
 
     private static string RingStyle(DashRow row) => "--p:" + row.Ring.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
     private int Count(string state) => _rows.Count(r => r.State == state);
@@ -413,29 +653,25 @@ else
     private void Set(string key) => _filter = key;
     private void Reset() { _search = ""; _quality = ""; _filter = "all"; }
     private bool OpsVisible => !string.IsNullOrWhiteSpace(Bottleneck) || _rows.Any(r => r.ExcuseCount > 0) || Loads.Count > 0;
-    private List<string> QualityOptions => _qualityOptions;
-    private List<LoadItem> Loads => _loads;
-    private string Bottleneck => _bottleneck;
-
-    // ⚡ هذه التجميعات تعتمد على _rows فقط — كانت تُعاد حسابها مع كل
-    // قراءة أثناء الرسم؛ تُحسب الآن مرة واحدة عند كل تعيين لصفوف اللوحة
-    // بنفس التعبيرات حرفيًا.
-    private void ComputeAggregates()
+    private List<string> QualityOptions => _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
+    private List<LoadItem> Loads => _rows.SelectMany(r => r.RunningWorkers)
+        .Where(n => !string.IsNullOrWhiteSpace(n))
+        .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+        .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
+        .OrderByDescending(x => x.Count)
+        .Take(8)
+        .ToList();
+    private string Bottleneck
     {
-        _qualityOptions = _rows.SelectMany(r => r.QualityNames).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
-        _loads = _rows.SelectMany(r => r.RunningWorkers)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
-            .Select(g => new LoadItem { Name = g.Key, Count = g.Count() })
-            .OrderByDescending(x => x.Count)
-            .Take(8)
-            .ToList();
-        var top = _rows.SelectMany(r => r.LateStageNames)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Count())
-            .FirstOrDefault();
-        _bottleneck = top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
+        get
+        {
+            var top = _rows.SelectMany(r => r.LateStageNames)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .GroupBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(g => g.Count())
+                .FirstOrDefault();
+            return top == null ? "" : $"{top.Key} متأخرة في {top.Count()} أمر";
+        }
     }
 
     private List<DashRow> Visible
@@ -468,76 +704,28 @@ else
         var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
         _canView = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin)
             || user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager)
-            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.ProductionOfficer);
+            || user.IsInRole(SystemRoles.ProductionManager);
         if (_canView)
-        {
-            // ⚡ إعادة استخدام نتيجة البناء المسبق بدل إعادة تحميل اللوحة
-            // واشتقاق صفوفها من جديد في البناء التفاعلي.
-            DashSnapshot? snapshot = null;
-            try { AppState.TryTakeFromJson<DashSnapshot>(DashSnapshotKey, out snapshot); }
-            catch { snapshot = null; }
-
-            if (snapshot != null)
-            {
-                _rows = snapshot.Rows;
-                _needsScript = snapshot.NeedsScript;
-                ComputeAggregates();
-            }
-            else
-            {
-                _persistSubscription = AppState.RegisterOnPersisting(PersistDashSnapshot);
-                await LoadAsync();
-            }
-        }
+            await LoadAsync();
         _loading = false;
-    }
-
-    // ─── ⚡ لقطة البناء المسبق ────────────────────────────────────
-    private const string DashSnapshotKey = "production-dashboard-v1";
-    private PersistingComponentStateSubscription? _persistSubscription;
-
-    private sealed class DashSnapshot
-    {
-        public List<DashRow> Rows { get; set; } = new();
-        public bool NeedsScript { get; set; }
-    }
-
-    private Task PersistDashSnapshot()
-    {
-        try
-        {
-            AppState.PersistAsJson(DashSnapshotKey, new DashSnapshot
-            {
-                Rows = _rows,
-                NeedsScript = _needsScript
-            });
-        }
-        catch { }
-        return Task.CompletedTask;
-    }
-
-    public void Dispose()
-    {
-        _persistSubscription?.Dispose();
     }
 
     private async Task LoadAsync()
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
         var orders = await (
-            from order in db.ExecutionOrders.AsNoTracking()
-            join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
-            join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+            from order in Db.ExecutionOrders.AsNoTracking()
+            join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+            join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where order.Status == "Approved" && invoice.TransactionType == TransactionTypes.Sale && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             select new { order.ExecutionOrderId, order.DueDate, party.PartyName }).ToListAsync();
         var ids = orders.Select(o => o.ExecutionOrderId).ToList();
-        var plans = ids.Count == 0 ? new List<ProductionPlan>() : await db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
+        var plans = ids.Count == 0 ? new List<ProductionPlan>() : await Db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
         var planIds = plans.Select(p => p.PlanId).ToList();
         var stages = new List<ProductionStage>();
         try
         {
             if (planIds.Count > 0)
-                stages = await db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId)).ToListAsync();
+                stages = await Db.ProductionStages.AsNoTracking().Where(s => planIds.Contains(s.PlanId)).ToListAsync();
         }
         catch
         {
@@ -548,7 +736,7 @@ else
         {
             var stageIds = stages.Select(s => s.StageId).ToList();
             if (stageIds.Count > 0)
-                excuses = await db.ProductionExcuses.AsNoTracking().Where(e => stageIds.Contains(e.StageId) && e.Status != "Closed").ToListAsync();
+                excuses = await Db.ProductionExcuses.AsNoTracking().Where(e => stageIds.Contains(e.StageId) && e.Status != "Closed").ToListAsync();
         }
         catch
         {
@@ -564,11 +752,10 @@ else
             row.ExcuseCount = open.Count;
             row.ExcuseText = open.Count == 0 ? "" : string.Join(" · ", open.Select(e => $"{e.Note} — {e.RequestedBy}"));
         }
-        ComputeAggregates();
     }
 
     private static bool FullyClosed(ProductionStage stage) =>
-        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue;
+        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue;
 
     private static DashRow BuildRow(int orderId, string? partyName, DateTime due, List<ProductionPlan> plans, List<ProductionStage> stages, DateTime today)
     {
@@ -681,6 +868,8 @@ else
                 StateText = late ? "متأخرة وما زالت قيد التشغيل" : stage.Status == "Started" ? "المرحلة الحالية" : FullyClosed(stage) ? "اكتملت واعتُمدت" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "بانتظار الاعتماد" : stage.Status == "Done" ? "بانتظار الجودة" : "لم تبدأ",
                 Worker = string.IsNullOrWhiteSpace(stage.WorkerName) ? "غير معيّن" : stage.WorkerName,
                 Quality = string.IsNullOrWhiteSpace(stage.QualityUserName) ? "غير معيّن" : stage.QualityUserName,
+                PlannedStart = stage.PlannedStart!.Value.Date,
+                PlannedEnd = stage.PlannedEnd!.Value.Date,
                 LateText = late ? $"متأخرة {(today - stage.PlannedEnd!.Value.Date).Days} يوم عن نهايتها" : ""
             });
         }
@@ -697,6 +886,260 @@ else
         for (var step = 0; step < 5; step++)
             row.Ticks.Add(axisStart.AddDays((int)Math.Round((span - 1) * step / 4.0)).ToString("dd/MM"));
         return row;
+    }
+
+    // ===== أوضاع العرض: تقويم / بورد / تايم لاين (إضافة جديدة) =====
+    private string _view = "board";
+    private DateTime _month = DateTime.Today;
+    private DateTime _winStart = DateTime.Today.AddDays(-1);
+    private string ViewOn(string v) => _view == v ? "on" : "";
+    private void SetView(string v) => _view = v;
+    private void PrevMonth() => _month = _month.AddMonths(-1);
+    private void NextMonth() => _month = _month.AddMonths(1);
+    private void ThisMonth() => _month = DateTime.Today;
+    private void PrevWindow() => _winStart = _winStart.AddDays(-14);
+    private void NextWindow() => _winStart = _winStart.AddDays(14);
+    private void ThisWindow() => _winStart = DateTime.Today.AddDays(-1);
+
+    private static readonly string[] DayNames = { "السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة" };
+    private static string ArabicDay(DateTime d) => d.DayOfWeek switch
+    {
+        DayOfWeek.Saturday => "السبت",
+        DayOfWeek.Sunday => "الأحد",
+        DayOfWeek.Monday => "الاثنين",
+        DayOfWeek.Tuesday => "الثلاثاء",
+        DayOfWeek.Wednesday => "الأربعاء",
+        DayOfWeek.Thursday => "الخميس",
+        _ => "الجمعة"
+    };
+
+    private List<DateTime> WindowDays => Enumerable.Range(0, 14).Select(i => _winStart.AddDays(i)).ToList();
+
+    private List<string> StageColumns
+    {
+        get
+        {
+            var cols = new List<string>();
+            foreach (var row in Visible)
+                foreach (var bar in row.Bars)
+                    if (!cols.Contains(bar.Name))
+                        cols.Add(bar.Name);
+            return cols;
+        }
+    }
+
+    private static readonly string[] StagePalette = { "#8B5E34", "#C77F1A", "#5B7A99", "#2E7D5B", "#6B7280", "#7A5C9E", "#2F5D9E", "#9A7420", "#14243C", "#B3402A" };
+    private string StageColor(string name)
+    {
+        var i = StageColumns.IndexOf(name);
+        return StagePalette[(i < 0 ? 0 : i) % StagePalette.Length];
+    }
+
+    private static string BarTip(DashRow row, GanttBar bar) =>
+        $"{row.Number} · {bar.Name} · {bar.StartText} ← {bar.EndText} · {bar.Days} يوم · الموظف: {bar.Worker} · الجودة: {bar.Quality}";
+
+    private List<List<DateTime>> CalendarWeeks
+    {
+        get
+        {
+            var first = new DateTime(_month.Year, _month.Month, 1);
+            var offset = ((int)first.DayOfWeek + 1) % 7;
+            var start = first.AddDays(-offset);
+            var weekCount = (int)Math.Ceiling((offset + DateTime.DaysInMonth(_month.Year, _month.Month)) / 7.0);
+            var weeks = new List<List<DateTime>>();
+            for (var w = 0; w < weekCount; w++)
+                weeks.Add(Enumerable.Range(0, 7).Select(i => start.AddDays(w * 7 + i)).ToList());
+            return weeks;
+        }
+    }
+
+    private string CalDayCls(DateTime day)
+    {
+        if (day.Month != _month.Month) return "out";
+        var cls = "";
+        if (day.DayOfWeek == DayOfWeek.Friday) cls += " fri";
+        if (day == DateTime.Today) cls += " today";
+        return cls.Trim();
+    }
+
+    private List<CalChip> CalChipsAll(DateTime day)
+    {
+        var list = new List<CalChip>();
+        var today = DateTime.Today;
+        foreach (var row in Visible)
+        {
+            if (row.DueDate.Date == day)
+                list.Add(new CalChip { OrderId = row.OrderId, Text = "✦ تسليم · " + row.CustomerName, Css = "dlv", Tip = $"{row.Number} · تسليم {row.DueDate:yyyy/MM/dd}", Sort = 0 });
+            if (day == today && row.Late)
+                list.Add(new CalChip { OrderId = row.OrderId, Text = row.CustomerName + " · " + row.RemainText, Css = "late", Tip = $"{row.Number} · {row.Alert}", Sort = 0 });
+            foreach (var bar in row.Bars)
+                if (bar.PlannedStart == day)
+                    list.Add(new CalChip { OrderId = row.OrderId, Text = row.CustomerName + " · " + bar.Name, Style = "background:" + StageColor(bar.Name), Tip = BarTip(row, bar), Sort = 1 });
+        }
+        return list.OrderBy(c => c.Sort).ToList();
+    }
+
+    private IEnumerable<CalChip> CalChips(DateTime day) => CalChipsAll(day).Take(5);
+    private int CalOverflow(DateTime day) => Math.Max(0, CalChipsAll(day).Count - 5);
+
+    private string BoardRowCls(DateTime day) =>
+        day == DateTime.Today ? "today" : day.DayOfWeek == DayOfWeek.Friday ? "fri" : "";
+
+    private List<CellChip> BoardChips(DateTime day, string stage)
+    {
+        var chips = new List<CellChip>();
+        var today = DateTime.Today;
+        foreach (var row in Visible)
+        {
+            foreach (var bar in row.Bars)
+            {
+                if (bar.Name != stage || bar.PlannedStart > day || bar.PlannedEnd < day) continue;
+                if (day == today && row.Late && (bar.Css == "late" || bar.Css == "live")) continue;
+                var chip = new CellChip
+                {
+                    OrderId = row.OrderId,
+                    Text = row.CustomerName,
+                    Tip = BarTip(row, bar),
+                    Style = "border-inline-start-color:" + StageColor(bar.Name)
+                };
+                if (day == today)
+                {
+                    if (row.Late && bar.Css == "pending" && bar.PlannedStart <= today)
+                    {
+                        chip.Css = "ghost";
+                        chip.Sub = "المفروض هنا";
+                    }
+                    else if (bar.Css == "wait")
+                    {
+                        chip.Css = "wait";
+                        if (row.State == "بانتظار الجودة") { chip.Tag = "بانتظار اعتماد الجودة"; chip.TagCls = "g"; }
+                        else if (row.State == "بانتظار الاعتماد") { chip.Tag = "بانتظار اعتماد الإدارة"; chip.TagCls = "g"; }
+                    }
+                    if (row.ExcuseCount > 0 && chip.Tag == "") { chip.Tag = "تعذر مفتوح"; chip.TagCls = "e"; }
+                }
+                chips.Add(chip);
+            }
+        }
+        if (day == today)
+        {
+            foreach (var row in Visible.Where(r => r.Late))
+            {
+                foreach (var bar in row.Bars.Where(b => (b.Css == "late" || b.Css == "live") && b.Name == stage))
+                {
+                    chips.Insert(0, new CellChip
+                    {
+                        OrderId = row.OrderId,
+                        Text = row.CustomerName,
+                        Css = "late",
+                        Style = "border-inline-start-color:" + StageColor(bar.Name),
+                        Sub = "موجود فعليا",
+                        Tag = "متأخر",
+                        Tip = BarTip(row, bar)
+                    });
+                }
+            }
+        }
+        return chips;
+    }
+
+    private string TlColCls(DateTime day) =>
+        day == DateTime.Today ? "today" : day.DayOfWeek == DayOfWeek.Friday ? "fri" : "";
+
+    private List<TlRow> TlModel
+    {
+        get
+        {
+            var today = DateTime.Today;
+            var list = new List<TlRow>();
+            foreach (var row in Visible)
+            {
+                var tr = new TlRow
+                {
+                    OrderId = row.OrderId,
+                    Customer = row.CustomerName,
+                    Tip = row.Number + " · " + row.CustomerName,
+                    Sub = row.CurrentStage + " · تسليم " + row.DueDate.ToString("dd/MM")
+                };
+                if (row.Late) { tr.Badge = "متأخر"; tr.BadgeCls = "r"; }
+                else if (row.State == "بانتظار الجودة") { tr.Badge = "بانتظار اعتماد الجودة"; tr.BadgeCls = "g"; }
+                else if (row.State == "بانتظار الاعتماد") { tr.Badge = "بانتظار اعتماد الإدارة"; tr.BadgeCls = "g"; }
+                else if (row.ExcuseCount > 0) { tr.Badge = "تعذر مفتوح"; tr.BadgeCls = "e"; }
+                foreach (var day in WindowDays)
+                {
+                    var cell = new TlCell { TdCls = "d" + (day == today ? " today" : "") + (day.DayOfWeek == DayOfWeek.Friday ? " fri" : "") };
+                    var bar = row.Bars.FirstOrDefault(b => b.PlannedStart <= day && b.PlannedEnd >= day);
+                    if (bar != null)
+                    {
+                        var behind = bar.Css == "pending" && day <= today;
+                        cell.Show = true;
+                        cell.Text = day == bar.PlannedStart ? bar.Name : "";
+                        cell.Tip = BarTip(row, bar);
+                        if (behind)
+                        {
+                            cell.SgCls = "behind";
+                        }
+                        else
+                        {
+                            cell.Style = "background:" + StageColor(bar.Name);
+                            if (day > today) cell.SgCls = "future";
+                        }
+                    }
+                    else if (row.DueDate.Date == day)
+                    {
+                        cell.Show = true;
+                        cell.SgCls = "dlv";
+                        cell.Text = "✦";
+                        cell.Tip = $"{row.Number} · معاد التسليم {row.DueDate:yyyy/MM/dd}";
+                    }
+                    tr.Cells.Add(cell);
+                }
+                list.Add(tr);
+            }
+            return list;
+        }
+    }
+
+    private sealed class CalChip
+    {
+        public int OrderId { get; set; }
+        public string Text { get; set; } = "";
+        public string Css { get; set; } = "";
+        public string Style { get; set; } = "";
+        public string Tip { get; set; } = "";
+        public int Sort { get; set; }
+    }
+
+    private sealed class CellChip
+    {
+        public int OrderId { get; set; }
+        public string Text { get; set; } = "";
+        public string Sub { get; set; } = "";
+        public string Css { get; set; } = "";
+        public string Style { get; set; } = "";
+        public string Tip { get; set; } = "";
+        public string Tag { get; set; } = "";
+        public string TagCls { get; set; } = "";
+    }
+
+    private sealed class TlRow
+    {
+        public int OrderId { get; set; }
+        public string Customer { get; set; } = "";
+        public string Sub { get; set; } = "";
+        public string Tip { get; set; } = "";
+        public string Badge { get; set; } = "";
+        public string BadgeCls { get; set; } = "";
+        public List<TlCell> Cells { get; set; } = new();
+    }
+
+    private sealed class TlCell
+    {
+        public string TdCls { get; set; } = "d";
+        public bool Show { get; set; }
+        public string SgCls { get; set; } = "";
+        public string Style { get; set; } = "";
+        public string Text { get; set; } = "";
+        public string Tip { get; set; } = "";
     }
 
     private void Open(int id) => Navigation.NavigateTo($"/factory/production-plans/{id}");
@@ -759,5 +1202,7 @@ else
         public string Worker { get; set; } = "";
         public string Quality { get; set; } = "";
         public string LateText { get; set; } = "";
+        public DateTime PlannedStart { get; set; }
+        public DateTime PlannedEnd { get; set; }
     }
 }

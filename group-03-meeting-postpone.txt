@@ -1,0 +1,182 @@
+From af058e76e81468d3b52b807afafd7c18deaf4da1 Mon Sep 17 00:00:00 2001
+From: instinct <instinct@local>
+Date: Wed, 9 Dec 2026 03:36:05 +0200
+Subject: [PATCH] round2 group3: meeting postpone requests and reschedule with
+ approval reset
+
+---
+ .../Pages/Production/ProductionPlanPage.razor | 99 +++++++++++++++++++
+ Database/ProductionMeetingPostpone.sql        |  8 ++
+ Models/ProductionPlan.cs                      |  3 +
+ 3 files changed, 110 insertions(+)
+ create mode 100644 Database/ProductionMeetingPostpone.sql
+
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index f1e2ca3..d85ef97 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -831,6 +831,17 @@ else
+                                 <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, false))">رفض</MudButton>
+                             </div>
+                         }
++                        <div class="fpx-form" style="margin-top:.6rem">
++                            <MudTextField @bind-Value="_postponeReason" Label="سبب طلب التأجيل" Placeholder="اكتب سبب التأجيل — إلزامي عند الطلب" Variant="Variant.Outlined" />
++                            <div class="fpx-form-actions">
++                                <MudButton Variant="Variant.Outlined" Color="Color.Warning" Disabled="_saving" OnClick="RequestPostpone">طلب تأجيل</MudButton>
++                                <MudTooltip Text="يصل طلبك بسببه إلى مرسل الدعوة، وهو من يعدّل الموعد. عند تعديل الموعد تُصفَّر موافقات الجميع وتُعاد الدعوات."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip>
++                            </div>
++                            @if (!string.IsNullOrWhiteSpace(MyInvite.PostponeNote))
++                            {
++                                <p class="fpx-quiet">طلب تأجيل مرسل@(MyInvite.PostponeAt is DateTime postponeAt ? $" بتاريخ {postponeAt:yyyy/MM/dd}" : ""): @MyInvite.PostponeNote</p>
++                            }
++                        </div>
+                     </section>
+                 }
+ 
+@@ -930,6 +941,10 @@ else
+                                         <small>@person.Department @(string.IsNullOrWhiteSpace(person.JobTitle) ? "" : "· " + person.JobTitle)</small>
+                                     </div>
+                                     <MudChip T="string" Size="Size.Small" Color="@(person.Status == "Approved" ? Color.Success : person.Status == "Rejected" ? Color.Error : Color.Warning)">@(person.Status == "Approved" ? "موافق" : person.Status == "Rejected" ? "رافض" : "بانتظار الرد")</MudChip>
++                                    @if (!string.IsNullOrWhiteSpace(person.PostponeNote))
++                                    {
++                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">طلب تأجيل: @person.PostponeNote</MudChip>
++                                    }
+                                     @if (_canInvite && !_saved && person.Status != "Approved" && person.UserId != _userId)
+                                     {
+                                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => RemoveAttendee(person.AttendeeId))">حذف</MudButton>
+@@ -962,6 +977,10 @@ else
+                             </div>
+                             <div class="fpx-form-actions">
+                                 <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="Invite">إرسال الدعوة</MudButton>
++                                @if (_meeting != null)
++                                {
++                                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" Disabled="_saving" OnClick="RescheduleMeeting">تعديل موعد الاجتماع</MudButton>
++                                }
+                                 <MudTooltip Text="تصل الدعوة إلى كل مختار، ويردّ كلٌّ منهم بالموافقة أو الرفض من حسابه."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip>
+                             </div>
+                         </div>
+@@ -1694,6 +1713,7 @@ else
+     private DateTime? _peerSentAt;
+     private string? _peerNote;
+     private string _peerErrors = "";
++    private string _postponeReason = "";
+     private int? _peerReviewerId;
+     private bool _isPeerSender;
+     private bool _isPeerReviewer;
+@@ -2119,6 +2139,85 @@ else
+         }
+     }
+ 
++    private async Task RescheduleMeeting()
++    {
++        if (!_canInvite || _saved || _saving || _meeting == null) return;
++        if (!PeerReviewPassed)
++        {
++            Snackbar.Add("لا تُرسل الدعوة قبل تأكيد مراجعة أمر التنفيذ.", Severity.Warning);
++            return;
++        }
++        if (!TryMeetingAt(out var meetingAt))
++        {
++            Snackbar.Add("حدد تاريخ الاجتماع وساعته الجديدة قبل التعديل.", Severity.Warning);
++            return;
++        }
++        var meeting = await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.MeetingId == _meeting.MeetingId);
++        if (meeting == null) return;
++        if (meeting.MeetingAt == meetingAt)
++        {
++            Snackbar.Add("الموعد لم يتغيّر.", Severity.Info);
++            return;
++        }
++        _saving = true;
++        try
++        {
++            meeting.MeetingAt = meetingAt;
++            var attendees = await Db.ProductionPlanAttendees.Where(a => a.MeetingId == meeting.MeetingId).ToListAsync();
++            foreach (var attendee in attendees)
++            {
++                attendee.Status = "Invited";
++                attendee.DecidedAt = null;
++                attendee.PostponeNote = null;
++                attendee.PostponeAt = null;
++            }
++            await Db.SaveChangesAsync();
++            var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
++            foreach (var attendee in attendees)
++                await NotifyUserAsync(attendee.UserId, "تعديل موعد الاجتماع", $"خطة إنتاج {_customer}: تغيّر موعد اجتماع الخطة إلى {when}. يرجى مراجعة الدعوة والموافقة من جديد.");
++            await LoadAsync();
++            Snackbar.Add("تم تعديل موعد الاجتماع وأُعيدت الدعوات لجميع المدعوين.", Severity.Success);
++        }
++        catch
++        {
++            Snackbar.Add("تعذر تعديل موعد الاجتماع.", Severity.Error);
++        }
++        finally { _saving = false; }
++    }
++
++    private async Task RequestPostpone()
++    {
++        if (_saving || MyInvite == null) return;
++        if (string.IsNullOrWhiteSpace(_postponeReason))
++        {
++            Snackbar.Add("اكتب سبب طلب التأجيل.", Severity.Warning);
++            return;
++        }
++        _saving = true;
++        try
++        {
++            var attendee = await Db.ProductionPlanAttendees.FirstOrDefaultAsync(a => a.AttendeeId == MyInvite.AttendeeId && a.UserId == _userId);
++            if (attendee == null) return;
++            attendee.PostponeNote = _postponeReason.Trim();
++            attendee.PostponeAt = DateTime.Now;
++            await Db.SaveChangesAsync();
++            if (_meeting != null && !string.IsNullOrWhiteSpace(_meeting.CreatedBy))
++            {
++                var creator = await Db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == _meeting.CreatedBy);
++                if (creator != null && creator.UserId != _userId)
++                    await NotifyUserAsync(creator.UserId, "طلب تأجيل الاجتماع", $"{attendee.EmployeeName} طلب تأجيل اجتماع خطة {_customer}. السبب: {attendee.PostponeNote}");
++            }
++            _postponeReason = "";
++            await LoadMeetingAsync();
++            Snackbar.Add("أُرسل طلب التأجيل إلى مرسل الدعوة.", Severity.Success);
++        }
++        catch
++        {
++            Snackbar.Add("تعذر إرسال طلب التأجيل.", Severity.Error);
++        }
++        finally { _saving = false; }
++    }
++
+     private async Task LoadStaffAsync()
+     {
+         // ⚡ قوائم العاملين لا تعتمد على الأمر ولا تتغير بأي إجراء في هذه
+diff --git a/Database/ProductionMeetingPostpone.sql b/Database/ProductionMeetingPostpone.sql
+new file mode 100644
+index 0000000..0fa8530
+--- /dev/null
++++ b/Database/ProductionMeetingPostpone.sql
+@@ -0,0 +1,8 @@
++-- المجموعة 3: طلبات تأجيل اجتماع الخطة (السبب ووقت الطلب على سجل المدعو).
++-- إضافي فقط وآمن عند إعادة التشغيل. يُشغَّل قبل تطبيق باتش المجموعة 3.
++IF COL_LENGTH('dbo.ProductionPlanAttendees', 'PostponeNote') IS NULL
++    ALTER TABLE dbo.ProductionPlanAttendees ADD PostponeNote nvarchar(500) NULL;
++GO
++IF COL_LENGTH('dbo.ProductionPlanAttendees', 'PostponeAt') IS NULL
++    ALTER TABLE dbo.ProductionPlanAttendees ADD PostponeAt datetime NULL;
++GO
+diff --git a/Models/ProductionPlan.cs b/Models/ProductionPlan.cs
+index b85a943..2a7151a 100644
+--- a/Models/ProductionPlan.cs
++++ b/Models/ProductionPlan.cs
+@@ -165,6 +165,9 @@ public class ProductionPlanAttendee
+     [MaxLength(500)]
+     public string? Note { get; set; }
+     public DateTime? DecidedAt { get; set; }
++    [MaxLength(500)]
++    public string? PostponeNote { get; set; }
++    public DateTime? PostponeAt { get; set; }
+ }
+ 
+ [Table("ProductionPlanMaterialRequests")]
+-- 
+2.34.1
+

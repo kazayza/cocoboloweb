@@ -1,0 +1,259 @@
+From 080c9025afc2c4fbfb7a6bec13532f7940416ede Mon Sep 17 00:00:00 2001
+From: Instinct Agent <agent@instinct.com>
+Date: Wed, 9 Dec 2026 04:56:33 +0200
+Subject: [PATCH] round2 group5: stage catalog standard days and sort order,
+ add-all-stages action, admin overrun notification
+
+---
+ .../Pages/Production/ProductionPlanPage.razor | 108 ++++++++++++++++++
+ Database/ProductionStageNamesStandardDays.sql |  11 ++
+ Services/ProductionStageScheduleService.cs    |  31 ++++-
+ 3 files changed, 148 insertions(+), 2 deletions(-)
+ create mode 100644 Database/ProductionStageNamesStandardDays.sql
+
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index caf6b41..3e934b6 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -1144,6 +1144,10 @@ else
+                     {
+                         <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _addStageOpen = false; _namesDialogOpen = true; })">إدارة الأسماء</MudButton>
+                     }
++                    @if (_canEditPlan && !_saved && _stageNamesReady)
++                    {
++                        <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="AddAllStages" title="يضيف كل أسماء القائمة كمراحل غير مسندة بترتيبها في القائمة، ويتخطى المضاف منها">إضافة كل المراحل</MudButton>
++                    }
+                     <MudButton Variant="Variant.Text" OnClick="@(() => _addStageOpen = false)">إلغاء</MudButton>
+                     <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="AddStageAndClose">إضافة المرحلة</MudButton>
+                 </DialogActions>
+@@ -1381,6 +1385,10 @@ else
+                         else
+                         {
+                             <span class="fpx-name-txt">@row.Name</span>
++                            @if (_isAdmin)
++                            {
++                                <MudNumericField T="int?" Value="@row.StandardDays" ValueChanged="@((int? value) => SaveStandardDays(row, value))" Label="الحد المعياري (يوم)" Variant="Variant.Outlined" Min="0" Style="max-width:10rem" title="الحد المعياري يظهر ويُعدَّل لصاحب النظام فقط، ولا يظهر في أي شاشة تشغيلية" />
++                            }
+                             <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => BeginRename(row))">تعديل</MudButton>
+                             @if (_confirmDeleteId == row.Id)
+                             {
+@@ -2588,6 +2596,7 @@ else
+             stage.PlanId = plan.PlanId;
+             Db.ProductionStages.Add(stage);
+             await Db.SaveChangesAsync();
++            await NotifyStandardOverrunAsync(stage);
+             _stageName = "";
+             _newDurationDays = null;
+             _newStart = null;
+@@ -2612,6 +2621,102 @@ else
+         finally { _saving = false; }
+     }
+ 
++    private async Task SaveStandardDays(StageNameRow row, int? value)
++    {
++        if (!_isAdmin || _saving) return;
++        _saving = true;
++        try
++        {
++            var result = await Schedule.SaveStageNameStandardDaysAsync(row.Id, value);
++            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
++            if (result.Ok)
++            {
++                row.StandardDays = value;
++                await LoadStageNamesAsync(force: true);
++            }
++        }
++        finally { _saving = false; }
++    }
++
++    private async Task AddAllStages()
++    {
++        if (!_canEditPlan || _saved || _saving || _order == null) return;
++        if (!_stageNamesReady || _stageNames.Count == 0)
++        {
++            Snackbar.Add("قائمة أسماء المراحل فارغة.", Severity.Warning);
++            return;
++        }
++        _saving = true;
++        try
++        {
++            var plan = _plan == null
++                ? new ProductionPlan { ExecutionOrderId = OrderId, Status = "Draft", CreatedBy = _userName, CreatedAt = DateTime.Now }
++                : await Db.ProductionPlans.FirstAsync(p => p.PlanId == _plan.PlanId);
++            if (_plan == null)
++                Db.ProductionPlans.Add(plan);
++            if (plan.Status == "Saved") return;
++            if (plan.PlanId == 0)
++                await Db.SaveChangesAsync();
++            var added = 0;
++            var sort = _stages.Count;
++            foreach (var row in _stageNames)
++            {
++                if (_stages.Any(s => string.Equals(s.StageName, row.Name, StringComparison.Ordinal)))
++                    continue;
++                sort++;
++                Db.ProductionStages.Add(new ProductionStage
++                {
++                    PlanId = plan.PlanId,
++                    StageName = row.Name,
++                    DurationDays = 0,
++                    Status = "Pending",
++                    QualityStatus = "Pending",
++                    SortOrder = sort
++                });
++                added++;
++            }
++            await Db.SaveChangesAsync();
++            if (added == 0)
++                Snackbar.Add("كل أسماء القائمة مضافة كمراحل بالفعل.", Severity.Info);
++            else
++                Snackbar.Add($"أُضيفت {added} مرحلة من القائمة غير مسندة وبلا مدة. عيّن مسؤوليها ومددها من بطاقاتها.", Severity.Success);
++            _seen = -1;
++            await LoadAsync();
++        }
++        catch (Exception ex)
++        {
++            if (MissingExtra(ex))
++            {
++                _needsExtraScript = true;
++                Snackbar.Add("تعذر إضافة المراحل.", Severity.Error);
++            }
++            else
++            {
++                _needsScript = true;
++                Snackbar.Add("تعذر إضافة المراحل.", Severity.Error);
++            }
++        }
++        finally { _saving = false; }
++    }
++
++    private async Task NotifyStandardOverrunAsync(ProductionStage stage)
++    {
++        try
++        {
++            if (stage.DurationDays <= 0) return;
++            var limit = _stageNames.FirstOrDefault(r => string.Equals(r.Name, stage.StageName, StringComparison.Ordinal))?.StandardDays;
++            if (limit is not > 0 || stage.DurationDays <= limit.Value) return;
++            await NotificationService.NotifyRoleAsync(
++                "تجاوز الحد المعياري",
++                $"{_number}: مرحلة {stage.StageName} مدتها المدخلة {stage.DurationDays} يوم وتتجاوز حدها المعياري ({limit} يوم).",
++                SystemRoles.Admin, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
++        }
++        catch
++        {
++            // التنبيه لا يوقف الحفظ.
++        }
++    }
++
+     private async Task SavePlan()
+     {
+         if (!_canPlan || _plan == null || _saved || _saving) return;
+@@ -2996,6 +3101,7 @@ else
+             stage.DatesSetBy = ActorName;
+             stage.DatesSetAt = DateTime.Now;
+             await Db.SaveChangesAsync();
++            await NotifyStandardOverrunAsync(stage);
+             if (IsCarpentry(stage))
+             {
+                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+@@ -3523,6 +3629,7 @@ else
+                 stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
+             }
+             await Db.SaveChangesAsync();
++            if (approve) await NotifyStandardOverrunAsync(stage);
+             if (approve && IsCarpentry(stage))
+             {
+                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
+@@ -4204,6 +4311,7 @@ else
+             stage.DatesSetBy = ActorName;
+             stage.DatesSetAt = DateTime.Now;
+             await Db.SaveChangesAsync();
++            await NotifyStandardOverrunAsync(stage);
+             if (IsCarpentry(stage))
+             {
+                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+diff --git a/Database/ProductionStageNamesStandardDays.sql b/Database/ProductionStageNamesStandardDays.sql
+new file mode 100644
+index 0000000..87d0fb4
+--- /dev/null
++++ b/Database/ProductionStageNamesStandardDays.sql
+@@ -0,0 +1,11 @@
++-- المجموعة 5: الحد المعياري والترتيب في قائمة أسماء مراحل الإنتاج.
++-- إضافي وآمن لإعادة التشغيل: يضيف عمودي StandardDays وSortOrder إن لم يكونا موجودين، ولا يحذف بيانات.
++-- شغّله مرة واحدة قبل تطبيق التصحيح.
++
++IF COL_LENGTH('dbo.ProductionStageNames', 'StandardDays') IS NULL
++    ALTER TABLE dbo.ProductionStageNames ADD StandardDays int NULL;
++GO
++
++IF COL_LENGTH('dbo.ProductionStageNames', 'SortOrder') IS NULL
++    ALTER TABLE dbo.ProductionStageNames ADD SortOrder int NULL;
++GO
+diff --git a/Services/ProductionStageScheduleService.cs b/Services/ProductionStageScheduleService.cs
+index 557791d..84fd64a 100644
+--- a/Services/ProductionStageScheduleService.cs
++++ b/Services/ProductionStageScheduleService.cs
+@@ -64,6 +64,8 @@ public class ProductionStageScheduleService
+     {
+         await using var db = await _dbFactory.CreateDbContextAsync();
+         if (!await TableReadyAsync(db, "ProductionStageNames")) return new();
++        var extended = await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays")
++            && await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder");
+         var rows = new List<StageNameRow>();
+         var connection = db.Database.GetDbConnection();
+         var opened = connection.State != ConnectionState.Open;
+@@ -71,10 +73,20 @@ public class ProductionStageScheduleService
+         try
+         {
+             await using var cmd = connection.CreateCommand();
+-            cmd.CommandText = "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
++            cmd.CommandText = extended
++                ? "SELECT Id, Name, StandardDays, SortOrder FROM dbo.ProductionStageNames ORDER BY CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, Name"
++                : "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
+             await using var reader = await cmd.ExecuteReaderAsync();
+             while (await reader.ReadAsync())
+-                rows.Add(new StageNameRow { Id = reader.GetInt32(0), Name = reader.GetString(1) });
++            {
++                var row = new StageNameRow { Id = reader.GetInt32(0), Name = reader.GetString(1) };
++                if (extended)
++                {
++                    row.StandardDays = reader.IsDBNull(2) ? null : reader.GetInt32(2);
++                    row.SortOrder = reader.IsDBNull(3) ? null : reader.GetInt32(3);
++                }
++                rows.Add(row);
++            }
+         }
+         finally
+         {
+@@ -83,6 +95,19 @@ public class ProductionStageScheduleService
+         return rows;
+     }
+ 
++    public async Task<(bool Ok, string Message)> SaveStageNameStandardDaysAsync(int id, int? days)
++    {
++        if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
++        if (days is < 0) return (false, "الحد المعياري لا يكون سالبًا.");
++        await using var db = await _dbFactory.CreateDbContextAsync();
++        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
++        if (!await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays"))
++            return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
++        await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET StandardDays = @days WHERE Id = @id",
++            ("@days", (object?)days ?? DBNull.Value), ("@id", id));
++        return (true, days is > 0 ? "تم حفظ الحد المعياري." : "أُزيل الحد المعياري؛ لا تنبيه لهذا الاسم.");
++    }
++
+     public async Task<(bool Ok, string Message)> AddStageNameAsync(string? name)
+     {
+         var clean = name?.Trim() ?? "";
+@@ -930,6 +955,8 @@ public sealed class StageNameRow
+ {
+     public int Id { get; set; }
+     public string Name { get; set; } = "";
++    public int? StandardDays { get; set; }
++    public int? SortOrder { get; set; }
+ }
+ 
+ public sealed class CarpentryOverlap
+-- 
+2.34.1
+

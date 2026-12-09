@@ -1,0 +1,76 @@
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index c61b3f8..3e934b6 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -2167,7 +2167,7 @@ else
+             Snackbar.Add("حدد تاريخ الاجتماع وساعته الجديدة قبل التعديل.", Severity.Warning);
+             return;
+         }
+-        var meeting = await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.MeetingId == _meeting.MeetingId);
++        var meeting = await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
+         if (meeting == null) return;
+         if (meeting.MeetingAt == meetingAt)
+         {
+@@ -3176,15 +3176,17 @@ else
+         _saving = true;
+         try
+         {
+-            var meeting = _meeting == null
+-                ? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now, MeetingAt = meetingAt }
+-                : await Db.ProductionPlanMeetings.FirstAsync(m => m.MeetingId == _meeting.MeetingId);
++            var meeting = _meeting != null
++                ? await Db.ProductionPlanMeetings.FirstAsync(m => m.MeetingId == _meeting.MeetingId)
++                : await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId)
++                    ?? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now };
+             var changed = meeting.MeetingAt != meetingAt;
+             meeting.MeetingAt = meetingAt;
+-            if (_meeting == null)
+-                Db.ProductionPlanMeetings.Add(meeting);
+             if (meeting.MeetingId == 0)
++            {
++                Db.ProductionPlanMeetings.Add(meeting);
+                 await Db.SaveChangesAsync();
++            }
+             var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
+             var invited = 0;
+             var failed = 0;
+diff --git a/Services/JobOrderReviewService.cs b/Services/JobOrderReviewService.cs
+index b4b7013..f36967c 100644
+--- a/Services/JobOrderReviewService.cs
++++ b/Services/JobOrderReviewService.cs
+@@ -211,7 +211,7 @@ WHERE PartyId = @party AND Phase = @follow",
+                 await _notify.AddAsync("اعتماد أمر التنفيذ", message, username, by, form, "Parties", null);
+             }
+             var invite = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. أرسل دعوة اجتماع الخطة.";
+-            var planForm = $"factory/production-plans/{executionOrderId}";
++            var planForm = "factory/production-plans";
+             foreach (var username in await ExecutionReviewRecipientsAsync(partyId))
+             {
+                 if (string.IsNullOrWhiteSpace(username) || string.Equals(username, by, StringComparison.OrdinalIgnoreCase))
+@@ -810,7 +810,7 @@ ORDER BY ReviewId DESC";
+         await db.SaveChangesAsync();
+         try
+         {
+-            await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: مطلوب مراجعة أمر التنفيذ والرسم قبل إرسال دعوة اجتماع الخطة.", reviewer.Username!, string.IsNullOrWhiteSpace(senderUsername) ? "System" : senderUsername, $"factory/production-plans/{executionOrderId}", "ExecutionOrders", executionOrderId);
++            await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: مطلوب مراجعة أمر التنفيذ والرسم قبل إرسال دعوة اجتماع الخطة.", reviewer.Username!, string.IsNullOrWhiteSpace(senderUsername) ? "System" : senderUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+         }
+         catch
+         {
+@@ -834,7 +834,7 @@ ORDER BY ReviewId DESC";
+         try
+         {
+             if (!string.IsNullOrWhiteSpace(order.PeerReviewSentBy))
+-                await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: تمت مراجعة أمر التنفيذ.", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, $"factory/production-plans/{executionOrderId}", "ExecutionOrders", executionOrderId);
++                await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: تمت مراجعة أمر التنفيذ.", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+         }
+         catch
+         {
+@@ -860,7 +860,7 @@ ORDER BY ReviewId DESC";
+         try
+         {
+             if (!string.IsNullOrWhiteSpace(order.PeerReviewSentBy))
+-                await _notify.AddAsync("أخطاء مراجعة أمر التنفيذ", $"{number}: أخطاء مراجعة أمر التنفيذ — {note.Trim()}", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, $"factory/production-plans/{executionOrderId}", "ExecutionOrders", executionOrderId);
++                await _notify.AddAsync("أخطاء مراجعة أمر التنفيذ", $"{number}: أخطاء مراجعة أمر التنفيذ — {note.Trim()}", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+         }
+         catch
+         {

@@ -203,7 +203,7 @@ else
             <main class="fpx-main">
                 <section class="fpx-panel" id="fpx-s2">
                     <div class="fpx-panel-head">
-                        <h2><MudIcon Icon="@Icons.Material.Filled.PrecisionManufacturing" Class="fpx-h-ic" /> مراحل التشغيل<MudTooltip Text="المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. المرحلة المشروطة لا تبدأ إلا بعد نهاية المرحلة السابقة. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip></h2>
+                        <h2><MudIcon Icon="@Icons.Material.Filled.PrecisionManufacturing" Class="fpx-h-ic" /> مراحل التشغيل<MudTooltip Text="المرحلة غير المشروطة تعمل بالتوازي ويجوز تداخل مواعيدها، ويُعتمد أطول مسار لا مجموع الأيام. روابط المراحل للعرض والمعلومة فقط ولا تمنع البدء؛ يجوز بدء مرحلتين بالتوازي أو مرحلة داخل مدى أخرى. بعد حفظ الخطة لا يغيّر مسؤول المرحلة المواعيد مباشرة، بل يرسل طلبًا يبقى التاريخ الحالي ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip></h2>
                         <div class="fpx-actions">
                             <a class="fpx-hint" href="/factory/stage-follow">اعتماد الجودة والرجوع: متابعة المراحل</a>
                             @if (_canEditPlan && !_saved)
@@ -527,14 +527,19 @@ else
                                                 {
                                                     <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => ApproveQuality(stage.StageId))">اعتماد الجودة</MudButton>
                                                 }
-                                                @if (QualityOpen(stage) && stage.ProductionApprovedAt == null && _canApproveProduction)
+                                                @if (stage.ProductionApprovedAt == null && _canApproveProduction)
                                                 {
                                                     <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, true))">اعتماد مدير الإنتاج</MudButton>
                                                 }
-                                                @if (QualityOpen(stage) && stage.FactoryApprovedAt == null && _canApproveFactory)
+                                                @if (stage.FactoryApprovedAt == null && _canApproveFactory)
                                                 {
                                                     <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, false))">اعتماد مدير المصنع</MudButton>
                                                 }
+                                                @if (stage.ExecutionApprovedAt == null && _isPeerSender)
+                                                {
+                                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="@(() => ApproveExecution(stage.StageId))">اعتماد مهندس التنفيذ</MudButton>
+                                                }
+                                                <span class="fpx-gate">الاعتمادات: @ApprovalText(stage)</span>
                                                 @if (stage.QualityStatus != "Approved" && !IsAssignedQuality(stage) && !_canSubstituteQuality)
                                                 {
                                                     <span class="fpx-gate">بانتظار @(string.IsNullOrWhiteSpace(stage.QualityUserName) ? "مسؤول الجودة" : stage.QualityUserName)</span>
@@ -831,6 +836,88 @@ else
                                 <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(() => DecideMeeting(MyInvite.AttendeeId, false))">رفض</MudButton>
                             </div>
                         }
+                        <div class="fpx-form" style="margin-top:.6rem">
+                            <MudTextField @bind-Value="_postponeReason" Label="سبب طلب التأجيل" Placeholder="اكتب سبب التأجيل — إلزامي عند الطلب" Variant="Variant.Outlined" />
+                            <div class="fpx-form-actions">
+                                <MudButton Variant="Variant.Outlined" Color="Color.Warning" Disabled="_saving" OnClick="RequestPostpone">طلب تأجيل</MudButton>
+                                <MudTooltip Text="يصل طلبك بسببه إلى مرسل الدعوة، وهو من يعدّل الموعد. عند تعديل الموعد تُصفَّر موافقات الجميع وتُعاد الدعوات."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(MyInvite.PostponeNote))
+                            {
+                                <p class="fpx-quiet">طلب تأجيل مرسل@(MyInvite.PostponeAt is DateTime postponeAt ? $" بتاريخ {postponeAt:yyyy/MM/dd}" : ""): @MyInvite.PostponeNote</p>
+                            }
+                        </div>
+                    </section>
+                }
+
+                @if (_peerStatus != "Confirmed")
+                {
+                    <section class="fpx-panel" id="fpx-peer">
+                        <div class="fpx-panel-head">
+                            <h2><MudIcon Icon="@Icons.Material.Filled.FactCheck" Class="fpx-h-ic" /> مراجعة أمر التنفيذ<MudTooltip Text="يراجع مهندس تنفيذ آخر أمر التنفيذ والرسم قبل إرسال دعوة اجتماع الخطة. لا تُفتح الدعوة إلا بعد تأكيد المراجعة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip></h2>
+                            @if (_peerStatus == "Pending")
+                            {
+                                <span class="fpx-chip">بانتظار المراجعة</span>
+                            }
+                            else if (_peerStatus == "Issues")
+                            {
+                                <span class="fpx-chip">أُعيد بأخطاء</span>
+                            }
+                        </div>
+                        @if (_isPeerReviewer)
+                        {
+                            <p class="fpx-quiet">أُرسل إليك أمر التنفيذ للمراجعة والرسم@(_peerSentAt is DateTime peerSentAt ? $" بتاريخ {peerSentAt:yyyy/MM/dd}" : ""). بعد المراجعة أكّد، أو أرسل الأخطاء ليصلحها المرسل ويعيد الإرسال.</p>
+                            <div class="fpx-form">
+                                <MudTextField @bind-Value="_peerErrors" Label="الأخطاء" Placeholder="اكتب الأخطاء هنا — إلزامي عند إرسال أخطاء" Variant="Variant.Outlined" Lines="3" />
+                                <div class="fpx-form-actions">
+                                    <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="ConfirmPeerReview">تأكيد المراجعة</MudButton>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="ReportPeerIssues">إرسال أخطاء</MudButton>
+                                </div>
+                            </div>
+                        }
+                        else if (_isPeerSender)
+                        {
+                            if (_peerStatus == "Pending")
+                            {
+                                <p class="fpx-quiet">أُرسل أمر التنفيذ إلى @PeerReviewerName للمراجعة. لا تُفتح دعوة الاجتماع قبل تأكيد المراجعة.</p>
+                            }
+                            else if (_peerEngineersLoaded && _peerEngineers.Count == 0)
+                            {
+                                <MudAlert Severity="Severity.Warning" Dense="true">لا يوجد مهندس تنفيذ آخر في النظام ليراجع الأمر. لا يُسمح بتجاوز هذه الخطوة إلا للأدمن.</MudAlert>
+                            }
+                            else
+                            {
+                                if (_peerStatus == "Issues" && !string.IsNullOrWhiteSpace(_peerNote))
+                                {
+                                    <MudAlert Severity="Severity.Warning" Dense="true">أخطاء المراجعة: @_peerNote</MudAlert>
+                                }
+                                <p class="fpx-quiet">@(string.IsNullOrEmpty(_peerStatus) ? "قبل دعوة الاجتماع، أرسل أمر التنفيذ إلى مهندس تنفيذ آخر لمراجعته والرسم." : "أصلح الأخطاء ثم أعد الإرسال للمراجعة.")</p>
+                                <div class="fpx-form">
+                                    <div class="fpx-fields">
+                                        <div class="fpx-col-12">
+                                            <div class="fpx-cap">مهندس التنفيذ المراجع</div>
+                                            <MudSelect T="int?" @bind-Value="_peerReviewerId" Label="" Variant="Variant.Outlined">
+                                                @foreach (var eng in _peerEngineers)
+                                                {
+                                                    <MudSelectItem T="int?" Value="@((int?)eng.UserId)">@eng.FullName</MudSelectItem>
+                                                }
+                                            </MudSelect>
+                                        </div>
+                                    </div>
+                                    <div class="fpx-form-actions">
+                                        <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="SendPeerReview">@(_peerStatus == "Issues" ? "إعادة الإرسال للمراجعة" : "إرسال لمراجعة مهندس التنفيذ الآخر")</MudButton>
+                                    </div>
+                                </div>
+                            }
+                        }
+                        else if (_isAdmin && _peerEngineersLoaded && _peerEngineers.Count == 0)
+                        {
+                            <MudAlert Severity="Severity.Info" Dense="true">لا يوجد مهندس تنفيذ آخر في النظام ليراجع الأمر. بحكم صلاحية الأدمن يمكنك تجاوز خطوة المراجعة وإرسال الدعوة.</MudAlert>
+                        }
+                        else
+                        {
+                            <p class="fpx-quiet">@(string.IsNullOrEmpty(_peerStatus) ? "لم تبدأ مراجعة أمر التنفيذ بعد. يرسلها مهندس التنفيذ المسند، ولا تُفتح الدعوة قبل تأكيدها." : _peerStatus == "Pending" ? "أمر التنفيذ قيد المراجعة لدى مهندس تنفيذ آخر، ولا تُفتح الدعوة قبل تأكيدها." : "أُعيد أمر التنفيذ بأخطاء وهو بانتظار الإصلاح وإعادة الإرسال للمراجعة.")</p>
+                        }
                     </section>
                 }
 
@@ -845,7 +932,7 @@ else
                     <p class="fpx-quiet">@(MeetingApproved ? "اكتملت الموافقة. يمكن لمسؤول كل مرحلة تحديد تاريخ البداية والنهاية." : "لا تُحدد مواعيد العمل قبل موافقة جميع المدعوين.") @_meetingWhen</p>
                     @if (_attendees.Count == 0)
                     {
-                        <p class="fpx-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التصميم أو مهندس التنفيذ من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
+                        <p class="fpx-quiet">@(_canInvite ? "لم تُرسل دعوة بعد. اختر الموظف ثم أرسل الدعوة." : "الدعوة يرسلها مهندس التنفيذ أو الأدمن من هذه الخانة. الحساب الحالي لا يرسل دعوة.")</p>
                     }
                     else
                     {
@@ -859,6 +946,10 @@ else
                                         <small>@person.Department @(string.IsNullOrWhiteSpace(person.JobTitle) ? "" : "· " + person.JobTitle)</small>
                                     </div>
                                     <MudChip T="string" Size="Size.Small" Color="@(person.Status == "Approved" ? Color.Success : person.Status == "Rejected" ? Color.Error : Color.Warning)">@(person.Status == "Approved" ? "موافق" : person.Status == "Rejected" ? "رافض" : "بانتظار الرد")</MudChip>
+                                    @if (!string.IsNullOrWhiteSpace(person.PostponeNote))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Warning">طلب تأجيل: @person.PostponeNote</MudChip>
+                                    }
                                     @if (_canInvite && !_saved && person.Status != "Approved" && person.UserId != _userId)
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => RemoveAttendee(person.AttendeeId))">حذف</MudButton>
@@ -867,7 +958,7 @@ else
                             }
                         </div>
                     }
-                    @if (_canInvite && !_saved)
+                    @if (_canInvite && !_saved && PeerReviewPassed)
                     {
                         <div class="fpx-form">
                             <div class="fpx-fields">
@@ -891,6 +982,10 @@ else
                             </div>
                             <div class="fpx-form-actions">
                                 <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="Invite">إرسال الدعوة</MudButton>
+                                @if (_meeting != null)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" Disabled="_saving" OnClick="RescheduleMeeting">تعديل موعد الاجتماع</MudButton>
+                                }
                                 <MudTooltip Text="تصل الدعوة إلى كل مختار، ويردّ كلٌّ منهم بالموافقة أو الرفض من حسابه."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpx-info" /></MudTooltip>
                             </div>
                         </div>
@@ -1049,6 +1144,10 @@ else
                     {
                         <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _addStageOpen = false; _namesDialogOpen = true; })">إدارة الأسماء</MudButton>
                     }
+                    @if (_canEditPlan && !_saved && _stageNamesReady)
+                    {
+                        <MudButton Variant="Variant.Text" Disabled="_saving" OnClick="AddAllStages" title="يضيف كل أسماء القائمة كمراحل غير مسندة بترتيبها في القائمة، ويتخطى المضاف منها">إضافة كل المراحل</MudButton>
+                    }
                     <MudButton Variant="Variant.Text" OnClick="@(() => _addStageOpen = false)">إلغاء</MudButton>
                     <MudButton Variant="Variant.Filled" Class="fpx-cta" Disabled="_saving" OnClick="AddStageAndClose">إضافة المرحلة</MudButton>
                 </DialogActions>
@@ -1084,7 +1183,7 @@ else
                         @if (_stages.Count > 1)
                         {
                             <div class="fpx-col-12">
-                                <div class="fpx-cap">المراحل السابقة — لا تبدأ إلا بعد انتهاء</div>
+                                <div class="fpx-cap">المراحل السابقة — للعرض والمعلومة فقط ولا تمنع البدء</div>
                                 <div class="fpx-preds">
                                     @foreach (var stage in _stages.Where(s => s.StageId != (_assignStageId ?? 0)))
                                     {
@@ -1286,6 +1385,10 @@ else
                         else
                         {
                             <span class="fpx-name-txt">@row.Name</span>
+                            @if (_isAdmin)
+                            {
+                                <MudNumericField T="int?" Value="@row.StandardDays" ValueChanged="@((int? value) => SaveStandardDays(row, value))" Label="الحد المعياري (يوم)" Variant="Variant.Outlined" Min="0" Style="max-width:10rem" title="الحد المعياري يظهر ويُعدَّل لصاحب النظام فقط، ولا يظهر في أي شاشة تشغيلية" />
+                            }
                             <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => BeginRename(row))">تعديل</MudButton>
                             @if (_confirmDeleteId == row.Id)
                             {
@@ -1618,6 +1721,20 @@ else
     private bool _isDesign;
     private bool _isExecution;
     private bool _canInvite;
+    private string? _peerStatus;
+    private string? _peerBy;
+    private DateTime? _peerSentAt;
+    private string? _peerNote;
+    private string _peerErrors = "";
+    private string _postponeReason = "";
+    private int? _peerReviewerId;
+    private bool _isPeerSender;
+    private int _partyId;
+    private bool _isPeerReviewer;
+    private bool _peerEngineersLoaded;
+    private List<JobOrderReviewService.PeerReviewEngineer> _peerEngineers = new();
+    private bool PeerReviewPassed => _peerStatus == "Confirmed" || (_isAdmin && _peerEngineersLoaded && _peerEngineers.Count == 0);
+    private string PeerReviewerName => _peerEngineers.FirstOrDefault(e => string.Equals(e.Username, _peerBy, StringComparison.OrdinalIgnoreCase))?.FullName ?? _peerBy ?? "مهندس التنفيذ";
     private bool _canPlan;
     private bool _canEditPlan;
     private bool _canMove;
@@ -1781,10 +1898,10 @@ else
             if (_canInvite)
                 return "الدعوة من خانة المدعوين: تاريخ الاجتماع، ثم الساعة، ثم اختيار الموظفين، ثم إرسال الدعوة. إضافة المراحل وحفظ الخطة لمدير الإنتاج.";
             if (_canPlan)
-                return "إضافة المراحل وحفظ الخطة من هنا. الدعوة يرسلها مهندس التصميم، وتُفتح المواعيد بعد موافقة كل المدعوين.";
+                return "إضافة المراحل وحفظ الخطة من هنا. الدعوة يرسلها مهندس التنفيذ أو الأدمن، وتُفتح المواعيد بعد موافقة كل المدعوين.";
             if (MyInvite != null)
                 return $"دعوة للاجتماع بشأن خطة إنتاج {_customer}. المطلوب الموافقة أو الرفض. لا يُطلب التخطيط ولا تسجيل الخامات قبل الموافقة.";
-            return "الدعوة يرسلها مهندس التصميم. إضافة المراحل وحفظ الخطة لمدير الإنتاج. تعرض الشاشة المراحل بعد إضافتها.";
+            return "الدعوة يرسلها مهندس التنفيذ أو الأدمن. إضافة المراحل وحفظ الخطة لمدير الإنتاج. تعرض الشاشة المراحل بعد إضافتها.";
         }
     }
     private bool OrderIsLate => _saved && _stages.Count > 0
@@ -1865,7 +1982,7 @@ else
         _canDateProxy = admin || production || officer;
         _canEditCatalog = admin || user.IsInRole(SystemRoles.FactoryManager);
         _canEditDuration = production || user.IsInRole(SystemRoles.FactoryManager);
-        _canSubstituteQuality = user.IsInRole(SystemRoles.FactoryManager);
+        _canSubstituteQuality = user.IsInRole(SystemRoles.FactoryManager) || user.IsInRole(SystemRoles.ProductionOfficer);
         _canApproveProduction = production;
         _canApproveFactory = user.IsInRole(SystemRoles.FactoryManager);
         _authChecked = true;
@@ -1931,10 +2048,24 @@ else
         }
         var invoice = await Db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == _order.TransactionId);
         var partyId = invoice?.PartyId ?? 0;
+        _partyId = partyId;
         var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
-        _canInvite = _isAdmin || await IsDesignSenderAsync(partyId) || await IsExecutionSenderAsync(partyId);
+        _isPeerSender = await IsExecutionSenderAsync(partyId);
+        _canInvite = _isAdmin || _isPeerSender;
         if (_canInvite && !_canView)
             _assignedViewer = true;
+        _peerStatus = _order.PeerReviewStatus;
+        _peerBy = _order.PeerReviewBy;
+        _peerSentAt = _order.PeerReviewSentAt;
+        _peerNote = _order.PeerReviewNote;
+        _isPeerReviewer = _peerStatus == "Pending" && !string.IsNullOrWhiteSpace(_peerBy) && string.Equals(_peerBy, _userName, StringComparison.OrdinalIgnoreCase);
+        if (_peerStatus != "Confirmed" && (_isPeerSender || _isAdmin))
+        {
+            _peerEngineers = await Reviews.OtherExecutionEngineersAsync(_userId);
+            _peerEngineersLoaded = true;
+            if (_peerEngineers.Count == 1)
+                _peerReviewerId ??= _peerEngineers[0].UserId;
+        }
         _sample = await Samples.GetByOrderAsync(_order.ExecutionOrderId);
         if (_sample.ResponsibleEmployeeId is int ownerId && _userId > 0)
         {
@@ -1969,7 +2100,7 @@ else
             await LoadMeetingAsync();
             if (_plan == null)
             {
-                if (!_canView && !_canInvite && !IsAttendee)
+                if (!_canView && !_canInvite && !IsAttendee && !_isPeerReviewer)
                     _denied = true;
                 else if (!_canView)
                     _assignedViewer = true;
@@ -1986,7 +2117,7 @@ else
             _dateRequests = ids.Count == 0 ? new() : await Db.ProductionStageDateRequests.AsNoTracking().Where(r => ids.Contains(r.StageId)).ToListAsync();
             if (!_canView)
             {
-                var mine = _canInvite || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
+                var mine = _canInvite || _isPeerReviewer || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
                 if (!mine)
                 {
                     _denied = true;
@@ -2021,6 +2152,85 @@ else
             _meetingDate = at.Date;
             _meetingTime = at.TimeOfDay;
         }
+    }
+
+    private async Task RescheduleMeeting()
+    {
+        if (!_canInvite || _saved || _saving || _meeting == null) return;
+        if (!PeerReviewPassed)
+        {
+            Snackbar.Add("لا تُرسل الدعوة قبل تأكيد مراجعة أمر التنفيذ.", Severity.Warning);
+            return;
+        }
+        if (!TryMeetingAt(out var meetingAt))
+        {
+            Snackbar.Add("حدد تاريخ الاجتماع وساعته الجديدة قبل التعديل.", Severity.Warning);
+            return;
+        }
+        var meeting = await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
+        if (meeting == null) return;
+        if (meeting.MeetingAt == meetingAt)
+        {
+            Snackbar.Add("الموعد لم يتغيّر.", Severity.Info);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            meeting.MeetingAt = meetingAt;
+            var attendees = await Db.ProductionPlanAttendees.Where(a => a.MeetingId == meeting.MeetingId).ToListAsync();
+            foreach (var attendee in attendees)
+            {
+                attendee.Status = "Invited";
+                attendee.DecidedAt = null;
+                attendee.PostponeNote = null;
+                attendee.PostponeAt = null;
+            }
+            await Db.SaveChangesAsync();
+            var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
+            foreach (var attendee in attendees)
+                await NotifyUserAsync(attendee.UserId, "تعديل موعد الاجتماع", $"خطة إنتاج {_customer}: تغيّر موعد اجتماع الخطة إلى {when}. يرجى مراجعة الدعوة والموافقة من جديد.");
+            await LoadAsync();
+            Snackbar.Add("تم تعديل موعد الاجتماع وأُعيدت الدعوات لجميع المدعوين.", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تعديل موعد الاجتماع.", Severity.Error);
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task RequestPostpone()
+    {
+        if (_saving || MyInvite == null) return;
+        if (string.IsNullOrWhiteSpace(_postponeReason))
+        {
+            Snackbar.Add("اكتب سبب طلب التأجيل.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var attendee = await Db.ProductionPlanAttendees.FirstOrDefaultAsync(a => a.AttendeeId == MyInvite.AttendeeId && a.UserId == _userId);
+            if (attendee == null) return;
+            attendee.PostponeNote = _postponeReason.Trim();
+            attendee.PostponeAt = DateTime.Now;
+            await Db.SaveChangesAsync();
+            if (_meeting != null && !string.IsNullOrWhiteSpace(_meeting.CreatedBy))
+            {
+                var creator = await Db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == _meeting.CreatedBy);
+                if (creator != null && creator.UserId != _userId)
+                    await NotifyUserAsync(creator.UserId, "طلب تأجيل الاجتماع", $"{attendee.EmployeeName} طلب تأجيل اجتماع خطة {_customer}. السبب: {attendee.PostponeNote}");
+            }
+            _postponeReason = "";
+            await LoadMeetingAsync();
+            Snackbar.Add("أُرسل طلب التأجيل إلى مرسل الدعوة.", Severity.Success);
+        }
+        catch
+        {
+            Snackbar.Add("تعذر إرسال طلب التأجيل.", Severity.Error);
+        }
+        finally { _saving = false; }
     }
 
     private async Task LoadStaffAsync()
@@ -2082,14 +2292,26 @@ else
                     .ToListAsync())
                     .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
                     .ToList();
+            var hrIds = users
+                .Where(u => string.Equals(u.Role, SystemRoles.HrManager, StringComparison.OrdinalIgnoreCase))
+                .Select(u => u.EmployeeId!.Value).Distinct().ToList();
+            var hrEmployees = hrIds.Count == 0
+                ? new List<(int Id, string Name, string? Department, string? Job)>()
+                : (await Db.Employees.AsNoTracking()
+                    .Where(e => hrIds.Contains(e.EmployeeId)
+                        && (e.Status == EmployeeStatuses.Active || e.Status == EmployeeStatuses.OnLeave))
+                    .Select(e => new { e.EmployeeId, e.FullName, e.Department, e.JobTitle })
+                    .ToListAsync())
+                    .Select(e => (Id: e.EmployeeId, Name: e.FullName, Department: e.Department, Job: e.JobTitle))
+                    .ToList();
             var employeeLookup = employees
                 .Concat(pmEmployees.Where(p => employees.All(e => e.Id != p.Id)))
                 .Concat(officerEmployees.Where(p => employees.All(e => e.Id != p.Id) && pmEmployees.All(e => e.Id != p.Id)))
                 .ToList();
             _staff = users
-                .Select(u => new { u, Emp = employees.FirstOrDefault(e => e.Id == u.EmployeeId) })
+                .Select(u => new { u, Emp = employeeLookup.FirstOrDefault(e => e.Id == u.EmployeeId) })
                 .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
-                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = string.Equals(x.u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase) })
+                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = string.Equals(x.u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase), IsProductionOfficer = string.Equals(x.u.Role, SystemRoles.ProductionOfficer, StringComparison.OrdinalIgnoreCase) })
                 .OrderBy(s => s.FullName)
                 .ToList();
             var pmStaff = users
@@ -2105,9 +2327,16 @@ else
                 .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "", IsProductionManager = false, IsProductionOfficer = true })
                 .OrderBy(s => s.FullName)
                 .ToList();
+            var hrStaff = users
+                .Where(u => string.Equals(u.Role, SystemRoles.HrManager, StringComparison.OrdinalIgnoreCase))
+                .Select(u => new { u, Emp = hrEmployees.FirstOrDefault(e => e.Id == u.EmployeeId) })
+                .Where(x => !string.IsNullOrWhiteSpace(x.Emp.Name))
+                .Select(x => new StaffOption { UserId = x.u.UserId, Username = x.u.Username, FullName = x.Emp.Name, Department = x.Emp.Department ?? "", JobTitle = x.Emp.Job ?? "" })
+                .ToList();
             _inviteStaff = _staff
                 .Concat(pmStaff.Where(p => _staff.All(s => s.UserId != p.UserId)))
                 .Concat(_officers.Where(o => _staff.All(s => s.UserId != o.UserId) && pmStaff.All(p => p.UserId != o.UserId)))
+                .Concat(hrStaff.Where(h => _staff.All(s => s.UserId != h.UserId) && pmStaff.All(p => p.UserId != h.UserId) && _officers.All(o => o.UserId != h.UserId)))
                 .OrderBy(s => s.FullName)
                 .ToList();
             _staffLoaded = true;
@@ -2192,6 +2421,83 @@ else
             return false;
         var people = await Reviews.ExecutionReviewRecipientsAsync(partyId);
         return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private async Task SendPeerReview()
+    {
+        if (_saving || !_isPeerSender) return;
+        if (_peerReviewerId is not int reviewerId)
+        {
+            Snackbar.Add("اختر مهندس التنفيذ المراجع أولًا.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var result = await Reviews.SendPeerReviewAsync(OrderId, _number, _userName, reviewerId);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+            if (result.Ok)
+                await ReloadPeerReviewAsync();
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task ConfirmPeerReview()
+    {
+        if (_saving || !_isPeerReviewer) return;
+        _saving = true;
+        try
+        {
+            var result = await Reviews.ConfirmPeerReviewAsync(OrderId, _number, _userName);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+            if (result.Ok)
+                await ReloadPeerReviewAsync();
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task ReportPeerIssues()
+    {
+        if (_saving || !_isPeerReviewer) return;
+        if (string.IsNullOrWhiteSpace(_peerErrors))
+        {
+            Snackbar.Add("اكتب الأخطاء قبل الإرسال.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var result = await Reviews.ReportPeerReviewIssuesAsync(OrderId, _number, _userName, _peerErrors.Trim());
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Error);
+            if (result.Ok)
+            {
+                _peerErrors = "";
+                await ReloadPeerReviewAsync();
+            }
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+
+    private async Task ReloadPeerReviewAsync()
+    {
+        var row = await Db.ExecutionOrders.AsNoTracking()
+            .Where(o => o.ExecutionOrderId == OrderId)
+            .Select(o => new { o.PeerReviewStatus, o.PeerReviewBy, o.PeerReviewSentAt, o.PeerReviewNote })
+            .FirstOrDefaultAsync();
+        _peerStatus = row?.PeerReviewStatus;
+        _peerBy = row?.PeerReviewBy;
+        _peerSentAt = row?.PeerReviewSentAt;
+        _peerNote = row?.PeerReviewNote;
+        _isPeerReviewer = _peerStatus == "Pending" && !string.IsNullOrWhiteSpace(_peerBy) && string.Equals(_peerBy, _userName, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task LoadStageNamesAsync(bool force = false)
@@ -2290,6 +2596,7 @@ else
             stage.PlanId = plan.PlanId;
             Db.ProductionStages.Add(stage);
             await Db.SaveChangesAsync();
+            await NotifyStandardOverrunAsync(stage);
             _stageName = "";
             _newDurationDays = null;
             _newStart = null;
@@ -2312,6 +2619,102 @@ else
             }
         }
         finally { _saving = false; }
+    }
+
+    private async Task SaveStandardDays(StageNameRow row, int? value)
+    {
+        if (!_isAdmin || _saving) return;
+        _saving = true;
+        try
+        {
+            var result = await Schedule.SaveStageNameStandardDaysAsync(row.Id, value);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                row.StandardDays = value;
+                await LoadStageNamesAsync(force: true);
+            }
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task AddAllStages()
+    {
+        if (!_canEditPlan || _saved || _saving || _order == null) return;
+        if (!_stageNamesReady || _stageNames.Count == 0)
+        {
+            Snackbar.Add("قائمة أسماء المراحل فارغة.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            var plan = _plan == null
+                ? new ProductionPlan { ExecutionOrderId = OrderId, Status = "Draft", CreatedBy = _userName, CreatedAt = DateTime.Now }
+                : await Db.ProductionPlans.FirstAsync(p => p.PlanId == _plan.PlanId);
+            if (_plan == null)
+                Db.ProductionPlans.Add(plan);
+            if (plan.Status == "Saved") return;
+            if (plan.PlanId == 0)
+                await Db.SaveChangesAsync();
+            var added = 0;
+            var sort = _stages.Count;
+            foreach (var row in _stageNames)
+            {
+                if (_stages.Any(s => string.Equals(s.StageName, row.Name, StringComparison.Ordinal)))
+                    continue;
+                sort++;
+                Db.ProductionStages.Add(new ProductionStage
+                {
+                    PlanId = plan.PlanId,
+                    StageName = row.Name,
+                    DurationDays = 0,
+                    Status = "Pending",
+                    QualityStatus = "Pending",
+                    SortOrder = sort
+                });
+                added++;
+            }
+            await Db.SaveChangesAsync();
+            if (added == 0)
+                Snackbar.Add("كل أسماء القائمة مضافة كمراحل بالفعل.", Severity.Info);
+            else
+                Snackbar.Add($"أُضيفت {added} مرحلة من القائمة غير مسندة وبلا مدة. عيّن مسؤوليها ومددها من بطاقاتها.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            if (MissingExtra(ex))
+            {
+                _needsExtraScript = true;
+                Snackbar.Add("تعذر إضافة المراحل.", Severity.Error);
+            }
+            else
+            {
+                _needsScript = true;
+                Snackbar.Add("تعذر إضافة المراحل.", Severity.Error);
+            }
+        }
+        finally { _saving = false; }
+    }
+
+    private async Task NotifyStandardOverrunAsync(ProductionStage stage)
+    {
+        try
+        {
+            if (stage.DurationDays <= 0) return;
+            var limit = _stageNames.FirstOrDefault(r => string.Equals(r.Name, stage.StageName, StringComparison.Ordinal))?.StandardDays;
+            if (limit is not > 0 || stage.DurationDays <= limit.Value) return;
+            await NotificationService.NotifyRoleAsync(
+                "تجاوز الحد المعياري",
+                $"{_number}: مرحلة {stage.StageName} مدتها المدخلة {stage.DurationDays} يوم وتتجاوز حدها المعياري ({limit} يوم).",
+                SystemRoles.Admin, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+        }
+        catch
+        {
+            // التنبيه لا يوقف الحفظ.
+        }
     }
 
     private async Task SavePlan()
@@ -2410,8 +2813,16 @@ else
             stage.Status = "Done";
             stage.ActualEnd = DateTime.Now;
             await Db.SaveChangesAsync();
-            await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتماد الجودة، ثم اعتماد مدير الإنتاج ومدير المصنع.");
-            Snackbar.Add($"انتهت مرحلة {stage.StageName}. بانتظار الجودة ثم اعتماد المديرين.", Severity.Success);
+            await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.");
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            foreach (var username in await Reviews.ExecutionReviewRecipientsAsync(_partyId))
+            {
+                if (string.IsNullOrWhiteSpace(username) || string.Equals(username, _userName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                await NotificationService.AddAsync("اعتماد مهندس التنفيذ", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتمادك ضمن الاعتمادات الأربعة.", username, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            }
+            Snackbar.Add($"انتهت مرحلة {stage.StageName}. بانتظار الاعتمادات الأربعة.", Severity.Success);
             _seen = -1;
             await LoadAsync();
         }
@@ -2690,6 +3101,7 @@ else
             stage.DatesSetBy = ActorName;
             stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
+            await NotifyStandardOverrunAsync(stage);
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
@@ -2739,6 +3151,11 @@ else
     private async Task Invite()
     {
         if (!_canInvite || _saved || _saving) return;
+        if (!PeerReviewPassed)
+        {
+            Snackbar.Add("لا تُرسل الدعوة قبل تأكيد مراجعة أمر التنفيذ.", Severity.Warning);
+            return;
+        }
         if (!TryMeetingAt(out var meetingAt))
         {
             Snackbar.Add("حدد تاريخ الاجتماع وساعته قبل إرسال الدعوة.", Severity.Warning);
@@ -2759,15 +3176,17 @@ else
         _saving = true;
         try
         {
-            var meeting = _meeting == null
-                ? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now, MeetingAt = meetingAt }
-                : await Db.ProductionPlanMeetings.FirstAsync(m => m.MeetingId == _meeting.MeetingId);
+            var meeting = _meeting != null
+                ? await Db.ProductionPlanMeetings.FirstAsync(m => m.MeetingId == _meeting.MeetingId)
+                : await Db.ProductionPlanMeetings.FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId)
+                    ?? new ProductionPlanMeeting { ExecutionOrderId = OrderId, CreatedBy = _userName, CreatedAt = DateTime.Now };
             var changed = meeting.MeetingAt != meetingAt;
             meeting.MeetingAt = meetingAt;
-            if (_meeting == null)
-                Db.ProductionPlanMeetings.Add(meeting);
             if (meeting.MeetingId == 0)
+            {
+                Db.ProductionPlanMeetings.Add(meeting);
                 await Db.SaveChangesAsync();
+            }
             var when = meetingAt.ToString("yyyy/MM/dd HH:mm");
             var invited = 0;
             var failed = 0;
@@ -3210,6 +3629,7 @@ else
                 stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
             }
             await Db.SaveChangesAsync();
+            if (approve) await NotifyStandardOverrunAsync(stage);
             if (approve && IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
@@ -3292,25 +3712,9 @@ else
             error = $"تاريخ النهاية يتجاوز تاريخ التنفيذ {_due:yyyy/MM/dd}.";
             return false;
         }
-        var undated = UndatedPreds(stageId);
-        if (undated.Count > 0)
-        {
-            error = "لا يمكن تحديد الموعد قبل تحديد نهاية المرحلة المشروطة: " + string.Join("، ", undated);
-            return false;
-        }
-        var earliest = EarliestStart(stageId);
-        if (earliest.HasValue && start.Date < earliest.Value.Date)
-        {
-            error = $"تاريخ البداية يجب أن يكون بعد نهاية المرحلة السابقة. أقرب بداية مسموحة {earliest:yyyy/MM/dd}.";
-            return false;
-        }
         if (stage != null && IsCarpentry(stage))
             return true;
-        var blocks = _deps.Where(d => d.DependsOnStageId == stageId)
-            .Select(d => _stages.FirstOrDefault(s => s.StageId == d.StageId))
-            .Where(s => s != null && s!.PlannedStart.HasValue && s.PlannedStart.Value.Date <= end.Date)
-            .Select(s => s!.StageName)
-            .ToList();
+        var blocks = new List<string>();
         if (blocks.Count > 0)
         {
             error = "تاريخ النهاية يتداخل مع بداية المرحلة التالية المشروطة: " + string.Join("، ", blocks);
@@ -3409,10 +3813,7 @@ else
         var preds = PredecessorNames(stageId);
         if (preds.Count == 0)
             return "بالتوازي: لا تنتظر مرحلة سابقة، ويجوز تداخل المواعيد.";
-        var earliest = EarliestStart(stageId);
-        return earliest.HasValue
-            ? "مشروطة: تبدأ بعد نهاية " + string.Join("، ", preds) + $"، وأقرب بداية {earliest:yyyy/MM/dd}."
-            : "مشروطة: تبدأ بعد نهاية " + string.Join("، ", preds) + "، بعد تحديد نهايتها.";
+        return "مرتبطة بـ " + string.Join("، ", preds) + " — للعرض والمعلومة فقط، ويجوز البدء بالتوازي وتداخل المواعيد.";
     }
 
     private string ScheduleHint(int stageId)
@@ -3423,10 +3824,7 @@ else
         var preds = PredecessorNames(stageId);
         if (preds.Count == 0)
             return "هذه المرحلة غير مشروطة، ويمكن أن تعمل بالتوازي مع غيرها. يجوز تداخل المواعيد، ويُعتمد أطول مسار لا مجموع الأيام.";
-        var earliest = EarliestStart(stageId);
-        return earliest.HasValue
-            ? $"هذه المرحلة مشروطة. تاريخ البداية يجب أن يكون بعد نهاية: {string.Join("، ", preds)}. أقرب بداية مسموحة {earliest:yyyy/MM/dd}."
-            : $"هذه المرحلة مشروطة بـ {string.Join("، ", preds)}. لا يُحدد موعدها قبل تسجيل نهاية المرحلة السابقة.";
+        return "هذه المرحلة مرتبطة بـ " + string.Join("، ", preds) + " — للعرض والمعلومة فقط، ويجوز تحديد موعدها بالتوازي أو داخل مدى مرحلة أخرى.";
     }
 
     private void OpenNotes(int stageId)
@@ -3492,15 +3890,7 @@ else
             : "لا تبدأ هذه المرحلة قبل اعتماد الجودة ومدير الإنتاج ومدير المصنع على: " + string.Join("، ", blocked);
     }
 
-    private bool CanStart(int stageId)
-    {
-        var preds = _deps.Where(d => d.StageId == stageId).Select(d => d.DependsOnStageId).ToList();
-        return preds.All(id =>
-        {
-            var pred = _stages.FirstOrDefault(s => s.StageId == id);
-            return pred != null && FullyClosed(pred);
-        });
-    }
+    private bool CanStart(int stageId) => true;
 
     private const int SampleReplyDays = 5;
     private ProductionPlanSampleBatch? LatestBatch => _sampleBatches.FirstOrDefault();
@@ -3921,6 +4311,7 @@ else
             stage.DatesSetBy = ActorName;
             stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
+            await NotifyStandardOverrunAsync(stage);
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
@@ -4067,6 +4458,24 @@ else
         finally { _saving = false; }
     }
 
+    private async Task ApproveExecution(int stageId)
+    {
+        if (_saving || !_isPeerSender) return;
+        _saving = true;
+        try
+        {
+            var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
+            if (stage == null || stage.ExecutionApprovedAt.HasValue) return;
+            stage.ExecutionApprovedBy = _userName;
+            stage.ExecutionApprovedAt = DateTime.Now;
+            await Db.SaveChangesAsync();
+            Snackbar.Add("تم اعتماد مهندس التنفيذ.", Severity.Success);
+            _seen = -1;
+            await LoadAsync();
+        }
+        finally { _saving = false; }
+    }
+
     private async Task ApproveManager(int stageId, bool production)
     {
         if (_saving) return;
@@ -4076,9 +4485,9 @@ else
         try
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
-            if (stage == null || !QualityOpen(stage))
+            if (stage == null)
             {
-                Snackbar.Add("اعتماد المديرين بعد اعتماد الجودة أو بدلها.", Severity.Warning);
+                Snackbar.Add("المرحلة ليست منتهية.", Severity.Warning);
                 return;
             }
             if (production)
@@ -4100,8 +4509,19 @@ else
     }
 
     private static bool QualityOpen(ProductionStage stage) => stage.QualityStatus == "Approved";
+    private static string ApprovalText(ProductionStage stage)
+    {
+        string Part(bool done, string label, string? by) => done ? $"{label} ✓ {by}" : $"{label} …";
+        return string.Join(" · ", new[]
+        {
+            Part(stage.QualityStatus == "Approved", "الجودة", stage.QualityBy),
+            Part(stage.ProductionApprovedAt.HasValue, "مدير الإنتاج", stage.ProductionApprovedBy),
+            Part(stage.FactoryApprovedAt.HasValue, "مدير المصنع", stage.FactoryApprovedBy),
+            Part(stage.ExecutionApprovedAt.HasValue, "مهندس التنفيذ", stage.ExecutionApprovedBy)
+        });
+    }
     private static bool FullyClosed(ProductionStage stage) =>
-        stage.Status == "Done" && QualityOpen(stage) && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue;
+        stage.Status == "Done" && QualityOpen(stage) && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue;
 
     private static bool ScheduleMissing(Exception ex) =>
         ex.ToString().Contains("MeetingAt", StringComparison.OrdinalIgnoreCase)

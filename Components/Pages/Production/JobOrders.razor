@@ -54,10 +54,10 @@ else
                             @(_isExporting ? "جاري التصدير..." : "تصدير Excel")
                         </MudButton>
                     </MudTooltip>
-                    <MudTooltip Text="طباعة أوامر التشغيل حسب الفلتر الحالي — بدون مبالغ">
+                    <MudTooltip Text="طباعة أمر تشغيل بالفاتورة — اختيار الفاتورة ثم المنتجات">
                         <MudButton Variant="Variant.Outlined" Color="Color.Inherit"
                                    StartIcon="@Icons.Material.Filled.Print"
-                                   OnClick="OpenPrint" Disabled="@_isExporting">
+                                   OnClick="OpenPrintFlow" Disabled="@_isExporting">
                             طباعة
                         </MudButton>
                     </MudTooltip>
@@ -372,8 +372,96 @@ else
     </DialogActions>
 </MudDialog>
 
+<MudDialog @bind-Visible="_showPrintDialog">
+    <TitleContent>
+        <div style="display:flex;align-items:center;gap:.6rem;">
+            <MudIcon Icon="@Icons.Material.Filled.Print" Color="Color.Primary" />
+            <MudText Typo="Typo.h6">@(_printStep == 1 ? "طباعة أمر تشغيل — اختيار الفاتورة" : $"منتجات الفاتورة {_selectedInvoice?.ReferenceNumber}")</MudText>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        @if (_printStep == 1)
+        {
+            <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.6rem;">
+                <MudTextField T="string" @bind-Value="_invoiceSearch" Label="بحث برقم الفاتورة أو اسم العميل"
+                              Variant="Variant.Outlined" Margin="Margin.Dense" Style="flex:1;"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadPrintInvoicesAsync" Disabled="@_loadingInvoices">بحث</MudButton>
+            </div>
+            @if (_loadingInvoices)
+            {
+                <div style="display:flex;justify-content:center;padding:1.2rem;"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /></div>
+            }
+            else if (_printInvoices.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Color="Color.Secondary">لا توجد فواتير مطابقة.</MudText>
+            }
+            else
+            {
+                <div style="max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:.3rem;">
+                    @foreach (var inv in _printInvoices)
+                    {
+                        <button type="button" class="jo-pick-invoice" @onclick="() => PickInvoice(inv)">
+                            <strong>@inv.ReferenceNumber</strong>
+                            <span>@inv.PartyName</span>
+                            <span class="jo-pick-date">@inv.TransactionDate.ToString("yyyy/MM/dd")</span>
+                            @if (inv.HasApprovedOrder)
+                            {
+                                <span class="jo-pick-badge">أمر تنفيذ معتمد</span>
+                            }
+                        </button>
+                    }
+                </div>
+            }
+        }
+        else
+        {
+            @if (_loadingInvoiceItems)
+            {
+                <div style="display:flex;justify-content:center;padding:1.2rem;"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /></div>
+            }
+            else
+            {
+                <MudCheckBox T="bool" Value="@AllItemsSelected" ValueChanged="ToggleAllItems"
+                             Label="تحديد الكل" Color="Color.Primary" Dense="true" />
+                <div style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;margin-top:.3rem;">
+                    @foreach (var item in _printItems)
+                    {
+                        var detailId = item.DetailId;
+                        <MudCheckBox T="bool" Value="@_selectedDetailIds.Contains(detailId)"
+                                     ValueChanged="v => ToggleItem(detailId, v)"
+                                     Color="Color.Primary" Dense="true"
+                                     Label="@(item.ProductName + (string.IsNullOrWhiteSpace(item.AlternativeName) ? "" : $" ({item.AlternativeName})") + $" — الكمية: {item.Quantity}")" />
+                    }
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        @if (_printStep == 1)
+        {
+            <MudButton Variant="Variant.Text" OnClick="OpenPrint">طباعة القائمة الحالية حسب الفلتر</MudButton>
+            <MudButton Variant="Variant.Outlined" OnClick="() => _showPrintDialog = false">إلغاء</MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Text" OnClick="BackToInvoiceStep">رجوع للفواتير</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print"
+                       OnClick="OpenSelectedPrintAsync" Disabled="@(_selectedDetailIds.Count == 0)">
+                معاينة وطباعة (@_selectedDetailIds.Count)
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
 <style>
     .job-orders-page { padding: 0 1rem 2rem; }
+    .jo-pick-invoice { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; width:100%; text-align:start; padding:.55rem .7rem; border:1px solid #e2e8f0; border-radius:10px; background:#fff; cursor:pointer; font-family:inherit; font-size:.85rem; }
+    .jo-pick-invoice:hover { border-color:#1e3a8a; background:#f8fafc; }
+    .jo-pick-invoice strong { color:#1e3a8a; }
+    .jo-pick-invoice span { color:#475569; }
+    .jo-pick-invoice .jo-pick-date { margin-inline-start:auto; color:#94a3b8; font-size:.75rem; }
+    .jo-pick-badge { background:#ecfdf5; color:#047857; border:1px solid #a7f3d0; border-radius:999px; padding:.1rem .5rem; font-size:.7rem; font-weight:800; }
     .job-orders-loading { min-height: 60vh; display:flex; flex-direction:column; align-items:center; justify-content:center; }
     .jo-header { position:relative; border-radius:22px; overflow:hidden; margin-bottom:1rem; box-shadow:0 10px 30px rgba(15,23,42,.12); }
     .jo-header-bg { position:absolute; inset:0; background:linear-gradient(135deg,#0f172a 0%, #1e3a8a 55%, #3b82f6 100%); }
@@ -1122,7 +1210,163 @@ else
     }
 
     private async Task OpenJobOrderPrint(int invoiceId)
-        => await JS.InvokeVoidAsync("open", $"/sales/invoices/{invoiceId}/job-order/print", "_blank");
+    {
+        if (!_canView) return;
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var invoice = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == invoiceId && t.TransactionType == TransactionTypes.Sale)
+            .Select(t => new PrintInvoiceVm
+            {
+                TransactionId = t.TransactionId,
+                ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
+                PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                TransactionDate = t.TransactionDate,
+                HasApprovedOrder = db.ExecutionOrders.Any(o => o.TransactionId == t.TransactionId && o.Status == "Approved")
+            })
+            .FirstOrDefaultAsync();
+        if (invoice == null) return;
+        _invoiceSearch = "";
+        _showPrintDialog = true;
+        await PickInvoice(invoice);
+    }
+
+    // ⭐ المجموعة 9: طباعة أمر التشغيل بالفاتورة — اختيار الفاتورة ثم منتجاتها ثم المعاينة
+    private bool _showPrintDialog;
+    private int _printStep = 1;
+    private string _invoiceSearch = "";
+    private bool _loadingInvoices;
+    private bool _loadingInvoiceItems;
+    private List<PrintInvoiceVm> _printInvoices = new();
+    private PrintInvoiceVm? _selectedInvoice;
+    private List<PrintItemVm> _printItems = new();
+    private HashSet<int> _selectedDetailIds = new();
+
+    private sealed class PrintInvoiceVm
+    {
+        public int TransactionId { get; set; }
+        public string ReferenceNumber { get; set; } = "";
+        public string PartyName { get; set; } = "";
+        public DateTime TransactionDate { get; set; }
+        public bool HasApprovedOrder { get; set; }
+    }
+
+    private sealed class PrintItemVm
+    {
+        public int DetailId { get; set; }
+        public string ProductName { get; set; } = "";
+        public string? AlternativeName { get; set; }
+        public decimal Quantity { get; set; }
+    }
+
+    private async Task OpenPrintFlow()
+    {
+        if (!_canView) return;
+        _printStep = 1;
+        _selectedInvoice = null;
+        _printItems = new();
+        _selectedDetailIds = new();
+        _invoiceSearch = "";
+        _showPrintDialog = true;
+        await LoadPrintInvoicesAsync();
+    }
+
+    private async Task LoadPrintInvoicesAsync()
+    {
+        _loadingInvoices = true;
+        StateHasChanged();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var rows = await db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionType == TransactionTypes.Sale
+                    && t.InvoiceStatus != InvoiceStatuses.Cancelled
+                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId))
+                .OrderByDescending(t => t.TransactionDate)
+                .Take(300)
+                .Select(t => new PrintInvoiceVm
+                {
+                    TransactionId = t.TransactionId,
+                    ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
+                    PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                    TransactionDate = t.TransactionDate,
+                    HasApprovedOrder = db.ExecutionOrders.Any(o => o.TransactionId == t.TransactionId && o.Status == "Approved")
+                })
+                .ToListAsync();
+            var term = _invoiceSearch.Trim();
+            if (term.Length > 0)
+                rows = rows.Where(x =>
+                        x.ReferenceNumber.Contains(term, StringComparison.OrdinalIgnoreCase)
+                        || x.PartyName.ContainsArabic(term))
+                    .ToList();
+            _printInvoices = rows
+                .OrderByDescending(x => x.HasApprovedOrder)
+                .ThenByDescending(x => x.TransactionDate)
+                .ToList();
+        }
+        finally
+        {
+            _loadingInvoices = false;
+        }
+    }
+
+    private async Task PickInvoice(PrintInvoiceVm invoice)
+    {
+        _selectedInvoice = invoice;
+        _printStep = 2;
+        _loadingInvoiceItems = true;
+        _printItems = new();
+        _selectedDetailIds = new();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            _printItems = await (from d in db.TransactionDetails.AsNoTracking()
+                                 join pr in db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
+                                 where d.TransactionId == invoice.TransactionId
+                                 select new PrintItemVm
+                                 {
+                                     DetailId = d.DetailId,
+                                     ProductName = pr.ProductName,
+                                     AlternativeName = d.SelectedAlternativeId == null
+                                         ? null
+                                         : db.ProductFactoryAlternatives
+                                             .Where(a => a.AlternativeId == d.SelectedAlternativeId)
+                                             .Select(a => a.AlternativeName)
+                                             .FirstOrDefault(),
+                                     Quantity = d.Quantity
+                                 }).ToListAsync();
+            _selectedDetailIds = _printItems.Select(x => x.DetailId).ToHashSet();
+        }
+        finally
+        {
+            _loadingInvoiceItems = false;
+        }
+    }
+
+    private async Task BackToInvoiceStep()
+    {
+        _printStep = 1;
+        _selectedInvoice = null;
+        await LoadPrintInvoicesAsync();
+    }
+
+    private bool AllItemsSelected => _printItems.Count > 0 && _selectedDetailIds.Count == _printItems.Count;
+
+    private void ToggleAllItems(bool check)
+        => _selectedDetailIds = check ? _printItems.Select(x => x.DetailId).ToHashSet() : new HashSet<int>();
+
+    private void ToggleItem(int detailId, bool check)
+    {
+        if (check) _selectedDetailIds.Add(detailId);
+        else _selectedDetailIds.Remove(detailId);
+    }
+
+    private async Task OpenSelectedPrintAsync()
+    {
+        if (_selectedInvoice == null || _selectedDetailIds.Count == 0) return;
+        var url = $"/production/job-orders/print?invoice={_selectedInvoice.TransactionId}&items={string.Join(",", _selectedDetailIds)}";
+        _showPrintDialog = false;
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
 
     private async Task OpenCreateTaskAsync(JobOrderRowVm row)
     {

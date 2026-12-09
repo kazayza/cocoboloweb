@@ -17,6 +17,16 @@ public class ExecutionOrder
     public string? ChangeNote { get; set; }
     public string? ChangeRequestedBy { get; set; }
     public DateTime? ChangeRequestedAt { get; set; }
+    [MaxLength(20)]
+    public string? PeerReviewStatus { get; set; }
+    [MaxLength(100)]
+    public string? PeerReviewSentBy { get; set; }
+    [MaxLength(100)]
+    public string? PeerReviewBy { get; set; }
+    public DateTime? PeerReviewSentAt { get; set; }
+    public DateTime? PeerReviewResultAt { get; set; }
+    [MaxLength(1000)]
+    public string? PeerReviewNote { get; set; }
 }
 
 [Table("ExecutionOrderLines")]

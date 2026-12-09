@@ -10,6 +10,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject ProductionStageScheduleService Schedule
+@inject JobOrderReviewService Reviews
 
 <PageTitle>متابعة المراحل</PageTitle>
 
@@ -76,6 +77,10 @@
                     @if (CanApproveFactory(row))
                     {
                         <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveManager(row.StageId, false)">اعتماد مدير المصنع</button>
+                    }
+                    @if (CanApproveExecution(row))
+                    {
+                        <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveExecution(row.StageId)">اعتماد مهندس التنفيذ</button>
                     }
                     @if (CanReject(row))
                     {
@@ -262,6 +267,7 @@ else
     private bool _canView;
     private bool _factoryManager;
     private bool _productionManager;
+    private bool _officer;
     private int _userId;
     private string _userName = "system";
     private string _filter = "all";
@@ -269,6 +275,7 @@ else
     private int? _returnStageId;
     private string _returnReason = "";
     private List<StageFollowRow> _rows = new();
+    private HashSet<int> _executionSeatParties = new();
     private List<StageFollowRow> _allRows = new();
 
     protected override async Task OnInitializedAsync()
@@ -280,6 +287,7 @@ else
         var factory = user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager);
         _factoryManager = user.IsInRole(SystemRoles.FactoryManager);
         _productionManager = user.IsInRole(SystemRoles.ProductionManager);
+        _officer = user.IsInRole(SystemRoles.ProductionOfficer);
         _canView = admin || factory || _productionManager || user.IsInRole(SystemRoles.PlanningManager) || user.IsInRole(SystemRoles.ProductionOfficer);
         var snapshot = await Schedule.LoadFollowAsync();
         _needsScript = snapshot.NeedsScript;
@@ -292,7 +300,20 @@ else
             _allRows = _allRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
             _denied = _rows.Count == 0 && _allRows.Count == 0;
         }
+        await LoadExecutionSeatsAsync();
         _loading = false;
+    }
+
+    private async Task LoadExecutionSeatsAsync()
+    {
+        _executionSeatParties = new();
+        foreach (var partyId in _rows.Select(row => row.PartyId).Union(_allRows.Select(row => row.PartyId)).Distinct())
+        {
+            if (partyId <= 0) continue;
+            var names = await Reviews.ExecutionReviewRecipientsAsync(partyId);
+            if (names.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase)))
+                _executionSeatParties.Add(partyId);
+        }
     }
 
     private IEnumerable<StageFollowRow> Visible() => _filter switch
@@ -317,17 +338,20 @@ else
     private static string Tone(StageFollowRow row) => row.IsLate ? "late" : row.WaitingQuality ? "wait" : row.WaitingManagers ? "run" : "";
     private static string ManagerText(StageFollowRow row)
     {
-        if (row.Status != "Done" || row.QualityStatus != "Approved") return "بعد الجودة";
+        if (row.Status != "Done") return "بعد انتهاء مسؤول المرحلة";
         var parts = new List<string>();
+        parts.Add(row.QualityStatus == "Approved" ? "الجودة تم" : "الجودة معلّقة");
         parts.Add(row.ProductionApprovedAt.HasValue ? "الإنتاج تم" : "الإنتاج معلّق");
         parts.Add(row.FactoryApprovedAt.HasValue ? "المصنع تم" : "المصنع معلّق");
+        parts.Add(row.ExecutionApprovedAt.HasValue ? "التنفيذ تم" : "التنفيذ معلّق");
         return string.Join(" · ", parts);
     }
 
     private bool CanApproveQuality(StageFollowRow row) => row.WaitingQuality && row.QualityUserId == _userId;
-    private bool CanSubstitute(StageFollowRow row) => row.WaitingQuality && _factoryManager;
+    private bool CanSubstitute(StageFollowRow row) => row.WaitingQuality && (_factoryManager || _officer);
     private bool CanApproveProduction(StageFollowRow row) => row.WaitingManagers && row.ProductionApprovedAt == null && _productionManager;
     private bool CanApproveFactory(StageFollowRow row) => row.WaitingManagers && row.FactoryApprovedAt == null && _factoryManager;
+    private bool CanApproveExecution(StageFollowRow row) => row.Status == "Done" && row.ExecutionApprovedAt == null && _executionSeatParties.Contains(row.PartyId);
     private bool CanReject(StageFollowRow row) =>
         _returnsReady && ((row.WaitingQuality && (row.QualityUserId == _userId || _factoryManager))
             || (row.WaitingManagers && (_factoryManager || _productionManager)));
@@ -347,8 +371,9 @@ else
     }
 
     private async Task ApproveQuality(int stageId) => await Run(() => Schedule.ApproveQualityAsync(stageId, _userId, _userName));
-    private async Task Substitute(int stageId) => await Run(() => Schedule.SubstituteQualityAsync(stageId, _userName, _factoryManager));
+    private async Task Substitute(int stageId) => await Run(() => Schedule.SubstituteQualityAsync(stageId, _userName, _factoryManager, _officer));
     private async Task ApproveManager(int stageId, bool production) => await Run(() => Schedule.ApproveManagerAsync(stageId, _userName, production, _factoryManager, _productionManager));
+    private async Task ApproveExecution(int stageId) => await Run(() => Schedule.ApproveExecutionAsync(stageId, _userName, true));
 
     private async Task ReturnToWork(int stageId)
     {
@@ -374,6 +399,7 @@ else
             _allRows = _canView
                 ? snapshot.AllRows
                 : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+            await LoadExecutionSeatsAsync();
             return true;
         }
         catch

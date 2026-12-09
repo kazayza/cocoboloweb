@@ -8,6 +8,7 @@ public sealed class FactoryCostLine
     public string Statement { get; set; } = "";
     public string Notes { get; set; } = "";
     public decimal Amount { get; set; }
+    public decimal Quantity { get; set; }
 }
 
 public sealed class FactoryCostTierSheet
@@ -73,7 +74,7 @@ public static class FactoryCostSheetStore
         var batch = list.Max(x => x.OldPrice ?? 0);
         foreach (var row in list.Where(x => (x.OldPrice ?? 0) == batch))
         {
-            if (!TryParse(row.ChangeReason, out var tier, out var kind, out var name, out var statement, out var notes))
+            if (!TryParse(row.ChangeReason, out var tier, out var kind, out var name, out var statement, out var notes, out var quantity))
                 continue;
             if (!sheets.TryGetValue(tier, out var sheet)) continue;
             var amount = FactoryCostMath.NonNegative(row.NewPrice);
@@ -87,7 +88,8 @@ public static class FactoryCostSheetStore
                     Name = name,
                     Statement = statement,
                     Notes = notes,
-                    Amount = amount
+                    Amount = amount,
+                    Quantity = quantity
                 });
             }
             sheet.LoadedWithData = true;
@@ -107,17 +109,18 @@ public static class FactoryCostSheetStore
             var sort = 1;
             foreach (var line in sheet.Lines)
             {
-                if (string.IsNullOrWhiteSpace(line.Name) && string.IsNullOrWhiteSpace(line.Statement) && string.IsNullOrWhiteSpace(line.Notes) && line.Amount == 0)
+                if (string.IsNullOrWhiteSpace(line.Name) && string.IsNullOrWhiteSpace(line.Statement) && string.IsNullOrWhiteSpace(line.Notes) && line.Amount == 0 && line.Quantity == 0)
                     continue;
-                Add(rows, productId, user, customerId, batch, now, sheet.Tier, "item", sort++, line.Name, line.Statement, line.Notes, line.Amount);
+                Add(rows, productId, user, customerId, batch, now, sheet.Tier, "item", sort++, line.Name, line.Statement, line.Notes, line.Amount, line.Quantity);
             }
         }
         return rows;
     }
 
-    private static void Add(List<PriceHistory> rows, int productId, string user, int? customerId, decimal batch, DateTime now, string tier, string kind, int sort, string name, string statement, string notes, decimal amount)
+    private static void Add(List<PriceHistory> rows, int productId, string user, int? customerId, decimal batch, DateTime now, string tier, string kind, int sort, string name, string statement, string notes, decimal amount, decimal quantity = 0)
     {
-        var reason = string.Join(Sep, tier, kind, sort.ToString(), Clip(name, 40), Clip(statement, 50), Clip(notes, 50));
+        var qtyText = quantity <= 0 ? "" : quantity.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+        var reason = string.Join(Sep, tier, kind, sort.ToString(), Clip(name, 40), Clip(statement, 50), Clip(notes, 50), qtyText);
         if (reason.Length > 255) reason = reason[..255];
         rows.Add(new PriceHistory
         {
@@ -132,9 +135,10 @@ public static class FactoryCostSheetStore
         });
     }
 
-    private static bool TryParse(string? reason, out string tier, out string kind, out string name, out string statement, out string notes)
+    private static bool TryParse(string? reason, out string tier, out string kind, out string name, out string statement, out string notes, out decimal quantity)
     {
         tier = kind = name = statement = notes = "";
+        quantity = 0;
         var parts = (reason ?? "").Split(Sep);
         if (parts.Length < 2) return false;
         tier = parts[0];
@@ -142,7 +146,25 @@ public static class FactoryCostSheetStore
         if (parts.Length > 3) name = parts[3];
         if (parts.Length > 4) statement = parts[4];
         if (parts.Length > 5) notes = parts[5];
+        if (parts.Length > 6)
+            decimal.TryParse(parts[6], System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out quantity);
+        if (quantity < 0) quantity = 0;
         return tier is FactoryCostMath.CClass or FactoryCostMath.Premium or FactoryCostMath.Elite;
+    }
+
+    public static string? StatementError(IEnumerable<FactoryCostTierSheet> sheets)
+    {
+        foreach (var sheet in sheets)
+            foreach (var line in sheet.Lines)
+            {
+                var filled = line.Amount != 0 || line.Quantity != 0 || !string.IsNullOrWhiteSpace(line.Notes);
+                if (filled && string.IsNullOrWhiteSpace(line.Statement))
+                {
+                    var name = string.IsNullOrWhiteSpace(line.Name) ? "بند بلا اسم" : $"البند «{line.Name.Trim()}»";
+                    return $"البيان إجباري: {name} له مبلغ أو كمية أو ملحوظة وبيان فارغ.";
+                }
+            }
+        return null;
     }
 
     public static Dictionary<int, Dictionary<string, FactoryCostTierSheet>> ReadParts(IEnumerable<PriceHistory> rows)
@@ -153,7 +175,7 @@ public static class FactoryCostSheetStore
         var batch = list.Max(x => x.OldPrice ?? 0);
         foreach (var row in list.Where(x => (x.OldPrice ?? 0) == batch))
         {
-            if (!TryParsePart(row.ChangeReason, out var componentId, out var tier, out var kind, out var name, out var statement, out var notes))
+            if (!TryParsePart(row.ChangeReason, out var componentId, out var tier, out var kind, out var name, out var statement, out var notes, out var quantity))
                 continue;
             if (!result.TryGetValue(componentId, out var sheets))
             {
@@ -166,7 +188,7 @@ public static class FactoryCostSheetStore
             else if (kind == "internal") sheet.InternalTransport = amount;
             else if (kind == "deliver") sheet.Delivery = amount;
             else if (kind == "item")
-                sheet.Lines.Add(new FactoryCostLine { Name = name, Statement = statement, Notes = notes, Amount = amount });
+                sheet.Lines.Add(new FactoryCostLine { Name = name, Statement = statement, Notes = notes, Amount = amount, Quantity = quantity });
             sheet.LoadedWithData = true;
         }
         return result;
@@ -186,18 +208,19 @@ public static class FactoryCostSheetStore
                 var sort = 1;
                 foreach (var line in sheet.Lines)
                 {
-                    if (string.IsNullOrWhiteSpace(line.Name) && string.IsNullOrWhiteSpace(line.Statement) && string.IsNullOrWhiteSpace(line.Notes) && line.Amount == 0)
+                    if (string.IsNullOrWhiteSpace(line.Name) && string.IsNullOrWhiteSpace(line.Statement) && string.IsNullOrWhiteSpace(line.Notes) && line.Amount == 0 && line.Quantity == 0)
                         continue;
-                    AddPart(rows, productId, user, customerId, batch, now, part.Key, sheet.Tier, "item", sort++, line.Name, line.Statement, line.Notes, line.Amount);
+                    AddPart(rows, productId, user, customerId, batch, now, part.Key, sheet.Tier, "item", sort++, line.Name, line.Statement, line.Notes, line.Amount, line.Quantity);
                 }
             }
         }
         return rows;
     }
 
-    private static void AddPart(List<PriceHistory> rows, int productId, string user, int? customerId, decimal batch, DateTime now, int componentId, string tier, string kind, int sort, string name, string statement, string notes, decimal amount)
+    private static void AddPart(List<PriceHistory> rows, int productId, string user, int? customerId, decimal batch, DateTime now, int componentId, string tier, string kind, int sort, string name, string statement, string notes, decimal amount, decimal quantity = 0)
     {
-        var reason = string.Join(Sep, componentId.ToString(), tier, kind, sort.ToString(), Clip(name, 40), Clip(statement, 40), Clip(notes, 40));
+        var qtyText = quantity <= 0 ? "" : quantity.ToString("0.####", System.Globalization.CultureInfo.InvariantCulture);
+        var reason = string.Join(Sep, componentId.ToString(), tier, kind, sort.ToString(), Clip(name, 40), Clip(statement, 40), Clip(notes, 40), qtyText);
         if (reason.Length > 255) reason = reason[..255];
         rows.Add(new PriceHistory
         {
@@ -212,10 +235,11 @@ public static class FactoryCostSheetStore
         });
     }
 
-    private static bool TryParsePart(string? reason, out int componentId, out string tier, out string kind, out string name, out string statement, out string notes)
+    private static bool TryParsePart(string? reason, out int componentId, out string tier, out string kind, out string name, out string statement, out string notes, out decimal quantity)
     {
         componentId = 0;
         tier = kind = name = statement = notes = "";
+        quantity = 0;
         var parts = (reason ?? "").Split(Sep);
         if (parts.Length < 3 || !int.TryParse(parts[0], out componentId) || componentId <= 0) return false;
         tier = parts[1];
@@ -223,6 +247,9 @@ public static class FactoryCostSheetStore
         if (parts.Length > 4) name = parts[4];
         if (parts.Length > 5) statement = parts[5];
         if (parts.Length > 6) notes = parts[6];
+        if (parts.Length > 7)
+            decimal.TryParse(parts[7], System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out quantity);
+        if (quantity < 0) quantity = 0;
         return tier is FactoryCostMath.CClass or FactoryCostMath.Premium or FactoryCostMath.Elite;
     }
 

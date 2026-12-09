@@ -189,7 +189,7 @@ WHERE PartyId = @party AND Phase = @follow",
     }
 
     public async Task NotifyApprovedAsync(
-        int partyId, string? customerName, string? invoiceNo, DateTime? due, int executionOrderId, int invoiceId, string? actor)
+        int partyId, string? customerName, string? invoiceNo, DateTime? due, int executionOrderId, int invoiceId, string? actor, bool sampleRequired)
     {
         try
         {
@@ -197,7 +197,8 @@ WHERE PartyId = @party AND Phase = @follow",
             var name = string.IsNullOrWhiteSpace(customerName) ? "العميل" : customerName.Trim();
             var number = string.IsNullOrWhiteSpace(invoiceNo) ? $"#{invoiceId}" : invoiceNo.Trim();
             var dueText = due.HasValue ? due.Value.ToString("yyyy/MM/dd") : "غير محدد";
-            var message = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. حضّروا اجتماع الخطة في أقرب وقت. الدعوة يرسلها مهندس التصميم.";
+            var sampleLine = sampleRequired ? "العينة: مطلوبة." : "العينة: غير مطلوبة.";
+            var message = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. {sampleLine} حضّروا اجتماع الخطة في أقرب وقت. الدعوة يرسلها مهندس التنفيذ أو الأدمن.";
             var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim();
             var executionForm = $"sales/invoices/{invoiceId}/execution";
             await SendRoleAsync(db, SystemRoles.FactoryManager, "اعتماد أمر التنفيذ", message, by, executionForm, "Transactions", invoiceId);
@@ -210,8 +211,8 @@ WHERE PartyId = @party AND Phase = @follow",
                 await _notify.AddAsync("اعتماد أمر التنفيذ", message, username, by, form, "Parties", null);
             }
             var invite = $"{number}: تم اعتماد أمر التنفيذ للعميل {name}. تاريخ التسليم {dueText}. أرسل دعوة اجتماع الخطة.";
-            var planForm = $"factory/production-plans/{executionOrderId}";
-            foreach (var username in await DesignReviewRecipientsAsync(partyId))
+            var planForm = "factory/production-plans";
+            foreach (var username in await ExecutionReviewRecipientsAsync(partyId))
             {
                 if (string.IsNullOrWhiteSpace(username) || string.Equals(username, by, StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -369,6 +370,87 @@ WHERE PartyId = @party AND FollowUpSentAt IS NULL
         if (!branch.HasValue)
             return new List<string>();
         return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, branch);
+    }
+
+    public async Task<bool> IsDesignSeatHolderAsync(int partyId, string? username)
+    {
+        if (partyId <= 0 || string.IsNullOrWhiteSpace(username)) return false;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "JobOrderEngineers")) return false;
+        var employeeId = await db.Users.AsNoTracking()
+            .Where(u => u.Username == username && u.IsActive != false)
+            .Select(u => u.EmployeeId)
+            .FirstOrDefaultAsync();
+        if (employeeId is not int id) return false;
+        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        return designEmployee == id;
+    }
+
+    public async Task<int?> ExecutionSeatEmployeeIdAsync(int partyId)
+    {
+        if (partyId <= 0) return null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "JobOrderEngineers")) return null;
+        return await ScalarAsync<int?>(db, "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+    }
+
+    public async Task<string?> DesignSeatHolderUsernameAsync(int partyId)
+    {
+        if (partyId <= 0) return null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
+    }
+
+    public async Task<List<ExecutionEngineerOption>> ExecutionEngineerOptionsAsync()
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.EmployeeId != null)
+            .Select(u => new { EmployeeId = u.EmployeeId!.Value, u.Role })
+            .ToListAsync();
+        var wanted = SystemRoles.ExecutionEngineer.Replace(" ", "");
+        var ids = users
+            .Where(u => (u.Role ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            .Select(u => u.EmployeeId)
+            .Distinct()
+            .ToList();
+        if (ids.Count == 0) return new List<ExecutionEngineerOption>();
+        var names = await db.Employees.AsNoTracking()
+            .Where(e => ids.Contains(e.EmployeeId))
+            .GroupBy(e => e.EmployeeId)
+            .Select(g => new { EmployeeId = g.Key, FullName = g.Select(e => e.FullName).FirstOrDefault() })
+            .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
+        return ids.Where(names.ContainsKey)
+            .Select(id => new ExecutionEngineerOption { EmployeeId = id, Name = names[id] ?? "" })
+            .OrderBy(o => o.Name)
+            .ToList();
+    }
+
+    public async Task<(bool Ok, string Message)> AssignExecutionSeatAsync(int partyId, int employeeId, string? actor)
+    {
+        if (partyId <= 0 || employeeId <= 0) return (false, "اختر مهندس التنفيذ.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "JobOrderEngineers"))
+            return (false, "شغّل سكربت مهندسي الجوب أوردر مرة واحدة.");
+        var holder = await db.Users.AsNoTracking()
+            .Where(u => u.EmployeeId == employeeId && u.IsActive != false)
+            .Select(u => u.Role)
+            .FirstOrDefaultAsync();
+        var wanted = SystemRoles.ExecutionEngineer.Replace(" ", "");
+        if (holder == null || !(holder ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            return (false, "المهندس المختار ليس له دور ExecutionEngineer أو غير مربوط بموظف.");
+        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        if (designEmployee == employeeId)
+            return (false, "مهندس التصميم ومهندس التنفيذ لا يكونان نفس الشخص.");
+        await ExecAsync(db, @"
+IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
+    INSERT INTO dbo.JobOrderEngineers (PartyId) VALUES (@party)", ("@party", partyId));
+        await ExecAsync(db, @"
+UPDATE dbo.JobOrderEngineers
+SET ExecutionEmployeeId = @emp, ExecutionAssignedAt = GETDATE(), ExecutionAssignedBy = @by
+WHERE PartyId = @party",
+            ("@emp", employeeId), ("@by", string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim()), ("@party", partyId));
+        return (true, "تم إسناد مهندس التنفيذ.");
     }
 
     private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)
@@ -681,6 +763,112 @@ ORDER BY ReviewId DESC";
         }
     }
 
+    public sealed record PeerReviewEngineer(int UserId, string Username, string FullName);
+
+    public async Task<List<PeerReviewEngineer>> OtherExecutionEngineersAsync(int excludeUserId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Username != null && u.EmployeeId != null && u.UserId != excludeUserId && u.Role != null)
+            .Select(u => new { u.UserId, u.Username, u.EmployeeId, u.Role })
+            .ToListAsync();
+        var matched = users
+            .Where(u => (u.Role ?? "").Replace(" ", "").Equals(SystemRoles.ExecutionEngineer.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var ids = matched.Select(u => u.EmployeeId!.Value).Distinct().ToList();
+        var names = ids.Count == 0
+            ? new Dictionary<int, string>()
+            : await db.Employees.AsNoTracking()
+                .Where(e => ids.Contains(e.EmployeeId))
+                .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
+        return matched
+            .Select(u => new PeerReviewEngineer(u.UserId, u.Username!, u.EmployeeId is int id && names.TryGetValue(id, out var name) && !string.IsNullOrWhiteSpace(name) ? name : u.Username!))
+            .OrderBy(e => e.FullName)
+            .ToList();
+    }
+
+    public async Task<(bool Ok, string Message)> SendPeerReviewAsync(int executionOrderId, string number, string senderUsername, int reviewerUserId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var order = await db.ExecutionOrders.FirstOrDefaultAsync(o => o.ExecutionOrderId == executionOrderId);
+        if (order == null)
+            return (false, "أمر التنفيذ غير موجود.");
+        var reviewer = await db.Users.AsNoTracking()
+            .Where(u => u.UserId == reviewerUserId && u.IsActive != false && u.Username != null)
+            .Select(u => new { u.Username, u.Role })
+            .FirstOrDefaultAsync();
+        if (reviewer == null || !(reviewer.Role ?? "").Replace(" ", "").Equals(SystemRoles.ExecutionEngineer.Replace(" ", ""), StringComparison.OrdinalIgnoreCase))
+            return (false, "المراجع المختار ليس مهندس تنفيذ فعّالًا.");
+        if (string.Equals(reviewer.Username, senderUsername, StringComparison.OrdinalIgnoreCase))
+            return (false, "لا يمكن إرسال الأمر لنفسه. اختر مهندس التنفيذ الآخر.");
+        order.PeerReviewStatus = "Pending";
+        order.PeerReviewSentBy = senderUsername;
+        order.PeerReviewBy = reviewer.Username;
+        order.PeerReviewSentAt = DateTime.Now;
+        order.PeerReviewResultAt = null;
+        order.PeerReviewNote = null;
+        await db.SaveChangesAsync();
+        try
+        {
+            await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: مطلوب مراجعة أمر التنفيذ والرسم قبل إرسال دعوة اجتماع الخطة.", reviewer.Username!, string.IsNullOrWhiteSpace(senderUsername) ? "System" : senderUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+        }
+        catch
+        {
+            // الإرسال محفوظ حتى لو فشل الإشعار
+        }
+        return (true, "أُرسل أمر التنفيذ للمراجعة.");
+    }
+
+    public async Task<(bool Ok, string Message)> ConfirmPeerReviewAsync(int executionOrderId, string number, string reviewerUsername)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var order = await db.ExecutionOrders.FirstOrDefaultAsync(o => o.ExecutionOrderId == executionOrderId);
+        if (order == null)
+            return (false, "أمر التنفيذ غير موجود.");
+        if (order.PeerReviewStatus != "Pending" || !string.Equals(order.PeerReviewBy, reviewerUsername, StringComparison.OrdinalIgnoreCase))
+            return (false, "لا توجد مراجعة بانتظار ردّك.");
+        order.PeerReviewStatus = "Confirmed";
+        order.PeerReviewResultAt = DateTime.Now;
+        order.PeerReviewNote = null;
+        await db.SaveChangesAsync();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(order.PeerReviewSentBy))
+                await _notify.AddAsync("مراجعة أمر التنفيذ", $"{number}: تمت مراجعة أمر التنفيذ.", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+        }
+        catch
+        {
+            // التأكيد محفوظ حتى لو فشل الإشعار
+        }
+        return (true, "تم تأكيد المراجعة. يمكن الآن إرسال دعوة الاجتماع.");
+    }
+
+    public async Task<(bool Ok, string Message)> ReportPeerReviewIssuesAsync(int executionOrderId, string number, string reviewerUsername, string note)
+    {
+        if (string.IsNullOrWhiteSpace(note))
+            return (false, "اكتب الأخطاء قبل الإرسال.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var order = await db.ExecutionOrders.FirstOrDefaultAsync(o => o.ExecutionOrderId == executionOrderId);
+        if (order == null)
+            return (false, "أمر التنفيذ غير موجود.");
+        if (order.PeerReviewStatus != "Pending" || !string.Equals(order.PeerReviewBy, reviewerUsername, StringComparison.OrdinalIgnoreCase))
+            return (false, "لا توجد مراجعة بانتظار ردّك.");
+        order.PeerReviewStatus = "Issues";
+        order.PeerReviewResultAt = DateTime.Now;
+        order.PeerReviewNote = note.Trim();
+        await db.SaveChangesAsync();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(order.PeerReviewSentBy))
+                await _notify.AddAsync("أخطاء مراجعة أمر التنفيذ", $"{number}: أخطاء مراجعة أمر التنفيذ — {note.Trim()}", order.PeerReviewSentBy, string.IsNullOrWhiteSpace(reviewerUsername) ? "System" : reviewerUsername, "factory/production-plans", "ExecutionOrders", executionOrderId);
+        }
+        catch
+        {
+            // الإرسال محفوظ حتى لو فشل الإشعار
+        }
+        return (true, "أُرسلت الأخطاء إلى المرسل. تُعاد المراجعة بعد الإصلاح.");
+    }
+
     private sealed class ReviewState
     {
         public int RoundNo { get; init; }
@@ -749,7 +937,13 @@ public sealed class JobOrderReviewEntry
         JobOrderReviewService.KindComment => "تعليق",
         JobOrderReviewService.KindFinish => "إنهاء المراجعة",
         JobOrderReviewService.KindPreliminary => "اعتماد مبدئي",
-        JobOrderReviewService.KindChange => AffectsCost ? "طلب تعديل يمس التكلفة" : "طلب تعديل",
+        JobOrderReviewService.KindChange => "طلب تعديل",
         _ => Kind
     };
+}
+
+public sealed class ExecutionEngineerOption
+{
+    public int EmployeeId { get; set; }
+    public string Name { get; set; } = "";
 }

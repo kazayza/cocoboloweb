@@ -3067,6 +3067,15 @@ public class InvoiceService : IInvoiceService
 
             await _notify.NotifyRoleAsync(title, message, SystemRoles.AccountManager, actor,
                 "sales/invoices", "Transactions", transaction.TransactionId);
+
+            if (transaction.TransactionType == TransactionTypes.Sale)
+            {
+                await _notify.NotifyRoleAsync(title, message, SystemRoles.SalesManager, actor,
+                    "sales/invoices", "Transactions", transaction.TransactionId);
+
+                await _notify.NotifyRoleAsync(title, message, SystemRoles.GeneralManager, actor,
+                    "sales/invoices", "Transactions", transaction.TransactionId);
+            }
         }
         catch (Exception ex)
         {
