@@ -268,7 +268,7 @@ WHERE PartyId = @party AND FollowUpSentAt IS NULL
             await _notify.AddAsync("متابعة اعتماد أمر التنفيذ", message, username, actor, form, "Parties", null);
         }
         if (touchesCost)
-            await NotifyCostReviewAsync(db, partyId, partyName, actor, "طلب تعديل المواصفات يمس التكلفة. راجعوا التكلفة والمدة. سعر البيع لا يُكتب من المصنع.");
+            await NotifyCostReviewAsync(db, partyId, partyName, actor, "طلب تعديل المواصفات له أثر على التكلفة. راجعوا التكلفة والمدة. سعر البيع لا يُكتب من المصنع.");
         return true;
     }
 

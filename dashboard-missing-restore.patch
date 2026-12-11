@@ -1,0 +1,79 @@
+diff --git a/Components/Pages/Production/ProductionDashboard.razor b/Components/Pages/Production/ProductionDashboard.razor
+index 0fc0ab6..973e5d3 100644
+--- a/Components/Pages/Production/ProductionDashboard.razor
++++ b/Components/Pages/Production/ProductionDashboard.razor
+@@ -1,4 +1,5 @@
+ @page "/factory/production-dashboard"
++@implements IDisposable
+ @attribute [Authorize]
+ 
+ @using COCOBOLOERPNEW.DTOs
+@@ -9,6 +10,7 @@
+ @inject db24804Context Db
+ @inject AuthenticationStateProvider AuthProvider
+ @inject NavigationManager Navigation
++@inject PersistentComponentState AppState
+ 
+ <PageTitle>متابعة التصنيع</PageTitle>
+ 
+@@ -704,12 +706,58 @@ else
+         var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+         _canView = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin)
+             || user.IsInRole("factory") || user.IsInRole(SystemRoles.FactoryManager)
+-            || user.IsInRole(SystemRoles.ProductionManager);
++            || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.ProductionOfficer);
+         if (_canView)
+-            await LoadAsync();
++        {
++            // ⚡ إعادة استخدام نتيجة البناء المسبق بدل إعادة تحميل اللوحة
++            // واشتقاق صفوفها من جديد في البناء التفاعلي.
++            DashSnapshot? snapshot = null;
++            try { AppState.TryTakeFromJson<DashSnapshot>(DashSnapshotKey, out snapshot); }
++            catch { snapshot = null; }
++
++            if (snapshot != null)
++            {
++                _rows = snapshot.Rows;
++                _needsScript = snapshot.NeedsScript;
++            }
++            else
++            {
++                _persistSubscription = AppState.RegisterOnPersisting(PersistDashSnapshot);
++                await LoadAsync();
++            }
++        }
+         _loading = false;
+     }
+ 
++    // ─── ⚡ لقطة البناء المسبق ────────────────────────────────────
++    private const string DashSnapshotKey = "production-dashboard-v1";
++    private PersistingComponentStateSubscription? _persistSubscription;
++
++    private sealed class DashSnapshot
++    {
++        public List<DashRow> Rows { get; set; } = new();
++        public bool NeedsScript { get; set; }
++    }
++
++    private Task PersistDashSnapshot()
++    {
++        try
++        {
++            AppState.PersistAsJson(DashSnapshotKey, new DashSnapshot
++            {
++                Rows = _rows,
++                NeedsScript = _needsScript
++            });
++        }
++        catch { }
++        return Task.CompletedTask;
++    }
++
++    public void Dispose()
++    {
++        _persistSubscription?.Dispose();
++    }
++
+     private async Task LoadAsync()
+     {
+         var orders = await (

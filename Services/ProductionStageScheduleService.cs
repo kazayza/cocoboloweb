@@ -66,6 +66,7 @@ public class ProductionStageScheduleService
         if (!await TableReadyAsync(db, "ProductionStageNames")) return new();
         var extended = await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays")
             && await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder");
+        var responsibleReady = await ColumnReadyAsync(db, "ProductionStageNames", "DefaultResponsibleEmployeeId");
         var rows = new List<StageNameRow>();
         var connection = db.Database.GetDbConnection();
         var opened = connection.State != ConnectionState.Open;
@@ -73,9 +74,12 @@ public class ProductionStageScheduleService
         try
         {
             await using var cmd = connection.CreateCommand();
-            cmd.CommandText = extended
-                ? "SELECT Id, Name, StandardDays, SortOrder FROM dbo.ProductionStageNames ORDER BY CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, Name"
-                : "SELECT Id, Name FROM dbo.ProductionStageNames ORDER BY Name";
+            cmd.CommandText =
+                "SELECT Id, Name, "
+                + (extended ? "StandardDays, SortOrder" : "CAST(NULL AS INT), CAST(NULL AS INT)")
+                + ", " + (responsibleReady ? "DefaultResponsibleEmployeeId" : "CAST(NULL AS INT)")
+                + " FROM dbo.ProductionStageNames ORDER BY "
+                + (extended ? "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, Name" : "Name");
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -85,6 +89,8 @@ public class ProductionStageScheduleService
                     row.StandardDays = reader.IsDBNull(2) ? null : reader.GetInt32(2);
                     row.SortOrder = reader.IsDBNull(3) ? null : reader.GetInt32(3);
                 }
+                if (responsibleReady)
+                    row.DefaultResponsibleEmployeeId = reader.IsDBNull(4) ? null : reader.GetInt32(4);
                 rows.Add(row);
             }
         }
@@ -98,14 +104,40 @@ public class ProductionStageScheduleService
     public async Task<(bool Ok, string Message)> SaveStageNameStandardDaysAsync(int id, int? days)
     {
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
-        if (days is < 0) return (false, "الحد المعياري لا يكون سالبًا.");
+        if (days is < 0) return (false, "الحد الأقصى للمرحلة لا يكون سالبًا.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
         if (!await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays"))
             return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET StandardDays = @days WHERE Id = @id",
             ("@days", (object?)days ?? DBNull.Value), ("@id", id));
-        return (true, days is > 0 ? "تم حفظ الحد المعياري." : "أُزيل الحد المعياري؛ لا تنبيه لهذا الاسم.");
+        return (true, days is > 0 ? "تم حفظ الحد الأقصى للمرحلة." : "أُزيل الحد الأقصى؛ لا تنبيه تجاوز لهذه المرحلة.");
+    }
+
+    public async Task<(bool Ok, string Message)> SaveStageNameSortOrderAsync(int id, int? sortOrder)
+    {
+        if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
+        if (sortOrder is < 0) return (false, "ترتيب المرحلة لا يكون سالبًا.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder"))
+            return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
+        await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET SortOrder = @sort WHERE Id = @id",
+            ("@sort", (object?)sortOrder ?? DBNull.Value), ("@id", id));
+        return (true, sortOrder.HasValue ? "تم حفظ ترتيب المرحلة." : "أُزيل ترتيب المرحلة؛ تنزل بعد المراحل المرتبة.");
+    }
+
+    public async Task<(bool Ok, string Message)> SaveStageNameDefaultResponsibleAsync(int id, int? employeeId)
+    {
+        if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
+        if (employeeId is <= 0) employeeId = null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await ColumnReadyAsync(db, "ProductionStageNames", "DefaultResponsibleEmployeeId"))
+            return (false, "شغّل سكربت ProductionStageNamesDefaultResponsible.sql أولًا.");
+        await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET DefaultResponsibleEmployeeId = @employee WHERE Id = @id",
+            ("@employee", (object?)employeeId ?? DBNull.Value), ("@id", id));
+        return (true, employeeId.HasValue ? "تم حفظ المسؤول الافتراضي." : "أُزيل المسؤول الافتراضي؛ تُضاف المرحلة غير مسندة.");
     }
 
     public async Task<(bool Ok, string Message)> AddStageNameAsync(string? name)
@@ -957,6 +989,7 @@ public sealed class StageNameRow
     public string Name { get; set; } = "";
     public int? StandardDays { get; set; }
     public int? SortOrder { get; set; }
+    public int? DefaultResponsibleEmployeeId { get; set; }
 }
 
 public sealed class CarpentryOverlap
