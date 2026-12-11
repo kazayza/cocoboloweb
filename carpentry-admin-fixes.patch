@@ -1,0 +1,280 @@
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index d29e84b..d3a0dcd 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -215,5 +215,5 @@ else
+                         }
+-                        @if (_canPlan && _stageNamesReady)
++                        @if (_isAdmin && _stageNamesReady)
+                         {
+-                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => _namesDialogOpen = true)">إدارة المراحل</MudButton>
++                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="OpenNamesDialog">إدارة المراحل</MudButton>
+                         }
+@@ -521,2 +521,109 @@ else
+                                 }
++                                @if (IsCarpentry(stage) && _carpentryOpen && !_needsScheduleScript)
++                                {
++                                    <div class="fpp-dist-inside">
++                                        <div class="fpp-card-title">
++                                            <h2>توزيع منتجات النجارة على الأنواع<MudTooltip Text="النجارة مرحلة رئيسية ومنها فرعيتان: نوم وسفرة، وصالونات وأنتريهات. كل صف: منتج ونوع نجارة. تعمل الصفوف بالتوازي داخل مدة مرحلة النجارة، ونهاية المرحلة هي نهاية أطول صف."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
++                                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _carpentryOpen = false)">إغلاق</MudButton>
++                                        </div>
++                                        <div class="fpp-type-chips">
++                                            @foreach (var type in _carpentryTypes)
++                                            {
++                                                <span class="fpp-dchip"><b>@type.TypeName</b></span>
++                                            }
++                                        </div>
++                                        @if (_canEditCatalog)
++                                        {
++                                            <div class="fpp-form">
++                                                <div class="fpp-fields">
++                                                    @foreach (var type in _carpentryTypes)
++                                                    {
++                                                        <div class="fpp-col-3">
++                                                            <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)<MudTooltip Text="أيام ثابتة تُطبق على كل صف جديد من هذا النوع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
++                                                            <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" />
++                                                        </div>
++                                                    }
++                                                    <div class="fpp-col-3">
++                                                        <div class="fpp-cap">&nbsp;</div>
++                                                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
++                                                    </div>
++                                                </div>
++                                                @if (CarpentryStageDuration > 0 && _carpentryTypes.Any(t => (TypeDays(t.TypeCode) ?? 0) > CarpentryStageDuration))
++                                                {
++                                                    <p class="fpp-quiet">مدة النوع أكبر من مدة مرحلة النجارة — سيعمل النوع داخل مدة المرحلة.</p>
++                                                }
++                                            </div>
++                                        }
++                                        else
++                                        {
++                                            <p class="fpp-quiet">@CatalogText()</p>
++                                        }
++                                        @if (_carpentryLines.Count > 0)
++                                        {
++                                            <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
++                                            @foreach (var line in _carpentryLines)
++                                            {
++                                                <div class="fpp-line">
++                                                    <strong>@line.ProductName</strong>
++                                                    <span>@TypeName(line.TypeCode)</span>
++                                                    <span>@LineScopeText(line)</span>
++                                                    <span>@DaysPhrase(line.DurationDays)</span>
++                                                    <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
++                                                </div>
++                                            }
++                                        }
++                                        @if (_canEditPlan && !_saved)
++                                        {
++                                            <div class="fpp-form">
++                                                <div class="fpp-fields">
++                                                    <div class="fpp-col-6">
++                                                        <div class="fpp-cap">المنتج</div>
++                                                        <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
++                                                            @foreach (var product in _orderProducts)
++                                                            {
++                                                                <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
++                                                            }
++                                                        </MudSelect>
++                                                    </div>
++                                                    <div class="fpp-col-6">
++                                                        <div class="fpp-cap">نوع النجارة</div>
++                                                        <MudSelect T="string" Value="_lineTypeCode" ValueChanged="OnLineTypeChanged" Label="" Variant="Variant.Outlined">
++                                                            @foreach (var type in _carpentryTypes)
++                                                            {
++                                                                <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
++                                                            }
++                                                        </MudSelect>
++                                                    </div>
++                                                </div>
++                                                @if (_pickerComponents.Count > 0)
++                                                {
++                                                    <div class="fpp-comp-block">
++                                                        <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)<MudTooltip Text="المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط، ولا يؤثر في الخامات أو التكلفة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
++                                                        <div class="fpp-comp-list">
++                                                            @foreach (var component in _pickerComponents)
++                                                            {
++                                                                var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
++                                                                var picked = _pickedComponentIds.Contains(component.ComponentId);
++                                                                <div class="fpp-comp-item @(picked ? "picked" : "")" @key="component.ComponentId">
++                                                                    <MudCheckBox T="bool" Value="@picked" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
++                                                                    @if (picked)
++                                                                    {
++                                                                        <span class="fpp-comp-picked">مختار</span>
++                                                                    }
++                                                                    @if (takenElsewhere)
++                                                                    {
++                                                                        <small class="fpp-quiet">مختار في النوع الآخر</small>
++                                                                    }
++                                                                </div>
++                                                            }
++                                                        </div>
++                                                    </div>
++                                                }
++                                                <div class="fpp-actions">
++                                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
++                                                </div>
++                                            </div>
++                                        }
++                                    </div>
++                                }
+                             </article>
+@@ -559,105 +666,2 @@ else
+             }
+-            @if (HasCarpentry && _carpentryOpen && !_needsScheduleScript)
+-            {
+-                <section class="fpp-card fpp-panel">
+-                    <div class="fpp-card-title">
+-                        <h2>توزيع منتجات النجارة على الأنواع<MudTooltip Text="النجارة مرحلة رئيسية ومنها فرعيتان: نوم وسفرة، وصالونات وأنتريهات. كل صف: منتج ونوع نجارة. تعمل الصفوف بالتوازي داخل مدة مرحلة النجارة، ونهاية المرحلة هي نهاية أطول صف."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+-                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _carpentryOpen = false)">إغلاق</MudButton>
+-                    </div>
+-                    <div class="fpp-type-chips">
+-                        @foreach (var type in _carpentryTypes)
+-                        {
+-                            <span class="fpp-dchip"><b>@type.TypeName</b></span>
+-                        }
+-                    </div>
+-                    @if (_canEditCatalog)
+-                    {
+-                        <div class="fpp-form">
+-                            <div class="fpp-fields">
+-                                @foreach (var type in _carpentryTypes)
+-                                {
+-                                    <div class="fpp-col-3">
+-                                        <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)<MudTooltip Text="أيام ثابتة تُطبق على كل صف جديد من هذا النوع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+-                                        <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" />
+-                                    </div>
+-                                }
+-                                <div class="fpp-col-3">
+-                                    <div class="fpp-cap">&nbsp;</div>
+-                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
+-                                </div>
+-                            </div>
+-                            @if (CarpentryStageDuration > 0 && _carpentryTypes.Any(t => (TypeDays(t.TypeCode) ?? 0) > CarpentryStageDuration))
+-                            {
+-                                <p class="fpp-quiet">مدة النوع أكبر من مدة مرحلة النجارة — سيعمل النوع داخل مدة المرحلة.</p>
+-                            }
+-                        </div>
+-                    }
+-                    else
+-                    {
+-                        <p class="fpp-quiet">@CatalogText()</p>
+-                    }
+-                    @if (_carpentryLines.Count > 0)
+-                    {
+-                        <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
+-                        @foreach (var line in _carpentryLines)
+-                        {
+-                            <div class="fpp-line">
+-                                <strong>@line.ProductName</strong>
+-                                <span>@TypeName(line.TypeCode)</span>
+-                                <span>@LineScopeText(line)</span>
+-                                <span>@DaysPhrase(line.DurationDays)</span>
+-                                <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
+-                            </div>
+-                        }
+-                    }
+-                    @if (_canEditPlan && !_saved)
+-                    {
+-                        <div class="fpp-form">
+-                            <div class="fpp-fields">
+-                                <div class="fpp-col-6">
+-                                    <div class="fpp-cap">المنتج</div>
+-                                    <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
+-                                        @foreach (var product in _orderProducts)
+-                                        {
+-                                            <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
+-                                        }
+-                                    </MudSelect>
+-                                </div>
+-                                <div class="fpp-col-6">
+-                                    <div class="fpp-cap">نوع النجارة</div>
+-                                    <MudSelect T="string" @bind-Value="_lineTypeCode" Label="" Variant="Variant.Outlined">
+-                                        @foreach (var type in _carpentryTypes)
+-                                        {
+-                                            <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
+-                                        }
+-                                    </MudSelect>
+-                                </div>
+-                            </div>
+-                            @if (_pickerComponents.Count > 0)
+-                            {
+-                                <div class="fpp-comp-block">
+-                                    <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)<MudTooltip Text="المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط، ولا يؤثر في الخامات أو التكلفة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+-                                    <div class="fpp-comp-list">
+-                                        @foreach (var component in _pickerComponents)
+-                                        {
+-                                            var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
+-                                            <div class="fpp-comp-item">
+-                                                <MudCheckBox T="bool" Value="@_pickedComponentIds.Contains(component.ComponentId)" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
+-                                                @if (takenElsewhere)
+-                                                {
+-                                                    <small class="fpp-quiet">مختار في النوع الآخر</small>
+-                                                }
+-                                            </div>
+-                                        }
+-                                    </div>
+-                                </div>
+-                            }
+-                            <div class="fpp-actions">
+-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
+-                            </div>
+-                        </div>
+-                    }
+-                </section>
+-            }
+-
+             @if (_assignStageId.HasValue)
+@@ -1283,3 +1287,3 @@ else
+ 
+-            <MudDialog @bind-Visible="_namesDialogOpen" Class="fpp-names-dialog" Options="@(new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = true })">
++            <MudDialog Visible="@(_isAdmin && _namesDialogOpen)" VisibleChanged="OnNamesDialogVisibleChanged" Class="fpp-names-dialog" Options="@(new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = true })">
+                 <TitleContent>
+@@ -1485,2 +1489,6 @@ else
+     .fpp-comp-item { display: inline-flex; align-items: center; gap: .4rem; }
++    .fpp-dist-inside { margin-top: .6rem; border-top: 1px solid var(--mud-palette-divider); padding-top: .8rem; }
++    .fpp-comp-item { border: 1px solid transparent; border-radius: var(--radius-md, 12px); padding: .15rem .5rem; }
++    .fpp-comp-item.picked { background: var(--gold-subtle); border-color: var(--gold-border); }
++    .fpp-comp-picked { font-size: .72rem; font-weight: 800; color: var(--gold-dark); }
+     .fpp-savebar { position: sticky; bottom: 0; z-index: 5; background: #16233B; color: #E8EDF5; border-radius: 14px 14px 0 0; padding: .9rem 1.4rem; display: flex; align-items: center; gap: 1rem; box-shadow: 0 -4px 18px rgba(16,24,40,.18); }
+@@ -4404,2 +4412,19 @@ else
+ 
++    private void OnLineTypeChanged(string typeCode)
++    {
++        _lineTypeCode = typeCode;
++        _pickedComponentIds.Clear();
++    }
++
++    private void OpenNamesDialog()
++    {
++        if (!_isAdmin) return;
++        _namesDialogOpen = true;
++    }
++
++    private void OnNamesDialogVisibleChanged(bool visible)
++    {
++        _namesDialogOpen = visible && _isAdmin;
++    }
++
+     private bool ComponentTakenElsewhere(int componentId)
+diff --git a/Services/ProductionStageScheduleService.cs b/Services/ProductionStageScheduleService.cs
+index 1bc4190..1b8fcae 100644
+--- a/Services/ProductionStageScheduleService.cs
++++ b/Services/ProductionStageScheduleService.cs
+@@ -270,8 +270,11 @@ public class ProductionStageScheduleService
+             .ToListAsync();
+-        return rows.Select(c => new ProductionCarpentryLineComponent
++        // One row per component: duplicate ProductComponents rows for the same
++        // ComponentId made every duplicate appear chosen when one was picked.
++        // The component travels with its full quantity, so quantities are summed.
++        return rows.GroupBy(c => c.ComponentId).Select(g => new ProductionCarpentryLineComponent
+         {
+             LineId = 0,
+-            ComponentId = c.ComponentId,
+-            ComponentName = c.ComponentName ?? "",
+-            Quantity = c.Quantity <= 0 ? 1 : c.Quantity
++            ComponentId = g.Key,
++            ComponentName = g.First().ComponentName ?? "",
++            Quantity = g.Sum(c => c.Quantity <= 0 ? 1 : c.Quantity)
+         }).ToList();

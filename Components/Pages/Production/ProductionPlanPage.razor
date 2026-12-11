@@ -213,9 +213,9 @@ else
                         {
                             <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="AddAllStages" title="ينزّل المراحل العشر مرة واحدة بترتيبها ومسؤوليها الافتراضيين، ويضيف الناقص فقط إن ضُغط مجددًا">المراحل</MudButton>
                         }
-                        @if (_canPlan && _stageNamesReady)
+                        @if (_isAdmin && _stageNamesReady)
                         {
-                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => _namesDialogOpen = true)">إدارة المراحل</MudButton>
+                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="OpenNamesDialog">إدارة المراحل</MudButton>
                         }
                         <MudIconButton Icon="@(StepOpen(2) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Class="fpp-fold-btn" OnClick="@(() => ToggleStep(2))" />
                     </div>
@@ -301,6 +301,12 @@ else
                             </div>
                         }
                     </div>
+                    @if (_runningCarpentry.Count > 0 && HasCarpentry)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true">
+                            تنبيه: نجارة أمر آخر شغالة الآن — @string.Join("، ", _runningCarpentry.Select(h => $"{h.Number} · {h.Customer} · حتى {h.End:yyyy/MM/dd}")). التحذير للعلم فقط ولا يمنع التخطيط.
+                        </MudAlert>
+                    }
                     <div class="fpp-stage-cards">
                         @for (var i = 0; i < _stages.Count; i++)
                         {
@@ -324,6 +330,10 @@ else
                                         @if (preds.Count > 0)
                                         {
                                             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">بعد: @string.Join("، ", preds)</MudChip>
+                                        }
+                                        @if (StartModeText(stage.StageId) is string modeText)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@modeText</MudChip>
                                         }
                                         <MudChip T="string" Size="Size.Small" Color="@StageColor(stage.Status)">@StageText(stage.Status)</MudChip>
                                         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(stage.QualityStatus == "Approved" ? Color.Success : Color.Default)">@QualityText(stage.QualityStatus)</MudChip>
@@ -519,6 +529,113 @@ else
                                         }
                                     </div>
                                 }
+                                @if (IsCarpentry(stage) && _carpentryOpen && !_needsScheduleScript)
+                                {
+                                    <div class="fpp-dist-inside">
+                                        <div class="fpp-card-title">
+                                            <h2>توزيع منتجات النجارة على الأنواع<MudTooltip Text="النجارة مرحلة رئيسية ومنها فرعيتان: نوم وسفرة، وصالونات وأنتريهات. كل صف: منتج ونوع نجارة. تعمل الصفوف بالتوازي داخل مدة مرحلة النجارة، ونهاية المرحلة هي نهاية أطول صف."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _carpentryOpen = false)">إغلاق</MudButton>
+                                        </div>
+                                        <div class="fpp-type-chips">
+                                            @foreach (var type in _carpentryTypes)
+                                            {
+                                                <span class="fpp-dchip"><b>@type.TypeName</b></span>
+                                            }
+                                        </div>
+                                        @if (_canEditCatalog)
+                                        {
+                                            <div class="fpp-form">
+                                                <div class="fpp-fields">
+                                                    @foreach (var type in _carpentryTypes)
+                                                    {
+                                                        <div class="fpp-col-3">
+                                                            <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)<MudTooltip Text="أيام ثابتة تُطبق على كل صف جديد من هذا النوع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                                            <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" />
+                                                        </div>
+                                                    }
+                                                    <div class="fpp-col-3">
+                                                        <div class="fpp-cap">&nbsp;</div>
+                                                        <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
+                                                    </div>
+                                                </div>
+                                                @if (CarpentryStageDuration > 0 && _carpentryTypes.Any(t => (TypeDays(t.TypeCode) ?? 0) > CarpentryStageDuration))
+                                                {
+                                                    <p class="fpp-quiet">مدة النوع أكبر من مدة مرحلة النجارة — سيعمل النوع داخل مدة المرحلة.</p>
+                                                }
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <p class="fpp-quiet">@CatalogText()</p>
+                                        }
+                                        @if (_carpentryLines.Count > 0)
+                                        {
+                                            <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
+                                            @foreach (var line in _carpentryLines)
+                                            {
+                                                <div class="fpp-line">
+                                                    <strong>@line.ProductName</strong>
+                                                    <span>@TypeName(line.TypeCode)</span>
+                                                    <span>@LineScopeText(line)</span>
+                                                    <span>@DaysPhrase(line.DurationDays)</span>
+                                                    <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
+                                                </div>
+                                            }
+                                        }
+                                        @if (_canEditPlan && !_saved)
+                                        {
+                                            <div class="fpp-form">
+                                                <div class="fpp-fields">
+                                                    <div class="fpp-col-6">
+                                                        <div class="fpp-cap">المنتج</div>
+                                                        <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
+                                                            @foreach (var product in _orderProducts)
+                                                            {
+                                                                <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
+                                                            }
+                                                        </MudSelect>
+                                                    </div>
+                                                    <div class="fpp-col-6">
+                                                        <div class="fpp-cap">نوع النجارة</div>
+                                                        <MudSelect T="string" Value="_lineTypeCode" ValueChanged="OnLineTypeChanged" Label="" Variant="Variant.Outlined">
+                                                            @foreach (var type in _carpentryTypes)
+                                                            {
+                                                                <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
+                                                            }
+                                                        </MudSelect>
+                                                    </div>
+                                                </div>
+                                                @if (_pickerComponents.Count > 0)
+                                                {
+                                                    <div class="fpp-comp-block">
+                                                        <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)<MudTooltip Text="المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط، ولا يؤثر في الخامات أو التكلفة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
+                                                        <div class="fpp-comp-list">
+                                                            @foreach (var component in _pickerComponents)
+                                                            {
+                                                                var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
+                                                                var picked = _pickedComponentIds.Contains(component.ComponentId);
+                                                                <div class="fpp-comp-item @(picked ? "picked" : "")" @key="component.ComponentId">
+                                                                    <MudCheckBox T="bool" Value="@picked" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
+                                                                    @if (picked)
+                                                                    {
+                                                                        <span class="fpp-comp-picked">مختار</span>
+                                                                    }
+                                                                    @if (takenElsewhere)
+                                                                    {
+                                                                        <small class="fpp-quiet">مختار في النوع الآخر</small>
+                                                                    }
+                                                                </div>
+                                                            }
+                                                        </div>
+                                                    </div>
+                                                }
+                                                <div class="fpp-actions">
+                                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+                                }
                             </article>
                         }
                     </div>
@@ -557,109 +674,6 @@ else
                     </div>
                 </section>
             }
-            @if (HasCarpentry && _carpentryOpen && !_needsScheduleScript)
-            {
-                <section class="fpp-card fpp-panel">
-                    <div class="fpp-card-title">
-                        <h2>توزيع منتجات النجارة على الأنواع<MudTooltip Text="النجارة مرحلة رئيسية ومنها فرعيتان: نوم وسفرة، وصالونات وأنتريهات. كل صف: منتج ونوع نجارة. تعمل الصفوف بالتوازي داخل مدة مرحلة النجارة، ونهاية المرحلة هي نهاية أطول صف."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
-                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _carpentryOpen = false)">إغلاق</MudButton>
-                    </div>
-                    <div class="fpp-type-chips">
-                        @foreach (var type in _carpentryTypes)
-                        {
-                            <span class="fpp-dchip"><b>@type.TypeName</b></span>
-                        }
-                    </div>
-                    @if (_canEditCatalog)
-                    {
-                        <div class="fpp-form">
-                            <div class="fpp-fields">
-                                @foreach (var type in _carpentryTypes)
-                                {
-                                    <div class="fpp-col-3">
-                                        <div class="fpp-cap">مدة @type.TypeName الثابتة (يوم)<MudTooltip Text="أيام ثابتة تُطبق على كل صف جديد من هذا النوع."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
-                                        <MudNumericField T="int?" Value="@TypeDays(type.TypeCode)" ValueChanged="@(value => SetTypeDays(type.TypeCode, value))" Label="" Variant="Variant.Outlined" Min="1" />
-                                    </div>
-                                }
-                                <div class="fpp-col-3">
-                                    <div class="fpp-cap">&nbsp;</div>
-                                    <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveTypeDays">حفظ مدد الأنواع</MudButton>
-                                </div>
-                            </div>
-                            @if (CarpentryStageDuration > 0 && _carpentryTypes.Any(t => (TypeDays(t.TypeCode) ?? 0) > CarpentryStageDuration))
-                            {
-                                <p class="fpp-quiet">مدة النوع أكبر من مدة مرحلة النجارة — سيعمل النوع داخل مدة المرحلة.</p>
-                            }
-                        </div>
-                    }
-                    else
-                    {
-                        <p class="fpp-quiet">@CatalogText()</p>
-                    }
-                    @if (_carpentryLines.Count > 0)
-                    {
-                        <div class="fpp-line head"><span>المنتج</span><span>النوع</span><span>النطاق</span><span>المدة</span><span>حتى</span></div>
-                        @foreach (var line in _carpentryLines)
-                        {
-                            <div class="fpp-line">
-                                <strong>@line.ProductName</strong>
-                                <span>@TypeName(line.TypeCode)</span>
-                                <span>@LineScopeText(line)</span>
-                                <span>@DaysPhrase(line.DurationDays)</span>
-                                <span>@(line.PlannedEnd.HasValue ? line.PlannedEnd.Value.ToString("yyyy/MM/dd") : "—")</span>
-                            </div>
-                        }
-                    }
-                    @if (_canEditPlan && !_saved)
-                    {
-                        <div class="fpp-form">
-                            <div class="fpp-fields">
-                                <div class="fpp-col-6">
-                                    <div class="fpp-cap">المنتج</div>
-                                    <MudSelect T="int" Value="_lineProductId" ValueChanged="OnLineProductChanged" Label="" Variant="Variant.Outlined">
-                                        @foreach (var product in _orderProducts)
-                                        {
-                                            <MudSelectItem T="int" Value="@product.ProductId">@product.Label</MudSelectItem>
-                                        }
-                                    </MudSelect>
-                                </div>
-                                <div class="fpp-col-6">
-                                    <div class="fpp-cap">نوع النجارة</div>
-                                    <MudSelect T="string" @bind-Value="_lineTypeCode" Label="" Variant="Variant.Outlined">
-                                        @foreach (var type in _carpentryTypes)
-                                        {
-                                            <MudSelectItem T="string" Value="@type.TypeCode">@type.TypeName</MudSelectItem>
-                                        }
-                                    </MudSelect>
-                                </div>
-                            </div>
-                            @if (_pickerComponents.Count > 0)
-                            {
-                                <div class="fpp-comp-block">
-                                    <div class="fpp-cap">مكونات تذهب إلى هذا النوع (اختياري)<MudTooltip Text="المكوّن لا يتكرر في النوعين. اترك كل المكونات دون تحديد ليدخل المنتج بالكامل في هذا النوع. الاختيار يحدد نطاق العمل فقط، ولا يؤثر في الخامات أو التكلفة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></div>
-                                    <div class="fpp-comp-list">
-                                        @foreach (var component in _pickerComponents)
-                                        {
-                                            var takenElsewhere = ComponentTakenElsewhere(component.ComponentId);
-                                            <div class="fpp-comp-item">
-                                                <MudCheckBox T="bool" Value="@_pickedComponentIds.Contains(component.ComponentId)" ValueChanged="@(value => TogglePickedComponent(component.ComponentId, value))" Disabled="takenElsewhere" Dense="true" Label="@($"{component.ComponentName} — الكمية {component.Quantity}")" />
-                                                @if (takenElsewhere)
-                                                {
-                                                    <small class="fpp-quiet">مختار في النوع الآخر</small>
-                                                }
-                                            </div>
-                                        }
-                                    </div>
-                                </div>
-                            }
-                            <div class="fpp-actions">
-                                <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="SaveCarpentryLine">إضافة الصف</MudButton>
-                            </div>
-                        </div>
-                    }
-                </section>
-            }
-
             @if (_assignStageId.HasValue)
             {
                 <div class="fpp-ovl"><section class="fpp-card fpp-editor">
@@ -734,7 +748,37 @@ else
                     <div class="fpp-form">
                         <div class="fpp-fields">
                             <div class="fpp-col-4">
-                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart(_dateStageId.Value)" MaxDate="@_due" />
+                                <div class="fpp-field">
+                                    <span class="fpp-field-label">طريقة البدء</span>
+                                    <div class="fpp-field-box">
+                                        <MudIcon Icon="@Icons.Material.Outlined.PlayArrow" Class="fpp-field-icon" />
+                                        <MudSelect T="string" Value="_startMode" ValueChanged="OnStartModeChanged" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !_canEditDuration)">
+                                            <MudSelectItem T="string" Value="@("Manual")">تاريخ يدوي</MudSelectItem>
+                                            <MudSelectItem T="string" Value="@("After")">بعد انتهاء مرحلة</MudSelectItem>
+                                            <MudSelectItem T="string" Value="@("With")">مع مرحلة في الوقت نفسه</MudSelectItem>
+                                        </MudSelect>
+                                    </div>
+                                </div>
+                            </div>
+                            @if (_startMode != "Manual")
+                            {
+                                <div class="fpp-col-4">
+                                    <div class="fpp-field">
+                                        <span class="fpp-field-label">@(_startMode == "After" ? "تبدأ بعد انتهاء" : "تبدأ مع")</span>
+                                        <div class="fpp-field-box">
+                                            <MudIcon Icon="@Icons.Material.Outlined.AccountTree" Class="fpp-field-icon" />
+                                            <MudSelect T="int?" Value="_startRefId" ValueChanged="OnStartRefChanged" Placeholder="اختر المرحلة" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !_canEditDuration)">
+                                                @foreach (var other in _stages.Where(x => x.StageId != _dateStageId.Value))
+                                                {
+                                                    <MudSelectItem T="int?" Value="@((int?)other.StageId)">@other.StageName</MudSelectItem>
+                                                }
+                                            </MudSelect>
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                            <div class="fpp-col-4">
+                                <MudDatePicker Date="_changeStart" DateChanged="OnStartChanged" Label="تاريخ البداية" Variant="Variant.Outlined" DateFormat="yyyy/MM/dd" PickerVariant="PickerVariant.Dialog" MinDate="@FloorStart(_dateStageId.Value)" MaxDate="@_due" Disabled="@(_startMode != "Manual")" />
                             </div>
                             <div class="fpp-col-2">
                                 <MudNumericField T="int?" Value="_durationDays" ValueChanged="OnDurationChanged" Label="المدة (يوم)" Variant="Variant.Outlined" Min="0" />
@@ -1008,7 +1052,7 @@ else
                 <section class="fpp-card fpp-invite">
                     <div class="fpp-card-title">
                         <h2>دعوة للاجتماع</h2>
-                        <p>يُرجى الموافقة على خطة @_number أو رفضها.</p>
+                        <p>@(string.IsNullOrWhiteSpace(_customer) || _customer == "عميل" ? $"يُرجى الموافقة على خطة {_number} أو رفضها." : $"يُرجى الموافقة على خطة العميل {_customer} أو رفضها.")</p>
                     </div>
                     <p><strong>@_meetingWhen</strong></p>
                     @if (MyInvite.Status == "Approved")
@@ -1281,9 +1325,15 @@ else
             </aside>
             </div>
 
-            <MudDialog @bind-Visible="_namesDialogOpen" Class="fpp-names-dialog" Options="@(new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = true })">
+            <MudDialog Visible="@(_isAdmin && _namesDialogOpen)" VisibleChanged="OnNamesDialogVisibleChanged" Class="fpp-names-dialog" Options="@(new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = true })">
                 <TitleContent>
-                    <MudText Typo="Typo.h6">إدارة المراحل</MudText>
+                    <div class="fpp-names-head">
+                        <span class="fpp-names-head-icon"><MudIcon Icon="@Icons.Material.Outlined.AccountTree" /></span>
+                        <span class="fpp-names-head-text">
+                            <MudText Typo="Typo.h6" Class="fpp-names-title">إدارة المراحل</MudText>
+                            <span class="fpp-names-subtitle">إعدادات المراحل العشر الثابتة: الحد الأقصى والترتيب والمسؤول الافتراضي</span>
+                        </span>
+                    </div>
                 </TitleContent>
                 <DialogContent>
                     @if (!_stageNamesReady)
@@ -1294,28 +1344,60 @@ else
                     {
                         <p class="fpp-quiet">لا توجد مراحل في الجدول بعد.</p>
                     }
-                    @foreach (var row in _stageNames)
+                    else
                     {
-                        <div class="fpp-name-row">
-                            <span class="fpp-name-txt">@row.Name</span>
-                            @if (_isAdmin)
+                        <div class="fpp-names-grid">
+                            @foreach (var (row, index) in _stageNames.Select((r, i) => (r, i)))
                             {
-                                <MudNumericField T="int?" Value="@row.StandardDays" ValueChanged="@((int? value) => SaveStandardDays(row, value))" Label="الحد الأقصى للمرحلة (يوم)" Variant="Variant.Outlined" Min="0" Style="max-width:12rem" title="الحد الأقصى لا يظهر في شاشة الخطة ولا يملأ مدة المرحلة؛ غرضه تنبيه الأدمن إن أدخل مسؤول المرحلة مدة أكبر منه. يظهر ويُعدَّل لصاحب النظام فقط" />
-                                <MudNumericField T="int?" Value="@row.SortOrder" ValueChanged="@((int? value) => SaveSortOrder(row, value))" Label="الترتيب" Variant="Variant.Outlined" Min="0" Style="max-width:7rem" title="ترتيب نزول المرحلة عند الضغط على زر «المراحل». يظهر ويُعدَّل لصاحب النظام فقط" />
-                                <MudSelect T="int?" Value="@row.DefaultResponsibleEmployeeId" ValueChanged="@((int? value) => SaveDefaultResponsible(row, value))" Label="المسؤول الافتراضي" Variant="Variant.Outlined" Style="min-width:12rem" title="موظف المرحلة الافتراضي: تنزل المرحلة مسندة إليه، ويُغيَّر في كل خطة. يظهر ويُعدَّل لصاحب النظام فقط">
-                                    <MudSelectItem T="int?" Value="@((int?)null)">بلا مسؤول افتراضي</MudSelectItem>
-                                    @foreach (var person in CatalogStaff)
+                                <section class="fpp-stage-card">
+                                    <header class="fpp-stage-card-head">
+                                        <span class="fpp-stage-num">@(index + 1)</span>
+                                        <strong class="fpp-stage-name">@row.Name</strong>
+                                        @if (string.Equals(row.Name, "نجارة", StringComparison.Ordinal))
+                                        {
+                                            <span class="fpp-stage-chip">المرحلة الرئيسية</span>
+                                        }
+                                    </header>
+                                    @if (_isAdmin)
                                     {
-                                        <MudSelectItem T="int?" Value="@((int?)person.EmployeeId)">@person.Label</MudSelectItem>
+                                        <div class="fpp-names-fields">
+                                            <div class="fpp-field">
+                                                <span class="fpp-field-label">الحد الأقصى للمرحلة (يوم)</span>
+                                                <div class="fpp-field-box">
+                                                    <MudIcon Icon="@Icons.Material.Outlined.Schedule" Class="fpp-field-icon" />
+                                                    <MudNumericField T="int?" Value="@row.StandardDays" ValueChanged="@((int? value) => SaveStandardDays(row, value))" Placeholder="بالأيام" Variant="Variant.Text" Margin="Margin.Dense" Min="0" HideSpinButtons="true" Class="bare-field" title="الحد الأقصى لا يظهر في شاشة الخطة ولا يملأ مدة المرحلة؛ غرضه تنبيه الأدمن إن أدخل مسؤول المرحلة مدة أكبر منه. يظهر ويُعدَّل لصاحب النظام فقط" />
+                                                </div>
+                                            </div>
+                                            <div class="fpp-field">
+                                                <span class="fpp-field-label">الترتيب</span>
+                                                <div class="fpp-field-box">
+                                                    <MudIcon Icon="@Icons.Material.Outlined.FormatListNumbered" Class="fpp-field-icon" />
+                                                    <MudNumericField T="int?" Value="@row.SortOrder" ValueChanged="@((int? value) => SaveSortOrder(row, value))" Placeholder="رقم الترتيب" Variant="Variant.Text" Margin="Margin.Dense" Min="0" HideSpinButtons="true" Class="bare-field" title="ترتيب نزول المرحلة عند الضغط على زر «المراحل». يظهر ويُعدَّل لصاحب النظام فقط" />
+                                                </div>
+                                            </div>
+                                            <div class="fpp-field fpp-field-wide">
+                                                <span class="fpp-field-label">المسؤول الافتراضي</span>
+                                                <div class="fpp-field-box">
+                                                    <MudIcon Icon="@Icons.Material.Outlined.Person" Class="fpp-field-icon" />
+                                                    <MudSelect T="int?" Value="@row.DefaultResponsibleEmployeeId" ValueChanged="@((int? value) => SaveDefaultResponsible(row, value))" Placeholder="اختر المسؤول الافتراضي" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" title="موظف المرحلة الافتراضي: تنزل المرحلة مسندة إليه، ويُغيَّر في كل خطة. يظهر ويُعدَّل لصاحب النظام فقط">
+                                                        <MudSelectItem T="int?" Value="@((int?)null)">بلا مسؤول افتراضي</MudSelectItem>
+                                                        @foreach (var person in CatalogStaff)
+                                                        {
+                                                            <MudSelectItem T="int?" Value="@((int?)person.EmployeeId)">@person.Label</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </div>
+                                            </div>
+                                        </div>
                                     }
-                                </MudSelect>
+                                </section>
                             }
                         </div>
                     }
-                    <p class="fpp-quiet">المراحل عشر ثابتة لا تُضاف ولا تُحذف ولا تُعاد تسميتها. الحد الأقصى للمرحلة لا يظهر في شاشة الخطة ولا يملأ مدتها؛ إن أدخل مسؤول المرحلة مدة أكبر منه وصل تنبيه إلى الأدمن. تعديل هذه الإعدادات لصاحب النظام فقط.</p>
+                    <p class="fpp-names-note">المراحل عشر ثابتة لا تُضاف ولا تُحذف ولا تُعاد تسميتها. الحد الأقصى للمرحلة لا يظهر في شاشة الخطة ولا يملأ مدتها؛ إن أدخل مسؤول المرحلة مدة أكبر منه وصل تنبيه إلى الأدمن. تعديل هذه الإعدادات لصاحب النظام فقط.</p>
                 </DialogContent>
                 <DialogActions>
-                    <MudButton OnClick="@(() => _namesDialogOpen = false)">إغلاق</MudButton>
+                    <MudButton Variant="Variant.Outlined" Class="fpp-names-close" OnClick="@(() => _namesDialogOpen = false)">إغلاق</MudButton>
                 </DialogActions>
             </MudDialog>
 
@@ -1324,408 +1406,537 @@ else
 }
 
 <style>
-    @@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700&display=swap');
-    /* Change the font in ONE place: edit --fpp-font below. */
-    .fpp-page, .mud-dialog, .mud-popover { --fpp-font: 'Cairo', Tahoma, 'Segoe UI', Arial, sans-serif; }
-    .fpp-loading { min-height: 420px; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-    .fpp-page { padding: .85rem 1.15rem 1.6rem; max-width: none; width: 100%; margin: 0; direction: rtl; display: flex; flex-direction: column; gap: .75rem; color: var(--mud-palette-text-primary); --fpp-border: #E2E6EC; --fpp-border-strong: #CBD3DD; --fpp-ink: #1B2733; --fpp-ink2: #43536A; --fpp-muted: #75859A; --fpp-accent: #2563EB; --fpp-accent-dark: #1D4FD0; --fpp-accent-soft: #EAF0FE; --fpp-panel: #F7F9FC; --fpp-amber: #A96A00; --fpp-amber-bg: #FBF0D7; --fpp-green: #1F8A4C; --fpp-green-bg: #E5F4EC; --fpp-gray: #5B6B7C; --fpp-gray-bg: #EDF1F5; }
-    .fpp-head { display: flex; justify-content: space-between; gap: .9rem; align-items: center; background: #fff; color: var(--fpp-ink); border: 1px solid var(--fpp-border); border-radius: 14px; padding: 1rem 1.25rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
-    .fpp-head-detail { flex-direction: column; align-items: stretch; }
-    .fpp-head-top { display: flex; justify-content: space-between; gap: .9rem; align-items: flex-start; }
-    .fpp-id { display: flex; align-items: center; gap: .7rem; min-width: 0; }
-    .fpp-mark { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; flex: 0 0 auto; color: var(--fpp-accent); background: var(--fpp-accent-soft); }
-    .fpp-title-line { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
-    .fpp-head h1 { margin: 0; font-size: 1.3rem; font-weight: 800; line-height: 1.3; color: var(--fpp-ink); }
-    .fpp-cust { color: var(--fpp-accent-dark); }
-    .fpp-head p { margin: .3rem 0 0; color: var(--fpp-ink2); font-size: .85rem; line-height: 1.5; }
-    .fpp-pill { display: inline-flex; align-items: center; background: var(--fpp-gray-bg); color: var(--fpp-gray); border-radius: 999px; padding: .18rem .65rem; font-weight: 700; font-size: .74rem; white-space: nowrap; }
-    .fpp-pill.warn { background: var(--fpp-amber-bg); color: var(--fpp-amber); }
-    .fpp-pill.ok { background: var(--fpp-green-bg); color: var(--fpp-green); }
-    .fpp-count { min-width: 72px; text-align: center; background: var(--fpp-panel); border: 1px solid var(--fpp-border); border-radius: 12px; padding: .35rem .55rem; }
-    .fpp-count strong { display: block; font-size: 1.15rem; color: var(--fpp-accent-dark); }
-    .fpp-count span { color: var(--fpp-muted); font-size: .72rem; }
-    .fpp-actions, .fpp-choice { display: flex; flex-direction: row; flex-wrap: wrap; gap: .4rem; align-items: center; }
-    .fpp-choice { margin-top: .75rem; }
-    .fpp-gold { background: linear-gradient(180deg, #ffe9a3 0%, #f0d060 42%, #d4af37 100%) !important; color: #1a2842 !important; font-weight: 800 !important; border-radius: 999px !important; }
-    .fpp-head .fpp-ghost { color: var(--fpp-ink2) !important; border-color: var(--fpp-border-strong) !important; border-radius: 9px !important; background: #fff !important; }
-    .fpp-quiet { margin: .2rem 0 0; color: var(--mud-palette-text-secondary); font-size: .86rem; line-height: 1.7; }
-    .fpp-info { color: #9AA9BC; vertical-align: -.18em; margin-inline-start: .35rem; cursor: help; }
-    .fpp-alert { display: flex; gap: .6rem; align-items: flex-start; background: var(--fpp-amber-bg); border: 1px solid #F0DCA8; border-radius: 12px; padding: .8rem .95rem; margin-top: 1rem; }
-    .fpp-alert-ic { color: var(--fpp-amber); flex: 0 0 auto; margin-top: .1rem; }
-    .fpp-alert h2 { margin: 0; font-size: .98rem; font-weight: 800; color: #7A5200; }
-    .fpp-alert p { margin: .15rem 0 0; color: #7A5200; font-size: .84rem; line-height: 1.6; }
-    .fpp-name-add { display: flex; gap: .5rem; align-items: flex-start; margin-top: .55rem; }
-    .fpp-name-add .mud-input-control { flex: 1; margin-top: 0; }
-    .fpp-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .5rem 0; border-top: 1px solid var(--mud-palette-divider); }
-    .fpp-name-row .mud-input-control { flex: 1; margin-top: 0; }
-    .fpp-name-txt { flex: 1; min-width: 8rem; font-weight: 700; }
-    .fpp-now { margin: 0 !important; color: var(--mud-palette-text-primary) !important; font-weight: 800; background: rgba(212,175,55,.1); border-radius: 12px; padding: .55rem .75rem; }
-    .fpp-now.wait { background: rgba(245,158,11,.12); }
-    .fpp-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; }
-    .fpp-steps li { display: flex; align-items: center; gap: .45rem; min-height: 58px; padding: .45rem .6rem; border: 1px solid var(--mud-palette-divider); border-radius: 14px; background: var(--mud-palette-surface); }
-    .fpp-steps b { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; flex: 0 0 auto; font-size: .78rem; background: rgba(127,127,127,.12); }
-    .fpp-steps span, .fpp-steps small { display: block; }
-    .fpp-steps span { font-weight: 800; font-size: .86rem; }
-    .fpp-steps small { color: var(--mud-palette-text-secondary); font-size: .72rem; }
-    .fpp-steps li.on { border-color: var(--gold, #d4af37); background: rgba(212,175,55,.1); }
-    .fpp-steps li.on b, .fpp-steps li.done b { background: var(--gold, #d4af37); color: #1a2842; }
-    .fpp-card { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: 1rem 1.05rem; }
-    .fpp-card-title { display: flex; justify-content: space-between; gap: .8rem; align-items: baseline; flex-wrap: wrap; margin-bottom: .55rem; }
-    .fpp-card-title h2 { margin: 0; font-size: 1.02rem; font-weight: 800; }
-    .fpp-card-title p, .fpp-actual { color: var(--mud-palette-text-secondary); font-size: .78rem; }
-    .fpp-card-title p { margin: 0; line-height: 1.6; }
-    .fpp-invite { border-right: 3px solid var(--gold, #d4af37); }
-    .fpp-sample { border-right: 3px solid var(--gold, #d4af37); }
-    .fpp-sample-note { margin: 0 0 .7rem; white-space: pre-wrap; line-height: 1.7; }
-    .fpp-sample-img { width: 72px; height: 72px; object-fit: cover; border-radius: 10px; }
-    .fpp-sample-boxes { display: flex; gap: .6rem; margin: .5rem 0 .7rem; }
-    .fpp-sample-box { flex: 1; min-height: 72px; display: flex; align-items: center; justify-content: center; border: 1px dashed rgba(20,36,60,.25); border-radius: 10px; color: rgba(20,36,60,.55); font-size: .85rem; overflow: hidden; }
-    .fpp-sample-box img { width: 100%; height: 100%; object-fit: cover; }
-    .fpp-products { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
-    .fpp-products-lbl { font-size: .8rem; font-weight: 700; color: var(--fpp-muted); }
-    .fpp-p-chip { border: 1px solid var(--fpp-border-strong); background: #fff; border-radius: 999px; padding: .18rem .7rem; font-size: .8rem; color: var(--fpp-ink2); }
-    .fpp-people { display: flex; flex-direction: column; }
-    .fpp-person, .fpp-mat { display: grid; gap: .45rem .7rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .65rem 0; }
-    .fpp-person { display: flex; flex-wrap: wrap; }
-    .fpp-person > .mud-button-root { margin-inline-start: auto; }
-    .fpp-person small, .fpp-mat span, .fpp-req span { color: var(--mud-palette-text-secondary); font-size: .82rem; }
-    .fpp-person small { display: block; margin-top: .1rem; }
-    .fpp-mat { grid-template-columns: 1.4fr .45fr .55fr 1fr 1.3fr; }
-    .fpp-mat.head { border-top: 0; padding: .45rem .15rem; font-size: .75rem; font-weight: 800; color: var(--mud-palette-text-secondary); background: var(--mud-palette-background); border-radius: 8px; }
-    .fpp-form { margin-top: .9rem; padding: 1rem 1rem .85rem; border: 1px solid var(--mud-palette-divider); border-radius: 14px; background: var(--mud-palette-background); }
-    .fpp-fields { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: .85rem 1rem; align-items: start; }
-    .fpp-col-2 { grid-column: span 2; }
-    .fpp-col-3 { grid-column: span 3; }
-    .fpp-col-4 { grid-column: span 4; }
-    .fpp-col-5 { grid-column: span 5; }
-    .fpp-col-6 { grid-column: span 6; }
-    .fpp-col-12 { grid-column: span 12; }
-    .fpp-fields .mud-input-control, .fpp-fields .mud-picker { width: 100%; margin-top: 0; }
-    .fpp-form .mud-input-outlined { background: var(--mud-palette-surface); border-radius: 10px; }
-    .fpp-form .mud-input-control { margin-bottom: 0; }
-    .fpp-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .85rem; padding-top: .75rem; border-top: 1px solid var(--mud-palette-divider); }
-    .fpp-editor { border-right: 3px solid #f59e0b; }
-    .fpp-live { min-height: 56px; height: 100%; border-radius: 12px; padding: .55rem .8rem; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); display: flex; flex-direction: column; justify-content: center; }
-    .fpp-live span, .fpp-live small { display: block; font-size: .68rem; color: var(--mud-palette-text-secondary); font-weight: 700; }
-    .fpp-live strong { display: block; font-size: 1rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
-    .fpp-preds { display: flex; flex-wrap: wrap; gap: .35rem .8rem; align-items: center; margin-top: .8rem; }
-    .fpp-preds > span { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
-    .fpp-table-card { padding: .35rem .35rem .6rem; overflow: auto; }
-    .fpp-table-card .fpp-card-title { padding: .75rem .8rem 0; }
-    .fpp-when { font-weight: 800; font-size: .95rem; font-variant-numeric: tabular-nums; color: var(--mud-palette-text-primary); }
-    .fpp-gate { color: var(--mud-palette-warning) !important; font-weight: 700; }
-    .fpp-stage-cards { display: flex; flex-direction: column; gap: .9rem; margin-top: .55rem; }
-    .fpp-scard { background: #fff; border: 1px solid var(--fpp-border); border-radius: 14px; padding: .8rem .95rem; display: flex; flex-direction: column; gap: .45rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
-    .fpp-scard.locked { border-inline-start: 3px solid #f59e0b; background: #FCFAF6; }
-    .fpp-scard-head { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
-    .fpp-scard-head strong { font-size: 1rem; color: var(--fpp-ink); }
-    .fpp-sbadge { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; flex: 0 0 auto; font-size: .8rem; font-weight: 800; background: var(--fpp-accent-soft); color: var(--fpp-accent-dark); border: 1px solid #C9D8F8; }
-    .fpp-schips { margin-inline-start: auto; display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
-    .fpp-prog-row { display: flex; align-items: center; gap: .55rem; }
-    .fpp-prog { flex: 1; height: 6px; border-radius: 99px; background: rgba(127,127,127,.16); overflow: hidden; }
-    .fpp-prog span { display: block; height: 100%; background: #f59e0b; border-radius: 99px; }
-    .fpp-pct { font-size: .74rem; font-weight: 700; color: var(--fpp-amber); white-space: nowrap; }
-    .fpp-srows { display: flex; flex-direction: column; gap: .3rem; }
-    .fpp-srow { display: flex; gap: .6rem; font-size: .84rem; align-items: baseline; }
-    .fpp-srow b { flex: 0 0 58px; color: var(--fpp-muted); font-size: .76rem; font-weight: 700; }
-    .fpp-srow span { color: var(--fpp-ink); line-height: 1.55; }
-    .fpp-srow span.num { font-variant-numeric: tabular-nums; font-weight: 700; }
-    .fpp-sdist { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; }
-    .fpp-sdist-lbl { font-size: .76rem; font-weight: 700; color: var(--fpp-muted); flex: 0 0 58px; }
-    .fpp-dchip { display: inline-flex; align-items: center; background: var(--fpp-panel); border: 1px solid var(--fpp-border); border-radius: 999px; padding: .18rem .65rem; font-size: .78rem; color: var(--fpp-ink2); white-space: nowrap; }
-    .fpp-dchip b { color: var(--fpp-ink); font-weight: 700; }
-    .fpp-lockline { display: flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 700; color: var(--fpp-amber); }
-    .fpp-undated { display: flex; align-items: center; gap: .4rem; font-size: .84rem; color: var(--fpp-muted); }
-    .fpp-unassigned { color: var(--fpp-amber) !important; font-weight: 700; display: inline-flex; align-items: center; gap: .3rem; }
-    .fpp-sfoot { padding-top: .55rem; border-top: 1px solid var(--fpp-border); display: flex; gap: .45rem; align-items: center; flex-wrap: wrap; }
-    .fpp-navy { background: #16233B !important; color: #fff !important; font-weight: 700 !important; border-radius: 9px !important; }
-    .fpp-req { display: flex; flex-wrap: wrap; gap: .45rem .8rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .7rem 0; }
-    .fpp-no { display: inline-block; background: rgba(212,175,55,.12); color: var(--gold-dark, #b8860b); border: 1px solid rgba(212,175,55,.28); border-radius: 8px; padding: .15rem .55rem; font-weight: 800; }
-    .fpp-empty { min-height: 140px; display: grid; place-items: center; color: var(--mud-palette-text-secondary); }
-    @@media (max-width: 980px) {
-        .fpp-page { padding: .75rem; }
-        .fpp-steps, .fpp-mat, .fpp-person { grid-template-columns: 1fr; }
-        .fpp-col-2, .fpp-col-3, .fpp-col-4, .fpp-col-5, .fpp-col-6, .fpp-col-12 { grid-column: span 12; }
-        .fpp-head { align-items: flex-start; flex-direction: column; }
-    }
-    /* ===== Approved redesign: stepper, step cards, captions, save bar ===== */
-    .fpp-stepper { display: flex; align-items: flex-start; background: #fff; border: 1px solid var(--fpp-border); border-radius: 14px; box-shadow: 0 1px 3px rgba(16,24,40,.05); padding: 1.15rem 1.8rem .95rem; }
-    .fpp-stp { flex: 0 0 auto; width: 200px; text-align: center; display: flex; flex-direction: column; align-items: center; }
-    .fpp-stp-ball { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-size: 1rem; font-weight: 700; background: #fff; border: 2px solid var(--fpp-border-strong); color: var(--fpp-muted); }
-    .fpp-stp.on .fpp-stp-ball { background: var(--fpp-accent); border-color: var(--fpp-accent); color: #fff; box-shadow: 0 0 0 5px var(--fpp-accent-soft); }
-    .fpp-stp.done .fpp-stp-ball { background: var(--fpp-accent-soft); border-color: var(--fpp-accent); color: var(--fpp-accent-dark); }
-    .fpp-stp-t { margin-top: .5rem; font-size: .95rem; font-weight: 700; color: var(--fpp-ink); }
-    .fpp-stp.on .fpp-stp-t { color: var(--fpp-accent-dark); }
-    .fpp-stp-s { color: var(--fpp-muted); font-size: .74rem; line-height: 1.45; }
-    .fpp-lock-note { color: var(--fpp-amber); font-weight: 700; font-size: .72rem; margin-top: .15rem; }
-    .fpp-conn { flex: 1; height: 2px; background: var(--fpp-border-strong); border-radius: 2px; margin-top: 19px; }
-    .fpp-stepcard { border-radius: 14px; border-color: var(--fpp-border); padding: 1.35rem 1.45rem 1.45rem; box-shadow: 0 1px 3px rgba(16,24,40,.05); }
-    .fpp-step-head { display: flex; align-items: flex-start; gap: .8rem; margin-bottom: .35rem; }
-    .fpp-fold-btn { margin-inline-start: auto; flex: 0 0 auto; color: var(--fpp-muted); }
-    .fpp-step-head h2 { margin: 0; font-size: 1.12rem; font-weight: 800; }
-    .fpp-num { width: 34px; height: 34px; border-radius: 10px; background: var(--fpp-accent); color: #fff; display: grid; place-items: center; font-size: 1rem; font-weight: 700; flex: 0 0 auto; }
-    .fpp-num.locked { background: #fff; border: 2px solid var(--fpp-border-strong); color: var(--fpp-muted); }
-    .fpp-step-desc { margin: .15rem 0 0; color: var(--fpp-muted); font-size: .82rem; line-height: 1.6; }
-    .fpp-lock-strip { margin: .7rem 0 .2rem; background: var(--fpp-amber-bg); border: 1px solid #F0DCA8; color: #7A5200; border-radius: 9px; padding: .55rem .8rem; font-size: .84rem; }
-    .fpp-stepcard .fpp-card { background: var(--fpp-panel); border-color: var(--fpp-border); border-radius: 12px; margin-top: 1rem; }
-    .fpp-stepcard .fpp-card.fpp-panel { background: #fff; border-color: var(--fpp-border-strong); }
-    .fpp-sub-title { font-size: .92rem; font-weight: 700; margin-top: .8rem; display: flex; align-items: center; gap: .6rem; }
-    .fpp-sub-title span { font-size: .76rem; color: var(--fpp-muted); font-weight: 500; }
-    .fpp-group-label { margin: 1.1rem 0 .8rem; font-size: .8rem; font-weight: 700; color: var(--fpp-accent-dark); display: flex; align-items: center; gap: .6rem; }
-    .fpp-group-label::after { content: ""; flex: 1; height: 1px; background: var(--fpp-border); }
-    .fpp-group-label:first-child { margin-top: 0; }
-    .fpp-cap { display: block; font-size: .82rem; font-weight: 600; color: var(--fpp-ink2); margin-bottom: .4rem; }
-    .fpp-hint { font-size: .8rem; color: var(--fpp-muted); }
-    .fpp-fields .fpp-preds { margin-top: 0; }
-    .fpp-line { display: grid; grid-template-columns: 1.2fr .9fr 1.5fr .5fr .7fr; gap: .45rem .7rem; align-items: center; border-top: 1px solid var(--mud-palette-divider); padding: .6rem 0; }
-    .fpp-line.head { border-top: 0; padding: .45rem .15rem; font-size: .75rem; font-weight: 800; color: var(--mud-palette-text-secondary); background: var(--mud-palette-background); border-radius: 8px; }
-    .fpp-line span { color: var(--mud-palette-text-secondary); font-size: .85rem; }
-    .fpp-comp-block { margin-top: .9rem; }
-    .fpp-comp-list { display: flex; flex-wrap: wrap; gap: .3rem .75rem; align-items: center; }
-    .fpp-comp-item { display: inline-flex; align-items: center; gap: .4rem; }
-    .fpp-savebar { position: sticky; bottom: 0; z-index: 5; background: #16233B; color: #E8EDF5; border-radius: 14px 14px 0 0; padding: .9rem 1.4rem; display: flex; align-items: center; gap: 1rem; box-shadow: 0 -4px 18px rgba(16,24,40,.18); }
-    .fpp-sb-st { flex: 1; min-width: 0; }
-    .fpp-sb-st > b { font-size: .95rem; }
-    .fpp-sb-st p { margin: .1rem 0 0; font-size: .8rem; color: #A9B8CC; line-height: 1.6; }
-    .fpp-sb-st p b { color: #FFC96B; }
-    @@media (max-width: 980px) {
-        .fpp-stepper { flex-direction: column; align-items: stretch; gap: .8rem; }
-        .fpp-stp { width: auto; }
-        .fpp-conn { display: none; }
-        .fpp-head-top { flex-direction: column; }
-        .fpp-line { grid-template-columns: 1fr; }
-        .fpp-savebar { flex-wrap: wrap; }
-    }
-    /* ===== COCOBOLO redesign: layout + identity (scoped under .fpp-page to win over base rules) ===== */
-    .fpp-page { --fpp-border: rgba(20,36,60,.10); --fpp-border-strong: rgba(154,116,32,.35); --fpp-ink: #14243C; --fpp-ink2: #46556C; --fpp-muted: #7B8799; --fpp-accent: #9A7420; --fpp-accent-dark: #9A7420; --fpp-accent-soft: #F8EBCB; --fpp-panel: #FBF6EA; --fpp-amber: #A56A00; --fpp-amber-bg: #F8EBCB; --fpp-green: #2F7A56; --fpp-green-bg: #E3F0E8; font-family: 'Cairo', sans-serif; background: #F6F0E3; border-radius: 14px; padding: 1.4rem 2rem 0; gap: 1rem; }
-    .fpp-page .fpp-head { background: #0F1D33; color: #F3EAD3; border: 1px solid rgba(154,116,32,.5); border-radius: 18px; position: relative; padding: 1.5rem 1.9rem; box-shadow: none; }
-    .fpp-page .fpp-head::before { content: ''; position: absolute; inset: 6px; border: 1px solid rgba(227,200,120,.22); border-radius: 13px; pointer-events: none; }
-    .fpp-page .fpp-head h1 { color: #F3EAD3; font-size: 1.9rem; font-weight: 800; }
-    .fpp-page .fpp-head .fpp-cust { color: #E9CE84; }
-    .fpp-page .fpp-head p { color: #A9B5C8; }
-    .fpp-page .fpp-head p b { color: #F3EAD3; font-weight: 600; }
-    .fpp-page .fpp-head .fpp-mark { background: rgba(227,200,120,.12); color: #E3C878; border: 1px solid rgba(227,200,120,.4); }
-    .fpp-page .fpp-head .fpp-info { color: #D9BC6B; }
-    .fpp-page .fpp-head .fpp-ghost { background: transparent !important; color: #E3C878 !important; border-color: rgba(227,200,120,.5) !important; border-radius: 10px !important; }
-    .fpp-page .fpp-head .fpp-now { background: rgba(227,200,120,.09); border-right: 3px solid #E3C878; color: #F2DFA6 !important; border-radius: 8px; margin-top: .9rem !important; }
-    .fpp-page .fpp-head .fpp-now.wait { background: rgba(235,207,134,.16); }
-    .fpp-page .fpp-head .fpp-pill.warn { background: rgba(235,207,134,.16); color: #EBCF86; border: 1px solid rgba(235,207,134,.4); }
-    .fpp-page .fpp-head .fpp-pill.ok { background: rgba(127,211,164,.14); color: #7FD3A4; }
-    .fpp-page .fpp-head .fpp-p-chip { border: 1px solid rgba(227,200,120,.4); color: #EBD9A2; background: transparent; }
-    .fpp-page .fpp-head .fpp-products { margin-top: .9rem; }
-    .fpp-page .fpp-head .fpp-products-lbl { color: #A9B5C8; }
-    .fpp-kpis { display: flex; gap: 2rem; margin-inline-start: auto; }
-    .fpp-kpi { text-align: center; min-width: 4.5rem; }
-    .fpp-kpi b { display: block; font-size: 1.9rem; font-weight: 800; color: #EBCF86; line-height: 1.1; }
-    .fpp-kpi span { font-size: .75rem; color: #A9B5C8; }
-    .fpp-deco { display: flex; align-items: center; gap: .6rem; width: 60%; margin: 1rem auto 0; }
-    .fpp-deco i { flex: 1; height: 3px; border-top: 1px solid rgba(227,200,120,.45); border-bottom: 1px solid rgba(227,200,120,.45); }
-    .fpp-deco u { width: 8px; height: 8px; background: #E3C878; transform: rotate(45deg); }
-    .fpp-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 1.4rem; align-items: start; }
-    .fpp-main, .fpp-side { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
-    .fpp-page .fpp-card { background: #FFFDF8; border: 1px solid rgba(20,36,60,.10); border-radius: 16px; position: relative; box-shadow: none; padding: 1.25rem 1.4rem; margin: 0; }
-    .fpp-page .fpp-card::before { content: ''; position: absolute; top: -1px; right: 22px; left: 22px; height: 2px; background: linear-gradient(90deg, transparent, #B8923A, transparent); opacity: .7; pointer-events: none; }
-    .fpp-page .fpp-card-title h2, .fpp-page .fpp-step-head h2 { font-weight: 800; color: #14243C; font-size: 1.12rem; }
-    .fpp-page .fpp-invite, .fpp-page .fpp-sample { border-right: 1px solid rgba(20,36,60,.10); }
-    .fpp-page .fpp-gold.mud-button-root { background: #14243C !important; color: #F2DFA6 !important; border-radius: 10px !important; box-shadow: none !important; font-family: 'Cairo', sans-serif; font-weight: 700 !important; }
-    .fpp-page .fpp-navy.mud-button-root { background: #14243C !important; color: #F2DFA6 !important; border-radius: 10px !important; }
-    .fpp-page .mud-button-outlined { border-color: rgba(154,116,32,.4); color: #9A7420; border-radius: 9px; }
-    .fpp-page .mud-button-outlined.mud-button-outlined-error { border-color: #B33A3A; color: #B33A3A; }
-    .fpp-page .fpp-sfoot .mud-button-text { color: #7B8799; }
-    /* steps rail (vertical) */
-    .fpp-page .fpp-stepper { display: flex; flex-direction: column; align-items: stretch; background: #FFFDF8; border: 1px solid rgba(20,36,60,.10); border-radius: 16px; box-shadow: none; padding: 1.2rem 1.4rem; gap: 0; }
-    .fpp-page .fpp-stp { width: auto; text-align: right; display: grid; grid-template-columns: 38px 1fr; column-gap: .8rem; align-items: center; }
-    .fpp-page .fpp-stp-ball { grid-row: span 3; align-self: start; border: 1.5px solid #9A7420; color: #9A7420; background: #FFFDF8; }
-    .fpp-page .fpp-stp.on .fpp-stp-ball { background: #9A7420; border-color: #9A7420; color: #FFFDF8; box-shadow: 0 0 0 4px rgba(184,146,58,.18); }
-    .fpp-page .fpp-stp.done .fpp-stp-ball { background: #9A7420; color: #FFFDF8; }
-    .fpp-page .fpp-stp-t { margin-top: 0; font-size: .95rem; }
-    .fpp-page .fpp-conn { width: 0; height: 18px; flex: none; background: none; border-right: 1px solid rgba(154,116,32,.4); margin: 2px 18px 2px 0; }
-    /* step cards */
-    .fpp-page .fpp-stepcard { padding: 1.25rem 1.4rem; }
-    .fpp-page .fpp-num { border-radius: 50%; background: #9A7420; color: #FFFDF8; width: 32px; height: 32px; font-size: .95rem; }
-    .fpp-page .fpp-num.locked { background: #FFFDF8; border: 1.5px solid #7B8799; color: #7B8799; }
-    .fpp-page .fpp-card.fpp-step2 { background: transparent; border: 0; padding: 0; }
-    .fpp-page .fpp-card.fpp-step2::before { display: none; }
-    .fpp-page .fpp-step2 > .fpp-step-head { margin: 0 .2rem .3rem; }
-    .fpp-page .fpp-step2 > .fpp-lock-strip { margin-bottom: .6rem; }
-    .fpp-page .fpp-step2 .fpp-card { margin-top: 1.25rem; background: #FFFDF8; border-radius: 16px; }
-    .fpp-page .fpp-stepcard .fpp-card.fpp-panel { background: #FFFDF8; border-color: rgba(154,116,32,.35); }
-    .fpp-page .fpp-form { background: #FBF6EA; border: 1px solid rgba(154,116,32,.3); border-radius: 12px; }
-    .fpp-page .fpp-form .mud-input-outlined { background: #FFFDF8; }
-    .fpp-page .fpp-lock-strip, .fpp-page .fpp-alert { background: #F8EBCB; border: 1px solid rgba(165,106,0,.35); }
-    .fpp-page .fpp-mat.head, .fpp-page .fpp-line.head { background: transparent; color: #7B8799; }
-    .fpp-page .fpp-savebar { background: #0F1D33; border-top: 1px solid rgba(227,200,120,.4); color: #F3EAD3; border-radius: 14px 14px 0 0; margin: 0 -2rem; padding: 1rem 2rem; }
-    .fpp-page .fpp-savebar .fpp-gold.mud-button-root { background: linear-gradient(135deg, #F2DFA6, #D9B45F) !important; color: #0A1A2E !important; }
-    /* Gantt */
-    .fpp-gantt { background: #FBF6EA; border: 1px solid rgba(20,36,60,.10); border-radius: 12px; padding: .8rem 1rem; margin: .3rem 0 1rem; }
-    .fpp-g-scale { display: flex; justify-content: space-between; font-size: .72rem; color: #7B8799; border-bottom: 1px solid rgba(20,36,60,.10); padding-bottom: .35rem; margin-bottom: .2rem; margin-inline-start: 130px; }
-    .fpp-g-row { display: grid; grid-template-columns: 130px 1fr; align-items: center; min-height: 32px; font-size: .8rem; font-weight: 600; }
-    .fpp-g-track { position: relative; height: 32px; }
-    .fpp-g-bar { position: absolute; top: 8px; height: 16px; border-radius: 8px; border: 1px solid #9A7420; background: rgba(184,146,58,.14); overflow: hidden; }
-    .fpp-g-bar span { position: absolute; top: 0; bottom: 0; right: 0; background: linear-gradient(270deg, #B8923A, #9A7420); }
-    .fpp-g-bar.pend { border-style: dashed; background: transparent; }
-    .fpp-g-bar.late { border-color: #B33A3A; }
-    .fpp-g-today { position: absolute; top: 0; bottom: 0; width: 0; border-right: 1.5px dashed #B33A3A; }
-    /* Stage cards */
-    .fpp-page .fpp-stage-cards { gap: .8rem; }
-    .fpp-page .fpp-scard { border: 1px solid rgba(20,36,60,.10); border-radius: 14px; background: #FFFDF8; padding: 1rem 1.15rem; box-shadow: none; gap: .6rem; }
-    .fpp-page .fpp-scard.locked { background: #FBF6EA; border-inline-start: 1px solid rgba(20,36,60,.10); }
-    .fpp-page .fpp-scard-head { gap: .8rem; }
-    .fpp-page .fpp-scard-head strong { font-size: 1.05rem; font-weight: 800; }
-    .fpp-page .fpp-sbadge { width: 38px; height: 38px; border: 1.5px solid #9A7420; color: #9A7420; background: #FBF6EA; font-size: 1rem; }
-    .fpp-page .fpp-srows { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .55rem 1.25rem; flex-direction: unset; }
-    .fpp-page .fpp-srow { display: block; }
-    .fpp-page .fpp-srow b { display: block; flex: none; font-size: .7rem; color: #7B8799; font-weight: 600; }
-    .fpp-page .fpp-prog { background: rgba(20,36,60,.10); height: 5px; }
-    .fpp-page .fpp-prog span { background: linear-gradient(90deg, #B8923A, #9A7420); }
-    .fpp-page .fpp-pct { color: #46556C; }
-    .fpp-page .fpp-gate { display: block; background: #F8EBCB; color: #A56A00 !important; border-radius: 9px; padding: .4rem .75rem; font-size: .8rem; }
-    .fpp-page .fpp-sfoot { border-top: 1px solid rgba(20,36,60,.10); }
-    .fpp-page .fpp-unassigned { color: #B33A3A !important; }
-    /* Forms as modals: overlay wrapper added around each editor card */
-    .fpp-ovl { position: fixed; inset: 0; z-index: 1300; background: rgba(6,15,30,.55); display: flex; align-items: center; justify-content: center; padding: 1.5rem; }
-    .fpp-page .fpp-ovl .fpp-card.fpp-editor { width: min(780px, 100%); max-height: 88vh; overflow: auto; border: 1px solid rgba(154,116,32,.55); box-shadow: 0 24px 60px rgba(0,0,0,.4); margin: 0; }
-    /* ===== Font (loaded inside the page) ===== */
-    .fpp-page, .fpp-page *:not(.material-icons):not(.mud-icon-root):not(svg):not(path), .mud-dialog .mud-typography, .mud-dialog .mud-button-root, .mud-popover .mud-list-item, .mud-popover .mud-typography { font-family: var(--fpp-font) !important; }
-    /* ===== Form fields ===== */
-    .fpp-page .fpp-fields { gap: 1.1rem 1.2rem; }
-    .fpp-page .fpp-cap { font-size: .82rem; font-weight: 700; color: #14243C; margin-bottom: .4rem; }
-    .fpp-page .fpp-group-label { color: #9A7420; font-weight: 800; }
-    .fpp-page .mud-input-control { margin: 0; }
-    .fpp-page .mud-input.mud-input-outlined { background: #FFFDF8; border-radius: 10px; min-height: 46px; direction: rtl; }
-    .fpp-page .mud-input-outlined .mud-input-outlined-border { border-color: rgba(154,116,32,.42) !important; border-width: 1px; border-radius: 10px; transition: border-color .15s, box-shadow .15s; }
-    .fpp-page .mud-input-outlined:hover:not(.mud-disabled):not(.mud-focused) .mud-input-outlined-border { border-color: #9A7420 !important; }
-    .fpp-page .mud-input-outlined.mud-focused .mud-input-outlined-border { border-color: #9A7420 !important; border-width: 1.5px; }
-    .fpp-page .mud-input.mud-input-outlined.mud-focused { box-shadow: 0 0 0 3px rgba(184,146,58,.25); }
-    .fpp-page .mud-input-slot.mud-input-root-outlined { padding: 11px 14px; text-align: right; font-size: .92rem; color: #14243C; height: auto; min-height: 24px; }
-    .fpp-page .mud-input-slot::placeholder, .fpp-page textarea::placeholder { color: #9AA3B2; opacity: 1; }
-    .fpp-page textarea.mud-input-root-outlined { line-height: 1.7; }
-    .fpp-page .mud-input-label { color: #7B8799; font-weight: 600; font-size: .85rem; }
-    .fpp-page .mud-input-label.mud-focused, .fpp-page .mud-input-outlined.mud-focused ~ .mud-input-label { color: #9A7420; }
-    .fpp-page .mud-input-adornment, .fpp-page .mud-select .mud-icon-root, .fpp-page .mud-input-control .mud-icon-root { color: #9A7420; }
-    .fpp-page .mud-select-input .mud-input-slot { text-align: right; }
-    .fpp-page input[type=file] { width: 100%; background: #FFFDF8; border: 1px dashed rgba(154,116,32,.55); border-radius: 10px; padding: .55rem .7rem; font-size: .85rem; color: #46556C; }
-    .fpp-page input[type=file]::file-selector-button { margin-inline-end: .7rem; background: #14243C; color: #F2DFA6; border: 0; border-radius: 8px; padding: .35rem .9rem; font-weight: 700; cursor: pointer; font-family: inherit; }
-    .fpp-page .fpp-ovl .fpp-form { border: 0; background: transparent; padding: 0; margin-top: .4rem; }
-    .fpp-page .fpp-actions { border-top: 1px solid rgba(20,36,60,.10); margin-top: 1.1rem; padding-top: 1rem; gap: .6rem; }
-    .fpp-g-empty { text-align: center; color: #7B8799; font-size: .88rem; padding: 1.1rem .5rem; border: 1px dashed rgba(154,116,32,.4); border-radius: 10px; }
-    .fpp-g-undated { color: #9AA3B2; font-size: .72rem; line-height: 32px; }
-    /* ===== Compact header + top save bar ===== */
-    .fpp-page { gap: .75rem; padding-top: 1rem; }
-    .fpp-page .fpp-head { padding: .75rem 1.25rem; border-radius: 14px; }
-    .fpp-page .fpp-head::before { inset: 4px; border-radius: 10px; }
-    .fpp-page .fpp-head h1 { font-size: 1.3rem; margin: 0; }
-    .fpp-page .fpp-head p { margin: .1rem 0 0; font-size: .8rem; }
-    .fpp-page .fpp-head .fpp-mark { width: 34px; height: 34px; border-radius: 9px; }
-    .fpp-page .fpp-head .fpp-now { margin-top: .5rem !important; padding: .35rem .7rem; font-size: .85rem; }
-    .fpp-page .fpp-head .fpp-products { margin-top: .5rem; gap: .35rem; }
-    .fpp-page .fpp-head .fpp-p-chip { padding: .08rem .6rem; font-size: .75rem; }
-    .fpp-page .fpp-head-top { gap: 1rem; }
-    .fpp-page .fpp-kpis { gap: 1.2rem; align-self: center; }
-    .fpp-page .fpp-kpi { min-width: 3.2rem; }
-    .fpp-page .fpp-kpi b { font-size: 1.25rem; display: inline; }
-    .fpp-page .fpp-kpi span { display: block; font-size: .68rem; }
-    .fpp-page .fpp-deco { display: none; }
-    .fpp-page .fpp-savebar { position: sticky; top: .5rem; bottom: auto; z-index: 20; margin: 0; padding: .6rem 1.1rem; border-radius: 12px; border: 1px solid rgba(227,200,120,.4); box-shadow: 0 6px 18px rgba(15,29,51,.25); }
-    .fpp-page .fpp-sb-st > b { font-size: .88rem; }
-    .fpp-page .fpp-sb-st p { font-size: .76rem; margin: 0; }
-    /* ===== Smaller, lighter type + new controls ===== */
-    .fpp-page { font-size: 13px; line-height: 1.5; }
-    .fpp-page .fpp-head h1 { font-size: 1.05rem; font-weight: 700; }
-    .fpp-page .fpp-head p { font-size: .72rem; }
-    .fpp-page .fpp-head .fpp-now { font-size: .76rem; font-weight: 600 !important; }
-    .fpp-page .fpp-kpi b { font-size: 1rem; font-weight: 700; }
-    .fpp-page .fpp-kpi span { font-size: .62rem; }
-    .fpp-page .fpp-pill { font-size: .66rem; font-weight: 600; }
-    .fpp-page .fpp-card-title h2, .fpp-page .fpp-step-head h2 { font-size: .95rem; font-weight: 700; }
-    .fpp-page .fpp-card-title p, .fpp-page .fpp-quiet, .fpp-page .fpp-step-desc { font-size: .72rem; }
-    .fpp-page b, .fpp-page strong { font-weight: 600; }
-    .fpp-page .fpp-scard-head strong { font-size: .88rem; font-weight: 700; }
-    .fpp-page .fpp-srows { font-size: .76rem; gap: .4rem 1rem; }
-    .fpp-page .fpp-srow b { font-size: .64rem; font-weight: 500; }
-    .fpp-page .fpp-sbadge { width: 30px; height: 30px; font-size: .82rem; font-weight: 700; }
-    .fpp-page .fpp-scard { padding: .75rem .9rem; gap: .45rem; }
-    .fpp-page .mud-button-root { font-size: .72rem; font-weight: 600 !important; }
-    .fpp-page .mud-chip { font-size: .66rem; height: 22px; }
-    .fpp-page .fpp-cap { font-size: .72rem; font-weight: 600; }
-    .fpp-page .mud-input-slot.mud-input-root-outlined { font-size: .8rem; padding: 9px 12px; }
-    .fpp-page .mud-input.mud-input-outlined { min-height: 38px; }
-    .fpp-page .mud-input-label { font-size: .76rem; font-weight: 500; }
-    .fpp-page .fpp-gate { font-size: .72rem; font-weight: 500; }
-    .fpp-page .fpp-p-chip, .fpp-page .fpp-dchip { font-size: .68rem; }
-    .fpp-page .fpp-stp-t { font-size: .8rem; font-weight: 600; }
-    .fpp-page .fpp-stp-s, .fpp-page .fpp-lock-note { font-size: .66rem; }
-    .fpp-page .fpp-stp-ball { width: 30px; height: 30px; font-size: .82rem; }
-    .fpp-page .fpp-stp { grid-template-columns: 30px 1fr; }
-    .fpp-page .fpp-mat, .fpp-page .fpp-line, .fpp-page .fpp-person { font-size: .76rem; }
-    .fpp-page .fpp-gantt { font-size: .72rem; }
-    .fpp-g-row { font-size: .72rem; font-weight: 500; }
-    .fpp-page .fpp-sb-st > b { font-size: .8rem; font-weight: 600; }
-    .fpp-page .fpp-sb-st p { font-size: .7rem; }
-    .fpp-filters { display: flex; gap: .4rem; flex-wrap: wrap; margin: .1rem 0 .7rem; }
-    .fpp-fchip { font-family: var(--fpp-font); font-size: .7rem; font-weight: 600; border: 1px solid rgba(154,116,32,.4); background: #FFFDF8; color: #46556C; border-radius: 99px; padding: .2rem .8rem; cursor: pointer; }
-    .fpp-fchip.on { background: #14243C; color: #F2DFA6; border-color: #14243C; }
-    .fpp-g-click { cursor: pointer; }
-    .fpp-g-click:hover { filter: brightness(1.08); }
-    .fpp-next { font-family: var(--fpp-font); font-size: .72rem; font-weight: 600; color: #F2DFA6; background: rgba(227,200,120,.12); border: 1px solid rgba(227,200,120,.45); border-radius: 99px; padding: .3rem .9rem; cursor: pointer; white-space: nowrap; }
-    .fpp-sb-todo { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
-    .fpp-sb-todo span { font-size: .64rem; color: #FFC96B; border: 1px solid rgba(255,201,107,.4); border-radius: 99px; padding: 0 .55rem; }
-    .fpp-more .mud-icon-button { color: #9A7420; border: 1px solid rgba(154,116,32,.4); border-radius: 8px; }
-    .fpp-mi-del { color: #B33A3A; }
-    .mud-popover .mud-list-item { font-size: .8rem; }
-    @@media (max-width: 1100px) {
-        .fpp-grid { grid-template-columns: 1fr; }
-        .fpp-page .fpp-srows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .fpp-kpis { margin-inline-start: 0; }
-    }
+/* ===== fpp design layer — دفتر التشغيل ===== */
+.fpp-page{
+  --navy:#04263C; --navy2:#072E47; --gold:#E2C58A; --gold2:#C9A961;
+  --ink:#14243C; --ink2:#46556C; --muted:#7B8799; --line:#E5D9BE;
+  --cream:#F6F0E3; --panel:#FFFDF8;
+  background:var(--cream); color:var(--ink);
+  font-family:'Tajawal',Tahoma,'Segoe UI',Arial,sans-serif;
+  font-variant-numeric:tabular-nums;
+  padding:16px 20px 26px; border-radius:0; box-shadow:none;
+}
+.fpp-page *{box-sizing:border-box}
+.fpp-page .mud-button-root{font-family:inherit}
+.fpp-page .mud-typography{font-family:inherit}
+.fpp-page,.fpp-page *:not(.material-icons):not(.mud-icon-root):not(svg):not(path),
+.mud-dialog,.mud-dialog *:not(.material-icons):not(.mud-icon-root):not(svg):not(path),
+.mud-popover,.mud-popover *:not(.material-icons):not(.mud-icon-root):not(svg):not(path){
+  font-family:'Tajawal',Tahoma,'Segoe UI',Arial,sans-serif!important;
+}
 
-    /* ===== برنامج شاشة الخطة: زر المراحل، بطاقات الحقائق، شريط الحفظ، الحوار ===== */
-    .fpp-page .fpp-savebar { top: calc(var(--mud-appbar-height, 64px) + .5rem); }
-    .fpp-page .fpp-gold.mud-button-root:disabled,
-    .fpp-page .fpp-savebar .fpp-gold.mud-button-root:disabled {
-        background: var(--mud-palette-action-disabled-background) !important;
-        color: var(--mud-palette-action-disabled) !important;
-        box-shadow: none !important;
-        cursor: not-allowed;
-    }
-    .fpp-step-actions { margin-inline-start: auto; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
-    .fpp-step-actions .mud-button-root { min-height: 40px; }
-    .fpp-page .fpp-srows { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: .5rem; }
-    .fpp-page .fpp-srow {
-        display: block; background: var(--mud-palette-background);
-        border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: .5rem .65rem;
-    }
-    .fpp-page .fpp-srow b {
-        display: block; font-size: .7rem; font-weight: 800;
-        color: var(--mud-palette-text-secondary); margin-bottom: .15rem;
-    }
-    .fpp-page .fpp-srow span { color: var(--mud-palette-text-primary); font-size: .86rem; line-height: 1.5; }
-    .fpp-page .fpp-sfoot .mud-button-root { min-height: 40px; }
-    .fpp-page .fpp-dist-btn.mud-button-root {
-        border-color: var(--gold-border); color: var(--gold-dark); font-weight: 700;
-    }
-    .fpp-type-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .35rem 0 .6rem; }
-    .fpp-avatar {
-        width: 38px; height: 38px; border-radius: 50%; flex: 0 0 auto;
-        display: grid; place-items: center; font-weight: 800;
-        background: var(--gold-subtle); color: var(--gold-dark);
-        border: 1px solid var(--gold-border);
-    }
-    .fpp-invite-fields .fpp-cap { min-height: 1.25rem; }
-    .fpp-names-dialog .mud-dialog {
-        background: var(--mud-palette-surface);
-        color: var(--mud-palette-text-primary);
-    }
-    .fpp-names-dialog .fpp-name-row { padding-top: .8rem; }
-    .fpp-names-dialog .mud-input-label {
-        background: var(--mud-palette-surface);
-        padding: 0 .3rem;
-    }
-    .fpp-names-dialog .fpp-name-txt { font-weight: 800; min-width: 8rem; }
-    @@media (max-width: 1100px) {
-        .fpp-page .fpp-srows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .fpp-page .fpp-savebar { top: calc(var(--mud-appbar-height, 56px) + .35rem); }
-    }
+/* ---------- 1. الشريط العلوي ---------- */
+.fpp-head.fpp-head-detail{
+  position:relative; background:linear-gradient(180deg,var(--navy) 0%,var(--navy2) 100%);
+  color:#fff; border:0; border-radius:12px; padding:14px 20px 12px; margin:0 0 12px;
+  box-shadow:0 2px 14px rgba(20,36,60,.16); overflow:hidden;
+}
+.fpp-head-detail .fpp-head-top{display:flex;align-items:flex-start;justify-content:space-between;gap:26px}
+.fpp-head-detail .fpp-id{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.fpp-head-detail .fpp-mark{
+  width:30px;height:30px;border-radius:8px;display:grid;place-items:center;flex:0 0 auto;
+  background:rgba(226,197,138,.10); border:1px solid rgba(226,197,138,.42); color:var(--gold);
+}
+.fpp-head-detail .fpp-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fpp-head-detail h1{margin:0;font-size:1.9rem;line-height:1.25;font-weight:700;color:#fff}
+.fpp-head-detail .fpp-cust{color:var(--gold);font-weight:700}
+.fpp-head-detail .fpp-info{color:#8FA2BA}
+.fpp-head-detail .fpp-pill{
+  font-size:.74rem;font-weight:700;padding:2px 9px;border-radius:99px;line-height:1.7;
+  background:rgba(226,197,138,.14); border:1px solid rgba(226,197,138,.5); color:#F3E4BE;
+}
+.fpp-head-detail .fpp-pill.warn{background:rgba(199,127,26,.18);border-color:rgba(226,170,90,.55);color:#F6D9A6}
+.fpp-head-detail p{margin:4px 0 0;font-size:.85rem;color:#A8B8CC}
+.fpp-head-detail p b{color:#E7EEF7;font-weight:600}
+.fpp-head-detail .fpp-kpis{display:flex;align-items:flex-end;gap:26px;flex:0 0 auto;padding-top:2px}
+.fpp-head-detail .fpp-kpi{text-align:center}
+.fpp-head-detail .fpp-kpi b{display:block;font-size:1.9rem;line-height:1;font-weight:700;color:var(--gold)}
+.fpp-head-detail .fpp-kpi span{display:block;font-size:.75rem;color:#9FB0C4;margin-top:4px;white-space:nowrap}
+.fpp-head-detail .fpp-actions{display:flex;flex-direction:column;gap:6px;flex:0 0 auto}
+.fpp-head-detail .fpp-actions .mud-button-root.fpp-ghost{
+  border:1px solid rgba(226,197,138,.42)!important;color:var(--gold)!important;
+  background:transparent!important;font-size:.875rem;height:26px;min-height:26px;border-radius:6px;
+  padding:0 12px;text-transform:none;
+}
+.fpp-head-detail .fpp-actions .mud-button-root.fpp-ghost:hover{background:rgba(226,197,138,.10)!important}
+.fpp-head-detail .fpp-now{
+  margin:9px 0 0;padding-top:8px;font-size:.85rem;color:#8FA2BA;
+  border-top:1px solid rgba(226,197,138,.18);
+}
+.fpp-head-detail .fpp-now.wait{color:#EFD9A6}
+.fpp-head-detail .fpp-products{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
+.fpp-head-detail .fpp-products-lbl{font-size:.8rem;color:#8FA2BA;letter-spacing:.06em}
+.fpp-head-detail .fpp-p-chip{
+  font-size:.8rem;color:#F3E4BE;background:rgba(226,197,138,.12);
+  border:1px solid rgba(226,197,138,.34);border-radius:99px;padding:1px 8px;
+}
+.fpp-head-detail .fpp-deco{
+  position:absolute;inset-inline:0;bottom:0;height:2px;margin:0;
+  background:linear-gradient(90deg,transparent,var(--gold) 16%,var(--gold2) 50%,var(--gold) 84%,transparent);
+}
+.fpp-head-detail .fpp-deco i,.fpp-head-detail .fpp-deco u{display:none}
+
+/* ---------- 2. شريط الحالة ---------- */
+.fpp-page .fpp-savebar{
+  position:sticky; top:.5rem; z-index:20;
+  display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
+  background:var(--panel); border:1px solid var(--line); border-radius:10px;
+  padding:9px 14px; margin:0 0 12px; color:var(--ink);
+  box-shadow:0 1px 3px rgba(20,36,60,.06);
+}
+.fpp-savebar .fpp-sb-st{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-width:0}
+.fpp-savebar .fpp-sb-st>b{font-size:.95rem;font-weight:700;color:var(--ink)}
+.fpp-savebar .fpp-sb-st>p{margin:0;font-size:.8rem;color:var(--muted)}
+.fpp-savebar .fpp-sb-st>p b{color:#8A5A00;font-weight:700}
+.fpp-savebar .fpp-sb-todo{display:flex;gap:5px;flex-wrap:wrap}
+.fpp-savebar .fpp-sb-todo span{
+  font-size:.64rem;padding:2px 8px;border-radius:99px;background:#FBF0D7;color:#8A5A00;
+  border:1px solid #EBD9AE;white-space:nowrap;
+}
+.fpp-savebar .fpp-next{
+  font-family:inherit;font-size:.72rem;color:#8A6A22;background:#FBF4E4;
+  border:1px solid rgba(201,169,97,.5);border-radius:99px;padding:3px 10px;cursor:pointer;
+}
+.fpp-savebar .mud-button-root.fpp-gold{
+  background:linear-gradient(180deg,#0B3452,var(--navy))!important;color:#F1E3BE!important;
+  border:1px solid var(--navy)!important;font-size:.875rem;font-weight:700;height:30px;min-height:30px;
+  border-radius:7px;padding:0 16px;text-transform:none;box-shadow:none!important;
+}
+.fpp-savebar .mud-button-root.fpp-gold:disabled{opacity:.45}
+
+/* ---------- 3. الشبكة ---------- */
+.fpp-page .fpp-grid{display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:14px;align-items:start}
+.fpp-page .fpp-main,.fpp-page .fpp-side{display:flex;flex-direction:column;gap:12px;min-width:0}
+
+/* ---------- 4. الكروت ---------- */
+.fpp-page .fpp-card{
+  background:var(--panel); border:1px solid var(--line); border-radius:10px;
+  box-shadow:none; overflow:hidden;
+}
+.fpp-page .fpp-stepcard{padding:0}
+.fpp-page .fpp-stepcard>.fpp-card{border:0;border-radius:0;border-top:1px solid rgba(226,197,138,.32);margin:0}
+.fpp-step-head{
+  display:flex;align-items:center;gap:10px;padding:7px 14px;
+  background:linear-gradient(180deg,#FFFDF8,#FCF8EE);border-bottom:1px solid rgba(226,197,138,.4);
+}
+.fpp-step-head>div{min-width:0;flex:1}
+.fpp-step-head h2{margin:0;font-size:1.12rem;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px}
+.fpp-step-head p,.fpp-step-head small{margin:2px 0 0;font-size:.82rem;color:var(--muted)}
+.fpp-step-head .fpp-num{
+  width:28px;height:28px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  background:var(--navy);color:var(--gold);font-size:.95rem;font-weight:700;
+}
+.fpp-step-head .fpp-num.locked{background:#EFE7D4;color:#9A8A6A}
+.fpp-step-actions{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.fpp-step-actions .mud-button-root{font-size:.875rem;height:28px;min-height:28px;border-radius:6px;text-transform:none}
+.fpp-step-actions .mud-button-root.fpp-gold{
+  background:linear-gradient(180deg,#0B3452,var(--navy))!important;color:#F1E3BE!important;
+  border:1px solid var(--navy)!important;font-weight:700;box-shadow:none!important;
+}
+.fpp-card-title{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding:9px 14px;border-bottom:1px solid rgba(226,197,138,.4);
+  background:linear-gradient(180deg,#FFFDF8,#FCF8EE);
+}
+.fpp-card-title h2{margin:0;font-size:1.12rem;font-weight:700;color:var(--ink);display:flex;align-items:center;gap:6px}
+.fpp-card-title .fpp-hint{font-size:.8rem;color:#8A6A22;text-decoration:none;border-bottom:1px dotted rgba(201,169,97,.7)}
+.fpp-h-ic{color:var(--gold2);font-size:1rem!important}
+.fpp-lock-strip{
+  margin:0;padding:7px 14px;font-size:.84rem;color:#8A5A00;background:#FBF0D7;
+  border-bottom:1px solid #EBD9AE;
+}
+.fpp-quiet{font-size:.86rem;color:var(--muted)}
+.fpp-empty{padding:16px;text-align:center;font-size:.88rem;color:var(--muted)}
+
+/* ---------- 5. فلاتر المراحل ---------- */
+.fpp-page .fpp-filters{display:flex;gap:6px;flex-wrap:wrap;padding:9px 14px 7px}
+.fpp-page .fpp-fchip{
+  font-family:inherit;font-size:.8rem;padding:3px 10px;border-radius:99px;cursor:pointer;
+  background:#FFFDF8;border:1px solid var(--line);color:var(--ink2);
+}
+.fpp-page .fpp-fchip.on{background:var(--navy);border-color:var(--navy);color:var(--gold);font-weight:700}
+
+/* ---------- 6. الخط الزمني ---------- */
+.fpp-page .fpp-gantt{
+  background:transparent;border:0;border-radius:0;padding:6px 14px 8px;margin:0;
+}
+.fpp-page .fpp-g-scale{
+  display:flex;justify-content:space-between;font-size:.72rem;color:#8A7B5C;
+  padding:0 116px 5px 0;border-bottom:1px solid var(--line);margin-bottom:0;
+}
+.fpp-page .fpp-g-row{
+  display:flex;align-items:center;height:26px;
+  border-bottom:1px solid rgba(229,217,190,.38);
+}
+.fpp-page .fpp-g-row:nth-child(even){background:rgba(229,217,190,.10)}
+.fpp-page .fpp-g-row:last-child{border-bottom:0}
+.fpp-page .fpp-g-name{
+  width:116px;flex:0 0 116px;font-size:.8rem;line-height:1.15;color:var(--ink2);text-align:right;
+  padding-left:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.fpp-page .fpp-g-track{
+  position:relative;flex:1;height:26px;
+  background-image:linear-gradient(90deg,rgba(201,169,97,.16) 1px,transparent 1px);
+  background-size:25% 100%;
+}
+.fpp-page .fpp-g-bar{
+  position:absolute;top:9px;height:8px;border-radius:4px;border:0;z-index:2;
+  background:linear-gradient(90deg,var(--gold),var(--gold2));
+}
+.fpp-page .fpp-g-bar>span{position:absolute;inset-block:0;right:0;background:#9A7420;border-radius:4px}
+.fpp-page .fpp-g-bar.pend{background:rgba(226,197,138,.6);border:1px solid var(--gold2)}
+.fpp-page .fpp-g-bar.late{background:#B3402A}
+.fpp-page .fpp-g-today{position:absolute;top:0;bottom:0;width:1.5px;background:#B3402A;opacity:.55;z-index:1}
+.fpp-page .fpp-g-undated{
+  position:absolute;top:50%;transform:translateY(-50%);right:8px;z-index:3;
+  font-size:.72rem;line-height:18px;height:19px;color:#A99B7C;white-space:nowrap;
+  max-width:calc(100% - 20px);overflow:hidden;text-overflow:ellipsis;
+  background:#FFFDF8;border:1px dashed rgba(201,169,97,.5);border-radius:99px;padding:0 8px;
+}
+.fpp-page .fpp-g-empty{font-size:.88rem;color:var(--muted);padding:6px 0}
+
+/* ---------- 7. جدول المراحل ---------- */
+.fpp-page .fpp-stage-cards{display:flex;flex-direction:column;border-top:1px solid rgba(226,197,138,.32)}
+.fpp-page .fpp-scard{
+  display:grid;grid-template-columns:240px minmax(0,1fr);
+  grid-template-areas:"head rows" "extra extra" "foot foot";
+  gap:2px 12px;padding:5px 14px 6px;
+  background:transparent;border:0;border-bottom:1px solid rgba(229,217,190,.55);
+  border-radius:0;box-shadow:none;
+}
+.fpp-page .fpp-scard:last-child{border-bottom:0}
+.fpp-page .fpp-scard.locked{background:#FDFAF3;border-inline-start:0}
+.fpp-page .fpp-scard-head{
+  grid-area:head;display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;align-content:center;
+}
+.fpp-page .fpp-scard-head strong{font-size:1.05rem;font-weight:700;color:var(--ink)}
+.fpp-page .fpp-sbadge{
+  width:26px;height:26px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  background:var(--navy);color:var(--gold);font-size:1rem;font-weight:700;
+}
+.fpp-page .fpp-schips{display:flex;gap:2px;flex-wrap:wrap;width:100%;line-height:1}
+.fpp-page .fpp-schips .mud-chip{
+  height:21px!important;min-height:21px!important;font-size:.8125rem!important;
+  padding:0 5px!important;border-radius:99px!important;margin:0!important;
+}
+.fpp-page .fpp-schips .mud-chip .mud-chip-content{height:21px;line-height:21px;font-size:.8125rem}
+.fpp-page .fpp-srows{
+  grid-area:rows;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0 12px;align-items:center;
+}
+.fpp-page .fpp-srow{display:flex;flex-direction:column;gap:1px;min-width:0}
+.fpp-page .fpp-srow b{font-size:.7rem;letter-spacing:.05em;color:#A99B7C;font-weight:600;line-height:1.35}
+.fpp-page .fpp-srow span{
+  font-size:.86rem;color:var(--ink);white-space:normal;overflow:hidden;line-height:1.35;
+}
+.fpp-page .fpp-srow span.num{font-variant-numeric:tabular-nums;font-size:.86rem;color:var(--ink2)}
+.fpp-page .fpp-unassigned{color:#B3402A!important;display:flex;align-items:center;gap:3px}
+.fpp-page .fpp-unassigned .mud-icon-root{font-size:1rem!important}
+.fpp-page .fpp-scard>*:not(.fpp-scard-head):not(.fpp-srows):not(.fpp-sfoot){grid-column:1/-1}
+.fpp-page .fpp-prog-row{display:flex;align-items:center;gap:8px}
+.fpp-page .fpp-prog{flex:1;height:5px;border-radius:3px;background:#F0E8D5;overflow:hidden}
+.fpp-page .fpp-prog>span{display:block;height:100%;background:linear-gradient(90deg,var(--gold),var(--gold2))}
+.fpp-page .fpp-pct{font-size:.74rem;color:#8A7B5C}
+.fpp-page .fpp-sdist{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:1px}
+.fpp-page .fpp-sdist-lbl{font-size:.76rem;color:#A99B7C;letter-spacing:.06em}
+.fpp-page .fpp-dchip{
+  font-size:.78rem;color:#8A6A22;background:#FBF4E4;border:1px solid rgba(201,169,97,.4);
+  border-radius:99px;padding:0 7px;line-height:19px;
+}
+.fpp-page .fpp-gate{
+  display:inline-block;font-size:.8rem;color:#8A5A00;background:#FBF0D7;border:1px solid #EBD9AE;
+  border-radius:5px;padding:1px 7px;
+}
+.fpp-page .fpp-sfoot{
+  grid-area:foot;display:flex;align-items:center;gap:3px;flex-wrap:wrap;
+  padding-top:3px;border-top:0;
+}
+.fpp-page .fpp-sfoot .mud-button-root{
+  font-size:.8rem;height:25px;min-height:25px;padding:0 7px;border-radius:5px;text-transform:none;
+  letter-spacing:0;
+}
+.fpp-page .fpp-sfoot .mud-button-root .mud-icon-root{font-size:1rem!important}
+.fpp-page .fpp-sfoot .mud-button-root.fpp-gold{
+  background:linear-gradient(180deg,#0B3452,var(--navy))!important;color:#F1E3BE!important;
+  border:1px solid var(--navy)!important;font-weight:700;box-shadow:none!important;
+}
+.fpp-page .fpp-sfoot .mud-button-outlined{
+  border-color:var(--line)!important;color:var(--ink2)!important;
+}
+
+/* ---------- 8. الفورمات ---------- */
+.fpp-page .fpp-form .fpp-field-label{font-size:.75rem;color:#A99B7C;font-weight:600;letter-spacing:.05em;margin-bottom:3px;display:block}
+.fpp-page .fpp-form .fpp-field-box{display:flex;align-items:center;gap:6px;min-height:32px;padding:0 8px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.fpp-page .fpp-form .fpp-field-icon{color:var(--gold2);font-size:1.15rem!important}
+.fpp-page .fpp-form .mud-input{margin:0;font-size:.92rem}
+.fpp-page .fpp-form .mud-input-control{height:32px;margin:0}
+.fpp-page .fpp-form .mud-input-control>.mud-input-control-input-container>div.mud-input.mud-input-outlined{border:0!important;height:32px}
+.fpp-page .fpp-form .mud-input-slot{font-size:.92rem;color:var(--ink);font-weight:600;padding:0}
+.fpp-page .fpp-form .mud-input-label{font-size:.85rem!important;color:#A99B7C!important}
+.fpp-page .fpp-form .mud-select .mud-input{margin:0}
+.fpp-page .fpp-form>.fpp-fields{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px}
+.fpp-page .fpp-form .fpp-col-2{flex:0 0 calc(25% - 6px)}
+.fpp-page .fpp-form .fpp-col-4{flex:0 0 calc(33.333% - 5.4px)}
+.fpp-page .fpp-form .fpp-col-6{flex:0 0 calc(50% - 4px)}
+.fpp-page .fpp-form .fpp-col-12{flex:0 0 100%}
+.fpp-page .fpp-form .fpp-actions{display:flex;gap:8px;flex-wrap:wrap;padding:9px 14px 11px;border-top:1px solid rgba(226,197,138,.32)}
+.fpp-page .fpp-form .fpp-actions .mud-button-root{font-size:.875rem;height:30px;min-height:30px;border-radius:6px;text-transform:none}
+.fpp-page .fpp-form .fpp-actions .mud-button-root.fpp-gold{
+  background:linear-gradient(180deg,#0B3452,var(--navy))!important;color:#F1E3BE!important;
+  border:1px solid var(--navy)!important;font-weight:700;box-shadow:none!important;
+}
+.fpp-page .fpp-live{display:flex;flex-direction:column;justify-content:center;height:36px;padding:0 9px;border:1px solid rgba(201,169,97,.7);border-radius:6px;background:#FDF7E8}
+.fpp-page .fpp-live span{display:none}
+.fpp-page .fpp-live strong{font-size:1rem;color:#7A5B12;font-weight:700;line-height:1.15}
+.fpp-page .fpp-live small{font-size:.68rem;color:#A99B7C;line-height:1.15}
+
+/* ---------- 8b. الخامات ---------- */
+.fpp-page .fpp-mat{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:10px 14px}
+.fpp-page .fpp-mat-row,.fpp-page .fpp-mat-item{
+  border:1px solid var(--line);border-radius:7px;background:#fff;padding:6px 9px;font-size:.92rem;
+}
+.fpp-page .fpp-fields,.fpp-page .fpp-form .fpp-fields{padding:10px 14px}
+.fpp-page .fpp-form>.fpp-actions{padding:9px 14px 12px}
+
+/* ---------- 9. العمود الجانبي ---------- */
+.fpp-page .fpp-stepper{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 13px 9px;display:flex;flex-direction:column}
+.fpp-page .fpp-stp{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:9px;row-gap:1px;align-items:center}
+.fpp-page .fpp-stp-ball{
+  width:22px;height:22px;border-radius:50%;display:grid;place-items:center;grid-row:1;
+  background:#FFFDF8;border:1px solid rgba(201,169,97,.6);color:#9A7420;font-size:1rem;font-weight:700;
+}
+.fpp-page .fpp-stp.done .fpp-stp-ball{background:#F2E6C9;border-color:#D9BE7E;color:#8A6A22}
+.fpp-page .fpp-stp.on .fpp-stp-ball{background:var(--navy);border-color:var(--navy);color:var(--gold)}
+.fpp-page .fpp-stp-t{font-size:.95rem;font-weight:700;color:var(--ink);line-height:1.35}
+.fpp-page .fpp-stp-s{grid-column:2;font-size:.74rem;color:var(--muted);line-height:1.4}
+.fpp-page .fpp-conn{width:1px;height:7px;background:rgba(201,169,97,.45);margin-right:9.5px}
+.fpp-page .fpp-side .fpp-card{border-radius:10px}
+.fpp-page .fpp-side .fpp-card-title{padding:8px 12px}
+.fpp-page .fpp-side .fpp-card-title h2{font-size:1.12rem}
+.fpp-page .fpp-steps{display:flex;flex-direction:column;gap:0;padding:4px 12px 8px;margin:0;list-style:none}
+.fpp-page .fpp-steps li{
+  display:flex;align-items:flex-start;gap:9px;min-height:0;padding:7px 0;border:0;
+  position:relative;
+}
+.fpp-page .fpp-steps li:not(:last-child):before{
+  content:'';position:absolute;right:9px;top:26px;bottom:-2px;width:1px;background:rgba(201,169,97,.45);
+}
+.fpp-page .fpp-steps li b{
+  width:22px;height:22px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  background:#FFFDF8;border:1px solid rgba(201,169,97,.6);color:#9A7420;font-size:.78rem;
+}
+.fpp-page .fpp-steps li.on b{background:var(--navy);border-color:var(--navy);color:var(--gold)}
+.fpp-page .fpp-steps li.done b{background:#F2E6C9;border-color:#D9BE7E;color:#8A6A22}
+.fpp-page .fpp-steps li span{font-size:.86rem;font-weight:700;color:var(--ink);line-height:1.35;display:block}
+.fpp-page .fpp-steps li small{font-size:.72rem;color:var(--muted);display:block;line-height:1.4}
+.fpp-page .fpp-person{display:flex;align-items:center;gap:8px;padding:5px 12px}
+.fpp-page .fpp-person .mud-avatar,.fpp-page .fpp-person .fpp-av{background:var(--navy);color:var(--gold)}
+.fpp-page .fpp-panel{background:#FFFDF8}
+.fpp-page .fpp-sb-st b,.fpp-page .fpp-ink{color:var(--ink)}
+.fpp-page .fpp-muted{color:var(--muted)}
+
+/* ---------- 10. النوافذ ---------- */
+.fpp-page .fpp-ovl{background:rgba(4,38,60,.55)}
+.fpp-page .fpp-ovl .fpp-card.fpp-editor{
+  width:min(820px,100%);max-height:88vh;overflow:auto;
+  border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:0;
+  box-shadow:0 24px 60px rgba(20,36,60,.32);
+}
+.fpp-page .fpp-editor .fpp-card-title{
+  position:sticky;top:0;z-index:2;
+  background:linear-gradient(180deg,var(--navy),var(--navy2));border-bottom:2px solid var(--gold2);
+  padding:11px 16px 10px;display:block;
+}
+.fpp-page .fpp-editor .fpp-card-title h2{font-size:1.15rem;color:#fff;font-weight:700;display:block}
+.fpp-page .fpp-editor .fpp-card-title p{margin:3px 0 0;font-size:.8rem;color:#A8B8CC}
+.fpp-page .fpp-editor .fpp-form{background:transparent;border:0;padding:13px 16px 14px;margin:0}
+.fpp-page .fpp-editor .fpp-fields{display:flex;flex-wrap:wrap;gap:10px;padding:0}
+.fpp-page .fpp-editor .fpp-col-2{flex:0 0 calc(25% - 7.5px)}
+.fpp-page .fpp-editor .fpp-col-4{flex:0 0 calc(33.333% - 7px)}
+.fpp-page .fpp-editor .fpp-col-6{flex:0 0 calc(50% - 5px)}
+.fpp-page .fpp-editor .fpp-col-12{flex:0 0 100%}
+.fpp-page .fpp-editor .fpp-col-2:has(.fpp-live){flex:0 0 calc(25% - 7.5px)}
+.fpp-page .fpp-field-label{
+  display:block;font-size:.75rem;font-weight:600;color:#8A7B5C;letter-spacing:.07em;margin-bottom:4px;
+}
+.fpp-page .fpp-field-box{
+  display:flex;align-items:center;gap:7px;min-height:34px;padding:0 9px;
+  border:1px solid var(--line);border-radius:7px;background:#fff;
+}
+.fpp-page .fpp-field-box .fpp-field-icon{color:var(--gold2);font-size:1.15rem!important;flex:0 0 auto}
+.fpp-page .fpp-field-box .mud-input-control{margin:0}
+.fpp-page .fpp-field-box .mud-input{margin:0;font-size:.92rem}
+.fpp-page .fpp-field-box .mud-input-outlined{border:0!important}
+.fpp-page .fpp-field-box .mud-input-slot{font-size:.92rem;color:var(--ink);font-weight:600}
+.fpp-page .fpp-live{
+  display:flex;flex-direction:column;justify-content:center;height:34px;padding:0 10px;
+  border:1px solid rgba(201,169,97,.75);border-radius:7px;background:#FDF7E8;
+}
+.fpp-page .fpp-live span{display:none}
+.fpp-page .fpp-live strong{font-size:1rem;color:#7A5B12;font-weight:700;line-height:1.2}
+.fpp-page .fpp-live small{font-size:.68rem;color:#A99B7C;line-height:1.2}
+.fpp-page .fpp-editor .fpp-actions{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:13px;padding-top:11px;
+  border-top:1px solid rgba(226,197,138,.42);
+}
+.fpp-page .fpp-editor .fpp-actions .mud-button-root{font-size:.875rem;height:32px;min-height:32px;border-radius:7px;text-transform:none}
+.fpp-page .fpp-editor .fpp-actions .mud-button-root.fpp-gold{
+  background:linear-gradient(180deg,#0B3452,var(--navy))!important;color:#F1E3BE!important;
+  border:1px solid var(--navy)!important;font-weight:700;box-shadow:none!important;
+}
+
+/* ---------- 11. نافذة إدارة المراحل ---------- */
+.fpp-names-dialog .mud-dialog{
+  width:min(960px,96vw)!important;max-width:none!important;border-radius:12px!important;
+  border:1px solid var(--line,#E5D9BE);overflow:hidden;box-shadow:0 24px 60px rgba(20,36,60,.32);
+}
+.fpp-names-dialog .mud-dialog-title{
+  padding:0!important;border:0!important;
+  background:linear-gradient(180deg,#04263C,#072E47);border-bottom:2px solid #C9A961!important;
+}
+.fpp-names-dialog .fpp-names-head{display:flex;align-items:center;gap:10px;padding:11px 16px 10px}
+.fpp-names-dialog .fpp-names-head-icon{
+  width:28px;height:28px;border-radius:7px;display:grid;place-items:center;flex:0 0 auto;
+  background:rgba(226,197,138,.12);border:1px solid rgba(226,197,138,.45);color:#E2C58A;
+}
+.fpp-names-dialog .fpp-names-title{
+  font-size:1.25rem!important;font-weight:700!important;color:#fff!important;line-height:1.3!important;
+}
+.fpp-names-dialog .fpp-names-subtitle{display:block;font-size:.8rem;color:#A8B8CC;margin-top:2px}
+.fpp-names-dialog .mud-dialog-content{padding:10px 16px 6px!important;background:#FFFDF8}
+.fpp-names-dialog .fpp-names-grid{display:flex;flex-direction:column;gap:0}
+.fpp-names-dialog .fpp-stage-card{
+  display:grid;grid-template-columns:196px minmax(0,1fr);align-items:center;gap:12px;
+  padding:6px 0;border:0;border-bottom:1px solid rgba(229,217,190,.6);background:transparent;
+  border-radius:0;box-shadow:none;
+}
+.fpp-names-dialog .fpp-stage-card:last-child{border-bottom:0}
+.fpp-names-dialog .fpp-stage-card-head{display:flex;align-items:center;gap:6px;padding:0;border:0;background:transparent}
+.fpp-names-dialog .fpp-stage-num{
+  width:24px;height:24px;border-radius:50%;display:grid;place-items:center;flex:0 0 auto;
+  background:#04263C;color:#E2C58A;font-size:.8rem;font-weight:700;
+}
+.fpp-names-dialog .fpp-stage-name{font-size:.98rem;font-weight:700;color:#14243C}
+.fpp-names-dialog .fpp-stage-chip{
+  font-size:.72rem;color:#8A6A22;background:#FBF4E4;border:1px solid rgba(201,169,97,.45);
+  border-radius:99px;padding:1px 6px;
+}
+.fpp-names-dialog .fpp-names-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.fpp-names-dialog .fpp-field{display:flex;align-items:center;gap:8px;min-width:0}
+.fpp-names-dialog .fpp-field-label{
+  font-size:.75rem;color:#A99B7C;font-weight:600;letter-spacing:.05em;margin:0;white-space:nowrap;flex:0 0 auto;
+}
+.fpp-names-dialog .fpp-field-box{
+  flex:1 1 0;min-width:0;overflow:hidden;display:flex;align-items:center;gap:6px;min-height:34px;padding:0 8px;
+  border:1px solid #E5D9BE;border-radius:6px;background:#fff;
+}
+.fpp-names-dialog .fpp-field-icon{color:#C9A961;font-size:1.15rem!important}
+.fpp-names-dialog .fpp-field-box .mud-input{margin:0;font-size:.92rem}
+.fpp-names-dialog .fpp-field-box .mud-input-slot{font-size:.92rem;color:#14243C;font-weight:600}
+.fpp-names-dialog .fpp-names-note{
+  font-size:.82rem;color:#8A7B5C;background:#FBF0D7;border:1px solid #EBD9AE;border-radius:7px;
+  padding:6px 10px;margin:8px 0 4px;
+}
+.fpp-names-dialog .mud-dialog-actions{
+  padding:8px 16px!important;border-top:1px solid rgba(226,197,138,.42)!important;background:#FCF8EE;
+  justify-content:flex-start!important;
+}
+.fpp-names-dialog .fpp-names-close{
+  border-color:#E5D9BE!important;color:#46556C!important;font-size:.875rem;height:34px;min-height:34px;
+  border-radius:7px;text-transform:none;
+}
+
+/* ---------- 12. متفرقات ---------- */
+.fpp-page .fpp-actions .mud-button-root,.fpp-page .fpp-step-actions .mud-button-root{text-transform:none}
+.fpp-page .mud-input-outlined .mud-input-outlined-border{border-color:var(--line)!important}
+
+.fpp-page .fpp-alert,.fpp-page .mud-alert-root{border-radius:7px;font-size:.84rem;padding:6px 10px}
+.fpp-page .mud-alert-root .mud-alert-message{font-size:.84rem}
+.fpp-page .fpp-loading{display:grid;place-items:center;padding:60px}
+
+@@media (max-width:1180px){
+  .fpp-page .fpp-grid{grid-template-columns:minmax(0,1fr)}
+  .fpp-page .fpp-scard{grid-template-columns:1fr;grid-template-areas:"head" "rows" "extra" "foot"}
+  .fpp-page .fpp-srows{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+
+/* ---------- 13. أساسيات مطلوبة (النافذة والمكوّنات) ---------- */
+.fpp-page .fpp-ovl{
+  position:fixed;inset:0;z-index:1300;display:flex;align-items:center;justify-content:center;
+  padding:20px;background:rgba(4,38,60,.55);
+}
+.fpp-page .fpp-g-click{cursor:pointer}
+.fpp-page .fpp-g-body{padding:0}
+.fpp-page .fpp-cap{font-size:.82rem;color:#A99B7C;letter-spacing:.06em;font-weight:600}
+.fpp-page .fpp-fold-btn{
+  display:inline-flex;align-items:center;gap:4px;font-family:inherit;font-size:.8rem;cursor:pointer;
+  background:transparent;border:1px solid var(--line);border-radius:99px;color:var(--ink2);padding:2px 9px;
+}
+.fpp-page .fpp-avatar{
+  width:24px;height:24px;border-radius:50%;background:var(--navy);color:var(--gold);
+  display:grid;place-items:center;font-size:.82rem;font-weight:700;flex:0 0 auto;
+}
+.fpp-page .fpp-people{display:flex;flex-direction:column;gap:5px;padding:8px 12px}
+.fpp-page .fpp-group-label{font-size:.8rem;color:#A99B7C;letter-spacing:.08em;font-weight:600;padding:6px 12px 1px}
+.fpp-page .fpp-step-desc{font-size:.82rem;color:var(--muted);margin:2px 0 0;line-height:1.5}
+.fpp-page .fpp-sample-boxes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:9px 14px}
+.fpp-page .fpp-sample-box{
+  border:1px dashed rgba(201,169,97,.6);border-radius:8px;padding:8px 10px;background:#FDFAF3;
+  font-size:.85rem;color:var(--ink2);
+}
+.fpp-page .fpp-sample{padding-bottom:6px}
+.fpp-page .fpp-dist-btn{font-size:.8rem}
+
+/* ---------- 14. حقول النوافذ: عنوان فوق الصندوق ---------- */
+.fpp-page .fpp-editor .fpp-field{display:block}
+.fpp-page .fpp-editor .fpp-field-label{
+  display:block;position:static;margin:0 0 4px;padding:0;background:none;
+  font-size:.75rem;line-height:1.25;color:#8A7B5C;font-weight:600;letter-spacing:.05em;
+}
+.fpp-page .fpp-editor .fpp-field-box{min-height:38px;border-radius:7px}
+.fpp-page .fpp-form .mud-input-control{margin:11px 0 0}
+.fpp-page .fpp-form .mud-input.mud-input-outlined{height:38px;min-height:38px;border-radius:7px;background:#fff}
+.fpp-page .fpp-form .mud-input-outlined .mud-input-outlined-border{border-color:var(--line)!important;border-radius:7px!important}
+.fpp-page .fpp-form .mud-input-outlined .mud-input-slot{font-size:.92rem;font-weight:600;color:var(--ink);padding:0 10px;height:38px}
+.fpp-page .fpp-form .mud-input-label-outlined{
+  position:absolute;top:-15px;right:10px;left:auto;z-index:2;
+  transform:none!important;font-size:.85rem!important;line-height:1.25!important;
+  color:#8A7B5C!important;background:#fff;padding:0 4px;
+}
+.fpp-page .fpp-form .mud-input-control-input-container{height:38px}
+.fpp-page .fpp-editor .fpp-fields{gap:14px 12px}
+.fpp-page .fpp-editor .fpp-col-2:has(.fpp-live){flex:1 1 auto}
+.fpp-page .fpp-editor .fpp-col-2{flex:1 1 auto}
+.fpp-page .fpp-editor .fpp-live{
+  position:relative;margin-top:11px;height:38px;padding:0 10px;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+}
+.fpp-page .fpp-editor .fpp-live small{
+  position:absolute;top:-15px;right:10px;background:#FFFDF8;padding:0 4px;
+  font-size:.75rem;line-height:1.25;color:#8A7B5C;font-weight:600;letter-spacing:.05em;
+}
+.fpp-page .fpp-editor .fpp-live strong{font-size:1rem;color:#7A5B12;font-weight:700;line-height:1}
+.fpp-page .fpp-form .mud-input-adornment{margin-inline-start:5px}
+
+/* ---------- 15. جدول إدارة المراحل: عنوان فوق كل خلية ---------- */
+.fpp-names-dialog .fpp-names-fields{flex:1 1 auto;min-width:0;display:grid;grid-template-columns:1.05fr .8fr 1.5fr;gap:10px;overflow:hidden}
+.fpp-names-dialog .fpp-field{display:block;min-width:0}
+.fpp-names-dialog .fpp-field-label{
+  display:block;text-align:right;white-space:nowrap;font-size:.75rem;line-height:1.25;
+  color:#8A7B5C;font-weight:600;margin:0 0 4px;
+}
+.fpp-names-dialog .fpp-field-box{min-width:0;overflow:hidden;min-height:30px}
+.fpp-names-dialog .fpp-field-box .mud-input:before,
+.fpp-names-dialog .fpp-field-box .mud-input:after,
+.fpp-names-dialog .fpp-field-box .mud-input-underline:before,
+.fpp-names-dialog .fpp-field-box .mud-input-underline:after{display:none!important;border:0!important;background:none!important}
+.fpp-names-dialog .fpp-field-box .mud-input,
+.fpp-names-dialog .fpp-field-box .mud-input-control,
+.fpp-names-dialog .fpp-field-box .mud-select{min-width:0;width:100%;margin:0}
+.fpp-names-dialog .fpp-field-box .mud-input-slot{
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;font-variant-numeric:tabular-nums;
+}
+.fpp-names-dialog .fpp-names-grid{overflow-x:hidden}
+.fpp-names-dialog .fpp-stage-card{overflow:hidden}
 </style>
 
 @code {
@@ -1775,6 +1986,10 @@ else
     private List<ProductionCarpentryLineComponent> _pickerComponents = new();
     private HashSet<int> _pickedComponentIds = new();
     private List<CarpentryOverlap> _overlaps = new();
+    private Dictionary<int, StageStartMode> _startModes = new();
+    private List<CarpentryOverlap> _runningCarpentry = new();
+    private string _startMode = "Manual";
+    private int? _startRefId;
     private Dictionary<string, int?> _typeDays = new();
     private string? _overlapChoice;
     private string? _overlapNote;
@@ -2126,6 +2341,8 @@ else
             await LoadPlanSampleImagesAsync();
             var ids = _stages.Select(s => s.StageId).ToList();
             _deps = ids.Count == 0 ? new() : await Db.ProductionStageDependencies.AsNoTracking().Where(d => ids.Contains(d.StageId)).ToListAsync();
+            try { _startModes = await Schedule.StartModesAsync(_plan.PlanId); } catch { _startModes = new(); }
+            try { _runningCarpentry = await Schedule.RunningCarpentryAsync(OrderId); } catch { _runningCarpentry = new(); }
             _issues = ids.Count == 0 ? new() : await Db.ProductionMaterialIssues.AsNoTracking().Where(i => ids.Contains(i.StageId)).ToListAsync();
             _excuses = ids.Count == 0 ? new() : await Db.ProductionExcuses.AsNoTracking().Where(e => ids.Contains(e.StageId)).ToListAsync();
             _dateRequests = ids.Count == 0 ? new() : await Db.ProductionStageDateRequests.AsNoTracking().Where(r => ids.Contains(r.StageId)).ToListAsync();
@@ -2641,7 +2858,7 @@ else
                     PlanId = plan.PlanId,
                     StageName = row.Name,
                     StageKind = IsCarpentryName(row.Name) ? "Carpentry" : null,
-                    DurationDays = 0,
+                    DurationDays = row.StandardDays is > 0 ? row.StandardDays.Value : 0,
                     Status = "Pending",
                     QualityStatus = "Pending",
                     WorkerUserId = defaultWorker?.UserId,
@@ -2668,7 +2885,7 @@ else
             {
                 foreach (var stage in addedStages.Where(st => st.WorkerUserId is > 0))
                     await NotifyUserAsync(stage.WorkerUserId, "تعيين مرحلة", $"{_number}: عُيّنت مسؤولًا عن مرحلة {stage.StageName}. اكتب تاريخ البداية وتاريخ النهاية. السقف {_due:yyyy/MM/dd}.");
-                Snackbar.Add($"نزلت {addedStages.Count} مرحلة بترتيبها ومسؤوليها الافتراضيين. اختر مسؤول الجودة لكل مرحلة من بطاقتها.", Severity.Success);
+                Snackbar.Add($"نزلت {addedStages.Count} مرحلة بترتيبها ومسؤوليها الافتراضيين ومددها. اختر مسؤول الجودة لكل مرحلة من بطاقتها.", Severity.Success);
             }
             _seen = -1;
             await LoadAsync();
@@ -3052,11 +3269,15 @@ else
         _assignStageId = null;
         _noteStageId = null;
         _overlaps.Clear();
+        var savedMode = _startModes.TryGetValue(stageId, out var sm) ? sm : null;
+        _startMode = savedMode?.Mode is "After" or "With" ? savedMode.Mode : "Manual";
+        _startRefId = savedMode?.RefStageId;
         _changeStart = stage.PlannedStart ?? FloorStart(stageId) ?? _anchor;
         _changeEnd = stage.PlannedEnd;
         _durationDays = stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
             ? InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value)
             : stage.DurationDays > 0 ? stage.DurationDays : null;
+        ApplyStartModeToEditor(stageId);
         RecalcEndFromDays();
         _changeReason = "";
         await RefreshOverlapsAsync();
@@ -3079,14 +3300,184 @@ else
     private async Task OnEndChanged(DateTime? value)
     {
         _changeEnd = value;
+        if (_changeStart.HasValue && _changeEnd.HasValue && _changeEnd.Value.Date >= _changeStart.Value.Date)
+            _durationDays = InclusiveDays(_changeStart.Value, _changeEnd.Value);
         await RefreshOverlapsAsync();
     }
 
     private void RecalcEndFromDays()
     {
         if (_changeStart.HasValue && _durationDays is > 0)
-            _changeEnd = _changeStart.Value.Date.AddDays(_durationDays.Value - 1);
+            _changeEnd = EndFromStart(_changeStart.Value, _durationDays.Value);
     }
+    // ===== حساب المواعيد: مكان واحد لكل الرياضيات =====
+    // الأيام شاملة دائمًا: النهاية = البداية + المدة − 1.
+    // «بعد انتهاء مرحلة»: البداية = نهاية المرجعية + يوم واحد.
+    // «مع مرحلة»: البداية = بداية المرجعية نفسها.
+    private static DateTime EndFromStart(DateTime start, int days) => start.Date.AddDays(Math.Max(1, days) - 1);
+
+    private string? StartModeText(int stageId)
+    {
+        if (!_startModes.TryGetValue(stageId, out var mode) || mode.Mode is not ("After" or "With") || mode.RefStageId is not > 0)
+            return null;
+        var refName = _stages.FirstOrDefault(x => x.StageId == mode.RefStageId.Value)?.StageName;
+        if (string.IsNullOrWhiteSpace(refName)) return null;
+        return mode.Mode == "After" ? $"تبدأ بعد انتهاء: {refName}" : $"تبدأ مع: {refName}";
+    }
+
+    private DateTime? LinkedStart(string mode, int? refStageId)
+    {
+        if (mode is not ("After" or "With") || refStageId is not > 0) return null;
+        var reference = _stages.FirstOrDefault(x => x.StageId == refStageId.Value);
+        if (reference == null) return null;
+        return mode == "After"
+            ? reference.PlannedEnd?.Date.AddDays(1)
+            : reference.PlannedStart?.Date;
+    }
+
+    private void ApplyStartModeToEditor(int stageId)
+    {
+        var linked = LinkedStart(_startMode, _startRefId);
+        if (linked.HasValue) _changeStart = linked.Value;
+    }
+
+    private async Task OnStartModeChanged(string value)
+    {
+        _startMode = value;
+        if (_startMode == "Manual") _startRefId = null;
+        if (_dateStageId is int stageId) ApplyStartModeToEditor(stageId);
+        RecalcEndFromDays();
+        await RefreshOverlapsAsync();
+    }
+
+    private async Task OnStartRefChanged(int? value)
+    {
+        _startRefId = value;
+        if (_dateStageId is int stageId) ApplyStartModeToEditor(stageId);
+        RecalcEndFromDays();
+        await RefreshOverlapsAsync();
+    }
+
+    // منع الدورات: مرحلة بعد أخرى بعد الأولى لا تُحفظ أبدًا.
+    private bool ValidateStartMode(int stageId, out string error)
+    {
+        error = "";
+        if (_startMode == "Manual") return true;
+        if (_startRefId is not > 0)
+        {
+            error = "اختر المرحلة المرجعية لطريقة البدء.";
+            return false;
+        }
+        if (_startRefId.Value == stageId)
+        {
+            error = "لا تبدأ المرحلة بعد نفسها أو مع نفسها.";
+            return false;
+        }
+        var seen = new HashSet<int> { stageId };
+        var cursor = _startRefId.Value;
+        while (true)
+        {
+            if (!seen.Add(cursor))
+            {
+                error = "طريقة البدء تصنع دورة بين المراحل؛ غيّر المرحلة المرجعية.";
+                return false;
+            }
+            if (!_startModes.TryGetValue(cursor, out var next) || next.Mode is not ("After" or "With") || next.RefStageId is not > 0)
+                break;
+            cursor = next.RefStageId.Value;
+        }
+        if (!LinkedStart(_startMode, _startRefId).HasValue)
+        {
+            var refName = _stages.FirstOrDefault(x => x.StageId == _startRefId.Value)?.StageName ?? "المرجعية";
+            error = $"حدد مواعيد مرحلة {refName} أولًا، ثم اربط بداية هذه المرحلة بها.";
+            return false;
+        }
+        return true;
+    }
+
+    private async Task PersistStartModeAsync(int stageId)
+    {
+        // في طلب تغيير التاريخ (خطة محفوظة بلا صلاحية مباشرة) لا تتغير
+        // طريقة البدء؛ يغيّرها مدير الإنتاج أو مدير المصنع مباشرة.
+        if (_saved && !_canEditDuration) return;
+        var result = await Schedule.SaveStartModeAsync(stageId, _startMode, _startRefId);
+        if (!result.Ok)
+        {
+            Snackbar.Add(result.Message, Severity.Warning);
+            return;
+        }
+        if (_startMode == "Manual") _startModes.Remove(stageId);
+        else _startModes[stageId] = new StageStartMode { Mode = _startMode, RefStageId = _startRefId };
+    }
+
+    // إعادة حساب المراحل المرتبطة بعد أي تغيير في مواعيد مرحلة:
+    // تتسلسل حتى تستقر، بحد أقصى عدد المراحل، والدورات مستحيلة بالتحقق.
+    // النجارة هي المرساة: تعديل بدايتها أو مدتها يحرّك كل المراحل.
+    // المرتبطة بطريقة بدء تُعاد حساباتها، واليدوية التي تبدأ من بداية
+    // النجارة فصاعدًا تنزاح بمقدار حركة نهاية النجارة نفسه حفاظًا على
+    // فجوتها أو تداخلها كما هو. ما انتهى قبل النجارة لا يُمسّ.
+    private async Task CascadeDependentsAsync(int planId, int carpentryDeltaDays = 0, DateTime? carpentryOldStart = null)
+    {
+        if (_startModes.Count == 0 && carpentryDeltaDays == 0) return;
+        var stages = await Db.ProductionStages.Where(x => x.PlanId == planId).ToListAsync();
+        var byId = stages.ToDictionary(x => x.StageId);
+        var changed = new List<ProductionStage>();
+        if (carpentryDeltaDays != 0 && carpentryOldStart.HasValue)
+        {
+            foreach (var stage in stages)
+            {
+                if (IsCarpentry(stage)) continue;
+                if (_startModes.TryGetValue(stage.StageId, out var linked)
+                    && linked.Mode is "After" or "With") continue;
+                if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue) continue;
+                if (stage.PlannedStart.Value.Date < carpentryOldStart.Value.Date) continue;
+                stage.PlannedStart = stage.PlannedStart.Value.Date.AddDays(carpentryDeltaDays);
+                stage.PlannedEnd = stage.PlannedEnd.Value.Date.AddDays(carpentryDeltaDays);
+                stage.DatesSetBy = ActorName;
+                stage.DatesSetAt = DateTime.Now;
+                if (!changed.Contains(stage)) changed.Add(stage);
+            }
+        }
+        for (var pass = 0; pass < stages.Count; pass++)
+        {
+            var moved = false;
+            foreach (var stage in stages)
+            {
+                if (!_startModes.TryGetValue(stage.StageId, out var mode)
+                    || mode.Mode is not ("After" or "With") || mode.RefStageId is not > 0
+                    || !byId.TryGetValue(mode.RefStageId.Value, out var reference))
+                    continue;
+                var start = mode.Mode == "After"
+                    ? reference.PlannedEnd?.Date.AddDays(1)
+                    : reference.PlannedStart?.Date;
+                if (!start.HasValue) continue;
+                var days = stage.DurationDays > 0
+                    ? stage.DurationDays
+                    : stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue
+                        ? InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value)
+                        : 0;
+                if (days <= 0) continue;
+                var end = EndFromStart(start.Value, days);
+                if (stage.PlannedStart?.Date == start.Value && stage.PlannedEnd?.Date == end) continue;
+                stage.PlannedStart = start.Value;
+                stage.PlannedEnd = end;
+                stage.DurationDays = days;
+                stage.DatesSetBy = ActorName;
+                stage.DatesSetAt = DateTime.Now;
+                if (!changed.Contains(stage)) changed.Add(stage);
+                moved = true;
+            }
+            if (!moved) break;
+        }
+        if (changed.Count == 0) return;
+        await Db.SaveChangesAsync();
+        foreach (var stage in changed)
+            await NotifyStandardOverrunAsync(stage);
+        Snackbar.Add(carpentryDeltaDays != 0
+            ? $"حرّكت النجارة {changed.Count} مرحلة معها حفاظًا على علاقاتها."
+            : $"تحدّثت مواعيد {changed.Count} مرحلة مرتبطة تلقائيًا.", Severity.Info);
+    }
+
 
     private async Task SetStageDates(int stageId)
     {
@@ -3098,6 +3489,12 @@ else
         }
         var current = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (current == null || (current.WorkerUserId != _userId && !_canDateProxy)) return;
+        if (!ValidateStartMode(stageId, out var modeError))
+        {
+            Snackbar.Add(modeError, Severity.Warning);
+            return;
+        }
+        ApplyStartModeToEditor(stageId);
         RecalcEndFromDays();
         if (!_changeStart.HasValue || !_changeEnd.HasValue)
         {
@@ -3115,6 +3512,7 @@ else
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
             if (stage == null) return;
             var oldEnd = stage.PlannedEnd;
+            var oldStart = stage.PlannedStart;
             stage.PlannedStart = _changeStart.Value.Date;
             stage.PlannedEnd = _changeEnd.Value.Date;
             stage.DurationDays = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
@@ -3122,6 +3520,11 @@ else
             stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
+            await PersistStartModeAsync(stageId);
+            if (_plan != null)
+                await CascadeDependentsAsync(_plan.PlanId,
+                    IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days : 0,
+                    IsCarpentry(stage) ? oldStart : null);
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
@@ -3642,6 +4045,7 @@ else
             request.DecidedBy = _userName;
             request.DecidedAt = DateTime.Now;
             var oldEnd = stage.PlannedEnd;
+            var oldStart = stage.PlannedStart;
             if (approve)
             {
                 stage.PlannedStart = request.NewStart.Date;
@@ -3650,6 +4054,11 @@ else
             }
             await Db.SaveChangesAsync();
             if (approve) await NotifyStandardOverrunAsync(stage);
+            if (approve && _plan != null)
+                await CascadeDependentsAsync(_plan.PlanId,
+                    IsCarpentry(stage) && oldEnd.HasValue && stage.PlannedEnd.HasValue
+                        ? (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days : 0,
+                    IsCarpentry(stage) ? oldStart : null);
             if (approve && IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
@@ -4284,6 +4693,12 @@ else
             Snackbar.Add("اكتب سبب التغيير.", Severity.Warning);
             return;
         }
+        if (!ValidateStartMode(stageId, out var modeError))
+        {
+            Snackbar.Add(modeError, Severity.Warning);
+            return;
+        }
+        ApplyStartModeToEditor(stageId);
         RecalcEndFromDays();
         if (!_changeStart.HasValue || !_changeEnd.HasValue)
         {
@@ -4301,6 +4716,7 @@ else
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
             if (stage == null) return;
             var oldEnd = stage.PlannedEnd;
+            var oldStart = stage.PlannedStart;
             if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue)
             {
                 Db.ProductionStageDateRequests.Add(new ProductionStageDateRequest
@@ -4325,6 +4741,11 @@ else
             stage.DatesSetAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
+            await PersistStartModeAsync(stageId);
+            if (_plan != null)
+                await CascadeDependentsAsync(_plan.PlanId,
+                    IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd!.Value.Date - oldEnd.Value.Date).Days : 0,
+                    IsCarpentry(stage) ? oldStart : null);
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
@@ -4400,6 +4821,23 @@ else
     {
         if (picked) _pickedComponentIds.Add(componentId);
         else _pickedComponentIds.Remove(componentId);
+    }
+
+    private void OnLineTypeChanged(string typeCode)
+    {
+        _lineTypeCode = typeCode;
+        _pickedComponentIds.Clear();
+    }
+
+    private void OpenNamesDialog()
+    {
+        if (!_isAdmin) return;
+        _namesDialogOpen = true;
+    }
+
+    private void OnNamesDialogVisibleChanged(bool visible)
+    {
+        _namesDialogOpen = visible && _isAdmin;
     }
 
     private bool ComponentTakenElsewhere(int componentId)

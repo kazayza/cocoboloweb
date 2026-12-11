@@ -268,12 +268,15 @@ public class ProductionStageScheduleService
             .Where(c => c.ProductId == productId && c.ComponentId > 0)
             .OrderBy(c => c.ComponentId)
             .ToListAsync();
-        return rows.Select(c => new ProductionCarpentryLineComponent
+        // One row per component: duplicate ProductComponents rows for the same
+        // ComponentId made every duplicate appear chosen when one was picked.
+        // The component travels with its full quantity, so quantities are summed.
+        return rows.GroupBy(c => c.ComponentId).Select(g => new ProductionCarpentryLineComponent
         {
             LineId = 0,
-            ComponentId = c.ComponentId,
-            ComponentName = c.ComponentName ?? "",
-            Quantity = c.Quantity <= 0 ? 1 : c.Quantity
+            ComponentId = g.Key,
+            ComponentName = g.First().ComponentName ?? "",
+            Quantity = g.Sum(c => c.Quantity <= 0 ? 1 : c.Quantity)
         }).ToList();
     }
 
@@ -301,6 +304,87 @@ public class ProductionStageScheduleService
                 Start = stage.PlannedStart!.Value,
                 End = stage.PlannedEnd!.Value,
                 Started = stage.Status == "Started" || stage.ActualStart != null
+            }).ToListAsync();
+        return rows.GroupBy(r => r.OrderId).Select(g => g.First()).OrderBy(r => r.End).ToList();
+    }
+
+    // طريقة بدء المرحلة (Manual/After/With) ومرحلتها المرجعية.
+    // قراءة وكتابة خام خلف حارس الأعمدة: قبل تشغيل السكربت تبقى كل
+    // المراحل يدوية ولا ينكسر تحميل الصفحة.
+    public async Task<Dictionary<int, StageStartMode>> StartModesAsync(int planId)
+    {
+        var result = new Dictionary<int, StageStartMode>();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnReadyAsync(db, "ProductionStages", "StartMode")
+            || !await ColumnReadyAsync(db, "ProductionStages", "StartRefStageId"))
+            return result;
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT StageId, StartMode, StartRefStageId FROM dbo.ProductionStages WHERE PlanId = @planId AND StartMode IS NOT NULL";
+            var parameter = cmd.CreateParameter();
+            parameter.ParameterName = "@planId";
+            parameter.Value = planId;
+            cmd.Parameters.Add(parameter);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                result[reader.GetInt32(0)] = new StageStartMode
+                {
+                    Mode = reader.IsDBNull(1) ? "Manual" : reader.GetString(1),
+                    RefStageId = reader.IsDBNull(2) ? null : reader.GetInt32(2)
+                };
+            }
+        }
+        finally
+        {
+            if (opened) await connection.CloseAsync();
+        }
+        return result;
+    }
+
+    public async Task<(bool Ok, string Message)> SaveStartModeAsync(int stageId, string mode, int? refStageId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnReadyAsync(db, "ProductionStages", "StartMode")
+            || !await ColumnReadyAsync(db, "ProductionStages", "StartRefStageId"))
+            return mode == "Manual"
+                ? (true, "")
+                : (false, "شغّل سكربت ProductionStageStartMode.sql أولًا لتفعيل طرق البدء المرتبطة بمرحلة أخرى.");
+        await ExecAsync(db,
+            "UPDATE dbo.ProductionStages SET StartMode = @mode, StartRefStageId = @ref WHERE StageId = @id",
+            ("@mode", mode == "Manual" ? DBNull.Value : mode),
+            ("@ref", mode == "Manual" || refStageId is not > 0 ? DBNull.Value : refStageId.Value),
+            ("@id", stageId));
+        return (true, "");
+    }
+
+    // نجارة شغالة فعلًا لأمر آخر الآن (بدأت ولم تنتهِ)، للتحذير فقط.
+    public async Task<List<CarpentryOverlap>> RunningCarpentryAsync(int orderId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await ColumnReadyAsync(db, "ProductionStages", "StageKind")) return new();
+        var rows = await (
+            from stage in db.ProductionStages.AsNoTracking()
+            join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+            join order in db.ExecutionOrders.AsNoTracking() on plan.ExecutionOrderId equals order.ExecutionOrderId
+            join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+            join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+            where plan.ExecutionOrderId != orderId
+                && (stage.StageKind == "Carpentry" || stage.StageName == "نجارة")
+                && stage.Status == "Started"
+                && stage.ActualEnd == null
+            select new CarpentryOverlap
+            {
+                OrderId = plan.ExecutionOrderId,
+                Number = "EXE-" + plan.ExecutionOrderId.ToString("D5"),
+                Customer = party.PartyName ?? "عميل",
+                Start = stage.ActualStart ?? stage.PlannedStart ?? DateTime.Today,
+                End = stage.PlannedEnd ?? DateTime.Today,
+                Started = true
             }).ToListAsync();
         return rows.GroupBy(r => r.OrderId).Select(g => g.First()).OrderBy(r => r.End).ToList();
     }
@@ -1000,4 +1084,10 @@ public sealed class CarpentryOverlap
     public DateTime Start { get; set; }
     public DateTime End { get; set; }
     public bool Started { get; set; }
+}
+
+public sealed class StageStartMode
+{
+    public string Mode { get; set; } = "Manual";
+    public int? RefStageId { get; set; }
 }
