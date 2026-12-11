@@ -1,0 +1,362 @@
+@page "/production/job-order-sheet"
+@using Microsoft.EntityFrameworkCore
+@using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.Services
+@using Cocobolo.JobOrderSheet
+@inject IDbContextFactory<db24804Context> DbFactory
+@inject ISpecService SpecService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+@inject ISnackbar Snackbar
+@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+
+<PageTitle>أمر تشغيل</PageTitle>
+@* The sheet stylesheet is scoped to this page on purpose: it carries @page { size: 540pt 780pt },
+   which must never reach any other printout. Rendering it here means it exists only while this page is on screen. *@
+@if (!string.IsNullOrEmpty(_sheetCss))
+{
+    <style>@((MarkupString)_sheetCss)</style>
+}
+
+@if (_loading)
+{
+    <div style="display:flex;justify-content:center;padding:3rem;">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+    </div>
+}
+else if (_model == null || _model.Pages.Count == 0)
+{
+    <div class="jos-empty">
+        <MudText Typo="Typo.body1">لا توجد صفحات للطباعة. اختر فاتورة ومنتجات أولًا.</MudText>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="EditSelection">اختيار الفاتورة والمنتجات</MudButton>
+    </div>
+}
+else
+{
+    <div class="jos-wrap">
+        <div class="jos-toolbar no-print">
+            <div class="jos-tb-title">
+                <strong>أمر تشغيل</strong>
+                <span>@_model.CustomerName</span>
+                @if (!string.IsNullOrWhiteSpace(_invoiceRef))
+                {
+                    <span class="dot">·</span><span>@_invoiceRef</span>
+                }
+                <span class="dot">·</span><span>@_model.Pages.Count صفحة</span>
+            </div>
+            <div class="jos-tb-actions">
+                <button type="button" class="jos-btn gold" @onclick="PrintNow">طباعة</button>
+                <button type="button" class="jos-btn" @onclick="SavePdf">حفظ PDF</button>
+                <button type="button" class="jos-btn" @onclick="EditSelection">تعديل الاختيار</button>
+            </div>
+        </div>
+
+        <div class="jos-body">
+            <aside class="jos-rail no-print">
+                @for (var i = 0; i < _model.Pages.Count; i++)
+                {
+                    var index = i;
+                    <button type="button" class="jos-rail-btn @(_current == index ? "on" : "")" @onclick="() => SelectPage(index)">
+                        <b>@(index + 1)</b>
+                        <span>@PageLabel(_model.Pages[index])</span>
+                    </button>
+                }
+            </aside>
+
+            <div class="jos-stage">
+                <div class="jos-zoom">
+                    @if (_pageModel != null)
+                    {
+                        <JobOrderSheet Model="_pageModel" />
+                    }
+                </div>
+            </div>
+        </div>
+
+        <div class="jos-print-only">
+            <JobOrderSheet Model="_model" />
+        </div>
+    </div>
+}
+
+<style>
+    .jos-wrap { background: #EDE7D9; min-height: 100%; padding: 0 0 2rem; }
+    .jos-toolbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; background: #fff; border-bottom: 3px solid #D4AF37; padding: .7rem 1rem; box-shadow: 0 2px 10px rgba(10,22,40,.06); }
+    .jos-tb-title { display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; color: #0A1628; font-size: .95rem; }
+    .jos-tb-title strong { font-weight: 900; }
+    .jos-tb-title .dot { color: #94a3b8; }
+    .jos-tb-actions { margin-inline-start: auto; display: flex; gap: .5rem; flex-wrap: wrap; }
+    .jos-btn { border: 1px solid #D9E0EB; background: #fff; color: #0A1628; border-radius: 10px; padding: .45rem 1.1rem; font-weight: 800; font-size: .85rem; cursor: pointer; font-family: inherit; }
+    .jos-btn:hover { border-color: #D4AF37; }
+    .jos-btn.gold { border: 0; background: linear-gradient(135deg,#C29B2E,#D4AF37); box-shadow: 0 6px 16px rgba(212,175,55,.3); }
+    .jos-body { display: grid; grid-template-columns: 190px minmax(0,1fr); gap: 1rem; padding: 1rem; align-items: start; }
+    .jos-rail { display: flex; flex-direction: column; gap: .4rem; position: sticky; top: 1rem; }
+    .jos-rail-btn { display: flex; align-items: center; gap: .55rem; text-align: start; background: #fff; border: 1px solid #E4E9F2; border-radius: 10px; padding: .45rem .6rem; cursor: pointer; font-family: inherit; font-size: .78rem; color: #0A1628; }
+    .jos-rail-btn b { width: 22px; height: 22px; flex: none; border-radius: 50%; background: #0A1628; color: #D4AF37; display: flex; align-items: center; justify-content: center; font-size: .72rem; }
+    .jos-rail-btn.on { border-color: #D4AF37; box-shadow: inset -3px 0 0 #D4AF37; }
+    .jos-stage { background: #E4DCCB; border-radius: 14px; padding: 1.2rem; display: flex; justify-content: center; overflow: auto; }
+    .jos-zoom { zoom: .82; box-shadow: 0 18px 40px rgba(10,22,40,.18); }
+    .jos-empty { display: grid; gap: 1rem; justify-items: center; padding: 3rem 1rem; }
+    .jos-print-only { display: none; }
+
+    @@media print {
+        .jos-wrap { background: #fff; padding: 0; }
+        .jos-toolbar, .jos-body { display: none !important; }
+        .jos-print-only { display: block !important; }
+    }
+</style>
+
+@code {
+    [Parameter, SupplyParameterFromQuery(Name = "invoice")] public int? InvoiceId { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "products")] public string? Products { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "party")] public int? PartyId { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "print")] public int? PrintFlag { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "pdf")] public int? PdfFlag { get; set; }
+
+    private bool _loading = true;
+    private SheetModel? _model;
+    private SheetModel? _pageModel;
+    private int _current;
+    private string? _invoiceRef;
+    private int _resolvedPartyId;
+    private bool _printPending;
+    private bool _pdfBusy;
+    private string _sheetCss = "";
+
+    protected override void OnInitialized()
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(Env.WebRootPath ?? "wwwroot", "css", "job-order-sheet.css");
+            if (System.IO.File.Exists(path)) _sheetCss = System.IO.File.ReadAllText(path);
+        }
+        catch { _sheetCss = ""; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        if (auth.User.Identity?.IsAuthenticated != true)
+        {
+            Navigation.NavigateTo($"/login?ReturnUrl={Uri.EscapeDataString(Navigation.ToBaseRelativePath(Navigation.Uri))}", replace: false);
+            return;
+        }
+        await LoadAsync();
+        if (PrintFlag == 1 && _model != null && _model.Pages.Count > 0)
+        {
+            if (PdfFlag == 1)
+            _printPending = true;
+        }
+    }
+
+    // JS interop only works after the component is interactive, so the print dialog fires here, not in OnParametersSet.
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_printPending) return;
+        _printPending = false;
+        await Task.Delay(300);
+        await DownloadPdfAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var ids = (Products ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => int.TryParse(x, out var v) ? v : 0)
+                .Where(v => v > 0)
+                .Distinct()
+                .ToList();
+
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var partyId = PartyId ?? 0;
+
+            if (InvoiceId is int invoiceId && invoiceId > 0)
+            {
+                _invoiceRef = await db.Transactions.AsNoTracking()
+                    .Where(t => t.TransactionId == invoiceId)
+                    .Select(t => t.ReferenceNumber)
+                    .FirstOrDefaultAsync();
+                if (ids.Count == 0)
+                {
+                    ids = await db.TransactionDetails.AsNoTracking()
+                        .Where(d => d.TransactionId == invoiceId)
+                        .Select(d => d.ProductId)
+                        .Distinct()
+                        .ToListAsync();
+                }
+                if (partyId <= 0)
+                {
+                    partyId = await db.Transactions.AsNoTracking()
+                        .Where(t => t.TransactionId == invoiceId)
+                        .Select(t => t.PartyId)
+                        .FirstOrDefaultAsync();
+                }
+            }
+
+            _resolvedPartyId = partyId;
+
+            if (ids.Count == 0)
+            {
+                _model = null;
+                return;
+            }
+
+            _model = await JobOrderSheetBuilder.BuildAsync(db, SpecService, new JobOrderSheetRequest
+            {
+                PartyId = partyId,
+                InvoiceId = InvoiceId,
+                ProductIds = ids
+            });
+            _current = 0;
+            BuildPageModel();
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void BuildPageModel()
+    {
+        if (_model == null || _model.Pages.Count == 0)
+        {
+            _pageModel = null;
+            return;
+        }
+        var index = Math.Clamp(_current, 0, _model.Pages.Count - 1);
+        _pageModel = new SheetModel
+        {
+            CustomerName = _model.CustomerName,
+            DeliveryAddress = _model.DeliveryAddress,
+            DeliveryDate = _model.DeliveryDate,
+            ReceiveAddress = _model.ReceiveAddress,
+            ClientNameLatin = _model.ClientNameLatin,
+            EngineerName = _model.EngineerName,
+            Assets = _model.Assets,
+            Pages = new List<SheetPage> { _model.Pages[index] }
+        };
+    }
+
+    private void SelectPage(int index)
+    {
+        _current = index;
+        BuildPageModel();
+    }
+
+    private static string PageLabel(SheetPage page) => page.Kind switch
+    {
+        SheetPageKind.Spec => string.IsNullOrWhiteSpace(page.TypeLabel) ? "مواصفات" : page.TypeLabel,
+        SheetPageKind.Images => "صور",
+        SheetPageKind.Details => "تفاصيل",
+        SheetPageKind.Drawing => string.IsNullOrWhiteSpace(page.DrawingKind) ? "رسم" : page.DrawingKind,
+        SheetPageKind.Approval => "اعتماد",
+        _ => "صفحة"
+    };
+
+    /// <summary>PDF file name: customer name - delivery date, slashes as hyphens; invoice number when the customer is empty.</summary>
+    private string PrintFileName()
+    {
+        var customer = (_model?.CustomerName ?? "").Trim();
+        if (customer.Length == 0) customer = (_invoiceRef ?? "").Trim();
+        if (customer.Length == 0) customer = "أمر تشغيل";
+
+        var date = (_model?.DeliveryDate ?? "").Trim().Replace('/', '-').Replace('\\', '-');
+        var name = date.Length == 0 ? customer : customer + " - " + date;
+
+        foreach (var bad in System.IO.Path.GetInvalidFileNameChars())
+            name = name.Replace(bad, '-');
+        return name.Trim();
+    }
+
+    private Task PrintNow() => DownloadPdfAsync();
+
+    private Task SavePdf() => DownloadPdfAsync();
+
+    /// <summary>The PDF is built on the server from the same model the screen shows, then downloaded - no printer dialog.</summary>
+    private async Task DownloadPdfAsync()
+    {
+        if (_model == null || _model.Pages.Count == 0 || _pdfBusy) return;
+        _pdfBusy = true;
+        try
+        {
+            var productImages = await LoadSheetProductImagesAsync(_model);
+            var bytes = JobOrderSheetPdfBuilder.Create(_model, Env.WebRootPath ?? "wwwroot", productImages);
+            await JS.InvokeVoidAsync("downloadFile", PrintFileName() + ".pdf", "application/pdf", Convert.ToBase64String(bytes));
+            Snackbar.Add("تم تنزيل أمر التشغيل كملف PDF.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء ملف PDF." : ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _pdfBusy = false;
+        }
+    }
+
+    /// <summary>
+    /// Product photos are served by the app's own image route, not read from disk, so the PDF needs their
+    /// bytes handed to it: read the ids the sheet references from the database, the way the job-spec PDF does.
+    /// </summary>
+    private async Task<Dictionary<int, byte[]>> LoadSheetProductImagesAsync(SheetModel model)
+    {
+        const string marker = "/api/product-image-by-id/";
+        var ids = new HashSet<int>();
+
+        void Scan(string? url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return;
+            var at = url.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return;
+            var tail = url[(at + marker.Length)..].Trim('/');
+            var q = tail.IndexOf('?');
+            if (q >= 0) tail = tail[..q];
+            if (int.TryParse(tail, out var id) && id > 0) ids.Add(id);
+        }
+
+        foreach (var page in model.Pages)
+        {
+            Scan(page.HeroUrl);
+            Scan(page.DrawingUrl);
+            foreach (var block in page.Blocks)
+            {
+                Scan(block.ImageUrl);
+                Scan(block.PiecePhotoUrl);
+                foreach (var line in block.Lines) Scan(line.ImageUrl);
+            }
+        }
+
+        var found = new Dictionary<int, byte[]>();
+        if (ids.Count == 0) return found;
+
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var rows = await db.ProductImages.AsNoTracking()
+            .Where(i => ids.Contains(i.ProductImagesId))
+            .Select(i => new { i.ProductImagesId, i.ImagePath, i.ImageProduct })
+            .ToListAsync();
+
+        foreach (var row in rows)
+        {
+            byte[]? bytes = null;
+            if (!string.IsNullOrWhiteSpace(row.ImagePath) && !row.ImagePath.Contains("://", StringComparison.Ordinal))
+            {
+                var file = Path.Combine(Env.WebRootPath ?? "wwwroot",
+                    row.ImagePath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(file)) bytes = await File.ReadAllBytesAsync(file);
+            }
+            bytes ??= row.ImageProduct is { Length: > 0 } ? row.ImageProduct : null;
+            if (bytes != null) found[row.ProductImagesId] = bytes;
+        }
+        return found;
+    }
+
+    private void EditSelection()
+    {
+        var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
+        Navigation.NavigateTo(party > 0 ? $"/production/job-orders?print=1&party={party}" : "/production/job-orders?print=1");
+    }
+}

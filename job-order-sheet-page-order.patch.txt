@@ -1,0 +1,65 @@
+diff --git a/Services/JobOrderSheetBuilder.cs b/Services/JobOrderSheetBuilder.cs
+index f3092eb..dd72d27 100644
+--- a/Services/JobOrderSheetBuilder.cs
++++ b/Services/JobOrderSheetBuilder.cs
+@@ -268,12 +268,18 @@ public static class JobOrderSheetBuilder
+                 }
+             }
+ 
+-            var detailPages = SplitBlocks(detailBlocks, DetailsPageHeightPt, DetailsContinuationHeightPt);
++            var tailStart = detailBlocks.FindIndex(b => b.IsSection && (b.Title == "بدائل المصنع" || b.Title == "الاستفسارات"));
++            var bodyBlocks = tailStart < 0 ? detailBlocks : detailBlocks.Take(tailStart).ToList();
++            var tailBlocks = tailStart < 0 ? new List<SheetDetailBlock>() : detailBlocks.Skip(tailStart).ToList();
++
++            var detailPages = SplitBlocks(bodyBlocks, DetailsPageHeightPt, DetailsContinuationHeightPt);
++            var tailPages = SplitBlocks(tailBlocks, DetailsContinuationHeightPt, DetailsContinuationHeightPt);
++            var totalPages = detailPages.Count + drawingPages.Count + tailPages.Count;
+             for (var pageIndex = 0; pageIndex < detailPages.Count; pageIndex++)
+             {
+                 var meta = new List<string>();
+                 if (!string.IsNullOrWhiteSpace(invoiceRef)) meta.Add(invoiceRef.Trim());
+-                meta.Add("صفحة " + (pageIndex + 1) + " / " + (detailPages.Count + drawingPages.Count));
++                meta.Add("صفحة " + (pageIndex + 1) + " / " + totalPages);
+                 model.Pages.Add(new SheetPage
+                 {
+                     Kind = SheetPageKind.Details,
+@@ -298,10 +304,29 @@ public static class JobOrderSheetBuilder
+                 dpg.CompactMeta = string.Join(" · ", new[]
+                 {
+                     invoiceRef.Trim(),
+-                    "صفحة " + (detailPages.Count + d + 1) + " / " + (detailPages.Count + drawingPages.Count)
++                    "صفحة " + (detailPages.Count + d + 1) + " / " + totalPages
+                 }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                 model.Pages.Add(dpg);
+             }
++
++            for (var t = 0; t < tailPages.Count; t++)
++            {
++                var tailMeta = new List<string>();
++                if (!string.IsNullOrWhiteSpace(invoiceRef)) tailMeta.Add(invoiceRef.Trim());
++                tailMeta.Add("صفحة " + (detailPages.Count + drawingPages.Count + t + 1) + " / " + totalPages);
++                model.Pages.Add(new SheetPage
++                {
++                    Kind = SheetPageKind.Details,
++                    TypeLabel = product.ProductName ?? "",
++                    QuantityText = FormatQty(quantity),
++                    TopLine = "أمر تشغيل — التفاصيل · " + model.CustomerName,
++                    ProductTitle = product.ProductName ?? "",
++                    SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x))),
++                    Continuation = true,
++                    CompactMeta = string.Join(" · ", tailMeta),
++                    Blocks = tailPages[t]
++                });
++            }
+         }
+ 
+         model.Pages.Add(new SheetPage { Kind = SheetPageKind.Approval });
+@@ -445,7 +470,7 @@ public static class JobOrderSheetBuilder
+ 
+                 if (partImages.TryGetValue(component.ComponentId, out var pieceShots) && pieceShots.Count > 0)
+                 {
+-                    foreach (var group in new[] { ("Drawing", "رسم 2D"), ("Manufacturing", "تصميم تصنيع"), ("Final", "صورة نهائية") })
++                    foreach (var group in new[] { ("Drawing", "رسم 2D"), ("Manufacturing", "تصميم مصنع"), ("Final", "صورة نهائية") })
+                     {
+                         var urls = pieceShots
+                             .Where(x => string.Equals(x.Kind, group.Item1, StringComparison.OrdinalIgnoreCase))

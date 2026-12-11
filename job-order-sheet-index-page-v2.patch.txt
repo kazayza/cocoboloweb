@@ -1,0 +1,636 @@
+diff --git a/Components/Sheet/JobOrderSheet.razor b/Components/Sheet/JobOrderSheet.razor
+index 29814dd..2bf0c6f 100644
+--- a/Components/Sheet/JobOrderSheet.razor
++++ b/Components/Sheet/JobOrderSheet.razor
+@@ -8,6 +8,48 @@
+ {
+     switch (pg.Kind)
+     {
++        case SheetPageKind.Index:
++            <section class="jos-page jos-index">
++                <div class="jos-iband">
++                    <div class="ib-edge" style="left:0"></div><div class="ib-edge" style="right:0"></div>
++                    <img class="ib-logo" src="@Model.Assets.LogoUrl" alt="" />
++                    <div class="ib-name">@pg.IndexHeading</div>
++                    <div class="ib-meta">@pg.IndexMeta</div>
++                </div>
++                @if (!string.IsNullOrWhiteSpace(pg.IndexAddress))
++                {
++                    <div class="jos-iaddr"><div class="k">العنوان</div><div class="v">@pg.IndexAddress</div></div>
++                }
++                <div class="jos-irule"></div>
++                <div class="jos-iprod">
++                    @foreach (var product in pg.IndexProducts)
++                    {
++                        <div class="ip-prod">
++                            <div class="ip-head">
++                                <div class="pn"><span class="no">@product.No</span>@product.Name</div>
++                                <div class="pc">@product.CountText</div>
++                            </div>
++                            @for (var i = 0; i < product.Components.Count; i++)
++                            {
++                                var comp = product.Components[i];
++                                <div class="ip-row">
++                                    <div class="no">@(i + 1)</div>
++                                    <div class="nm">@comp.Name</div>
++                                    <div class="mt">@comp.Qty · @comp.Size</div>
++                                </div>
++                            }
++                        </div>
++                    }
++                </div>
++                <div class="jos-inames">
++                    @foreach (var name in pg.IndexNames)
++                    {
++                        <div class="c"><div class="k">@name.Label</div><div class="v">@name.Value</div></div>
++                    }
++                </div>
++            </section>
++            break;
++
+         case SheetPageKind.Spec:
+             <section class="jos-page jos-spec">
+                 <div class="jos-hband">
+@@ -15,6 +57,10 @@
+                     <div class="hb-top">@pg.TopLine</div>
+                     <div class="hb-name">@pg.ProductTitle</div>
+                     <div class="hb-sub">@pg.SubLine</div>
++                    @if (!string.IsNullOrWhiteSpace(pg.HeaderNote))
++                    {
++                        <div class="hb-note">@pg.HeaderNote</div>
++                    }
+                     <img class="hb-logo" src="@Model.Assets.LogoUrl" alt="" />
+                     @if (pg.MetaCells.Count > 0)
+                     {
+@@ -92,6 +138,10 @@
+                 {
+                     <div class="jos-chead">
+                         <div class="ch-name">@pg.ProductTitle</div>
++                        @if (!string.IsNullOrWhiteSpace(pg.HeaderNote))
++                        {
++                            <div class="ch-note">@pg.HeaderNote</div>
++                        }
+                         <div class="ch-meta">@pg.CompactMeta</div>
+                         <div class="ch-rule"></div>
+                     </div>
+@@ -103,6 +153,10 @@
+                         <div class="hb-top">@pg.TopLine</div>
+                         <div class="hb-name">@pg.ProductTitle</div>
+                         <div class="hb-sub">@pg.SubLine</div>
++                    @if (!string.IsNullOrWhiteSpace(pg.HeaderNote))
++                    {
++                        <div class="hb-note">@pg.HeaderNote</div>
++                    }
+                         <img class="hb-logo" src="@Model.Assets.LogoUrl" alt="" />
+                     </div>
+                 }
+@@ -199,6 +253,10 @@
+             <section class="jos-page jos-drawing">
+                 <div class="jos-chead">
+                     <div class="ch-name">@pg.ProductTitle</div>
++                    @if (!string.IsNullOrWhiteSpace(pg.HeaderNote))
++                    {
++                        <div class="ch-note">@pg.HeaderNote</div>
++                    }
+                     <div class="ch-meta">@pg.CompactMeta</div>
+                     <div class="ch-rule"></div>
+                 </div>
+diff --git a/Components/Sheet/SheetModel.cs b/Components/Sheet/SheetModel.cs
+index 6c60cbd..794b10c 100644
+--- a/Components/Sheet/SheetModel.cs
++++ b/Components/Sheet/SheetModel.cs
+@@ -7,7 +7,7 @@ namespace Cocobolo.JobOrderSheet;
+ // The parent page builds it (see INTEGRATION.md). Nothing here touches the DB.
+ // ---------------------------------------------------------------------------
+ 
+-public enum SheetPageKind { Spec, Images, Details, Drawing, Approval }
++public enum SheetPageKind { Spec, Images, Details, Drawing, Approval, Index }
+ public enum SheetColor { Normal, Red }
+ public enum SheetVAlign { Top, Middle }
+ public enum SheetImageKind { Photo, Hero, Drawing, Render, Plan }
+@@ -101,6 +101,30 @@ public class SheetPieceCard
+     public List<string> Chips { get; set; } = new();
+ }
+ 
++/// <summary>One component row on the index page: the piece, its count, and its main size when the sheet knows one.</summary>
++public class SheetIndexComponent
++{
++    public string Name { get; set; } = "";
++    public string Qty { get; set; } = "";
++    public string Size { get; set; } = "";
++}
++
++/// <summary>One product on the index page: its number on the sheet, its name, and its components in order.</summary>
++public class SheetIndexProduct
++{
++    public int No { get; set; }
++    public string Name { get; set; } = "";
++    public string CountText { get; set; } = "";
++    public List<SheetIndexComponent> Components { get; set; } = new();
++}
++
++/// <summary>One of the three names printed at the foot of the index page.</summary>
++public class SheetIndexName
++{
++    public string Label { get; set; } = "";
++    public string Value { get; set; } = "";
++}
++
+ public class SheetPage
+ {
+     public SheetPageKind Kind { get; set; }
+@@ -144,6 +168,16 @@ public class SheetPage
+     public bool Framed { get; set; } = true;
+     public double LogoTopPt { get; set; } = 11;
+ 
++    // Index page (the first sheet): the customer as the heading, the job-order line, the address,
++    // every product with its own components, and the three names at the foot.
++    public string IndexHeading { get; set; } = "";
++    public string IndexMeta { get; set; } = "";
++    public string IndexAddress { get; set; } = "";
++
++    /// <summary>The running header on every page after the index: the address and the delivery date.</summary>
++    public string HeaderNote { get; set; } = "";
++    public List<SheetIndexProduct> IndexProducts { get; set; } = new();
++    public List<SheetIndexName> IndexNames { get; set; } = new();
+ }
+ 
+ public class SheetAssets
+diff --git a/Services/JobOrderSheetBuilder.cs b/Services/JobOrderSheetBuilder.cs
+index 3d3a70c..ee9e1ea 100644
+--- a/Services/JobOrderSheetBuilder.cs
++++ b/Services/JobOrderSheetBuilder.cs
+@@ -48,6 +48,7 @@ public static class JobOrderSheetBuilder
+         // ---- invoice: reference, delivery date and per-line quantity ----
+         var lines = new Dictionary<int, TransactionDetail>();
+         var invoiceRef = "";
++        var invoiceDate = "";
+         if (request.InvoiceId is int invoiceId && invoiceId > 0)
+         {
+             var rows = await db.TransactionDetails.AsNoTracking()
+@@ -58,6 +59,7 @@ public static class JobOrderSheetBuilder
+ 
+             var invoice = await db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == invoiceId);
+             invoiceRef = invoice?.ReferenceNumber ?? "";
++            invoiceDate = invoice == null ? "" : invoice.TransactionDate.ToString("yyyy/MM/dd");
+             var lineDate = rows.Where(r => r.DeliveryDate.HasValue)
+                 .OrderByDescending(r => r.DeliveryDateIsCustom)
+                 .Select(r => r.DeliveryDate)
+@@ -145,6 +147,12 @@ public static class JobOrderSheetBuilder
+         // The screen builds its cards against the standard question set, so the sheet reads the same set.
+         var questions = await specs.GetStandardQuestionsAsync();
+ 
++        // ---- the index page, the first sheet: the customer, the address, every product with its own
++        //      components, and the three names. Built before the per-product pages because it comes first.
++        var indexNames = await JobOrderSheetNameSource.ReadAsync(db, request.PartyId);
++        model.Pages.AddRange(BuildIndexPages(model, products, componentsByProduct, componentAnswers, questions,
++            invoiceRef, invoiceDate, indexNames));
++
+         foreach (var product in products)
+         {
+             var quantity = lines.TryGetValue(product.ProductId, out var line) && line.Quantity > 0
+@@ -329,6 +337,22 @@ public static class JobOrderSheetBuilder
+             }
+         }
+ 
++        // ---- the running header: the address and the delivery date ----
++        // The spec band and the first details band already print both of them (the address in the top
++        // line, the delivery date in the meta strip or the sub line), so the note is set only where a
++        // page would otherwise carry neither: the continuation strips and the drawing pages.
++        var headerNote = string.Join(" · ", new[]
++        {
++            string.IsNullOrWhiteSpace(model.ReceiveAddress) ? "" : "العنوان: " + model.ReceiveAddress.Trim(),
++            string.IsNullOrWhiteSpace(model.DeliveryDate) ? "" : "تاريخ التسليم: " + model.DeliveryDate!.Trim()
++        }.Where(x => !string.IsNullOrWhiteSpace(x)));
++        foreach (var sheetPage in model.Pages)
++        {
++            var needsNote = sheetPage.Kind is SheetPageKind.Drawing
++                || (sheetPage.Kind is SheetPageKind.Details && sheetPage.Continuation);
++            if (needsNote) sheetPage.HeaderNote = headerNote;
++        }
++
+         model.Pages.Add(new SheetPage { Kind = SheetPageKind.Approval });
+         // ---- one numbering for the whole sheet: the spec page is page 1 and stays unnumbered,
+         //      every page after it reads "صفحة k / N" where N is the sheet's real page count ----
+@@ -377,6 +401,114 @@ public static class JobOrderSheetBuilder
+         return result;
+     }
+ 
++    // ---- the index page: geometry shared with the screen so both print the same page ----
++    private const double IndexTopPt = 184;        // the first product header, under the address rule
++    private const double IndexBottomPt = 676;     // the last component row ends above this
++    private const double IndexProductHeadPt = 26; // product line plus its gold rule
++    private const double IndexRowPt = 23;         // one component row
++    private const double IndexGapPt = 16;         // air between two products
++
++    /// <summary>
++    /// Splits the products into index pages. A page holds as many products as fit; the rest continue
++    /// on another sheet with the same heading, and the products keep counting across the sheets
++    /// (the components restart at 1 under each product).
++    /// </summary>
++    private static List<SheetPage> BuildIndexPages(
++        SheetModel model,
++        List<Product> products,
++        Dictionary<int, List<ProductComponent>> componentsByProduct,
++        Dictionary<int, List<SpecAnswerDto>> componentAnswers,
++        List<SpecQuestionDto> questions,
++        string invoiceRef,
++        string invoiceDate,
++        JobOrderSheetNames names)
++    {
++        var pages = new List<SheetPage>();
++        var rows = new List<SheetIndexProduct>();
++        foreach (var product in products)
++        {
++            var pieces = componentsByProduct.TryGetValue(product.ProductId, out var list) ? list : new List<ProductComponent>();
++            var row = new SheetIndexProduct
++            {
++                Name = product.ProductName ?? "",
++                CountText = ComponentsText(pieces.Count)
++            };
++            foreach (var piece in pieces)
++            {
++                var size = "";
++                if (piece.ComponentId > 0 && componentAnswers.TryGetValue(piece.ComponentId, out var answers) && answers.Count > 0)
++                    size = SpecLines(questions, answers).Where(x => IsSizeLabel(x.Label)).Select(x => x.Value).FirstOrDefault() ?? "";
++                row.Components.Add(new SheetIndexComponent
++                {
++                    Name = ComponentLabel(piece),
++                    Qty = FormatQty(piece.Quantity) + " قطعة",
++                    Size = ShortSize(size)
++                });
++            }
++            rows.Add(row);
++        }
++        if (rows.Count == 0) return pages;
++
++        var meta = string.Join(" · ", new[] { "أمر تشغيل", invoiceRef, invoiceDate }.Where(x => !string.IsNullOrWhiteSpace(x)));
++        var footer = new List<SheetIndexName>
++        {
++            new SheetIndexName { Label = "مهندس التصميم", Value = names.Design.Trim() },
++            new SheetIndexName { Label = "مهندس التنفيذ", Value = names.Execution.Trim() },
++            new SheetIndexName { Label = "موظف المبيعات", Value = names.Sales.Trim() }
++        };
++
++        var available = IndexBottomPt - IndexTopPt;
++        var index = 0;
++        var number = 0;
++        while (index < rows.Count)
++        {
++            var page = new SheetPage
++            {
++                Kind = SheetPageKind.Index,
++                IndexHeading = model.CustomerName,
++                IndexMeta = meta,
++                IndexAddress = model.ReceiveAddress,
++                IndexNames = footer
++            };
++            var used = 0.0;
++            while (index < rows.Count)
++            {
++                var row = rows[index];
++                var height = IndexProductHeadPt + row.Components.Count * IndexRowPt + (page.IndexProducts.Count > 0 ? IndexGapPt : 0);
++                if (page.IndexProducts.Count > 0 && used + height > available) break;
++                number++;
++                page.IndexProducts.Add(new SheetIndexProduct
++                {
++                    No = number,
++                    Name = row.Name,
++                    CountText = row.CountText,
++                    Components = row.Components
++                });
++                used += height;
++                index++;
++            }
++            pages.Add(page);
++        }
++        return pages;
++    }
++
++    /// <summary>How many components a product carries, in words.</summary>
++    private static string ComponentsText(int count) => count switch
++    {
++        0 => "بدون مكونات",
++        1 => "مكون واحد",
++        2 => "مكونان",
++        _ => count + " مكونات"
++    };
++
++    /// <summary>The main size only: the first dimension of the answer with its unit, e.g. "200 سم".</summary>
++    private static string ShortSize(string size)
++    {
++        if (string.IsNullOrWhiteSpace(size)) return "بدون مقاس";
++        var first = size.Split('×')[0].Trim();
++        return string.IsNullOrWhiteSpace(first) ? "بدون مقاس" : first;
++    }
++
+     private static string ComponentLabel(ProductComponent component)
+         => string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName;
+ 
+diff --git a/Services/JobOrderSheetNameSource.cs b/Services/JobOrderSheetNameSource.cs
+new file mode 100644
+index 0000000..14648e3
+--- /dev/null
++++ b/Services/JobOrderSheetNameSource.cs
+@@ -0,0 +1,112 @@
++using System.Data;
++using COCOBOLOERPNEW.DTOs;
++using COCOBOLOERPNEW.Models;
++using Microsoft.EntityFrameworkCore;
++
++namespace COCOBOLOERPNEW.Services;
++
++/// <summary>The three names the index page prints at its foot.</summary>
++public sealed class JobOrderSheetNames
++{
++    public string Design { get; init; } = "";
++    public string Execution { get; init; } = "";
++    public string Sales { get; init; } = "";
++}
++
++/// <summary>
++/// The one place that decides where the index page's three names come from, so the layout never
++/// has to know. Each name is read on its own and a missing one never fails the sheet.
++///
++/// Design and Execution: the two seats of dbo.JobOrderEngineers for this customer, read at print
++/// time, the same rows the job-spec screen shows.
++/// Sales: derived from the creators of the customer's sale invoices today, the same rule the
++/// job-spec screen uses. When it becomes a stored field per customer, only SalesAsync changes.
++/// </summary>
++public static class JobOrderSheetNameSource
++{
++    public static async Task<JobOrderSheetNames> ReadAsync(db24804Context db, int partyId)
++    {
++        if (partyId <= 0) return new JobOrderSheetNames();
++        return new JobOrderSheetNames
++        {
++            Design = await EngineerAsync(db, partyId, "DesignEmployeeId"),
++            Execution = await EngineerAsync(db, partyId, "ExecutionEmployeeId"),
++            Sales = await SalesAsync(db, partyId)
++        };
++    }
++
++    /// <summary>One engineer seat of the customer's job order: the employee's full name, or "".</summary>
++    private static async Task<string> EngineerAsync(db24804Context db, int partyId, string column)
++    {
++        try
++        {
++            var connection = db.Database.GetDbConnection();
++            if (connection.State != ConnectionState.Open) await connection.OpenAsync();
++
++            await using var exists = connection.CreateCommand();
++            exists.CommandText = "SELECT CASE WHEN OBJECT_ID(N'dbo.JobOrderEngineers', N'U') IS NULL THEN 0 ELSE 1 END";
++            if (Convert.ToInt32(await exists.ExecuteScalarAsync() ?? 0) == 0) return "";
++
++            await using var cmd = connection.CreateCommand();
++            cmd.CommandText = $@"SELECT TOP 1 e.FullName
++FROM dbo.JobOrderEngineers j
++JOIN dbo.Employees e ON e.EmployeeId = j.{column}
++WHERE j.PartyId = @party AND j.{column} IS NOT NULL";
++            var party = cmd.CreateParameter();
++            party.ParameterName = "@party";
++            party.Value = partyId;
++            cmd.Parameters.Add(party);
++            return (await cmd.ExecuteScalarAsync() as string ?? "").Trim();
++        }
++        catch
++        {
++            // an older database without the seats table still prints a sheet
++            return "";
++        }
++    }
++
++    /// <summary>
++    /// Sales: the distinct creators of the customer's sale invoices as full names, joined with "، ".
++    /// Swap point for a stored per-customer field: replace this method's body only.
++    /// </summary>
++    private static async Task<string> SalesAsync(db24804Context db, int partyId)
++    {
++        try
++        {
++            var creators = await (
++                from detail in db.TransactionDetails.AsNoTracking()
++                join invoice in db.Transactions.AsNoTracking() on detail.TransactionId equals invoice.TransactionId
++                join product in db.Products.AsNoTracking() on detail.ProductId equals product.ProductId
++                where product.Customer == partyId
++                    && invoice.TransactionType == TransactionTypes.Sale
++                    && (invoice.InvoiceStatus == null || invoice.InvoiceStatus != InvoiceStatuses.Cancelled)
++                select invoice.CreatedBy).Distinct().ToListAsync();
++
++            creators = creators.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct().ToList();
++            if (creators.Count == 0) return "";
++
++            // Only an account linked to an employee names a sales person on paper. An admin login
++            // that is not tied to an employee prints nothing at all.
++            var linked = await db.Users.AsNoTracking()
++                .Where(user => user.Username != null && creators.Contains(user.Username) && user.EmployeeId != null)
++                .Select(user => user.EmployeeId!.Value)
++                .Distinct()
++                .ToListAsync();
++            if (linked.Count == 0) return "";
++
++            var employees = await db.Employees.AsNoTracking()
++                .Where(employee => linked.Contains(employee.EmployeeId))
++                .Select(employee => new { employee.EmployeeId, employee.FullName })
++                .ToListAsync();
++
++            return string.Join("، ", employees
++                .Select(employee => employee.FullName)
++                .Where(name => !string.IsNullOrWhiteSpace(name))
++                .Distinct());
++        }
++        catch
++        {
++            return "";
++        }
++    }
++}
+diff --git a/Services/JobOrderSheetPdfBuilder.cs b/Services/JobOrderSheetPdfBuilder.cs
+index 26bddd9..4b321d4 100644
+--- a/Services/JobOrderSheetPdfBuilder.cs
++++ b/Services/JobOrderSheetPdfBuilder.cs
+@@ -27,6 +27,11 @@ public static class JobOrderSheetPdfBuilder
+     private const string Rule = "#E9E0CC";
+     private const string White = "#FFFFFF";
+ 
++    /// <summary>The numbered disc on the index page: cream fill, gold ring, 18 x 18 pt.</summary>
++    private const string Disc =
++        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"18\" height=\"18\" viewBox=\"0 0 18 18\">" +
++        "<circle cx=\"9\" cy=\"9\" r=\"8.5\" fill=\"#FBF7EF\" stroke=\"#E2C58A\" stroke-width=\"0.6\"/></svg>";
++
+     private static readonly object FontLock = new();
+     private static string? _fontFamily;
+ 
+@@ -53,6 +58,9 @@ public static class JobOrderSheetPdfBuilder
+                     {
+                         switch (page.Kind)
+                         {
++                            case SheetPageKind.Index:
++                                BuildIndex(layers, page, model, logo, images);
++                                break;
+                             case SheetPageKind.Spec:
+                                 BuildSpec(layers, page, model, logo, images);
+                                 break;
+@@ -78,6 +86,86 @@ public static class JobOrderSheetPdfBuilder
+ 
+     // ------------------------------------------------------------------ pages
+ 
++    /// <summary>
++    /// The index page: the customer as the heading in the navy band, the job-order line under it,
++    /// the address, every product with its own components, and the three names at the foot.
++    /// Three layers only (band, body, foot), each laid out top to bottom, so the page reads the same
++    /// way the screen does. Every number here is the number job-order-sheet.css uses.
++    /// </summary>
++    private static void BuildIndex(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
++    {
++        // ---- the band: logo on the left, the customer and the job-order line on the right ----
++        layers.PrimaryLayer().Element(c => At(c, 0, 0, PageW, 96).Background(Navy));
++        layers.Layer().Element(c => At(c, 0, 0, 1, 96).Background(Gold));
++        layers.Layer().Element(c => At(c, PageW - 1, 0, 1, 96).Background(Gold));
++        if (logo != null)
++            layers.Layer().Element(c => At(c, PageW - 24 - 110, 17, 110, 62).Image(logo).FitArea());
++        layers.Layer().Element(c => At(c, 26, 18, 380, 60).Column(col =>
++        {
++            col.Item().AlignRight().Text(page.IndexHeading).FontSize(19).Bold().FontColor(White).LineHeight(1.1f);
++            if (!string.IsNullOrWhiteSpace(page.IndexMeta))
++                col.Item().PaddingTop(6).AlignRight().Text(page.IndexMeta).FontSize(10).FontColor(Gold).LineHeight(1.1f);
++        }));
++
++        // ---- the body: the address, then every product with its own components ----
++        //      the padding below lands the gold rule at 146pt and the first product at 184pt,
++        //      the two positions job-order-sheet.css uses, so the paper and the screen line up
++        layers.Layer().Element(c => At(c, 28, 106, 484, 560).Column(col =>
++        {
++            if (!string.IsNullOrWhiteSpace(page.IndexAddress))
++            {
++                col.Item().AlignRight().Text("العنوان").FontSize(8.5f).FontColor(Muted).LineHeight(1.1f);
++                col.Item().PaddingTop(1).AlignRight().Text(page.IndexAddress).FontSize(11).FontColor(Navy).LineHeight(1.1f);
++            }
++            col.Item().PaddingTop(19).LineHorizontal(0.6f).LineColor(Gold);
++
++            foreach (var product in page.IndexProducts)
++            {
++                var firstProduct = product.No == page.IndexProducts[0].No;
++                col.Item().PaddingTop(firstProduct ? 33 : 16).PaddingBottom(4).Row(row =>
++                {
++                    row.AutoItem().PaddingLeft(7).AlignMiddle().Text(product.No.ToString()).FontSize(11).FontColor(Muted);
++                    row.RelativeItem().AlignRight().AlignMiddle().Text(product.Name).FontSize(14).Bold().FontColor(Navy);
++                    if (!string.IsNullOrWhiteSpace(product.CountText))
++                        row.AutoItem().AlignLeft().AlignMiddle().Text(product.CountText).FontSize(9).FontColor(Muted);
++                });
++                col.Item().LineHorizontal(0.8f).LineColor(Gold);
++
++                for (var i = 0; i < product.Components.Count; i++)
++                {
++                    var component = product.Components[i];
++                    var number = (i + 1).ToString();
++                    var meta = string.Join(" · ", new[] { component.Qty, component.Size }.Where(x => !string.IsNullOrWhiteSpace(x)));
++                    col.Item().Height(23).BorderBottom(0.4f).BorderColor(Rule).Row(row =>
++                    {
++                        row.AutoItem().Width(18).Height(18).Layers(inner =>
++                        {
++                            inner.PrimaryLayer().Svg(Disc);
++                            inner.Layer().AlignCenter().AlignMiddle().Text(number).FontSize(8.5f).Bold().FontColor(Navy);
++                        });
++                        row.RelativeItem().Height(23).PaddingRight(11).AlignMiddle().Text(component.Name).FontSize(11.5f).FontColor(Navy);
++                        row.AutoItem().Height(23).AlignMiddle().Text(meta).FontSize(8.5f).FontColor(Muted);
++                    });
++                }
++            }
++        }));
++
++        // ---- the foot: the three names on a gold hairline ----
++        layers.Layer().Element(c => At(c, 28, 690, 484, 60).Column(col =>
++        {
++            col.Item().LineHorizontal(0.9f).LineColor(Gold);
++            col.Item().PaddingTop(5).Row(row =>
++            {
++                foreach (var name in page.IndexNames)
++                    row.RelativeItem().Column(cell =>
++                    {
++                        cell.Item().AlignRight().Text(name.Label).FontSize(8.5f).FontColor(Muted);
++                        cell.Item().PaddingTop(3).AlignRight().Text(name.Value).FontSize(10.5f).FontColor(Navy);
++                    });
++            });
++        }));
++    }
++
+     private static void BuildSpec(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
+     {
+         Base(layers);
+@@ -159,6 +247,10 @@ public static class JobOrderSheetPdfBuilder
+             layers.Layer().Element(c => At(c, 16, 18, PageW - 32, 20)
+                 .AlignLeft().Text(page.CompactMeta).FontSize(11).FontColor(Gold));
+ 
++        if (!string.IsNullOrWhiteSpace(page.HeaderNote))
++            layers.Layer().Element(c => At(c, 16, 33, 300, 14).AlignLeft()
++                .Text(page.HeaderNote).FontSize(8.5f).FontColor(Gold).LineHeight(1.1f));
++
+         layers.Layer().Element(c => At(c, 28, 62, PageW - 56, 30)
+             .Column(col => col.Item().AlignRight().Text(text =>
+             {
+@@ -248,6 +340,23 @@ public static class JobOrderSheetPdfBuilder
+                 col.Item().PaddingTop(3).AlignRight().Text(page.SubLine).FontSize(11).FontColor(CreamText);
+         }));
+ 
++        // the running header on every page after the index: address and delivery date.
++        // On a full band it sits just above the meta strip; on the compact strip, under the page meta.
++        if (!string.IsNullOrWhiteSpace(page.HeaderNote))
++        {
++            if (height >= 100)
++            {
++                var noteTop = page.MetaCells.Count > 0 && metaCells > 0 ? height - 74 : height - 29;
++                layers.Layer().Element(c => At(c, 16, noteTop, PageW - 32, 16).AlignRight()
++                    .Text(page.HeaderNote).FontSize(9).FontColor(CreamText).LineHeight(1.1f));
++            }
++            else
++            {
++                layers.Layer().Element(c => At(c, 16, 33, 300, 14).AlignLeft()
++                    .Text(page.HeaderNote).FontSize(8.5f).FontColor(Gold).LineHeight(1.1f));
++            }
++        }
++
+         if (metaCells > 0 && page.MetaCells.Count > 0)
+         {
+             layers.Layer().Element(c => At(c, Inset, height - 56, PageW - Inset * 2, 50)
+diff --git a/wwwroot/css/job-order-sheet.css b/wwwroot/css/job-order-sheet.css
+index 4e250ab..152b821 100644
+--- a/wwwroot/css/job-order-sheet.css
++++ b/wwwroot/css/job-order-sheet.css
+@@ -174,3 +174,36 @@
+ 
+ /* ---------- page number, bottom-left of the footer strip: the same words the paper prints ---------- */
+ .jos-pgno { position:absolute; left:14pt; bottom:6pt; font-size:9pt; color:#7A6A45; }
++
++
++/* ---------- index page: the first sheet ----------
++   Same geometry as the PDF (JobOrderSheetPdfBuilder.BuildIndex): band 96pt, address rule at 146pt,
++   products from 184pt, the three names on a gold hairline at 690pt. Keep the two in step. */
++.jos-iband { position:absolute; left:0; right:0; top:0; height:96pt; background:#04263C; }
++.jos-iband .ib-edge { position:absolute; top:0; bottom:0; width:1pt; background:#E2C58A; }
++.jos-iband .ib-logo { position:absolute; left:24pt; top:17pt; width:110pt; height:62pt; object-fit:contain; }
++.jos-iband .ib-name { position:absolute; right:26pt; top:20pt; width:380pt; text-align:right; color:#fff; font-size:19pt; font-weight:bold; white-space:nowrap; overflow:hidden; }
++.jos-iband .ib-meta { position:absolute; right:27pt; top:56pt; width:379pt; text-align:right; color:#E2C58A; font-size:10pt; }
++.jos-iaddr { position:absolute; right:28pt; width:484pt; top:106pt; text-align:right; }
++.jos-iaddr .k { font-size:8.5pt; color:#7A6A45; }
++.jos-iaddr .v { font-size:11pt; color:#04263C; margin-top:1pt; }
++.jos-irule { position:absolute; right:28pt; width:484pt; top:146pt; height:0.6pt; background:#E2C58A; }
++.jos-iprod { position:absolute; right:28pt; width:484pt; top:184pt; }
++.ip-prod { margin-bottom:16pt; }
++.ip-head { position:relative; height:26pt; }
++.ip-head .pn { position:absolute; right:0; top:1pt; font-size:14pt; font-weight:bold; color:#04263C; }
++.ip-head .pn .no { font-size:11pt; font-weight:normal; color:#7A6A45; margin-left:7pt; }
++.ip-head .pc { position:absolute; left:0; top:3pt; font-size:9pt; color:#7A6A45; }
++.ip-head::after { content:""; position:absolute; right:0; left:0; top:23pt; height:0.8pt; background:#E2C58A; }
++.ip-row { display:flex; align-items:center; height:23pt; border-bottom:0.4pt solid #EFE8D8; }
++.ip-row .no { width:18pt; height:18pt; line-height:18pt; text-align:center; border-radius:9pt; background:#FBF7EF; border:0.6pt solid #E2C58A; color:#04263C; font-size:8.5pt; font-weight:bold; flex:none; margin-left:11pt; }
++.ip-row .nm { flex:1 1 auto; font-size:11.5pt; color:#04263C; }
++.ip-row .mt { flex:none; font-size:8.5pt; color:#7A6A45; }
++.jos-inames { position:absolute; right:28pt; width:484pt; top:690pt; border-top:0.9pt solid #E2C58A; padding-top:4pt; display:flex; }
++.jos-inames .c { flex:1 1 0; text-align:right; padding-left:8pt; }
++.jos-inames .c .k { font-size:8.5pt; color:#7A6A45; }
++.jos-inames .c .v { font-size:10.5pt; color:#04263C; margin-top:3pt; }
++
++/* ---------- running header on every page after the index: address + delivery date ---------- */
++.jos-hband .hb-note { position:absolute; right:16pt; top:84pt; left:150pt; color:#EFE3C6; font-size:9pt; white-space:nowrap; overflow:hidden; }
++.jos-chead .ch-note { position:absolute; left:16pt; top:33pt; color:#E2C58A; font-size:8.5pt; white-space:nowrap; overflow:hidden; }

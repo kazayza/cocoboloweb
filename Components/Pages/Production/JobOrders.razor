@@ -446,6 +446,10 @@ else
         else
         {
             <MudButton Variant="Variant.Text" OnClick="BackToInvoiceStep">رجوع للفواتير</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Description"
+                       OnClick="OpenSelectedSheetAsync" Disabled="@(_selectedDetailIds.Count == 0)">
+                ورقة أمر التشغيل
+            </MudButton>
             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print"
                        OnClick="OpenSelectedPrintAsync" Disabled="@(_selectedDetailIds.Count == 0)">
                 معاينة وطباعة (@_selectedDetailIds.Count)
@@ -644,6 +648,9 @@ else
 
         if (_canView)
             await LoadAsync();
+
+        if (_canView && PrintFlag == 1)
+            await OpenPrintFlowForParty(PartyFilter);
 
         _isLoading = false;
     }
@@ -1231,6 +1238,9 @@ else
     }
 
     // ⭐ المجموعة 9: طباعة أمر التشغيل بالفاتورة — اختيار الفاتورة ثم منتجاتها ثم المعاينة
+    [Parameter, SupplyParameterFromQuery(Name = "print")] public int? PrintFlag { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "party")] public int? PartyFilter { get; set; }
+    private int? _printPartyId;
     private bool _showPrintDialog;
     private int _printStep = 1;
     private string _invoiceSearch = "";
@@ -1253,14 +1263,18 @@ else
     private sealed class PrintItemVm
     {
         public int DetailId { get; set; }
+        public int ProductId { get; set; }
         public string ProductName { get; set; } = "";
         public string? AlternativeName { get; set; }
         public decimal Quantity { get; set; }
     }
 
-    private async Task OpenPrintFlow()
+    private Task OpenPrintFlow() => OpenPrintFlowForParty(null);
+
+    private async Task OpenPrintFlowForParty(int? partyId)
     {
         if (!_canView) return;
+        _printPartyId = partyId;
         _printStep = 1;
         _selectedInvoice = null;
         _printItems = new();
@@ -1280,7 +1294,8 @@ else
             var rows = await db.Transactions.AsNoTracking()
                 .Where(t => t.TransactionType == TransactionTypes.Sale
                     && t.InvoiceStatus != InvoiceStatuses.Cancelled
-                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId))
+                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+                    && (_printPartyId == null || t.PartyId == _printPartyId))
                 .OrderByDescending(t => t.TransactionDate)
                 .Take(300)
                 .Select(t => new PrintInvoiceVm
@@ -1325,6 +1340,7 @@ else
                                  select new PrintItemVm
                                  {
                                      DetailId = d.DetailId,
+                                     ProductId = d.ProductId,
                                      ProductName = pr.ProductName,
                                      AlternativeName = d.SelectedAlternativeId == null
                                          ? null
@@ -1366,6 +1382,20 @@ else
         var url = $"/production/job-orders/print?invoice={_selectedInvoice.TransactionId}&items={string.Join(",", _selectedDetailIds)}";
         _showPrintDialog = false;
         await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+
+    private void OpenSelectedSheetAsync()
+    {
+        if (_selectedInvoice == null || _selectedDetailIds.Count == 0) return;
+        var productIds = _printItems
+            .Where(x => _selectedDetailIds.Contains(x.DetailId))
+            .Select(x => x.ProductId)
+            .Where(id => id > 0)
+            .Distinct()
+            .ToList();
+        if (productIds.Count == 0) return;
+        _showPrintDialog = false;
+        Navigation.NavigateTo($"/production/job-order-sheet?invoice={_selectedInvoice.TransactionId}&products={string.Join(",", productIds)}");
     }
 
     private async Task OpenCreateTaskAsync(JobOrderRowVm row)

@@ -1,0 +1,652 @@
+diff --git a/Components/Pages/Production/JobOrderSheetPage.razor b/Components/Pages/Production/JobOrderSheetPage.razor
+index f558fb5..b64ed3b 100644
+--- a/Components/Pages/Production/JobOrderSheetPage.razor
++++ b/Components/Pages/Production/JobOrderSheetPage.razor
+@@ -11,17 +11,6 @@
+ @inject ISnackbar Snackbar
+ @inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+ 
+-<script>
+-    // The PDF file name comes from the document title when the browser saves a print as PDF.
+-    // Set it for the duration of the dialog and restore the old title afterwards.
+-    window.josPrint = function (fileName) {
+-        var previous = document.title;
+-        if (fileName) { document.title = fileName; }
+-        try { window.print(); }
+-        finally { setTimeout(function () { document.title = previous; }, 0); }
+-    };
+-</script>
+-
+ <PageTitle>أمر تشغيل</PageTitle>
+ @* The sheet stylesheet is scoped to this page on purpose: it carries @page { size: 540pt 780pt },
+    which must never reach any other printout. Rendering it here means it exists only while this page is on screen. *@
+@@ -132,6 +121,7 @@ else
+     private string? _invoiceRef;
+     private int _resolvedPartyId;
+     private bool _printPending;
++    private bool _pdfBusy;
+     private string _sheetCss = "";
+ 
+     protected override void OnInitialized()
+@@ -156,7 +146,6 @@ else
+         if (PrintFlag == 1 && _model != null && _model.Pages.Count > 0)
+         {
+             if (PdfFlag == 1)
+-                Snackbar.Add("من نافذة الطباعة اختر «حفظ كـ PDF» لحفظ الملف بنفس مقاس الصفحة.", Severity.Info);
+             _printPending = true;
+         }
+     }
+@@ -166,8 +155,8 @@ else
+     {
+         if (!_printPending) return;
+         _printPending = false;
+-        await Task.Delay(400);
+-        try { await JS.InvokeVoidAsync("josPrint", PrintFileName()); } catch { }
++        await Task.Delay(300);
++        await DownloadPdfAsync();
+     }
+ 
+     private async Task LoadAsync()
+@@ -281,12 +270,29 @@ else
+         return name.Trim();
+     }
+ 
+-    private async Task PrintNow() => await JS.InvokeVoidAsync("josPrint", PrintFileName());
++    private Task PrintNow() => DownloadPdfAsync();
++
++    private Task SavePdf() => DownloadPdfAsync();
+ 
+-    private async Task SavePdf()
++    /// <summary>The PDF is built on the server from the same model the screen shows, then downloaded - no printer dialog.</summary>
++    private async Task DownloadPdfAsync()
+     {
+-        Snackbar.Add("من نافذة الطباعة اختر «حفظ كـ PDF» لحفظ الملف بنفس مقاس الصفحة.", Severity.Info);
+-        await JS.InvokeVoidAsync("josPrint", PrintFileName());
++        if (_model == null || _model.Pages.Count == 0 || _pdfBusy) return;
++        _pdfBusy = true;
++        try
++        {
++            var bytes = JobOrderSheetPdfBuilder.Create(_model, Env.WebRootPath ?? "wwwroot");
++            await JS.InvokeVoidAsync("downloadFile", PrintFileName() + ".pdf", "application/pdf", Convert.ToBase64String(bytes));
++            Snackbar.Add("تم تنزيل أمر التشغيل كملف PDF.", Severity.Success);
++        }
++        catch (Exception ex)
++        {
++            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء ملف PDF." : ex.Message, Severity.Error);
++        }
++        finally
++        {
++            _pdfBusy = false;
++        }
+     }
+ 
+     private void EditSelection()
+diff --git a/Components/Sheet/JobOrderSheet.razor b/Components/Sheet/JobOrderSheet.razor
+index 34d3f45..cb5123f 100644
+--- a/Components/Sheet/JobOrderSheet.razor
++++ b/Components/Sheet/JobOrderSheet.razor
+@@ -237,9 +237,10 @@
+                     <div class="ln h" style="top:-0.5pt"></div><div class="ln h" style="top:148.5pt"></div>
+                     <div class="ln v" style="left:-0.5pt"></div><div class="ln v" style="left:186.9pt"></div>
+                     <div class="ln v" style="left:352.1pt"></div><div class="ln v" style="left:538.5pt"></div>
+-                    <div class="zone" style="right:9pt;top:67pt;font-size:16pt;color:#E2C58A">اسم العميل: @Model.CustomerName</div>
+-                    <div class="zone" style="right:calc(539pt - 180pt);top:66pt;font-size:13.6pt;font-family:Arial,'Liberation Sans',JosArabicReg,Cairo,sans-serif;font-weight:bold">عنوان الاستلام: @Model.ReceiveAddress</div>
+-                    <img class="jos-logo" src="@Model.Assets.LogoUrl" alt="" style="left:168.8pt;top:0;width:201.4pt;height:113.3pt" />
++                    @* the mark keeps the middle of the band; the two lines sit in the side margins and never cross it *@
++                    <div class="zone" style="right:9pt;top:59.5pt;width:164pt;white-space:normal;line-height:1.25;text-align:right;font-size:13pt;color:#E2C58A">اسم العميل: @Model.CustomerName</div>
++                    <div class="zone" style="left:9pt;top:61pt;width:164pt;white-space:normal;line-height:1.25;text-align:right;font-size:11pt;font-weight:bold;color:#fff">عنوان الاستلام: @Model.ReceiveAddress</div>
++                    <img class="jos-logo" src="@Model.Assets.LogoUrl" alt="" style="left:186pt;top:8pt;width:168pt;height:94pt" />
+                 </div>
+                 @* Fixed approval text (not data). *@
+                 <div class="jos-ap-text" style="right:49pt;top:313.5pt">تم الاطلاع و الموافقة علي امر التشغيل ورقيا او pdf و لا</div>
+diff --git a/Services/JobOrderSheetPdfBuilder.cs b/Services/JobOrderSheetPdfBuilder.cs
+new file mode 100644
+index 0000000..dcbb3d9
+--- /dev/null
++++ b/Services/JobOrderSheetPdfBuilder.cs
+@@ -0,0 +1,545 @@
++using System.Globalization;
++using Cocobolo.JobOrderSheet;
++using QuestPDF.Fluent;
++using QuestPDF.Helpers;
++using QuestPDF.Infrastructure;
++
++namespace COCOBOLOERPNEW.Services;
++
++/// <summary>
++/// Builds the أمر تشغيل PDF on the server with QuestPDF, from the same SheetModel the screen renders.
++/// No HTML, no printer dialog: the caller downloads the returned bytes with window.downloadFile.
++/// Page size is the sheet's own 540 x 780 pt, so the PDF matches the approved print design page for page.
++/// </summary>
++public static class JobOrderSheetPdfBuilder
++{
++    private const double PageW = 540;
++    private const double PageH = 780;
++    private const double Inset = 14;
++
++    private const string Navy = "#04263C";
++    private const string Gold = "#E2C58A";
++    private const string Cream = "#FBF7EF";
++    private const string CreamText = "#EFE3C6";
++    private const string Border = "#E6DCC6";
++    private const string Muted = "#7A6A45";
++    private const string Ink = "#0B2A43";
++    private const string Rule = "#E9E0CC";
++    private const string White = "#FFFFFF";
++
++    private static readonly object FontLock = new();
++    private static string? _fontFamily;
++
++    public static byte[] Create(SheetModel model, string webRoot)
++    {
++        var font = EnsureFont();
++        var images = new ImageStore(webRoot);
++        var logo = images.Load(model.Assets.LogoUrl);
++
++        QuestPDF.Settings.License = LicenseType.Community;
++        return Document.Create(document =>
++        {
++            foreach (var page in model.Pages)
++            {
++                document.Page(pdf =>
++                {
++                    pdf.Size((float)PageW, (float)PageH, Unit.Point);
++                    pdf.Margin(0);
++                    pdf.PageColor(Colors.White);
++                    pdf.ContentFromRightToLeft();
++                    pdf.DefaultTextStyle(t => t.FontFamily(font).FontSize(9.5f).FontColor(Ink).DirectionFromRightToLeft());
++                    pdf.Content().Layers(layers =>
++                    {
++                        switch (page.Kind)
++                        {
++                            case SheetPageKind.Spec:
++                                BuildSpec(layers, page, model, logo, images);
++                                break;
++                            case SheetPageKind.Drawing:
++                                BuildDrawing(layers, page, model, logo, images);
++                                break;
++                            case SheetPageKind.Approval:
++                                BuildApproval(layers, page, model, logo, images);
++                                break;
++                            default:
++                                BuildDetails(layers, page, model, logo, images);
++                                break;
++                        }
++                    });
++                });
++            }
++        }).GeneratePdf();
++    }
++
++    // ------------------------------------------------------------------ pages
++
++    private static void BuildSpec(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
++    {
++        Base(layers);
++        var bandHeight = page.Continuation ? 52.0 : 168.0;
++        Header(layers, page, bandHeight, logo, page.Continuation ? 0 : 4);
++
++        var heroTop = bandHeight + Inset;
++        var heroHeight = 300.0;
++        var hero = images.Load(page.HeroUrl);
++        if (hero != null)
++            layers.Layer().Element(c => At(c, Inset, heroTop, PageW - Inset * 2, heroHeight).Image(hero).FitArea());
++
++        var columnsTop = hero != null ? heroTop + heroHeight + 16 : bandHeight + Inset;
++        var columnsHeight = PageH - columnsTop - (page.NoteLines.Count > 0 ? 96 : 40);
++        var columnWidth = (PageW - Inset * 2 - 16) / 2;
++
++        // المقاسات on the right, الخامات on the left
++        layers.Layer().Element(c => At(c, Inset, columnsTop, columnWidth, columnsHeight)
++            .Column(col => SizeColumn(col, "المقاسات", page.SizeCards)));
++        layers.Layer().Element(c => At(c, Inset + columnWidth + 16, columnsTop, columnWidth, columnsHeight)
++            .Column(col => MaterialColumn(col, "الخامات", page.MaterialCards)));
++
++        if (page.NoteLines.Count > 0)
++        {
++            layers.Layer().Element(c => At(c, Inset, PageH - 96, PageW - Inset * 2, 66)
++                .Column(col =>
++                {
++                    col.Item().Element(x => SectionTitle(x, "ملاحظات"));
++                    foreach (var line in page.NoteLines)
++                        col.Item().PaddingTop(1.5f).Text(line).FontSize(9.5f).FontColor(Ink);
++                }));
++        }
++    }
++
++    private static void BuildDetails(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
++    {
++        Base(layers);
++        var bandHeight = page.Continuation ? 52.0 : 113.0;
++        Header(layers, page, bandHeight, logo, 0);
++
++        var top = bandHeight + (page.Continuation ? 14 : 13);
++        var height = PageH - top - 44;
++
++        layers.Layer().Element(c => At(c, Inset, top, PageW - Inset * 2, height)
++            .Column(col =>
++            {
++                var first = true;
++                foreach (var block in page.Blocks)
++                {
++                    var top = first ? 0f : (block.IsSection ? 8f : 7f);
++                    first = false;
++                    if (block.IsSection)
++                    {
++                        col.Item().PaddingTop(first ? 0f : 8f).Element(x => SectionTitle(x, block.Title));
++                        foreach (var line in block.Lines)
++                            col.Item().Element(x => PlainLine(x, line, images));
++                    }
++                    else
++                    {
++                        col.Item().PaddingTop(top).Element(x => Card(x, block, images));
++                    }
++                }
++            }));
++
++        Footer(layers, page.Kind);
++    }
++
++    private static void BuildDrawing(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
++    {
++        Base(layers);
++        Header(layers, page, 52, logo, 0);
++
++        layers.Layer().Element(c => At(c, 28, 62, PageW - 56, 30)
++            .Column(col => col.Item().AlignRight().Text(text =>
++            {
++                text.Span(page.DrawingTitle).FontSize(15).Bold().FontColor(Navy);
++                text.Span("   ");
++                text.Span(page.DrawingKind).FontSize(11).FontColor(Muted);
++            })));
++
++        var drawing = images.Load(page.DrawingUrl);
++        layers.Layer().Element(c => At(c, 28, 92, PageW - 56, PageH - 92 - 44)
++            .Border(0.5f).BorderColor(Border)
++            .Padding(2)
++            .Element(box =>
++            {
++                if (drawing != null) box.Image(drawing).FitArea();
++            }));
++
++        Footer(layers, page.Kind);
++    }
++
++    private static void BuildApproval(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
++    {
++        Base(layers);
++        var background = images.Load(model.Assets.ApprovalBackgroundUrl);
++        if (background != null)
++            layers.Layer().Element(c => At(c, 0, 120.4, 543, 665.2).Image(background).FitArea());
++
++        layers.Layer().Element(c => At(c, 0, 0, PageW, 149).Background(Navy));
++
++        // the mark keeps the middle of the band to itself; the two lines live in the side margins and never run into it
++        if (logo != null)
++            layers.Layer().Element(c => At(c, 186, 8, 168, 94).Image(logo).FitArea());
++
++        layers.Layer().Element(c => At(c, 9, 26, 164, 84)
++            .Element(box => box.AlignMiddle().Column(col => col.Item().AlignRight()
++                .Text("اسم العميل: " + model.CustomerName).FontSize(13).FontColor(Gold))));
++        layers.Layer().Element(c => At(c, 367, 26, 164, 84)
++            .Element(box => box.AlignMiddle().Column(col => col.Item().AlignRight()
++                .Text("عنوان الاستلام: " + model.ReceiveAddress).FontSize(11).Bold().FontColor(White))));
++
++        layers.Layer().Element(c => At(c, 49, 312, PageW - 98, 140).Column(col =>
++        {
++            col.Item().AlignRight().Text("تم الاطلاع و الموافقة علي امر التشغيل ورقيا او pdf و لا").FontSize(12).FontColor(Ink);
++            col.Item().PaddingTop(12).AlignRight().Text("يحق للعميل اجراء أي تعديل بعد الموافق علي ال").FontSize(12).FontColor(Ink);
++            col.Item().PaddingTop(18).AlignCenter().Text("job order").FontSize(12).Bold().FontColor(Navy);
++            col.Item().PaddingTop(13).AlignRight().Text("ينطبق على job order  الشروط و الاحكام المرفقة في التعاقد").FontSize(12).FontColor(Ink);
++        }));
++
++        layers.Layer().Element(c => At(c, PageW - 47 - 120, 480, 120, 80).Column(col =>
++        {
++            col.Item().AlignLeft().Text("Client Name").FontSize(8.5f).FontColor(Muted);
++            col.Item().PaddingTop(4).AlignLeft().Text("……………………..").FontSize(9).FontColor(Ink);
++            col.Item().PaddingTop(2).AlignLeft().Text(model.ClientNameLatin).FontSize(11).FontColor(Ink);
++        }));
++        layers.Layer().Element(c => At(c, 47, 480, 120, 80).Column(col =>
++        {
++            col.Item().AlignLeft().Text("Eng. Name").FontSize(8.5f).FontColor(Muted);
++            col.Item().PaddingTop(4).AlignLeft().Text("……………………..").FontSize(9).FontColor(Ink);
++            if (!string.IsNullOrWhiteSpace(model.EngineerName))
++                col.Item().PaddingTop(2).AlignLeft().Text(model.EngineerName).FontSize(11).FontColor(Ink);
++        }));
++    }
++
++    // ------------------------------------------------------------------ header and footer
++
++    /// <summary>QuestPDF needs exactly one primary layer: a blank full-page base.</summary>
++    private static void Base(LayersDescriptor layers)
++        => layers.PrimaryLayer().Element(c => At(c, 0, 0, PageW, PageH));
++
++    private static void Header(LayersDescriptor layers, SheetPage page, double height, byte[]? logo, int metaCells)
++    {
++        layers.Layer().Element(c => At(c, 0, 0, PageW, height).Background(Navy));
++        layers.Layer().Element(c => At(c, 0, 0, 1, height).Background(Gold));
++        layers.Layer().Element(c => At(c, PageW - 1, 0, 1, height).Background(Gold));
++
++        if (logo != null && height >= 100)
++            layers.Layer().Element(c => At(c, PageW - 16 - 150, 12, 150, 84).Image(logo).FitArea());
++
++        var textTop = height >= 100 ? 11.0 : 14.0;
++        var textWidth = PageW - 16 - 150;
++        layers.Layer().Element(c => At(c, 16, textTop, textWidth, height - textTop - 8).Column(col =>
++        {
++            if (!string.IsNullOrWhiteSpace(page.TopLine))
++                col.Item().AlignRight().Text(page.TopLine).FontSize(11).FontColor(Gold);
++            col.Item().PaddingTop(3).AlignRight().Text(page.ProductTitle).FontSize(height >= 100 ? 24 : 15).Bold().FontColor(White);
++            if (!string.IsNullOrWhiteSpace(page.SubLine))
++                col.Item().PaddingTop(3).AlignRight().Text(page.SubLine).FontSize(11).FontColor(CreamText);
++        }));
++
++        if (metaCells > 0 && page.MetaCells.Count > 0)
++        {
++            layers.Layer().Element(c => At(c, Inset, height - 56, PageW - Inset * 2, 50)
++                .Row(row =>
++                {
++                    for (var i = 0; i < page.MetaCells.Count; i++)
++                    {
++                        var cell = page.MetaCells[i];
++                        var item = row.RelativeItem().BorderTop(0.6f).BorderColor(Gold).PaddingTop(6).PaddingHorizontal(8);
++                        if (i > 0) item = item.BorderRight(0.6f).BorderColor(Gold);
++                        item.Column(col =>
++                        {
++                            col.Item().AlignRight().Text(cell.Label).FontSize(8.5f).FontColor(Gold);
++                            col.Item().PaddingTop(2).AlignRight().Text(cell.Value).FontSize(14).Bold().FontColor(White);
++                        });
++                    }
++                }));
++        }
++
++        if (page.Continuation && !string.IsNullOrWhiteSpace(page.CompactMeta))
++            layers.Layer().Element(c => At(c, 16, 15, PageW - 32, 24)
++                .AlignLeft().Text(page.CompactMeta).FontSize(11).FontColor(Gold));
++    }
++
++    private static void Footer(LayersDescriptor layers, SheetPageKind kind)
++    {
++        layers.Layer().Element(c => At(c, Inset, PageH - 34, PageW - Inset * 2, 26)
++            .BorderTop(0.6f).BorderColor(Gold)
++            .Row(row =>
++            {
++                var cells = new[]
++                {
++                    (Label: "المواصفات · 1", On: kind == SheetPageKind.Spec),
++                    (Label: "التفاصيل · 2", On: kind == SheetPageKind.Details || kind == SheetPageKind.Drawing),
++                    (Label: "الاعتماد · 3", On: kind == SheetPageKind.Approval)
++                };
++                foreach (var cell in cells)
++                {
++                    var item = row.RelativeItem().PaddingTop(5).AlignCenter();
++                    if (cell.On) item = item.Background(Cream);
++                    var label = item.Text(cell.Label).FontSize(10.5f).FontColor(cell.On ? Navy : Muted);
++                    if (cell.On) label.Bold();
++                }
++            }));
++    }
++
++    // ------------------------------------------------------------------ body pieces
++
++    private static void SectionTitle(IContainer container, string title)
++    {
++        container.Row(row =>
++        {
++            row.AutoItem().Text(title).FontSize(14).Bold().FontColor(Navy);
++            row.RelativeItem().PaddingRight(8).PaddingTop(9).LineHorizontal(0.8f).LineColor(Gold);
++        });
++    }
++
++    private static void SizeColumn(ColumnDescriptor col, string title, List<SheetPieceCard> cards)
++    {
++        col.Item().Element(x => SectionTitle(x, title));
++        foreach (var card in cards)
++        {
++            col.Item().PaddingTop(6).Border(0.7f).BorderColor(Border).BorderRight(3).BorderColor(Navy)
++                .Background(Cream).Padding(7).Column(box =>
++                {
++                    box.Item().Row(row =>
++                    {
++                        row.AutoItem().Text(card.Name).FontSize(14).Bold().FontColor(Navy);
++                        if (!string.IsNullOrWhiteSpace(card.Qty))
++                            row.AutoItem().PaddingRight(5).Text(card.Qty).FontSize(9).FontColor(Muted);
++                    });
++                    if (!string.IsNullOrWhiteSpace(card.Value))
++                        box.Item().PaddingTop(2).Text(card.Value).FontSize(14.5f).FontColor(Ink);
++                });
++        }
++    }
++
++    private static void MaterialColumn(ColumnDescriptor col, string title, List<SheetPieceCard> cards)
++    {
++        col.Item().Element(x => SectionTitle(x, title));
++        foreach (var card in cards)
++        {
++            col.Item().PaddingTop(6).Border(0.7f).BorderColor(Border).BorderRight(3).BorderColor(Gold)
++                .Background(Cream).Padding(7).Column(box =>
++                {
++                    box.Item().Text(card.Name).FontSize(14).Bold().FontColor(Navy);
++                    if (card.Chips.Count > 0)
++                        box.Item().PaddingTop(3).Row(row =>
++                        {
++                            foreach (var chip in card.Chips)
++                                row.AutoItem().PaddingLeft(4).Border(0.7f).BorderColor(Gold)
++                                    .Padding(2.5f).Text(chip).FontSize(10.5f).FontColor(Ink);
++                        });
++                });
++        }
++    }
++
++    private static void PlainLine(IContainer container, SheetDetailLine line, ImageStore images)
++    {
++        container.BorderBottom(0.5f).BorderColor(Rule).PaddingVertical(3.4f).Row(row =>
++        {
++            row.ConstantItem(132).AlignRight().Text(line.Label).FontSize(11.5f).FontColor(Muted);
++            row.RelativeItem().PaddingRight(10).Row(value =>
++            {
++                value.AutoItem().AlignRight().Text(line.Value).FontSize(12.5f).FontColor(Navy);
++                var shot = images.Load(line.ImageUrl);
++                if (shot != null)
++                    value.AutoItem().PaddingRight(7).Width(40).Height(30).Image(shot).FitArea();
++                value.RelativeItem();
++            });
++        });
++    }
++
++    private static void Card(IContainer container, SheetDetailBlock block, ImageStore images)
++    {
++        container.Border(0.7f).BorderColor(Border).BorderRight(3).BorderColor(Navy)
++            .Background(Cream).Padding(7).Column(col =>
++            {
++                col.Item().Row(head =>
++                {
++                    var photo = images.Load(block.ImageUrl);
++                    if (photo != null)
++                        head.ConstantItem(66).PaddingLeft(10).Column(pic =>
++                        {
++                            pic.Item().Height(48).Image(photo).FitArea();
++                            if (!string.IsNullOrWhiteSpace(block.ImageCaption))
++                                pic.Item().PaddingTop(1).AlignCenter().Text(block.ImageCaption).FontSize(8.5f).FontColor(Muted);
++                        });
++                    head.RelativeItem().Row(titles =>
++                    {
++                        titles.AutoItem().Text(block.Title).FontSize(14).Bold().FontColor(Navy);
++                        if (!string.IsNullOrWhiteSpace(block.Note))
++                            titles.AutoItem().PaddingRight(9).Text(block.Note).FontSize(10.5f).FontColor(Muted);
++                    });
++                });
++
++                var piecePhoto = images.Load(block.PiecePhotoUrl);
++                if (piecePhoto != null)
++                {
++                    col.Item().PaddingTop(4).Row(body =>
++                    {
++                        body.RelativeItem().Column(lines =>
++                        {
++                            foreach (var line in block.Lines) lines.Item().Element(x => CardLine(x, line, images));
++                        });
++                        body.ConstantItem(152).PaddingRight(12).Column(pic =>
++                        {
++                            pic.Item().Border(0.6f).BorderColor(Gold).Background(Cream).Padding(3)
++                                .Height(110).Image(piecePhoto).FitArea();
++                        });
++                    });
++                }
++                else
++                {
++                    foreach (var line in block.Lines)
++                        col.Item().Element(x => CardLine(x, line, images));
++                }
++
++                if (block.Groups.Count > 0)
++                {
++                    col.Item().PaddingTop(5).Row(groups =>
++                    {
++                        foreach (var group in block.Groups)
++                        {
++                            groups.AutoItem().PaddingLeft(10).Row(g =>
++                            {
++                                g.AutoItem().Text(group.Label).FontSize(9.5f).FontColor(Muted);
++                                foreach (var url in group.Images)
++                                {
++                                    var bytes = images.Load(url);
++                                    if (bytes == null) continue;
++                                    g.AutoItem().PaddingRight(5).Width(44).Height(44).Image(bytes).FitArea();
++                                }
++                            });
++                        }
++                    });
++                }
++            });
++    }
++
++    private static void CardLine(IContainer container, SheetDetailLine line, ImageStore images)
++    {
++        container.BorderBottom(0.5f).BorderColor("#EFE7D6").PaddingVertical(3).Row(row =>
++        {
++            row.ConstantItem(96).AlignRight().Text(line.Label).FontSize(11).FontColor(Muted);
++            row.RelativeItem().PaddingRight(10).Row(value =>
++            {
++                value.AutoItem().AlignRight().Text(line.Value).FontSize(12).FontColor(Navy);
++                var shot = images.Load(line.ImageUrl);
++                if (shot != null)
++                    value.AutoItem().PaddingRight(7).Width(44).Height(32).Image(shot).FitArea();
++                value.RelativeItem();
++            });
++        });
++    }
++
++    // ------------------------------------------------------------------ layout helpers
++
++    /// <summary>Places a fixed box on the page: x measured from the right edge, y from the top, in points.</summary>
++    private static IContainer At(IContainer page, double xFromRight, double y, double width, double height)
++    {
++        var left = Math.Max(0, PageW - xFromRight - width);
++        var bottom = Math.Max(0, PageH - y - height);
++        return page
++            .PaddingRight((float)Math.Round(Math.Max(0, xFromRight), 2))
++            .PaddingLeft((float)Math.Round(left, 2))
++            .PaddingTop((float)Math.Round(Math.Max(0, y), 2))
++            .PaddingBottom((float)Math.Round(bottom, 2));
++    }
++
++    private static string EnsureFont()
++    {
++        if (!string.IsNullOrWhiteSpace(_fontFamily)) return _fontFamily;
++        lock (FontLock)
++        {
++            if (!string.IsNullOrWhiteSpace(_fontFamily)) return _fontFamily;
++            // Arial carries Arabic on Windows; the Linux paths are for development hosts only.
++            var regular = new[]
++            {
++                @"C:\Windows\Fonts\arial.ttf",
++                @"C:\Windows\Fonts\Arial.ttf",
++                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
++                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
++            };
++            var bold = new[]
++            {
++                @"C:\Windows\Fonts\arialbd.ttf",
++                @"C:\Windows\Fonts\Arialbd.ttf",
++                "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Bold.ttf",
++                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
++            };
++            var chosen = regular.FirstOrDefault(File.Exists);
++            if (chosen == null)
++                throw new InvalidOperationException("تعذر إنشاء ملف PDF لأن خط Arial غير موجود على السيرفر.");
++
++            Register(chosen);
++            var boldFile = bold.FirstOrDefault(File.Exists);
++            if (boldFile != null) Register(boldFile);
++            _fontFamily = chosen.Contains("arial", StringComparison.OrdinalIgnoreCase) ? "Arial"
++                : chosen.Contains("NotoNaskhArabic", StringComparison.OrdinalIgnoreCase) ? "Noto Naskh Arabic"
++                : "DejaVu Sans";
++            return _fontFamily;
++        }
++    }
++
++    private static void Register(string path)
++    {
++        try
++        {
++            using var stream = new MemoryStream(File.ReadAllBytes(path));
++            QuestPDF.Drawing.FontManager.RegisterFont(stream);
++        }
++        catch { }
++    }
++
++    /// <summary>Reads image bytes once per path: web paths are resolved against wwwroot.</summary>
++    private sealed class ImageStore
++    {
++        private readonly string _webRoot;
++        private readonly Dictionary<string, byte[]?> _cache = new(StringComparer.OrdinalIgnoreCase);
++
++        public ImageStore(string webRoot) => _webRoot = webRoot;
++
++        public byte[]? Load(string? path)
++        {
++            if (string.IsNullOrWhiteSpace(path)) return null;
++            if (_cache.TryGetValue(path, out var cached)) return cached;
++            byte[]? bytes = null;
++            try
++            {
++                var file = path!;
++                if (file.Contains("://", StringComparison.Ordinal))
++                {
++                    var marker = "/api/product-image-by-id/";
++                    var index = file.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
++                    file = index >= 0 ? "" : file;   // remote URLs are not fetched here
++                }
++                if (file.Length > 0)
++                {
++                    var candidates = new List<string>();
++                    if (!string.IsNullOrWhiteSpace(_webRoot))
++                        candidates.Add(Path.Combine(_webRoot, file.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
++                    if (Path.IsPathRooted(file)) candidates.Add(file);
++                    foreach (var local in candidates.Where(File.Exists))
++                    {
++                        var raw = File.ReadAllBytes(local);
++                        if (raw.Length > 64 && raw.Length <= 12_000_000 && IsSupported(raw)) { bytes = raw; break; }
++                    }
++                }
++            }
++            catch { bytes = null; }
++            _cache[path] = bytes;
++            return bytes;
++        }
++
++        private static bool IsSupported(byte[] b)
++        {
++            if (b.Length < 4) return false;
++            if (b[0] == 0xFF && b[1] == 0xD8) return true;          // jpeg
++            if (b[0] == 0x89 && b[1] == 0x50) return true;          // png
++            if (b[0] == 0x47 && b[1] == 0x49) return true;          // gif
++            if (b[0] == 0x42 && b[1] == 0x4D) return true;          // bmp
++            return false;
++        }
++    }
++
++    public static string FormatQty(decimal value) =>
++        value.ToString(value == decimal.Truncate(value) ? "0" : "0.##", CultureInfo.InvariantCulture);
++}

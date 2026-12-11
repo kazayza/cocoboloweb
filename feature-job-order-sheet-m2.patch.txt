@@ -1,0 +1,322 @@
+From 45acea66258ae3318a4fe6afcbb29aa4cdfeb6e9 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Wed, 9 Dec 2026 12:16:17 +0200
+Subject: [PATCH] =?UTF-8?q?feat(job-order-sheet):=20add=20the=20=D9=88?=
+ =?UTF-8?q?=D8=B1=D9=82=D8=A9=20tab=20and=20read-only=20sheet=20section=20?=
+ =?UTF-8?q?to=20the=20execution=20order=20page?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../Pages/Production/JobOrderSheetPage.razor  |   9 +
+ .../Pages/Sales/ExecutionOrderPage.razor      | 168 ++++++++++++++++++
+ Services/JobOrderSheetBuilder.cs              |  62 +++++++
+ 3 files changed, 239 insertions(+)
+
+diff --git a/Components/Pages/Production/JobOrderSheetPage.razor b/Components/Pages/Production/JobOrderSheetPage.razor
+index 39d65b5..552af2a 100644
+--- a/Components/Pages/Production/JobOrderSheetPage.razor
++++ b/Components/Pages/Production/JobOrderSheetPage.razor
+@@ -107,6 +107,8 @@ else
+     [Parameter, SupplyParameterFromQuery(Name = "invoice")] public int? InvoiceId { get; set; }
+     [Parameter, SupplyParameterFromQuery(Name = "products")] public string? Products { get; set; }
+     [Parameter, SupplyParameterFromQuery(Name = "party")] public int? PartyId { get; set; }
++    [Parameter, SupplyParameterFromQuery(Name = "print")] public int? PrintFlag { get; set; }
++    [Parameter, SupplyParameterFromQuery(Name = "pdf")] public int? PdfFlag { get; set; }
+ 
+     private bool _loading = true;
+     private SheetModel? _model;
+@@ -124,6 +126,13 @@ else
+             return;
+         }
+         await LoadAsync();
++        if (PrintFlag == 1 && _model != null && _model.Pages.Count > 0)
++        {
++            if (PdfFlag == 1)
++                Snackbar.Add("من نافذة الطباعة اختر «حفظ كـ PDF» لحفظ الملف بنفس مقاس الصفحة.", Severity.Info);
++            await Task.Delay(400);
++            await JS.InvokeVoidAsync("window.print");
++        }
+     }
+ 
+     private async Task LoadAsync()
+diff --git a/Components/Pages/Sales/ExecutionOrderPage.razor b/Components/Pages/Sales/ExecutionOrderPage.razor
+index 83e6be5..5f6c10b 100644
+--- a/Components/Pages/Sales/ExecutionOrderPage.razor
++++ b/Components/Pages/Sales/ExecutionOrderPage.razor
+@@ -237,6 +237,75 @@ else
+             </div>
+         </header>
+ 
++        <nav class="ex-tabs" role="tablist">
++            <button type="button" class="ex-tab @(_detailTab == "overview" ? "on" : "")" @onclick='() => SetDetailTab("overview")'>نظرة عامة</button>
++            <button type="button" class="ex-tab @(_detailTab == "sheet" ? "on" : "")" @onclick='() => SetDetailTab("sheet")'>الورقة</button>
++        </nav>
++
++        @if (_detailTab == "sheet")
++        {
++            <section class="ex-sheet-card">
++                <div class="ex-sheet-head">
++                    <div class="ex-sheet-title">
++                        <h3>ورقة المواصفات (أمر تشغيل)</h3>
++                        <span class="ex-new">جديد</span>
++                    </div>
++                    <span class="ex-same">نفس ورقة الطباعة</span>
++                </div>
++                <div class="ex-sheet-body">
++                    <div class="ex-sheet-text">
++                        <p>الورقة اللي بتتطبع بشكل ملف أمر التشغيل: بيانات العميل والكمية، صورة المنتج، ثم المقاسات والخامات والملاحظات في ثلاث أعمدة.</p>
++                        <p class="ex-sheet-sub">اللي بيتابع الأمر بيشوف المواصفات هنا على طول، من غير ما يفتح الجوب سبيك.</p>
++                        <div class="ex-sheet-actions">
++                            <button type="button" class="ex-gold" @onclick="OpenSheetScreen"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> فتح الشاشة</button>
++                            <button type="button" class="ex-sheet-btn" @onclick="PrintSheet"><MudIcon Icon="@Icons.Material.Filled.Print" Size="Size.Small" /> طباعة</button>
++                            <button type="button" class="ex-sheet-btn" @onclick="DownloadSheetPdf"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> تنزيل PDF</button>
++                        </div>
++                    </div>
++                    <div class="ex-sheet-thumb">
++                        @if (_sheetPage1 != null)
++                        {
++                            <JobOrderSheet Model="_sheetPage1" />
++                        }
++                        else
++                        {
++                            <span class="ex-sheet-empty">لا توجد بيانات للعرض بعد.</span>
++                        }
++                    </div>
++                </div>
++            </section>
++
++            <section class="ex-panel ex-pieces">
++                <div class="ex-pieces-head">
++                    <h3>المقاسات والخامات</h3>
++                    <span class="ex-count">@_pieces.Count قطع</span>
++                </div>
++                @if (_pieces.Count == 0)
++                {
++                    <p class="ex-sheet-sub">لا توجد مقاسات مسجلة على هذا الأمر بعد.</p>
++                }
++                else
++                {
++                    <table class="ex-pieces-table">
++                        <thead>
++                            <tr><th>القطعة</th><th>المقاس</th><th>الخامات</th></tr>
++                        </thead>
++                        <tbody>
++                            @foreach (var piece in _pieces)
++                            {
++                                <tr>
++                                    <td>@piece.Piece</td>
++                                    <td dir="ltr">@piece.Size</td>
++                                    <td>@piece.Materials</td>
++                                </tr>
++                            }
++                        </tbody>
++                    </table>
++                }
++            </section>
++        }
++        else
++        {
+         <section class="ex-panel">
+             <h3>المسؤولون</h3>
+         <section class="ex-people ex-people-page">
+@@ -439,6 +508,7 @@ else
+                     </article>
+                 }
+         </section>
++        }
+     </div>
+ }
+ 
+@@ -654,6 +724,40 @@ else
+         .ex-photo { width: 100%; height: 160px; }
+         .ex-line-btn { align-self: flex-start; }
+     }
++    .ex-tabs { display: flex; gap: .35rem; background: #fff; border: 1px solid #e7e1d1; border-radius: 14px; padding: .3rem; margin: 0 0 1rem; box-shadow: 0 6px 16px rgba(10,22,40,.04); }
++    .ex-tab { flex: 1 1 0; border: 0; background: transparent; color: #64748b; font: inherit; font-weight: 800; font-size: .9rem; border-radius: 10px; padding: .7rem 1rem; cursor: pointer; }
++    .ex-tab:hover { background: #f8fafc; color: #0A1628; }
++    .ex-tab.on { background: linear-gradient(135deg,#C29B2E,#D4AF37); color: #0A1628; box-shadow: 0 6px 16px rgba(212,175,55,.28); }
++    .ex-sheet-card { background: #fff; border: 1px solid #ece3c9; border-radius: 18px; box-shadow: 0 10px 26px rgba(10,22,40,.06); margin-bottom: 1rem; overflow: hidden; }
++    .ex-sheet-head { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; padding: .85rem 1.1rem; background: #FBF7EA; border-bottom: 1px solid #f0e7cf; }
++    .ex-sheet-title { display: flex; align-items: center; gap: .55rem; }
++    .ex-sheet-title h3 { margin: 0; font-size: 1.02rem; font-weight: 900; color: #0A1628; }
++    .ex-new { background: #F6EFD6; border: 1px solid rgba(194,155,46,.45); color: #8A6B14; border-radius: 999px; padding: .12rem .7rem; font-size: .72rem; font-weight: 800; }
++    .ex-same { margin-inline-start: auto; background: #F1F0EA; border: 1px solid #e2ded0; color: #6b6a63; border-radius: 999px; padding: .28rem .85rem; font-size: .76rem; font-weight: 800; }
++    .ex-sheet-body { display: grid; grid-template-columns: minmax(0,1fr) 216px; gap: 1.2rem; align-items: start; padding: 1.1rem; }
++    .ex-sheet-text { text-align: center; padding: .4rem .5rem 0; }
++    .ex-sheet-text p { margin: 0 0 .55rem; color: #475569; font-size: .9rem; line-height: 1.95; }
++    .ex-sheet-text p.ex-sheet-sub { color: #64748b; font-size: .84rem; }
++    .ex-sheet-actions { display: flex; gap: .55rem; flex-wrap: wrap; margin-top: 1rem; }
++    .ex-sheet-btn { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid #e6dfc9; background: #FFFDF7; color: #0A1628; border-radius: 14px; min-height: 44px; padding: .5rem 1.15rem; font: inherit; font-weight: 800; font-size: .92rem; cursor: pointer; }
++    .ex-sheet-btn:hover { border-color: #D4AF37; background: #fff; }
++    .ex-sheet-actions .ex-gold { border-radius: 14px; min-height: 44px; padding: .5rem 1.25rem; font-size: .92rem; }
++    .ex-sheet-thumb { border: 3px solid #EFE6C9; border-radius: 12px; padding: .35rem; background: #fff; overflow: hidden; box-shadow: 0 6px 18px rgba(10,22,40,.08); }
++    .ex-sheet-thumb .jos-doc { zoom: .25; pointer-events: none; }
++    .ex-sheet-thumb .jos-page { box-shadow: none; }
++    .ex-sheet-empty { display: block; text-align: center; color: #94a3b8; font-size: .8rem; padding: 5rem .5rem; }
++    .ex-pieces { padding: 0; overflow: hidden; margin-bottom: 1rem; }
++    .ex-pieces-head { display: flex; align-items: center; gap: .6rem; padding: .8rem 1.1rem; background: #FBF7EA; border-bottom: 1px solid #f0e7cf; }
++    .ex-pieces-head h3 { margin: 0; color: #0A1628; font-size: 1rem; font-weight: 900; }
++    .ex-count { margin-inline-start: auto; background: #F3EEDC; color: #8A6B14; border-radius: 999px; padding: .22rem .8rem; font-size: .78rem; font-weight: 800; }
++    .ex-pieces-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
++    .ex-pieces-table th { text-align: start; background: #FBF7EA; color: #8A6B14; font-weight: 800; font-size: .82rem; padding: .55rem 1.1rem; border-bottom: 1px solid #f0e7cf; }
++    .ex-pieces-table th:nth-child(1), .ex-pieces-table td:nth-child(1) { width: 26%; }
++    .ex-pieces-table th:nth-child(2), .ex-pieces-table td:nth-child(2) { width: 26%; }
++    .ex-pieces-table td { padding: .8rem 1.1rem; border-bottom: 1px solid #f1ece0; color: #16233a; font-weight: 700; }
++    .ex-pieces-table tr:last-child td { border-bottom: 0; }
++    .ex-pieces-table tr:last-child td { border-bottom: 0; }
++    @@media (max-width: 900px) { .ex-sheet-body { grid-template-columns: 1fr; } .ex-sheet-thumb { height: 200px; } }
+ </style>
+ 
+ @code {
+@@ -685,6 +789,11 @@ else
+     private ClaimsPrincipal? _user;
+ 
+     private int _partyId;
++    private string _detailTab = "overview";
++    private SheetModel? _sheetPage1;
++    private List<JobOrderSheetBuilder.PieceRow> _pieces = new();
++    private List<int> _sheetProductIds = new();
++    private bool _sheetLoading;
+     private int _previewDays;
+     private string _changeNote = "";
+     private DateTime _invoiceDate;
+@@ -1766,4 +1875,63 @@ else
+         };
+     }
+ 
++
++    private async Task SetDetailTab(string tab)
++    {
++        _detailTab = tab;
++        if (tab == "sheet" && _sheetPage1 == null && !_sheetLoading)
++            await LoadSheetAsync();
++    }
++
++    private async Task LoadSheetAsync()
++    {
++        if (InvoiceId <= 0) return;
++        _sheetLoading = true;
++        try
++        {
++            await using var db = await DbFactory.CreateDbContextAsync();
++            _sheetProductIds = await db.TransactionDetails.AsNoTracking()
++                .Where(d => d.TransactionId == InvoiceId)
++                .Select(d => d.ProductId)
++                .Distinct()
++                .ToListAsync();
++            if (_sheetProductIds.Count == 0) return;
++
++            var model = await JobOrderSheetBuilder.BuildAsync(db, SpecService, new JobOrderSheetRequest
++            {
++                PartyId = _partyId,
++                InvoiceId = InvoiceId,
++                ProductIds = _sheetProductIds
++            });
++            _sheetPage1 = model.Pages.Count == 0 ? null : new SheetModel
++            {
++                CustomerName = model.CustomerName,
++                DeliveryAddress = model.DeliveryAddress,
++                DeliveryDate = model.DeliveryDate,
++                ReceiveAddress = model.ReceiveAddress,
++                ClientNameLatin = model.ClientNameLatin,
++                EngineerName = model.EngineerName,
++                Assets = model.Assets,
++                Pages = new List<SheetPage> { model.Pages[0] }
++            };
++            _pieces = await JobOrderSheetBuilder.BuildPiecesAsync(db, SpecService, _sheetProductIds);
++        }
++        catch
++        {
++            _sheetPage1 = null;
++        }
++        finally
++        {
++            _sheetLoading = false;
++        }
++    }
++
++    private string SheetUrl(string suffix = "")
++        => $"/production/job-order-sheet?invoice={InvoiceId}&products={string.Join(",", _sheetProductIds)}{suffix}";
++
++    private void OpenSheetScreen() => Navigation.NavigateTo(SheetUrl());
++
++    private void PrintSheet() => Navigation.NavigateTo(SheetUrl("&print=1"));
++
++    private void DownloadSheetPdf() => Navigation.NavigateTo(SheetUrl("&print=1&pdf=1"));
+ }
+diff --git a/Services/JobOrderSheetBuilder.cs b/Services/JobOrderSheetBuilder.cs
+index 3974fa0..f0aed5d 100644
+--- a/Services/JobOrderSheetBuilder.cs
++++ b/Services/JobOrderSheetBuilder.cs
+@@ -170,4 +170,66 @@ public static class JobOrderSheetBuilder
+         }
+         return rows;
+     }
++    /// <summary>One row of the "المقاسات والخامات" table: a piece with its size and materials.</summary>
++    public sealed record PieceRow(string Piece, string Size, string Materials);
++
++    /// <summary>Piece-level rows for the read-only table on the order page. Same data the sheet prints, kept structured.</summary>
++    public static async Task<List<PieceRow>> BuildPiecesAsync(db24804Context db, ISpecService specs, IReadOnlyList<int> productIds)
++    {
++        var rows = new List<PieceRow>();
++        var ids = productIds.Where(id => id > 0).Distinct().ToList();
++        if (ids.Count == 0) return rows;
++
++        var products = await db.Products.AsNoTracking().Where(p => ids.Contains(p.ProductId)).ToListAsync();
++        var components = await db.ProductComponents.AsNoTracking()
++            .Where(c => ids.Contains(c.ProductId))
++            .OrderBy(c => c.ComponentId)
++            .ToListAsync();
++
++        var componentIds = components.Where(c => c.ComponentId > 0).Select(c => c.ComponentId).Distinct().ToList();
++        var componentAnswers = componentIds.Count == 0
++            ? new Dictionary<int, List<SpecAnswerDto>>()
++            : await specs.GetAnswersForOwnersAsync(SpecOwners.Component, componentIds);
++        var productAnswers = await specs.GetAnswersForOwnersAsync(SpecOwners.Product, ids);
++
++        var questionsByGroup = new Dictionary<int, List<SpecQuestionDto>>();
++        foreach (var product in products)
++        {
++            if (!questionsByGroup.TryGetValue(product.ProductGroupId, out var questions))
++            {
++                questions = await specs.GetQuestionsAsync(product.ProductGroupId);
++                questionsByGroup[product.ProductGroupId] = questions;
++            }
++
++            var pieces = components.Where(c => c.ProductId == product.ProductId).ToList();
++            if (pieces.Count == 0)
++            {
++                var own = SizeText(questions, productAnswers.TryGetValue(product.ProductId, out var pa) ? pa : new List<SpecAnswerDto>());
++                if (own.Length > 0) rows.Add(new PieceRow(product.ProductName ?? "المنتج", own, ""));
++                continue;
++            }
++
++            foreach (var piece in pieces)
++            {
++                var size = SizeText(questions, componentAnswers.TryGetValue(piece.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>());
++                var materials = string.IsNullOrWhiteSpace(piece.SpecNote) ? "" : piece.SpecNote.Trim();
++                if (size.Length == 0 && materials.Length == 0) continue;
++                rows.Add(new PieceRow(string.IsNullOrWhiteSpace(piece.ComponentName) ? "قطعة" : piece.ComponentName, size, materials));
++            }
++        }
++        return rows;
++    }
++
++    private static string SizeText(List<SpecQuestionDto> questions, List<SpecAnswerDto> answers)
++    {
++        if (answers.Count == 0) return "";
++        var values = new List<string>();
++        foreach (var question in questions)
++        {
++            if (!SpecVariableRules.IsBasicDimension(question)) continue;
++            var answer = answers.FirstOrDefault(a => a.QuestionId == question.QuestionId);
++            if (answer?.NumberValue is decimal number) values.Add(number.ToString("0.##"));
++        }
++        return string.Join(" × ", values);
++    }
+ }
+-- 
+2.34.1
+

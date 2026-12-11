@@ -1,0 +1,577 @@
+From 0bb8d2ef655629cb509a4fb720e9ee0e1d406ce7 Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Wed, 9 Dec 2026 12:48:24 +0200
+Subject: [PATCH 1/2] revert: restore the original job-spec print path, keep
+ the sheet unlinked
+
+---
+ Components/App.razor                          |  1 -
+ .../Pages/Production/JobOrderSheetPage.razor  |  1 +
+ Components/Pages/Production/JobOrders.razor   | 34 ++-----------------
+ .../Pages/Sales/ExecutionOrderPage.razor      |  1 +
+ Components/Pages/Sales/InvoiceJobOrder.razor  |  4 +--
+ Components/Pages/Sales/JobSpec.razor          | 11 +-----
+ 6 files changed, 6 insertions(+), 46 deletions(-)
+
+diff --git a/Components/App.razor b/Components/App.razor
+index 4cd97cc..160978a 100644
+--- a/Components/App.razor
++++ b/Components/App.razor
+@@ -15,7 +15,6 @@
+     <link href="_content/MudBlazor/MudBlazor.min.css" rel="stylesheet" />
+     <link href="css/erp-layout.css" rel="stylesheet" />
+     <link href="css/theme.css" rel="stylesheet" />
+-    <link href="css/job-order-sheet.css" rel="stylesheet" />
+     <link href="css/zaki.css?v=2" rel="stylesheet" />
+     <link rel="stylesheet" href="_content/Radzen.Blazor/css/material-base.css">
+     <script src="_content/Radzen.Blazor/Radzen.Blazor.js"></script>
+diff --git a/Components/Pages/Production/JobOrderSheetPage.razor b/Components/Pages/Production/JobOrderSheetPage.razor
+index 38e00a8..0199d35 100644
+--- a/Components/Pages/Production/JobOrderSheetPage.razor
++++ b/Components/Pages/Production/JobOrderSheetPage.razor
+@@ -11,6 +11,7 @@
+ @inject ISnackbar Snackbar
+ 
+ <PageTitle>أمر تشغيل</PageTitle>
++<link rel="stylesheet" href="css/job-order-sheet.css" />
+ 
+ @if (_loading)
+ {
+diff --git a/Components/Pages/Production/JobOrders.razor b/Components/Pages/Production/JobOrders.razor
+index 2432f38..f7943da 100644
+--- a/Components/Pages/Production/JobOrders.razor
++++ b/Components/Pages/Production/JobOrders.razor
+@@ -446,10 +446,6 @@ else
+         else
+         {
+             <MudButton Variant="Variant.Text" OnClick="BackToInvoiceStep">رجوع للفواتير</MudButton>
+-            <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Description"
+-                       OnClick="OpenSelectedSheetAsync" Disabled="@(_selectedDetailIds.Count == 0)">
+-                ورقة أمر التشغيل
+-            </MudButton>
+             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print"
+                        OnClick="OpenSelectedPrintAsync" Disabled="@(_selectedDetailIds.Count == 0)">
+                 معاينة وطباعة (@_selectedDetailIds.Count)
+@@ -649,9 +645,6 @@ else
+         if (_canView)
+             await LoadAsync();
+ 
+-        if (_canView && PrintFlag == 1)
+-            await OpenPrintFlowForParty(PartyFilter);
+-
+         _isLoading = false;
+     }
+ 
+@@ -1238,9 +1231,6 @@ else
+     }
+ 
+     // ⭐ المجموعة 9: طباعة أمر التشغيل بالفاتورة — اختيار الفاتورة ثم منتجاتها ثم المعاينة
+-    [Parameter, SupplyParameterFromQuery(Name = "print")] public int? PrintFlag { get; set; }
+-    [Parameter, SupplyParameterFromQuery(Name = "party")] public int? PartyFilter { get; set; }
+-    private int? _printPartyId;
+     private bool _showPrintDialog;
+     private int _printStep = 1;
+     private string _invoiceSearch = "";
+@@ -1263,18 +1253,14 @@ else
+     private sealed class PrintItemVm
+     {
+         public int DetailId { get; set; }
+-        public int ProductId { get; set; }
+         public string ProductName { get; set; } = "";
+         public string? AlternativeName { get; set; }
+         public decimal Quantity { get; set; }
+     }
+ 
+-    private Task OpenPrintFlow() => OpenPrintFlowForParty(null);
+-
+-    private async Task OpenPrintFlowForParty(int? partyId)
++    private async Task OpenPrintFlow()
+     {
+         if (!_canView) return;
+-        _printPartyId = partyId;
+         _printStep = 1;
+         _selectedInvoice = null;
+         _printItems = new();
+@@ -1294,8 +1280,7 @@ else
+             var rows = await db.Transactions.AsNoTracking()
+                 .Where(t => t.TransactionType == TransactionTypes.Sale
+                     && t.InvoiceStatus != InvoiceStatuses.Cancelled
+-                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+-                    && (_printPartyId == null || t.PartyId == _printPartyId))
++                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId))
+                 .OrderByDescending(t => t.TransactionDate)
+                 .Take(300)
+                 .Select(t => new PrintInvoiceVm
+@@ -1340,7 +1325,6 @@ else
+                                  select new PrintItemVm
+                                  {
+                                      DetailId = d.DetailId,
+-                                     ProductId = d.ProductId,
+                                      ProductName = pr.ProductName,
+                                      AlternativeName = d.SelectedAlternativeId == null
+                                          ? null
+@@ -1384,20 +1368,6 @@ else
+         await JS.InvokeVoidAsync("open", url, "_blank");
+     }
+ 
+-    private void OpenSelectedSheetAsync()
+-    {
+-        if (_selectedInvoice == null || _selectedDetailIds.Count == 0) return;
+-        var productIds = _printItems
+-            .Where(x => _selectedDetailIds.Contains(x.DetailId))
+-            .Select(x => x.ProductId)
+-            .Where(id => id > 0)
+-            .Distinct()
+-            .ToList();
+-        if (productIds.Count == 0) return;
+-        _showPrintDialog = false;
+-        Navigation.NavigateTo($"/production/job-order-sheet?invoice={_selectedInvoice.TransactionId}&products={string.Join(",", productIds)}");
+-    }
+-
+     private async Task OpenCreateTaskAsync(JobOrderRowVm row)
+     {
+         var parameters = new DialogParameters
+diff --git a/Components/Pages/Sales/ExecutionOrderPage.razor b/Components/Pages/Sales/ExecutionOrderPage.razor
+index 8b08442..5f0c007 100644
+--- a/Components/Pages/Sales/ExecutionOrderPage.razor
++++ b/Components/Pages/Sales/ExecutionOrderPage.razor
+@@ -244,6 +244,7 @@ else
+ 
+         @if (_detailTab == "sheet")
+         {
++            <link rel="stylesheet" href="css/job-order-sheet.css" />
+             <section class="ex-sheet-card">
+                 <div class="ex-sheet-head">
+                     <div class="ex-sheet-title">
+diff --git a/Components/Pages/Sales/InvoiceJobOrder.razor b/Components/Pages/Sales/InvoiceJobOrder.razor
+index 3123977..2b93f0d 100644
+--- a/Components/Pages/Sales/InvoiceJobOrder.razor
++++ b/Components/Pages/Sales/InvoiceJobOrder.razor
+@@ -410,9 +410,7 @@ else
+     }
+ 
+     private void GoBackToJobOrders() => Navigation.NavigateTo("/production/job-orders");
+-    private void OpenPrintPageAsync() => Navigation.NavigateTo(_invoice?.PartyId > 0
+-        ? $"/production/job-orders?print=1&party={_invoice.PartyId}"
+-        : "/production/job-orders?print=1");
++    private async Task OpenPrintPageAsync() => await JS.InvokeVoidAsync("open", $"/sales/invoices/{InvoiceId}/job-order/print", "_blank");
+ 
+     private void OpenImage(string imageUrl, string? title)
+     {
+diff --git a/Components/Pages/Sales/JobSpec.razor b/Components/Pages/Sales/JobSpec.razor
+index e12e1cc..b0e98d5 100644
+--- a/Components/Pages/Sales/JobSpec.razor
++++ b/Components/Pages/Sales/JobSpec.razor
+@@ -120,7 +120,7 @@ else
+                 {
+                     <button type="button" class="js-act" disabled="@_exportingCost" @onclick="ExportOrderCost">تكاليف الأوردر</button>
+                 }
+-                <button type="button" class="js-act" disabled="@_printing" @onclick="GoToPrintFlow"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
++                <button type="button" class="js-act" disabled="@_printing" @onclick="Print"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
+             </div>
+         </header>
+         @if (_opinionOpen)
+@@ -1450,15 +1450,6 @@ else
+     private bool _phoneCopied;
+     private bool _printing;
+ 
+-    private async Task GoToPrintFlow()
+-    {
+-        if (_partyId > 0)
+-        {
+-            Navigation.NavigateTo($"/production/job-orders?print=1&party={_partyId}");
+-            return;
+-        }
+-        await Print();
+-    }
+     private bool _exportingCost;
+     private bool CanExportCost => _user != null && (_user.IsInRole(SystemRoles.Admin) || _user.IsInRole(SystemRoles.AccountManager) || _user.IsInRole(SystemRoles.Account) || _user.IsInRole("factory"));
+     private bool _inquiryOpen;
+-- 
+2.34.1
+
+
+From 33376fe25713f18d825d89643a257f521d2fa10a Mon Sep 17 00:00:00 2001
+From: Instinct <instinct@local>
+Date: Wed, 9 Dec 2026 12:51:37 +0200
+Subject: [PATCH 2/2] feat(job-order-sheet): job-spec print opens the sheet
+ through the invoice dialog; sheet CSS scoped to the sheet page
+
+---
+ .../Pages/Production/JobOrderSheetPage.razor  |  19 +-
+ Components/Pages/Production/JobOrders.razor   |  34 +++-
+ .../Pages/Sales/ExecutionOrderPage.razor      | 169 ------------------
+ Components/Pages/Sales/JobSpec.razor          |  11 +-
+ 4 files changed, 60 insertions(+), 173 deletions(-)
+
+diff --git a/Components/Pages/Production/JobOrderSheetPage.razor b/Components/Pages/Production/JobOrderSheetPage.razor
+index 0199d35..5c54463 100644
+--- a/Components/Pages/Production/JobOrderSheetPage.razor
++++ b/Components/Pages/Production/JobOrderSheetPage.razor
+@@ -9,9 +9,15 @@
+ @inject NavigationManager Navigation
+ @inject IJSRuntime JS
+ @inject ISnackbar Snackbar
++@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment Env
+ 
+ <PageTitle>أمر تشغيل</PageTitle>
+-<link rel="stylesheet" href="css/job-order-sheet.css" />
++@* The sheet stylesheet is scoped to this page on purpose: it carries @page { size: 540pt 780pt },
++   which must never reach any other printout. Rendering it here means it exists only while this page is on screen. *@
++@if (!string.IsNullOrEmpty(_sheetCss))
++{
++    <style>@((MarkupString)_sheetCss)</style>
++}
+ 
+ @if (_loading)
+ {
+@@ -115,6 +121,17 @@ else
+     private string? _invoiceRef;
+     private int _resolvedPartyId;
+     private bool _printPending;
++    private string _sheetCss = "";
++
++    protected override void OnInitialized()
++    {
++        try
++        {
++            var path = System.IO.Path.Combine(Env.WebRootPath ?? "wwwroot", "css", "job-order-sheet.css");
++            if (System.IO.File.Exists(path)) _sheetCss = System.IO.File.ReadAllText(path);
++        }
++        catch { _sheetCss = ""; }
++    }
+ 
+     protected override async Task OnParametersSetAsync()
+     {
+diff --git a/Components/Pages/Production/JobOrders.razor b/Components/Pages/Production/JobOrders.razor
+index f7943da..2432f38 100644
+--- a/Components/Pages/Production/JobOrders.razor
++++ b/Components/Pages/Production/JobOrders.razor
+@@ -446,6 +446,10 @@ else
+         else
+         {
+             <MudButton Variant="Variant.Text" OnClick="BackToInvoiceStep">رجوع للفواتير</MudButton>
++            <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Description"
++                       OnClick="OpenSelectedSheetAsync" Disabled="@(_selectedDetailIds.Count == 0)">
++                ورقة أمر التشغيل
++            </MudButton>
+             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Print"
+                        OnClick="OpenSelectedPrintAsync" Disabled="@(_selectedDetailIds.Count == 0)">
+                 معاينة وطباعة (@_selectedDetailIds.Count)
+@@ -645,6 +649,9 @@ else
+         if (_canView)
+             await LoadAsync();
+ 
++        if (_canView && PrintFlag == 1)
++            await OpenPrintFlowForParty(PartyFilter);
++
+         _isLoading = false;
+     }
+ 
+@@ -1231,6 +1238,9 @@ else
+     }
+ 
+     // ⭐ المجموعة 9: طباعة أمر التشغيل بالفاتورة — اختيار الفاتورة ثم منتجاتها ثم المعاينة
++    [Parameter, SupplyParameterFromQuery(Name = "print")] public int? PrintFlag { get; set; }
++    [Parameter, SupplyParameterFromQuery(Name = "party")] public int? PartyFilter { get; set; }
++    private int? _printPartyId;
+     private bool _showPrintDialog;
+     private int _printStep = 1;
+     private string _invoiceSearch = "";
+@@ -1253,14 +1263,18 @@ else
+     private sealed class PrintItemVm
+     {
+         public int DetailId { get; set; }
++        public int ProductId { get; set; }
+         public string ProductName { get; set; } = "";
+         public string? AlternativeName { get; set; }
+         public decimal Quantity { get; set; }
+     }
+ 
+-    private async Task OpenPrintFlow()
++    private Task OpenPrintFlow() => OpenPrintFlowForParty(null);
++
++    private async Task OpenPrintFlowForParty(int? partyId)
+     {
+         if (!_canView) return;
++        _printPartyId = partyId;
+         _printStep = 1;
+         _selectedInvoice = null;
+         _printItems = new();
+@@ -1280,7 +1294,8 @@ else
+             var rows = await db.Transactions.AsNoTracking()
+                 .Where(t => t.TransactionType == TransactionTypes.Sale
+                     && t.InvoiceStatus != InvoiceStatuses.Cancelled
+-                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId))
++                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
++                    && (_printPartyId == null || t.PartyId == _printPartyId))
+                 .OrderByDescending(t => t.TransactionDate)
+                 .Take(300)
+                 .Select(t => new PrintInvoiceVm
+@@ -1325,6 +1340,7 @@ else
+                                  select new PrintItemVm
+                                  {
+                                      DetailId = d.DetailId,
++                                     ProductId = d.ProductId,
+                                      ProductName = pr.ProductName,
+                                      AlternativeName = d.SelectedAlternativeId == null
+                                          ? null
+@@ -1368,6 +1384,20 @@ else
+         await JS.InvokeVoidAsync("open", url, "_blank");
+     }
+ 
++    private void OpenSelectedSheetAsync()
++    {
++        if (_selectedInvoice == null || _selectedDetailIds.Count == 0) return;
++        var productIds = _printItems
++            .Where(x => _selectedDetailIds.Contains(x.DetailId))
++            .Select(x => x.ProductId)
++            .Where(id => id > 0)
++            .Distinct()
++            .ToList();
++        if (productIds.Count == 0) return;
++        _showPrintDialog = false;
++        Navigation.NavigateTo($"/production/job-order-sheet?invoice={_selectedInvoice.TransactionId}&products={string.Join(",", productIds)}");
++    }
++
+     private async Task OpenCreateTaskAsync(JobOrderRowVm row)
+     {
+         var parameters = new DialogParameters
+diff --git a/Components/Pages/Sales/ExecutionOrderPage.razor b/Components/Pages/Sales/ExecutionOrderPage.razor
+index 5f0c007..83e6be5 100644
+--- a/Components/Pages/Sales/ExecutionOrderPage.razor
++++ b/Components/Pages/Sales/ExecutionOrderPage.razor
+@@ -237,76 +237,6 @@ else
+             </div>
+         </header>
+ 
+-        <nav class="ex-tabs" role="tablist">
+-            <button type="button" class="ex-tab @(_detailTab == "overview" ? "on" : "")" @onclick='() => SetDetailTab("overview")'>نظرة عامة</button>
+-            <button type="button" class="ex-tab @(_detailTab == "sheet" ? "on" : "")" @onclick='() => SetDetailTab("sheet")'>الورقة</button>
+-        </nav>
+-
+-        @if (_detailTab == "sheet")
+-        {
+-            <link rel="stylesheet" href="css/job-order-sheet.css" />
+-            <section class="ex-sheet-card">
+-                <div class="ex-sheet-head">
+-                    <div class="ex-sheet-title">
+-                        <h3>ورقة المواصفات (أمر تشغيل)</h3>
+-                        <span class="ex-new">جديد</span>
+-                    </div>
+-                    <span class="ex-same">نفس ورقة الطباعة</span>
+-                </div>
+-                <div class="ex-sheet-body">
+-                    <div class="ex-sheet-text">
+-                        <p>الورقة اللي بتتطبع بشكل ملف أمر التشغيل: بيانات العميل والكمية، صورة المنتج، ثم المقاسات والخامات والملاحظات في ثلاث أعمدة.</p>
+-                        <p class="ex-sheet-sub">اللي بيتابع الأمر بيشوف المواصفات هنا على طول، من غير ما يفتح الجوب سبيك.</p>
+-                        <div class="ex-sheet-actions">
+-                            <button type="button" class="ex-gold" @onclick="OpenSheetScreen"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> فتح الشاشة</button>
+-                            <button type="button" class="ex-sheet-btn" @onclick="PrintSheet"><MudIcon Icon="@Icons.Material.Filled.Print" Size="Size.Small" /> طباعة</button>
+-                            <button type="button" class="ex-sheet-btn" @onclick="DownloadSheetPdf"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> تنزيل PDF</button>
+-                        </div>
+-                    </div>
+-                    <div class="ex-sheet-thumb">
+-                        @if (_sheetPage1 != null)
+-                        {
+-                            <JobOrderSheet Model="_sheetPage1" />
+-                        }
+-                        else
+-                        {
+-                            <span class="ex-sheet-empty">لا توجد بيانات للعرض بعد.</span>
+-                        }
+-                    </div>
+-                </div>
+-            </section>
+-
+-            <section class="ex-panel ex-pieces">
+-                <div class="ex-pieces-head">
+-                    <h3>المقاسات والخامات</h3>
+-                    <span class="ex-count">@_pieces.Count قطع</span>
+-                </div>
+-                @if (_pieces.Count == 0)
+-                {
+-                    <p class="ex-sheet-sub">لا توجد مقاسات مسجلة على هذا الأمر بعد.</p>
+-                }
+-                else
+-                {
+-                    <table class="ex-pieces-table">
+-                        <thead>
+-                            <tr><th>القطعة</th><th>المقاس</th><th>الخامات</th></tr>
+-                        </thead>
+-                        <tbody>
+-                            @foreach (var piece in _pieces)
+-                            {
+-                                <tr>
+-                                    <td>@piece.Piece</td>
+-                                    <td dir="ltr">@(string.IsNullOrWhiteSpace(piece.Size) ? "—" : piece.Size)</td>
+-                                    <td>@(string.IsNullOrWhiteSpace(piece.Materials) ? "—" : piece.Materials)</td>
+-                                </tr>
+-                            }
+-                        </tbody>
+-                    </table>
+-                }
+-            </section>
+-        }
+-        else
+-        {
+         <section class="ex-panel">
+             <h3>المسؤولون</h3>
+         <section class="ex-people ex-people-page">
+@@ -509,7 +439,6 @@ else
+                     </article>
+                 }
+         </section>
+-        }
+     </div>
+ }
+ 
+@@ -725,40 +654,6 @@ else
+         .ex-photo { width: 100%; height: 160px; }
+         .ex-line-btn { align-self: flex-start; }
+     }
+-    .ex-tabs { display: flex; gap: .35rem; background: #fff; border: 1px solid #e7e1d1; border-radius: 14px; padding: .3rem; margin: 0 0 1rem; box-shadow: 0 6px 16px rgba(10,22,40,.04); }
+-    .ex-tab { flex: 1 1 0; border: 0; background: transparent; color: #64748b; font: inherit; font-weight: 800; font-size: .9rem; border-radius: 10px; padding: .7rem 1rem; cursor: pointer; }
+-    .ex-tab:hover { background: #f8fafc; color: #0A1628; }
+-    .ex-tab.on { background: linear-gradient(135deg,#C29B2E,#D4AF37); color: #0A1628; box-shadow: 0 6px 16px rgba(212,175,55,.28); }
+-    .ex-sheet-card { background: #fff; border: 1px solid #ece3c9; border-radius: 18px; box-shadow: 0 10px 26px rgba(10,22,40,.06); margin-bottom: 1rem; overflow: hidden; }
+-    .ex-sheet-head { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; padding: .85rem 1.1rem; background: #FBF7EA; border-bottom: 1px solid #f0e7cf; }
+-    .ex-sheet-title { display: flex; align-items: center; gap: .55rem; }
+-    .ex-sheet-title h3 { margin: 0; font-size: 1.02rem; font-weight: 900; color: #0A1628; }
+-    .ex-new { background: #F6EFD6; border: 1px solid rgba(194,155,46,.45); color: #8A6B14; border-radius: 999px; padding: .12rem .7rem; font-size: .72rem; font-weight: 800; }
+-    .ex-same { margin-inline-start: auto; background: #F1F0EA; border: 1px solid #e2ded0; color: #6b6a63; border-radius: 999px; padding: .28rem .85rem; font-size: .76rem; font-weight: 800; }
+-    .ex-sheet-body { display: grid; grid-template-columns: minmax(0,1fr) 216px; gap: 1.2rem; align-items: start; padding: 1.1rem; }
+-    .ex-sheet-text { text-align: center; padding: .4rem .5rem 0; }
+-    .ex-sheet-text p { margin: 0 0 .55rem; color: #475569; font-size: .9rem; line-height: 1.95; }
+-    .ex-sheet-text p.ex-sheet-sub { color: #64748b; font-size: .84rem; }
+-    .ex-sheet-actions { display: flex; gap: .55rem; flex-wrap: wrap; margin-top: 1rem; }
+-    .ex-sheet-btn { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid #e6dfc9; background: #FFFDF7; color: #0A1628; border-radius: 14px; min-height: 44px; padding: .5rem 1.15rem; font: inherit; font-weight: 800; font-size: .92rem; cursor: pointer; }
+-    .ex-sheet-btn:hover { border-color: #D4AF37; background: #fff; }
+-    .ex-sheet-actions .ex-gold { border-radius: 14px; min-height: 44px; padding: .5rem 1.25rem; font-size: .92rem; }
+-    .ex-sheet-thumb { border: 3px solid #EFE6C9; border-radius: 12px; padding: .35rem; background: #fff; overflow: hidden; box-shadow: 0 6px 18px rgba(10,22,40,.08); }
+-    .ex-sheet-thumb .jos-doc { zoom: .25; pointer-events: none; }
+-    .ex-sheet-thumb .jos-page { box-shadow: none; }
+-    .ex-sheet-empty { display: block; text-align: center; color: #94a3b8; font-size: .8rem; padding: 5rem .5rem; }
+-    .ex-pieces { padding: 0; overflow: hidden; margin-bottom: 1rem; }
+-    .ex-pieces-head { display: flex; align-items: center; gap: .6rem; padding: .8rem 1.1rem; background: #FBF7EA; border-bottom: 1px solid #f0e7cf; }
+-    .ex-pieces-head h3 { margin: 0; color: #0A1628; font-size: 1rem; font-weight: 900; }
+-    .ex-count { margin-inline-start: auto; background: #F3EEDC; color: #8A6B14; border-radius: 999px; padding: .22rem .8rem; font-size: .78rem; font-weight: 800; }
+-    .ex-pieces-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+-    .ex-pieces-table th { text-align: start; background: #FBF7EA; color: #8A6B14; font-weight: 800; font-size: .82rem; padding: .55rem 1.1rem; border-bottom: 1px solid #f0e7cf; }
+-    .ex-pieces-table th:nth-child(1), .ex-pieces-table td:nth-child(1) { width: 26%; }
+-    .ex-pieces-table th:nth-child(2), .ex-pieces-table td:nth-child(2) { width: 26%; }
+-    .ex-pieces-table td { padding: .8rem 1.1rem; border-bottom: 1px solid #f1ece0; color: #16233a; font-weight: 700; }
+-    .ex-pieces-table tr:last-child td { border-bottom: 0; }
+-    .ex-pieces-table tr:last-child td { border-bottom: 0; }
+-    @@media (max-width: 900px) { .ex-sheet-body { grid-template-columns: 1fr; } .ex-sheet-thumb { height: 200px; } }
+ </style>
+ 
+ @code {
+@@ -790,11 +685,6 @@ else
+     private ClaimsPrincipal? _user;
+ 
+     private int _partyId;
+-    private string _detailTab = "overview";
+-    private SheetModel? _sheetPage1;
+-    private List<JobOrderSheetBuilder.PieceRow> _pieces = new();
+-    private List<int> _sheetProductIds = new();
+-    private bool _sheetLoading;
+     private int _previewDays;
+     private string _changeNote = "";
+     private DateTime _invoiceDate;
+@@ -1876,63 +1766,4 @@ else
+         };
+     }
+ 
+-
+-    private async Task SetDetailTab(string tab)
+-    {
+-        _detailTab = tab;
+-        if (tab == "sheet" && _sheetPage1 == null && !_sheetLoading)
+-            await LoadSheetAsync();
+-    }
+-
+-    private async Task LoadSheetAsync()
+-    {
+-        if (InvoiceId <= 0) return;
+-        _sheetLoading = true;
+-        try
+-        {
+-            await using var db = await DbFactory.CreateDbContextAsync();
+-            _sheetProductIds = await db.TransactionDetails.AsNoTracking()
+-                .Where(d => d.TransactionId == InvoiceId)
+-                .Select(d => d.ProductId)
+-                .Distinct()
+-                .ToListAsync();
+-            if (_sheetProductIds.Count == 0) return;
+-
+-            var model = await JobOrderSheetBuilder.BuildAsync(db, SpecService, new JobOrderSheetRequest
+-            {
+-                PartyId = _partyId,
+-                InvoiceId = InvoiceId,
+-                ProductIds = _sheetProductIds
+-            });
+-            _sheetPage1 = model.Pages.Count == 0 ? null : new SheetModel
+-            {
+-                CustomerName = model.CustomerName,
+-                DeliveryAddress = model.DeliveryAddress,
+-                DeliveryDate = model.DeliveryDate,
+-                ReceiveAddress = model.ReceiveAddress,
+-                ClientNameLatin = model.ClientNameLatin,
+-                EngineerName = model.EngineerName,
+-                Assets = model.Assets,
+-                Pages = new List<SheetPage> { model.Pages[0] }
+-            };
+-            _pieces = await JobOrderSheetBuilder.BuildPiecesAsync(db, SpecService, _sheetProductIds);
+-        }
+-        catch
+-        {
+-            _sheetPage1 = null;
+-        }
+-        finally
+-        {
+-            _sheetLoading = false;
+-        }
+-    }
+-
+-    private string SheetUrl(string suffix = "")
+-        => $"/production/job-order-sheet?invoice={InvoiceId}&products={string.Join(",", _sheetProductIds)}{suffix}";
+-
+-    private void OpenSheetScreen() => Navigation.NavigateTo(SheetUrl());
+-
+-    private void PrintSheet() => Navigation.NavigateTo(SheetUrl("&print=1"));
+-
+-    private void DownloadSheetPdf() => Navigation.NavigateTo(SheetUrl("&print=1&pdf=1"));
+ }
+diff --git a/Components/Pages/Sales/JobSpec.razor b/Components/Pages/Sales/JobSpec.razor
+index b0e98d5..e12e1cc 100644
+--- a/Components/Pages/Sales/JobSpec.razor
++++ b/Components/Pages/Sales/JobSpec.razor
+@@ -120,7 +120,7 @@ else
+                 {
+                     <button type="button" class="js-act" disabled="@_exportingCost" @onclick="ExportOrderCost">تكاليف الأوردر</button>
+                 }
+-                <button type="button" class="js-act" disabled="@_printing" @onclick="Print"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
++                <button type="button" class="js-act" disabled="@_printing" @onclick="GoToPrintFlow"><MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" /> طباعة</button>
+             </div>
+         </header>
+         @if (_opinionOpen)
+@@ -1450,6 +1450,15 @@ else
+     private bool _phoneCopied;
+     private bool _printing;
+ 
++    private async Task GoToPrintFlow()
++    {
++        if (_partyId > 0)
++        {
++            Navigation.NavigateTo($"/production/job-orders?print=1&party={_partyId}");
++            return;
++        }
++        await Print();
++    }
+     private bool _exportingCost;
+     private bool CanExportCost => _user != null && (_user.IsInRole(SystemRoles.Admin) || _user.IsInRole(SystemRoles.AccountManager) || _user.IsInRole(SystemRoles.Account) || _user.IsInRole("factory"));
+     private bool _inquiryOpen;
+-- 
+2.34.1
+

@@ -1,0 +1,67 @@
+diff --git a/Components/Sheet/JobOrderSheet.razor b/Components/Sheet/JobOrderSheet.razor
+index 39b4a4d..01c30ee 100644
+--- a/Components/Sheet/JobOrderSheet.razor
++++ b/Components/Sheet/JobOrderSheet.razor
+@@ -188,6 +188,10 @@
+                     <div class="f@(pg.Kind == SheetPageKind.Details ? " is-on" : "")">التفاصيل · 2</div>
+                     <div class="f@(pg.Kind == SheetPageKind.Approval ? " is-on" : "")">الاعتماد · 3</div>
+                 </div>
++                @if (Model.Pages.IndexOf(pg) > 0)
++                {
++                    <div class="jos-pgno">صفحة @(Model.Pages.IndexOf(pg) + 1) / @Model.Pages.Count</div>
++                }
+             </section>
+             break;
+ 
+@@ -207,7 +211,7 @@
+                 </div>
+                 <div class="jos-foot">
+                     <div class="f">المواصفات · 1</div>
+-                    <div class="f is-on">التفاصيل · 2</div>
++                    <div class="f is-on">@pg.DrawingKind</div>
+                     <div class="f">الاعتماد · 3</div>
+                 </div>
+             </section>
+diff --git a/Services/JobOrderSheetPdfBuilder.cs b/Services/JobOrderSheetPdfBuilder.cs
+index f51c3cf..05cf4c1 100644
+--- a/Services/JobOrderSheetPdfBuilder.cs
++++ b/Services/JobOrderSheetPdfBuilder.cs
+@@ -67,7 +67,8 @@ public static class JobOrderSheetPdfBuilder
+                                 break;
+                         }
+ 
+-                        if (pageIndex > 0)
++                        // Drawing pages carry their number in the header strip, as the screen does; the rest carry it here.
++                        if (pageIndex > 0 && page.Kind != SheetPageKind.Drawing)
+                             PageNumber(layers, pageIndex + 1, model.Pages.Count);
+                     });
+                 });
+@@ -147,7 +148,16 @@ public static class JobOrderSheetPdfBuilder
+     private static void BuildDrawing(LayersDescriptor layers, SheetPage page, SheetModel model, byte[]? logo, ImageStore images)
+     {
+         Base(layers);
+-        Header(layers, page, 52, logo, 0);
++        // The screen's drawing page carries a compact strip, not the full band: product name on the right,
++        // invoice and page number on the left. The paper says the same thing in the same place.
++        layers.Layer().Element(c => At(c, 0, 0, PageW, 52).Background(Navy));
++        layers.Layer().Element(c => At(c, 0, 0, 1, 52).Background(Gold));
++        layers.Layer().Element(c => At(c, PageW - 1, 0, 1, 52).Background(Gold));
++        layers.Layer().Element(c => At(c, 16, 15, PageW - 32, 26)
++            .AlignRight().Text(page.ProductTitle).FontSize(15).Bold().FontColor(White));
++        if (!string.IsNullOrWhiteSpace(page.CompactMeta))
++            layers.Layer().Element(c => At(c, 16, 18, PageW - 32, 20)
++                .AlignLeft().Text(page.CompactMeta).FontSize(11).FontColor(Gold));
+ 
+         layers.Layer().Element(c => At(c, 28, 62, PageW - 56, 30)
+             .Column(col => col.Item().AlignRight().Text(text =>
+diff --git a/wwwroot/css/job-order-sheet.css b/wwwroot/css/job-order-sheet.css
+index bf8f1b2..43c28af 100644
+--- a/wwwroot/css/job-order-sheet.css
++++ b/wwwroot/css/job-order-sheet.css
+@@ -171,3 +171,6 @@
+ .jos-dframe { position:absolute; left:28pt; right:28pt; top:92pt; bottom:44pt; box-sizing:border-box;
+   border:0.5pt solid #E6DCC6; padding:2pt; background:#fff; }
+ .jos-dframe .jos-dfull { display:block; width:100%; height:100%; object-fit:contain; }
++
++/* ---------- page number, bottom-left of the footer strip: the same words the paper prints ---------- */
++.jos-pgno { position:absolute; left:14pt; bottom:6pt; font-size:9pt; color:#7A6A45; }
