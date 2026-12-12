@@ -1220,6 +1220,12 @@ else
     {
         if (!_canView) return;
         await using var db = await DbFactory.CreateDbContextAsync();
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        if (!await JobOrderSheetAccess.CanPrintAsync(db, auth.User, 0, invoiceId))
+        {
+            Snackbar.Add("طباعة أمر التشغيل لطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.", Severity.Warning);
+            return;
+        }
         var invoice = await db.Transactions.AsNoTracking()
             .Where(t => t.TransactionId == invoiceId && t.TransactionType == TransactionTypes.Sale)
             .Select(t => new PrintInvoiceVm
@@ -1274,6 +1280,16 @@ else
     private async Task OpenPrintFlowForParty(int? partyId)
     {
         if (!_canView) return;
+        // Job order sheet gate: production/factory staff, the two engineers, client's sales employee.
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        await using (var gateDb = await DbFactory.CreateDbContextAsync())
+        {
+            if (!await JobOrderSheetAccess.CanPrintAsync(gateDb, auth.User, partyId ?? 0))
+            {
+                Snackbar.Add("طباعة أمر التشغيل لطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.", Severity.Warning);
+                return;
+            }
+        }
         _printPartyId = partyId;
         _printStep = 1;
         _selectedInvoice = null;

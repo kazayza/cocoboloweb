@@ -1,0 +1,431 @@
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index 84c9d50..2c22625 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -997,7 +997,41 @@ else
+                 </section></div>
+             }
+ 
+-            @if (_canEditPlan || MyInvite?.Status == "Approved")
++            @if (_deleteMatId.HasValue)
++            {
++                <div class="fpp-ovl" tabindex="0" autofocus @onkeydown="OnEditorKeyDown" @onclick="CloseEditors"><section class="fpp-card fpp-editor fpp-confirm" role="alertdialog" aria-modal="true" @onclick:stopPropagation="true">
++                    <div class="fpp-card-title">
++                        <h2>حذف خامة متوقعة</h2>
++                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="fpp-editor-x" aria-label="إغلاق" OnClick="CloseEditors" />
++                    </div>
++                    <div class="fpp-form">
++                        <p class="fpp-confirm-text">سيتم حذف «@(_materials.FirstOrDefault(m => m.RequestId == _deleteMatId.Value)?.MaterialName)» من الخامات المتوقعة. هل تريد المتابعة؟</p>
++                        <div class="fpp-actions">
++                            <MudButton Variant="Variant.Filled" Color="Color.Error" Disabled="_saving" OnClick="@(async () => { var id = _deleteMatId.Value; _deleteMatId = null; await DeleteMaterial(id); })">حذف الخامة</MudButton>
++                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="CloseEditors">إلغاء</MudButton>
++                        </div>
++                    </div>
++                </section></div>
++            }
++
++            @if (_saveReminder)
++            {
++                <div class="fpp-ovl" tabindex="0" autofocus @onkeydown="OnEditorKeyDown" @onclick="CloseEditors"><section class="fpp-card fpp-editor fpp-confirm" role="alertdialog" aria-modal="true" @onclick:stopPropagation="true">
++                    <div class="fpp-card-title">
++                        <h2>تنبيه قبل الحفظ</h2>
++                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="fpp-editor-x" aria-label="إغلاق" OnClick="CloseEditors" />
++                    </div>
++                    <div class="fpp-form">
++                        <p class="fpp-confirm-text">لم تُضف خامات متوقعة بعد. هل تحفظ الخطة على أي حال؟ يمكنك إضافتها لاحقًا حتى بعد الحفظ.</p>
++                        <div class="fpp-actions">
++                            <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="ConfirmSaveAnyway">حفظ على أي حال</MudButton>
++                            <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="BackToMaterials">رجوع لإضافة الخامات</MudButton>
++                        </div>
++                    </div>
++                </section></div>
++            }
++
++            @if (CanSeeMaterials)
+             {
+                 <section class="fpp-card">
+                     <div class="fpp-card-title">
+@@ -1006,6 +1040,10 @@ else
+                         </div>
+                         <span class="fpp-step-actions">
+                             <span class="fpp-plan-chip">للتخطيط فقط</span>
++                            @if (_canEditPlan && _meeting != null)
++                            {
++                                <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.AutoAwesome" Disabled="_saving" OnClick="@(() => GenerateMaterialsFromSpecs())" title="يولّد الخامات المتوقعة من مواصفات المنتج ومكوناته والبديل المعتمد إن وُجد، بكمية صفر يحددها مسؤول المرحلة. لا يكرر الموجود ولا يمسّ ما عدّله إنسان">توليد من المواصفات</MudButton>
++                            }
+                             <MudIconButton Icon="@(StepOpen(3) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" Class="fpp-fold-btn" OnClick="@(() => ToggleStep(3))" />
+                         </span>
+                     </div>
+@@ -1017,14 +1055,45 @@ else
+                     }
+                     else
+                     {
+-                        <div class="fpp-table-wrap"><table class="fpp-table fpp-mat-table"><thead><tr><th>الخامة</th><th>الكمية</th><th>الوحدة</th><th>صاحب الطلب</th><th>ملاحظة</th></tr></thead><tbody>
++                        <div class="fpp-table-wrap"><table class="fpp-table fpp-mat-table"><thead><tr><th>الخامة</th><th>المرحلة</th><th>الكمية</th><th>الوحدة</th><th>صاحب الطلب</th><th>ملاحظة</th><th>إجراءات</th></tr></thead><tbody>
+                         @foreach (var item in _materials)
+                         {
+-                            <tr><td><strong>@item.MaterialName</strong></td><td class="num">@item.Quantity.ToString("0.###")</td><td>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</td><td>@item.OwnerName</td><td>@(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)</td></tr>
++                            <tr>
++                                <td><strong>@item.MaterialName</strong></td>
++                                <td>@(item.StageId is int matStageId ? StageNameOf(matStageId) : "—")</td>
++                                @if (_editMatId == item.RequestId)
++                                {
++                                    <td><div class="fpp-field-box fpp-mat-edit-box"><MudTextField T="string" @bind-Value="_editMatQty" Label="" Placeholder="الكمية" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" /></div></td>
++                                    <td><div class="fpp-field-box fpp-mat-edit-box"><MudTextField T="string" @bind-Value="_editMatUnit" Label="" Placeholder="الوحدة" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" /></div></td>
++                                }
++                                else
++                                {
++                                    <td class="num">@item.Quantity.ToString("0.###")</td>
++                                    <td>@(string.IsNullOrWhiteSpace(item.Unit) ? "—" : item.Unit)</td>
++                                }
++                                <td>@item.OwnerName</td>
++                                <td>@(string.IsNullOrWhiteSpace(item.Note) ? "—" : item.Note)</td>
++                                <td>
++                                    @if (_editMatId == item.RequestId)
++                                    {
++                                        <span class="fpp-mat-actions">
++                                            <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => SaveMaterialEdit(item.RequestId))">حفظ</MudButton>
++                                            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => _editMatId = null)">إلغاء</MudButton>
++                                        </span>
++                                    }
++                                    else if (CanEditMaterial(item))
++                                    {
++                                        <span class="fpp-mat-actions">
++                                            <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Edit" Disabled="_saving" OnClick="@(() => BeginEditMaterial(item))">تعديل</MudButton>
++                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => _deleteMatId = item.RequestId)">حذف</MudButton>
++                                        </span>
++                                    }
++                                </td>
++                            </tr>
+                         }
+                         </tbody></table></div>
+                     }
+-                    @if ((_canEditPlan || IsAttendee) && !_saved && _meeting != null)
++                    @if (CanAddMaterial && _meeting != null)
+                     {
+                         @if (_attendees.Count == 0)
+                         {
+@@ -1661,7 +1730,9 @@ else
+ .fpp-fchip.on{background:var(--fpp-head);border-color:var(--fpp-head);color:var(--gold)}
+ .fpp-table-wrap{overflow-x:auto;padding:8px 8px 12px}
+ .fpp-table{width:100%;border-collapse:collapse;min-width:760px}
+-.fpp-mat-table{min-width:560px}
++.fpp-mat-table{min-width:640px}
++.fpp-mat-actions{display:inline-flex;gap:6px;flex-wrap:wrap}
++.fpp-mat-edit-box{min-width:96px}
+ .fpp-table th{font-size:12px;font-weight:800;color:var(--fpp-muted);background:var(--mud-palette-background-grey);border-bottom:2px solid var(--fpp-line);padding:10px 12px;text-align:right;white-space:nowrap}
+ .fpp-table td{font-size:13px;padding:10px 12px;border-bottom:1px solid color-mix(in srgb,var(--fpp-line) 65%,transparent);vertical-align:middle}
+ .fpp-sbadge{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--fpp-head);color:var(--gold);font-size:13px;font-weight:800}
+@@ -2843,6 +2914,11 @@ else
+             }
+             _seen = -1;
+             await LoadAsync();
++            // الخامات المتوقعة تولّد مع نزول المراحل من المواصفات،
++            // بكمية صفر يحددها مسؤول المرحلة، دون تكرار أو مساس
++            // بما عدّله إنسان. إعادة الضغط دون مراحل جديدة لا تولّد.
++            if (addedStages.Count > 0)
++                await GenerateMaterialsFromSpecs(fromStages: true);
+         }
+         catch (Exception ex)
+         {
+@@ -2916,6 +2992,15 @@ else
+             Snackbar.Add($"مرحلة {missingPeople.StageName} لازم لها موظف ومسؤول جودة.", Severity.Warning);
+             return;
+         }
++        // تنبيه لا منع: الخامات تُضاف في أي وقت حتى بعد الحفظ، لكن
++        // التذكير قبل الإقفال يمنع نسيانها.
++        var reminderConfirmed = _saveReminderConfirmed;
++        _saveReminderConfirmed = false;
++        if (_materials.Count == 0 && !reminderConfirmed)
++        {
++            _saveReminder = true;
++            return;
++        }
+         _saving = true;
+         try
+         {
+@@ -2935,6 +3020,19 @@ else
+         finally { _saving = false; }
+     }
+ 
++    private async Task ConfirmSaveAnyway()
++    {
++        _saveReminder = false;
++        _saveReminderConfirmed = true;
++        await SavePlan();
++    }
++
++    private void BackToMaterials()
++    {
++        _saveReminder = false;
++        _step3Open = true;
++    }
++
+     private async Task StartStage(int stageId)
+     {
+         if (!_canMove || !_saved || !CanStart(stageId) || _saving) return;
+@@ -3112,7 +3210,8 @@ else
+     public void CloseEditorsFromEscape()
+     {
+         if (_assignStageId == null && _noteStageId == null && _dateStageId == null
+-            && _issueStageId == null && _excuseStageId == null && _deleteStageId == null) return;
++            && _issueStageId == null && _excuseStageId == null && _deleteStageId == null
++            && _deleteMatId == null && !_saveReminder) return;
+         CloseEditors();
+         StateHasChanged();
+     }
+@@ -3127,6 +3226,8 @@ else
+         _issueStageId = null;
+         _excuseStageId = null;
+         _deleteStageId = null;
++        _deleteMatId = null;
++        _saveReminder = false;
+         _overlaps.Clear();
+     }
+ 
+@@ -3732,7 +3833,7 @@ else
+ 
+     private async Task AddMaterialRequest()
+     {
+-        if (_saving || _saved || _meeting == null || (!_canEditPlan && !IsAttendee)) return;
++        if (_saving || _meeting == null || !CanAddMaterial) return;
+         if (string.IsNullOrWhiteSpace(_materialName) || !decimal.TryParse(_materialQty, out var qty) || qty <= 0 || string.IsNullOrWhiteSpace(_materialUnit))
+         {
+             Snackbar.Add("أدخل اسم الخامة وكمية أكبر من صفر والوحدة.", Severity.Warning);
+@@ -3760,6 +3861,8 @@ else
+                 CreatedAt = DateTime.Now
+             });
+             await Db.SaveChangesAsync();
++            if (owner.UserId != _userId)
++                await NotifyUserAsync(owner.UserId, "خامة متوقعة", $"{_number}: سُجّلت خامة متوقعة «{_materialName.Trim()}» باسمك في خطة {_customer}.");
+             _materialName = "";
+             _materialQty = "";
+             _materialUnit = "";
+@@ -3777,10 +3880,40 @@ else
+ 
+     private bool CanSeeMaterials => _canEditPlan || MyInvite?.Status == "Approved" || _stages.Any(s => s.WorkerUserId == _userId);
+ 
++    // الخامات سجل تخطيط مرن: تُضاف وتُعدّل وتُحذف قبل الحفظ وبعده،
++    // بيد مسؤول المرحلة أو مخطط الخطة أو الأدمن. المقفل هو التواريخ فقط.
++    private bool CanAddMaterial => _canEditPlan || IsAttendee || _stages.Any(s => s.WorkerUserId == _userId);
++
+     private string StageNameOf(int stageId) => _stages.FirstOrDefault(s => s.StageId == stageId)?.StageName ?? "مرحلة";
+ 
+     private bool CanEditMaterial(ProductionPlanMaterialRequest item) =>
+-        _canPlan || (_saved && item.StageId is int sid && _stages.Any(s => s.StageId == sid && s.WorkerUserId == _userId));
++        _canEditPlan || item.OwnerUserId == _userId
++        || (item.StageId is int sid && _stages.Any(s => s.StageId == sid && s.WorkerUserId == _userId));
++
++    private async Task DeleteMaterial(int requestId)
++    {
++        if (_saving) return;
++        var item = _materials.FirstOrDefault(m => m.RequestId == requestId);
++        if (item == null || !CanEditMaterial(item)) return;
++        _saving = true;
++        try
++        {
++            var row = await Db.ProductionPlanMaterialRequests.FirstOrDefaultAsync(m => m.RequestId == requestId);
++            if (row != null)
++            {
++                Db.ProductionPlanMaterialRequests.Remove(row);
++                await Db.SaveChangesAsync();
++            }
++            Snackbar.Add("تم حذف الخامة المتوقعة.", Severity.Success);
++            _seen = -1;
++            await LoadAsync();
++        }
++        catch
++        {
++            Snackbar.Add("تعذر حذف الخامة.", Severity.Error);
++        }
++        finally { _saving = false; }
++    }
+ 
+     private void BeginEditMaterial(ProductionPlanMaterialRequest item)
+     {
+@@ -3792,6 +3925,8 @@ else
+     private async Task SaveMaterialEdit(int requestId)
+     {
+         if (_saving) return;
++        var item = _materials.FirstOrDefault(m => m.RequestId == requestId);
++        if (item == null || !CanEditMaterial(item)) return;
+         if (!decimal.TryParse(_editMatQty, out var qty) || qty < 0)
+         {
+             Snackbar.Add("أدخل كمية صحيحة لا تقل عن صفر.", Severity.Warning);
+@@ -3800,7 +3935,7 @@ else
+         _saving = true;
+         try
+         {
+-            var result = await Schedule.UpdateMaterialQuantityAsync(requestId, qty, _editMatUnit, _userId, _canPlan);
++            var result = await Schedule.UpdateMaterialQuantityAsync(requestId, qty, _editMatUnit, _userId, CanEditMaterial(item));
+             if (!result.Ok)
+             {
+                 Snackbar.Add(result.Message, Severity.Warning);
+@@ -3814,23 +3949,34 @@ else
+         finally { _saving = false; }
+     }
+ 
+-    private static readonly string[] MaterialListCodes = { "WOOD", "VENEER", "FABRIC", "MARBLE", "ACCESSORY" };
++    private static readonly string[] MaterialListCodes = { "WOOD", "VENEER", "FABRIC", "MARBLE", "GLASS", "ACCESSORY" };
+ 
+-    private async Task GenerateMaterialsFromSpecs()
++    // ربط قائمة المواصفات بمرحلتها الطبيعية حتى يعدّل مسؤولها الكمية.
++    private ProductionStage? StageForListCode(string? listCode) => listCode switch
+     {
+-        if (_saving || _saved || _meeting == null || !_canEditPlan) return;
++        "WOOD" => _stages.FirstOrDefault(IsCarpentry),
++        "VENEER" => _stages.FirstOrDefault(s => s.StageName.Contains("قشرة")),
++        "FABRIC" => _stages.FirstOrDefault(s => s.StageName.Contains("تنجيد")),
++        "MARBLE" or "GLASS" => _stages.FirstOrDefault(s => s.StageName.Contains("زجاج")),
++        "ACCESSORY" => _stages.FirstOrDefault(s => s.StageName.Contains("تشطيب")),
++        _ => null
++    };
++
++    private async Task GenerateMaterialsFromSpecs(bool fromStages = false)
++    {
++        if ((!fromStages && _saving) || _meeting == null || !_canEditPlan) return;
+         if (!await Schedule.MaterialStagesReadyAsync())
+         {
+             Snackbar.Add("شغّل سكربت ProductionMaterialStages.sql مرة واحدة قبل التوليد.", Severity.Warning);
+             return;
+         }
+-        _saving = true;
++        if (!fromStages) _saving = true;
+         try
+         {
+             var productIds = _orderProducts.Select(p => p.ProductId).Distinct().ToList();
+             if (productIds.Count == 0)
+             {
+-                Snackbar.Add("لا توجد منتجات في هذا الأمر.", Severity.Warning);
++                if (!fromStages) Snackbar.Add("لا توجد منتجات في هذا الأمر.", Severity.Warning);
+                 return;
+             }
+             var productNames = await Db.Products.AsNoTracking()
+@@ -3867,14 +4013,15 @@ else
+                 var clean = name.Trim();
+                 if (clean.Length == 0 || !existing.Add(key)) return;
+                 if (clean.Length > 200) clean = clean[..200];
++                var linkedStage = stageId is int linkedId ? _stages.FirstOrDefault(s => s.StageId == linkedId) : null;
+                 added.Add(new ProductionPlanMaterialRequest
+                 {
+                     MeetingId = _meeting!.MeetingId,
+                     MaterialName = clean,
+                     Quantity = qty,
+                     Unit = null,
+-                    OwnerUserId = _userId,
+-                    OwnerName = _userName,
++                    OwnerUserId = linkedStage?.WorkerUserId ?? _userId,
++                    OwnerName = linkedStage?.WorkerName ?? _userName,
+                     Note = sourceTag,
+                     StageId = stageId,
+                     SourceKey = key,
+@@ -3883,22 +4030,47 @@ else
+                 });
+             }
+ 
+-            var listIds = await Db.SpecLists.AsNoTracking()
++            var materialLists = await Db.SpecLists.AsNoTracking()
+                 .Where(l => MaterialListCodes.Contains(l.ListCode))
+-                .Select(l => l.ListId)
++                .Select(l => new { l.ListId, l.ListCode })
+                 .ToListAsync();
++            var listIds = materialLists.Select(l => l.ListId).ToList();
++            // البديل المعتمد الذي بُني عليه الأمر أو الفاتورة تدخل مواصفاته،
++            // لأنه هو المنفّذ فعلًا.
++            var alternativeIds = new List<int>();
++            if (_order != null)
++                alternativeIds.AddRange(await Db.ExecutionOrderLines.AsNoTracking()
++                    .Where(l => l.ExecutionOrderId == _order.ExecutionOrderId && l.AlternativeId != null)
++                    .Select(l => l.AlternativeId!.Value)
++                    .ToListAsync());
++            if (_order != null)
++                alternativeIds.AddRange(await Db.TransactionDetails.AsNoTracking()
++                    .Where(d => d.TransactionId == _order.TransactionId && d.SelectedAlternativeId != null)
++                    .Select(d => d.SelectedAlternativeId!.Value)
++                    .ToListAsync());
++            alternativeIds = alternativeIds.Distinct().ToList();
++            var alternatives = alternativeIds.Count == 0
++                ? new List<ProductFactoryAlternative>()
++                : await Db.ProductFactoryAlternatives.AsNoTracking()
++                    .Where(a => alternativeIds.Contains(a.AlternativeId))
++                    .ToListAsync();
+             if (listIds.Count > 0)
+             {
+-                var questionIds = await Db.SpecQuestions.AsNoTracking()
++                var questionLists = await Db.SpecQuestions.AsNoTracking()
+                     .Where(q => q.ListId != null && listIds.Contains(q.ListId.Value))
+-                    .Select(q => q.QuestionId)
++                    .Select(q => new { q.QuestionId, q.ListId })
+                     .ToListAsync();
++                var questionIds = questionLists.Select(q => q.QuestionId).ToList();
++                var listCodeByQuestion = questionLists.ToDictionary(
++                    q => q.QuestionId,
++                    q => materialLists.FirstOrDefault(l => l.ListId == q.ListId)?.ListCode);
+                 if (questionIds.Count > 0)
+                 {
+                     var answers = await Db.SpecAnswers.AsNoTracking()
+                         .Where(a => questionIds.Contains(a.QuestionId)
+                             && ((a.OwnerType == SpecOwners.Product && productIds.Contains(a.OwnerId))
+-                                || (a.OwnerType == SpecOwners.Component && componentIds.Contains(a.OwnerId))))
++                                || (a.OwnerType == SpecOwners.Component && componentIds.Contains(a.OwnerId))
++                                || (a.OwnerType == SpecOwners.Alternative && alternativeIds.Contains(a.OwnerId))))
+                         .OrderBy(a => a.AnswerId)
+                         .ToListAsync();
+                     var optionIds = answers.Where(a => a.OptionId != null).Select(a => a.OptionId!.Value).Distinct().ToList();
+@@ -3913,10 +4085,18 @@ else
+                             ? answer.TextValue!.Trim()
+                             : answer.OptionId is int oid && options.TryGetValue(oid, out var optionName) ? optionName.Trim() : "";
+                         if (string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNone(text)) continue;
++                        var listStage = StageForListCode(listCodeByQuestion.TryGetValue(answer.QuestionId, out var lc) ? lc : null);
+                         if (answer.OwnerType == SpecOwners.Product)
+                         {
+                             var pname = productNames.TryGetValue(answer.OwnerId, out var pn) ? pn : $"منتج {answer.OwnerId}";
+-                            AddRow($"SPEC:P{answer.OwnerId}:Q{answer.QuestionId}", text, 0m, null, $"المصدر: مواصفات المنتج {pname}");
++                            AddRow($"SPEC:P{answer.OwnerId}:Q{answer.QuestionId}", text, 0m, listStage?.StageId, $"المصدر: مواصفات المنتج {pname}");
++                        }
++                        else if (answer.OwnerType == SpecOwners.Alternative)
++                        {
++                            var alternative = alternatives.FirstOrDefault(a => a.AlternativeId == answer.OwnerId);
++                            var pname = alternative != null && productNames.TryGetValue(alternative.ProductId, out var pn) ? pn : $"منتج {alternative?.ProductId}";
++                            AddRow($"SPEC:A{answer.OwnerId}:Q{answer.QuestionId}", text, 0m, listStage?.StageId,
++                                $"المصدر: مواصفات البديل المعتمد {alternative?.AlternativeName} — {pname}");
+                         }
+                         else
+                         {
+@@ -3924,7 +4104,7 @@ else
+                             if (comp == null) continue;
+                             var pname = productNames.TryGetValue(comp.ProductId, out var pn) ? pn : $"منتج {comp.ProductId}";
+                             AddRow($"SPEC:C{comp.ComponentId}:Q{answer.QuestionId}", text, 0m,
+-                                distributed.Contains(comp.ComponentId) ? carpStage?.StageId : null,
++                                distributed.Contains(comp.ComponentId) ? carpStage?.StageId : listStage?.StageId,
+                                 $"المصدر: مواصفات المكوّن {comp.ComponentName} — {pname}");
+                         }
+                     }
+@@ -3941,7 +4121,7 @@ else
+ 
+             if (added.Count == 0)
+             {
+-                Snackbar.Add("لا توجد خامات جديدة للتوليد من المواصفات.", Severity.Info);
++                if (!fromStages) Snackbar.Add("لا توجد خامات جديدة للتوليد من المواصفات.", Severity.Info);
+                 return;
+             }
+ 
+@@ -3977,7 +4157,7 @@ else
+         {
+             Snackbar.Add("تعذر توليد الخامات من المواصفات.", Severity.Error);
+         }
+-        finally { _saving = false; }
++        finally { if (!fromStages) _saving = false; }
+     }
+ 
+     private async Task RequestDateChange(int stageId)
+@@ -4517,6 +4697,9 @@ else
+     }
+ 
+     private bool _matFormOpen;
++    private int? _deleteMatId;
++    private bool _saveReminder;
++    private bool _saveReminderConfirmed;
+     private bool AssignOpen { get => _assignStageId.HasValue; set { if (!value) _assignStageId = null; } }
+     private bool NotesOpen { get => _noteStageId.HasValue; set { if (!value) _noteStageId = null; } }
+     private bool DateOpen { get => _dateStageId.HasValue; set { if (!value) { _dateStageId = null; _overlaps.Clear(); } } }

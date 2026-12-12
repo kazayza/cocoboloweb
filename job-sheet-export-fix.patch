@@ -1,0 +1,283 @@
+diff --git a/Components/Sheet/JobOrderSheet.razor b/Components/Sheet/JobOrderSheet.razor
+index 21bdc7b..6c169f8 100644
+--- a/Components/Sheet/JobOrderSheet.razor
++++ b/Components/Sheet/JobOrderSheet.razor
+@@ -70,8 +70,11 @@
+                         <div class="jos-sign">
+                             <div class="k">@name.Label</div>
+                             <div class="v">@name.Value</div>
+-                            <div class="line"></div>
+-                            <div class="cap">التوقيع</div>
++                            @if (name.HasSignature)
++                            {
++                                <div class="line"></div>
++                                <div class="cap">التوقيع</div>
++                            }
+                         </div>
+                     }
+                 </div>
+@@ -190,7 +193,6 @@
+                                 {
+                                     <div class="p-photo">
+                                         <img src="@b.PiecePhotoUrl" alt="" />
+-                                        <span class="jos-imgtag">صورة القطعة</span>
+                                     </div>
+                                 }
+                                 else if (!string.IsNullOrWhiteSpace(b.ImageUrl))
+@@ -272,11 +274,10 @@
+                         <div class="line"></div>
+                         <div class="cap">التوقيع</div>
+                     </div>
++                    @* Execution engineer is listed only — no signature (owner 2026-12-11). *@
+                     <div class="jos-sign card">
+                         <div class="k">مهندس التنفيذ</div>
+                         <div class="v">@Model.ExecutionName</div>
+-                        <div class="line"></div>
+-                        <div class="cap">التوقيع</div>
+                     </div>
+                     <div class="jos-sign card">
+                         <div class="k">موظف المبيعات</div>
+diff --git a/Components/Sheet/SheetModel.cs b/Components/Sheet/SheetModel.cs
+index 85462b4..8ef20b2 100644
+--- a/Components/Sheet/SheetModel.cs
++++ b/Components/Sheet/SheetModel.cs
+@@ -151,6 +151,8 @@ public class SheetIndexName
+ {
+     public string Label { get; set; } = "";
+     public string Value { get; set; } = "";
++    /// <summary>False = name is listed only, with no signature line (execution engineer, owner 2026-12-11).</summary>
++    public bool HasSignature { get; set; } = true;
+ }
+ 
+ public class SheetPage
+diff --git a/Services/JobOrderSheetBuilder.cs b/Services/JobOrderSheetBuilder.cs
+index 35f91ad..9ecb92d 100644
+--- a/Services/JobOrderSheetBuilder.cs
++++ b/Services/JobOrderSheetBuilder.cs
+@@ -644,7 +644,7 @@ public static class JobOrderSheetBuilder
+         var footer = new List<SheetIndexName>
+         {
+             new() { Label = "مهندس التصميم", Value = model.DesignName },
+-            new() { Label = "مهندس التنفيذ", Value = model.ExecutionName },
++            new() { Label = "مهندس التنفيذ", Value = model.ExecutionName, HasSignature = false },
+             new() { Label = "موظف المبيعات", Value = model.SalesName }
+         };
+ 
+diff --git a/Services/JobOrderSheetPdfBuilder.cs b/Services/JobOrderSheetPdfBuilder.cs
+index 8fa3241..1fbb520 100644
+--- a/Services/JobOrderSheetPdfBuilder.cs
++++ b/Services/JobOrderSheetPdfBuilder.cs
+@@ -1,3 +1,4 @@
++using System.Globalization;
+ using Cocobolo.JobOrderSheet;
+ using QuestPDF.Fluent;
+ using QuestPDF.Helpers;
+@@ -149,7 +150,7 @@ public static class JobOrderSheetPdfBuilder
+                 {
+                     var img = images.Load(slot.Url);
+                     if (img != null)
+-                        col.Item().PaddingBottom(8).Height(252).Image(img).FitArea();
++                        col.Item().PaddingBottom(8).Element(x => RoundedImage(x, BodyW, 252, img, 10, White));
+                 }
+                 break;
+         }
+@@ -203,7 +204,7 @@ public static class JobOrderSheetPdfBuilder
+         col.Item().PaddingTop(8).Row(row =>
+         {
+             foreach (var name in page.IndexNames)
+-                row.RelativeItem().PaddingLeft(8).Element(x => Sign(x, name.Label, name.Value, card: false));
++                row.RelativeItem().PaddingLeft(8).Element(x => Sign(x, name.Label, name.Value, card: false, signature: name.HasSignature));
+         });
+     }
+ 
+@@ -213,14 +214,13 @@ public static class JobOrderSheetPdfBuilder
+         var hero = images.Load(page.HeroUrl);
+         if (hero != null)
+         {
+-            col.Item().Height(252).Border(0.8f).BorderColor(Border).Background(CreamDeep)
+-                .Layers(layers =>
+-                {
+-                    layers.PrimaryLayer().Image(hero).FitArea();
+-                    layers.Layer().AlignCenter().AlignBottom().PaddingBottom(10)
+-                        .Background(Navy).PaddingHorizontal(14).PaddingVertical(3)
+-                        .Text("صورة المنتج").FontSize(10).Bold().FontColor(White);
+-                });
++            col.Item().Layers(layers =>
++            {
++                layers.PrimaryLayer().Element(x => RoundedImage(x, BodyW, 252, hero, 10, White, CreamDeep));
++                layers.Layer().AlignCenter().AlignBottom().PaddingBottom(10)
++                    .Background(Navy).PaddingHorizontal(14).PaddingVertical(3)
++                    .Text("صورة المنتج").FontSize(10).Bold().FontColor(White);
++            });
+         }
+         else
+         {
+@@ -273,7 +273,7 @@ public static class JobOrderSheetPdfBuilder
+                                 .Text(line.Value).FontSize(11).FontColor(Body);
+                             var shot = images.Load(line.ImageUrl);
+                             if (shot != null)
+-                                row.AutoItem().Width(58).Height(44).Image(shot).FitArea();
++                                row.AutoItem().Element(x => RoundedImage(x, 58, 44, shot, 6, Cream));
+                         });
+                 }
+             }
+@@ -310,7 +310,7 @@ public static class JobOrderSheetPdfBuilder
+                                             });
+                                             var shot = images.Load(line.ImageUrl);
+                                             if (shot != null)
+-                                                row.AutoItem().Width(66).Height(50).Image(shot).FitArea();
++                                                row.AutoItem().Element(x => RoundedImage(x, 66, 50, shot, 6, Cream));
+                                         });
+                                 }
+                                 if (!string.IsNullOrWhiteSpace(block.Exclusions))
+@@ -320,17 +320,8 @@ public static class JobOrderSheetPdfBuilder
+                             var photo = images.Load(block.PiecePhotoUrl) ?? images.Load(block.ImageUrl);
+                             if (photo != null)
+                             {
+-                                body.ConstantItem(138).PaddingRight(12).Height(150)
+-                                    .Border(0.8f).BorderColor(Border).Background(CreamDeep)
+-                                    .Layers(layers =>
+-                                    {
+-                                        layers.PrimaryLayer().Image(photo).FitArea();
+-                                        layers.Layer().AlignCenter().AlignBottom().PaddingBottom(8)
+-                                            .Background(Navy).PaddingHorizontal(12).PaddingVertical(2)
+-                                            .Text(string.IsNullOrWhiteSpace(block.PiecePhotoUrl)
+-                                                ? (block.ImageCaption ?? "") : "صورة القطعة")
+-                                            .FontSize(9.5f).Bold().FontColor(White);
+-                                    });
++                                body.ConstantItem(150).PaddingRight(12)
++                                    .Element(x => RoundedImage(x, 138, 150, photo, 8, White, CreamDeep));
+                             }
+                         });
+                     });
+@@ -377,8 +368,7 @@ public static class JobOrderSheetPdfBuilder
+                 var drawing = images.Load(section.ImageUrl);
+                 if (drawing != null)
+                 {
+-                    box.Item().PaddingTop(7).Height(218).Border(0.8f).BorderColor(Border)
+-                        .Background(White).Image(drawing).FitArea();
++                    box.Item().PaddingTop(7).Element(x => RoundedImage(x, BodyW, 218, drawing, 8, White));
+                 }
+                 else
+                 {
+@@ -419,7 +409,8 @@ public static class JobOrderSheetPdfBuilder
+         });
+         col.Item().PaddingTop(12).Row(row =>
+         {
+-            row.RelativeItem().PaddingLeft(6).Element(x => Sign(x, "مهندس التنفيذ", model.ExecutionName, card: true));
++            // Execution engineer is listed only — no signature (owner 2026-12-11).
++            row.RelativeItem().PaddingLeft(6).Element(x => Sign(x, "مهندس التنفيذ", model.ExecutionName, card: true, signature: false));
+             row.RelativeItem().PaddingRight(6).Element(x => Sign(x, "موظف المبيعات", model.SalesName, card: true));
+         });
+         col.Item().PaddingTop(16).Text("تاريخ الاعتماد: ........ / ........ / ........")
+@@ -477,7 +468,7 @@ public static class JobOrderSheetPdfBuilder
+                 .Text(number).FontSize(size >= 22 ? 11 : 9).Bold().FontColor(textColor);
+         });
+ 
+-    private static void Sign(IContainer container, string label, string value, bool card)
++    private static void Sign(IContainer container, string label, string value, bool card, bool signature = true)
+     {
+         var box = card
+             ? container.Border(0.8f).BorderColor(Border).Background(White).Padding(10)
+@@ -486,11 +477,99 @@ public static class JobOrderSheetPdfBuilder
+         {
+             col.Item().Text(label).FontSize(9.5f).FontColor(Label);
+             col.Item().PaddingTop(2).MinHeight(16).Text(value ?? "").FontSize(12.5f).Bold().FontColor(Ink);
+-            col.Item().Height(26).BorderBottom(1.2f).BorderColor(Gold);
+-            col.Item().PaddingTop(3).Text("التوقيع").FontSize(8.5f).FontColor(Muted);
++            if (signature)
++            {
++                col.Item().Height(26).BorderBottom(1.2f).BorderColor(Gold);
++                col.Item().PaddingTop(3).Text("التوقيع").FontSize(8.5f).FontColor(Muted);
++            }
++        });
++    }
++
++    /// <summary>
++    /// Image with the screen's rounded corners. QuestPDF 2024.12 has no corner-radius/clip for
++    /// images (that is why the PDF came out square while the screen, with CSS border-radius +
++    /// overflow:hidden, is rounded), so: a rounded frame is drawn as SVG, the image is placed
++    /// centred at its true aspect size inside it, and an SVG mask paints the image's four
++    /// corners back to the frame colour with a rounded border stroke on top.
++    /// Radii match the CSS: hero 10, piece/drawing 8, variant 6.
++    /// </summary>
++    private static void RoundedImage(IContainer container, double width, double height, byte[] image,
++        double radius, string outside, string? inside = null)
++    {
++        inside ??= outside;
++        var (iw, ih) = ImageSize(image);
++        var scale = iw > 0 && ih > 0 ? Math.Min(width / iw, height / ih) : 1;
++        var dw = iw > 0 ? iw * scale : width;
++        var dh = ih > 0 ? ih * scale : height;
++        var ir = Math.Min(radius, Math.Min(dw, dh) / 2);
++        container.Width((float)width).Height((float)height).Layers(layers =>
++        {
++            layers.PrimaryLayer().Svg(RoundedFrameSvg(width, height, radius, outside, inside));
++            layers.Layer().AlignCenter().AlignMiddle().Width((float)dw).Height((float)dh)
++                .Image(image).FitArea();
++            layers.Layer().AlignCenter().AlignMiddle().Width((float)dw).Height((float)dh)
++                .Svg(CornerMaskSvg(dw, dh, ir, inside));
+         });
+     }
+ 
++    private static string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
++
++    /// <summary>Rounded frame: corners painted back to the surrounding colour, inside filled, border stroked.</summary>
++    private static string RoundedFrameSvg(double w, double h, double r, string outside, string inside)
++        => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + N(w) + "\" height=\"" + N(h)
++            + "\" viewBox=\"0 0 " + N(w) + " " + N(h) + "\">"
++            + "<path fill-rule=\"evenodd\" fill=\"" + outside + "\" d=\"" + OutsideRoundedPath(w, h, r) + "\"/>"
++            + "<rect x=\"0.4\" y=\"0.4\" width=\"" + N(w - 0.8) + "\" height=\"" + N(h - 0.8)
++            + "\" rx=\"" + N(r) + "\" fill=\"" + inside + "\" stroke=\"" + Border
++            + "\" stroke-width=\"0.8\"/></svg>";
++
++    /// <summary>Paints an image's square corners back to the frame colour and strokes its rounded border.</summary>
++    private static string CornerMaskSvg(double w, double h, double r, string inside)
++        => "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + N(w) + "\" height=\"" + N(h)
++            + "\" viewBox=\"0 0 " + N(w) + " " + N(h) + "\">"
++            + "<path fill-rule=\"evenodd\" fill=\"" + inside + "\" d=\"" + OutsideRoundedPath(w, h, r) + "\"/>"
++            + "<rect x=\"0.4\" y=\"0.4\" width=\"" + N(w - 0.8) + "\" height=\"" + N(h - 0.8)
++            + "\" rx=\"" + N(r) + "\" fill=\"none\" stroke=\"" + Border
++            + "\" stroke-width=\"0.8\"/></svg>";
++
++    private static string OutsideRoundedPath(double w, double h, double r)
++        => "M0 0H" + N(w) + "V" + N(h) + "H0Z"
++            + "M" + N(r) + " 0H" + N(w - r) + "A" + N(r) + " " + N(r) + " 0 0 1 " + N(w) + " " + N(r)
++            + "V" + N(h - r) + "A" + N(r) + " " + N(r) + " 0 0 1 " + N(w - r) + " " + N(h)
++            + "H" + N(r) + "A" + N(r) + " " + N(r) + " 0 0 1 0 " + N(h - r)
++            + "V" + N(r) + "A" + N(r) + " " + N(r) + " 0 0 1 " + N(r) + " 0Z";
++
++    /// <summary>Pixel size from the image header (PNG/JPEG/GIF/BMP); (0,0) when unknown.</summary>
++    private static (int W, int H) ImageSize(byte[] b)
++    {
++        try
++        {
++            if (b.Length > 24 && b[0] == 0x89 && b[1] == 0x50) // PNG IHDR
++                return ((b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19],
++                        (b[20] << 24) | (b[21] << 16) | (b[22] << 8) | b[23]);
++            if (b.Length > 10 && b[0] == 0x47 && b[1] == 0x49) // GIF
++                return (b[6] | (b[7] << 8), b[8] | (b[9] << 8));
++            if (b.Length > 26 && b[0] == 0x42 && b[1] == 0x4D) // BMP
++                return (BitConverter.ToInt32(b, 18), Math.Abs(BitConverter.ToInt32(b, 22)));
++            if (b.Length > 4 && b[0] == 0xFF && b[1] == 0xD8) // JPEG: walk segments to a SOF marker
++            {
++                var i = 2;
++                while (i + 9 < b.Length)
++                {
++                    if (b[i] != 0xFF) { i++; continue; }
++                    var marker = b[i + 1];
++                    if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
++                        return ((b[i + 7] << 8) | b[i + 8], (b[i + 5] << 8) | b[i + 6]);
++                    var len = (b[i + 2] << 8) | b[i + 3];
++                    if (len < 2) break;
++                    i += 2 + len;
++                }
++            }
++        }
++        catch { }
++        return (0, 0);
++    }
++
+     /// <summary>Size line with the dimension sequence kept left-to-right inside the Arabic line.</summary>
+     private static void SizeLine(IContainer container, string prefix, string size, float fontSize, bool bold)
+     {

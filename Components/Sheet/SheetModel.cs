@@ -62,6 +62,9 @@ public class SheetDetailBlock
     public string? ImageUrl { get; set; }
     public string? ImageCaption { get; set; }
     public string? PiecePhotoUrl { get; set; }        // the piece's own final photo, beside its text
+    public int No { get; set; }                       // piece number inside its product
+    public string Size { get; set; } = "";            // full file size printed under the piece name
+    public string Exclusions { get; set; } = "";
 }
 
 public class SheetDetailRow
@@ -115,7 +118,32 @@ public class SheetIndexProduct
     public int No { get; set; }
     public string Name { get; set; } = "";
     public string CountText { get; set; } = "";
+    public string Code { get; set; } = "";
+    public string Qty { get; set; } = "";
+    public string PageRange { get; set; } = "";   // الصفحات 2 - 5
     public List<SheetIndexComponent> Components { get; set; } = new();
+}
+
+/// <summary>One component row under the product photo: name, count, full file size, variables as text.</summary>
+public class SheetComponentRow
+{
+    public int No { get; set; }
+    public string Name { get; set; } = "";
+    public string Qty { get; set; } = "";
+    public string Size { get; set; } = "";        // full size from the client file, e.g. 200 × 160 × 100 × 45 سم
+    public string Variables { get; set; } = "";   // لون الخشب: بني غامق · القماش: كتان
+    public string Exclusions { get; set; } = "";  // بدون رخام · بدون زجاج
+}
+
+/// <summary>One piece section on a رسم 2D / تصميم مصنع page, with its title block.</summary>
+public class SheetDrawingSection
+{
+    public int No { get; set; }
+    public string Name { get; set; } = "";
+    public string Qty { get; set; } = "";
+    public string Size { get; set; } = "";        // file size; empty = no size on the client file
+    public string Variables { get; set; } = "";
+    public string? ImageUrl { get; set; }         // null = no drawing attached for this piece
 }
 
 /// <summary>One of the three names printed at the foot of the index page.</summary>
@@ -123,11 +151,23 @@ public class SheetIndexName
 {
     public string Label { get; set; } = "";
     public string Value { get; set; } = "";
+    /// <summary>False = name is listed only, with no signature line (execution engineer, owner 2026-12-11).</summary>
+    public bool HasSignature { get; set; } = true;
 }
 
 public class SheetPage
 {
     public SheetPageKind Kind { get; set; }
+    public int Number { get; set; }        // 1-based page number inside the whole sheet
+    public int Total { get; set; }
+    public string Section { get; set; } = "";   // فهرس أمر التشغيل / المنتج ومكوناته / تفاصيل القطع والمتغيرات / رسم 2D / تصميم مصنع / الاعتماد
+    public int ProductNo { get; set; }
+    public List<SheetComponentRow> Components { get; set; } = new();      // spec page, under the photo
+    public List<SheetDrawingSection> DrawingSections { get; set; } = new();
+    public List<SheetMetaCell> IndexCells { get; set; } = new();          // index page data boxes
+    public List<string> SheetPagesList { get; set; } = new();             // صفحات الورقة, on the index
+    public string Description { get; set; } = "";
+    public string ManufacturingNotes { get; set; } = "";
 
     // Spec page
     public string TypeLabel { get; set; } = "";            // value after "النوع:"
@@ -192,6 +232,13 @@ public class SheetModel
     public string? DeliveryAddress { get; set; }   // null/empty -> dotted blank, as in the PDF
     public string? DeliveryDate { get; set; }      // null/empty -> dotted blank
     public string ReceiveAddress { get; set; } = "";   // approval page
+    public string InvoiceRef { get; set; } = "";
+    public string Phone { get; set; } = "";
+    public string Address { get; set; } = "";          // full client address, header/footer of every page
+    public string ApprovalDate { get; set; } = "";
+    public string DesignName { get; set; } = "";
+    public string ExecutionName { get; set; } = "";
+    public string SalesName { get; set; } = "";
     public string ClientNameLatin { get; set; } = "";  // printed under "Client Name"
     public string? EngineerName { get; set; }          // printed under "Eng. Name"; blank when null
     public SheetAssets Assets { get; set; } = new();

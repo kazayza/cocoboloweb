@@ -1,0 +1,851 @@
+diff --git a/Components/Pages/Production/ProductionStageFollowPage.razor b/Components/Pages/Production/ProductionStageFollowPage.razor
+index b28cf92..4b036d6 100644
+--- a/Components/Pages/Production/ProductionStageFollowPage.razor
++++ b/Components/Pages/Production/ProductionStageFollowPage.razor
+@@ -14,94 +14,6 @@
+ 
+ <PageTitle>متابعة المراحل</PageTitle>
+ 
+-    @{
+-        RenderFragment<StageFollowRow> StageCard = row =>
+-            @<article class="sf-card @Tone(row)">
+-                <div class="sf-top">
+-                    <div>
+-                        <span class="sf-order">@row.Number</span>
+-                        <h2>@row.CustomerName</h2>
+-                        <p>@row.StageName</p>
+-                    </div>
+-                    <div class="sf-pills">
+-                        @if (row.IsLate)
+-                        {
+-                            <span class="sf-pill late">متأخر</span>
+-                        }
+-                        @if (row.WaitingQuality)
+-                        {
+-                            <span class="sf-pill wait">بانتظار الجودة</span>
+-                        }
+-                        else if (row.WaitingManagers)
+-                        {
+-                            <span class="sf-pill run">بانتظار المديرين</span>
+-                        }
+-                        else if (row.Status == "Done")
+-                        {
+-                            <span class="sf-pill">مكتملة</span>
+-                        }
+-                        else if (row.Status == "Pending")
+-                        {
+-                            <span class="sf-pill">لم تبدأ</span>
+-                        }
+-                        else
+-                        {
+-                            <span class="sf-pill">جارٍ</span>
+-                        }
+-                    </div>
+-                </div>
+-                <div class="sf-meta">
+-                    <div><span>الموعد</span><strong>@(row.PlannedEnd?.ToString("yyyy/MM/dd") ?? "غير محدد")</strong></div>
+-                    <div><span>الموظف</span><strong>@(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</strong></div>
+-                    <div><span>الجودة</span><strong>@(string.IsNullOrWhiteSpace(row.QualityUserName) ? "غير معيّن" : row.QualityUserName)</strong></div>
+-                    <div><span>المديرون</span><strong>@ManagerText(row)</strong></div>
+-                </div>
+-                @if (!string.IsNullOrWhiteSpace(row.LastReturnReason))
+-                {
+-                    <p class="sf-note"><span>آخر رجوع</span>@row.LastReturnReason</p>
+-                }
+-                <div class="sf-actions">
+-                    <button type="button" class="sf-link" @onclick="@(() => OpenPlan(row.OrderId))">فتح الخطة</button>
+-                    @if (CanApproveQuality(row))
+-                    {
+-                        <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveQuality(row.StageId)">اعتماد الجودة</button>
+-                    }
+-                    @if (CanSubstitute(row))
+-                    {
+-                        <button type="button" class="sf-btn ghost" disabled="@_saving" @onclick="() => Substitute(row.StageId)">اعتماد بدل الجودة</button>
+-                    }
+-                    @if (CanApproveProduction(row))
+-                    {
+-                        <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveManager(row.StageId, true)">اعتماد مدير الإنتاج</button>
+-                    }
+-                    @if (CanApproveFactory(row))
+-                    {
+-                        <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveManager(row.StageId, false)">اعتماد مدير المصنع</button>
+-                    }
+-                    @if (CanApproveExecution(row))
+-                    {
+-                        <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveExecution(row.StageId)">اعتماد مهندس التنفيذ</button>
+-                    }
+-                    @if (CanReject(row))
+-                    {
+-                        <button type="button" class="sf-btn danger" disabled="@_saving" @onclick="() => OpenReturn(row.StageId)">رفض ورجوع للشغل</button>
+-                    }
+-                </div>
+-                @if (_returnStageId == row.StageId)
+-                {
+-                    <div class="sf-return">
+-                        <label for="sf-reason">سبب الرجوع</label>
+-                        <textarea id="sf-reason" @bind="_returnReason" rows="3" maxlength="500" placeholder="اكتب سبب رفض الشغل"></textarea>
+-                        <div class="sf-actions">
+-                            <button type="button" class="sf-btn danger" disabled="@_saving" @onclick="() => ReturnToWork(row.StageId)">تأكيد الرجوع</button>
+-                            <button type="button" class="sf-btn ghost" disabled="@_saving" @onclick="CloseReturn">إلغاء</button>
+-                        </div>
+-                    </div>
+-                }
+-            </article>;
+-    }
+-
+-
+ @if (_loading)
+ {
+     <div class="sf-loading">
+@@ -116,15 +28,23 @@ else
+ {
+     <div class="sf-page" dir="rtl">
+         <header class="sf-head">
+-            <div>
+-                <span class="sf-kicker">تشغيل التصنيع</span>
+-                <h1>متابعة المراحل</h1>
+-                <p>مراحل محفوظة عبر الأوامر: المتأخر، وبانتظار الجودة، وبانتظار المديرين. التخطيط والدعوة يبقيان في خطة الأمر.</p>
++            <div class="sf-head-text">
++                <h1>متابعة المراحل — لوحة انتباه</h1>
++                <p>ما يحتاج تدخلًا الآن فقط، عبر كل الخطط المحفوظة. اضغط أي مؤشر للتصفية.</p>
+             </div>
+-            <div class="sf-counts">
+-                <span><b>@Count("late")</b> متأخر</span>
+-                <span><b>@Count("quality")</b> جودة</span>
+-                <span><b>@Count("managers")</b> مديرين</span>
++            <div class="sf-kpis">
++                <button type="button" class="sf-kpi late @(_filter == "late" ? "on" : "")" @onclick='() => _filter = "late"'>
++                    <b>@Count("late")</b><span>متأخرة</span><small>بدأت وتجاوزت نهايتها</small>
++                </button>
++                <button type="button" class="sf-kpi quality @(_filter == "quality" ? "on" : "")" @onclick='() => _filter = "quality"'>
++                    <b>@Count("quality")</b><span>بانتظار الجودة</span><small>انتهت وتنتظر الاعتماد</small>
++                </button>
++                <button type="button" class="sf-kpi managers @(_filter == "managers" ? "on" : "")" @onclick='() => _filter = "managers"'>
++                    <b>@Count("managers")</b><span>بانتظار المديرين</span><small>اعتمادات لم تكتمل</small>
++                </button>
++                <button type="button" class="sf-kpi running @(_filter == "running" ? "on" : "")" @onclick='() => _filter = "running"'>
++                    <b>@Count("running")</b><span>جارية الآن</span><small>قيد التنفيذ في المصنع</small>
++                </button>
+             </div>
+         </header>
+ 
+@@ -137,48 +57,161 @@ else
+             <MudAlert Severity="Severity.Warning">الاعتماد يظهر، والرفض يحتاج تشغيل ProductionStageReturn.sql مرة واحدة.</MudAlert>
+         }
+ 
+-        <div class="sf-filters">
+-            <button type="button" class="@ViewClass("action")" @onclick='() => _view = "action"'>تحتاج إجراء</button>
+-            <button type="button" class="@ViewClass("all")" @onclick='() => _view = "all"'>كل المراحل</button>
++        <div class="sf-tools">
++            <div class="sf-field sf-search">
++                <label for="sf-search">البحث بالعميل أو رقم الأمر</label>
++                <div class="sf-box">
++                    <MudIcon Icon="@Icons.Material.Filled.Search" Class="sf-box-icon" />
++                    <input id="sf-search" @bind="_search" @bind:event="oninput" placeholder="اكتب اسم العميل أو رقم الأمر..." />
++                </div>
++            </div>
++            <div class="sf-field">
++                <label for="sf-sort">الترتيب</label>
++                <div class="sf-box">
++                    <select id="sf-sort" @bind="_sort">
++                        <option value="late">الأكثر تأخرًا أولًا</option>
++                        <option value="due">الأقرب تسليمًا أولًا</option>
++                        <option value="end">الأقرب نهاية مرحلة أولًا</option>
++                    </select>
++                </div>
++            </div>
++            <div class="sf-pills">
++                <button type="button" class="@FilterClass("all")" @onclick='() => _filter = "all"'>الكل <i>@_rows.Count</i></button>
++                <button type="button" class="@FilterClass("late")" @onclick='() => _filter = "late"'>متأخرة <i>@Count("late")</i></button>
++                <button type="button" class="@FilterClass("quality")" @onclick='() => _filter = "quality"'>بانتظار الجودة <i>@Count("quality")</i></button>
++                <button type="button" class="@FilterClass("managers")" @onclick='() => _filter = "managers"'>بانتظار المديرين <i>@Count("managers")</i></button>
++                <button type="button" class="@FilterClass("running")" @onclick='() => _filter = "running"'>جارية <i>@Count("running")</i></button>
++                <button type="button" class="@FilterClass("everything")" @onclick='() => _filter = "everything"'>كل المراحل <i>@_allRows.Count</i></button>
++            </div>
+         </div>
+ 
+-        @if (_view == "all")
++        @if (!Groups().Any())
+         {
+-            @if (!_allRows.Any())
+-            {
+-                <div class="sf-empty">لا توجد مراحل بعد</div>
+-            }
+-            else
+-            {
+-                <div class="sf-list">
+-                    @foreach (var row in _allRows)
+-                    {
+-                        @StageCard(row)
+-                    }
+-                </div>
+-            }
++            <div class="sf-empty">
++                <span class="sf-empty-icon"><MudIcon Icon="@Icons.Material.Filled.Check" /></span>
++                @if (_rows.Count == 0 && _filter != "everything" && string.IsNullOrWhiteSpace(_search))
++                {
++                    <strong>لا مراحل تحتاج إجراء — كل شيء يسير</strong>
++                    <p>عندما تتأخر مرحلة أو تنتظر اعتمادًا ستظهر هنا في المقدمة.</p>
++                }
++                else
++                {
++                    <strong>لا توجد مراحل في هذه التصفية</strong>
++                    <p>غيّر المرشح أو كلمة البحث لعرض مراحل أخرى.</p>
++                }
++            </div>
+         }
+         else
+         {
+-            <div class="sf-filters">
+-                <button type="button" class="@FilterClass("all")" @onclick='() => _filter = "all"'>الكل @_rows.Count</button>
+-                <button type="button" class="@FilterClass("late")" @onclick='() => _filter = "late"'>متأخر</button>
+-                <button type="button" class="@FilterClass("quality")" @onclick='() => _filter = "quality"'>بانتظار الجودة</button>
+-                <button type="button" class="@FilterClass("managers")" @onclick='() => _filter = "managers"'>بانتظار المديرين</button>
+-            </div>
+-
+-            @if (!Visible().Any())
+-            {
+-                <div class="sf-empty">@ActionEmptyText()</div>
+-            }
+-            else
++            @foreach (var group in Groups())
+             {
+-                <div class="sf-list">
+-                    @foreach (var row in Visible())
++                <section class="sf-group @(group.Rows.Any(r => r.IsLate) ? "late" : group.Rows.Any(r => r.WaitingQuality || r.WaitingManagers) ? "await" : "")">
++                    <div class="sf-group-head">
++                        <div class="sf-group-title">
++                            <strong>@group.CustomerName</strong>
++                            <span class="sf-order">@group.Number</span>
++                            <span class="sf-due">التسليم @group.DueDate.ToString("yyyy/MM/dd") · <b class="@(RemainingDays(group) < 0 ? "bad" : "")">@RemainingText(group)</b></span>
++                        </div>
++                        <div class="sf-group-side">
++                            <span class="sf-progress-text">أُنجز @group.Done من @group.Total مراحل</span>
++                            <span class="sf-progress"><i style="width:@(group.Percent)%"></i></span>
++                            <b>@group.Percent%</b>
++                            <button type="button" class="sf-open" @onclick="() => OpenPlan(group.OrderId)">فتح الخطة</button>
++                        </div>
++                    </div>
++                    <div class="sf-row sf-row-head" aria-hidden="true">
++                        <span>المرحلة</span><span>المسؤول</span><span>الجودة</span><span>المخطط — الفعلي</span><span>الحالة</span><span>إجراء سريع</span>
++                    </div>
++                    @foreach (var row in group.Rows)
+                     {
+-                        @StageCard(row)
++                        <div class="sf-row">
++                            <span class="sf-stage"><i>@StageNumber(row)</i><strong>@row.StageName</strong></span>
++                            <span>@(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</span>
++                            <span>@(string.IsNullOrWhiteSpace(row.QualityUserName) ? "غير معيّن" : row.QualityUserName)</span>
++                            <span class="sf-dates">
++                                @PlannedText(row)
++                                <small>@ActualText(row)</small>
++                            </span>
++                            <span class="sf-status">
++                                @if (row.IsLate)
++                                {
++                                    <em class="chip late">متأخرة</em>
++                                    <em class="chip late-days">تأخر @row.LateDays @(row.LateDays == 1 ? "يوم" : "أيام")</em>
++                                }
++                                else if (row.WaitingQuality)
++                                {
++                                    <em class="chip quality">بانتظار الجودة</em>
++                                }
++                                else if (row.WaitingManagers)
++                                {
++                                    <em class="chip managers">بانتظار المديرين</em>
++                                }
++                                else if (row.IsRunning)
++                                {
++                                    <em class="chip running">جارية</em>
++                                }
++                                else if (row.Status == "Done")
++                                {
++                                    <em class="chip done">معتمدة</em>
++                                }
++                                else
++                                {
++                                    <em class="chip">لم تبدأ</em>
++                                }
++                                @if (row.Status == "Done" && (row.WaitingQuality || row.WaitingManagers))
++                                {
++                                    <small class="sf-approvals">@ManagerText(row)</small>
++                                }
++                            </span>
++                            <span class="sf-actions">
++                                @if (CanApproveQuality(row))
++                                {
++                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveQuality(row.StageId)">اعتماد الجودة</button>
++                                }
++                                @if (CanSubstitute(row))
++                                {
++                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => Substitute(row.StageId)">اعتماد بدل الجودة</button>
++                                }
++                                @if (CanApproveProduction(row))
++                                {
++                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveManager(row.StageId, true)">اعتماد مدير الإنتاج</button>
++                                }
++                                @if (CanApproveFactory(row))
++                                {
++                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveManager(row.StageId, false)">اعتماد مدير المصنع</button>
++                                }
++                                @if (CanApproveExecution(row))
++                                {
++                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveExecution(row.StageId)">اعتماد مهندس التنفيذ</button>
++                                }
++                                @if (CanReject(row))
++                                {
++                                    <button type="button" class="sf-btn danger" disabled="@_saving" @onclick="() => OpenReturn(row.StageId)">طلب تعديل</button>
++                                }
++                                <button type="button" class="sf-btn ghost" @onclick="() => OpenPlan(row.OrderId)">فتح الخطة</button>
++                            </span>
++                        </div>
++                        @if (!string.IsNullOrWhiteSpace(row.LastReturnReason))
++                        {
++                            <p class="sf-note"><span>آخر رجوع:</span> @row.LastReturnReason</p>
++                        }
++                        @if (_returnStageId == row.StageId)
++                        {
++                            <div class="sf-return">
++                                <div class="sf-field">
++                                    <label for="sf-reason">سبب طلب التعديل</label>
++                                    <div class="sf-box sf-box-area">
++                                        <textarea id="sf-reason" @bind="_returnReason" rows="3" maxlength="500" placeholder="اكتب سبب رفض الشغل"></textarea>
++                                    </div>
++                                </div>
++                                <div class="sf-actions">
++                                    <button type="button" class="sf-btn danger" disabled="@_saving" @onclick="() => ReturnToWork(row.StageId)">تأكيد الرجوع للشغل</button>
++                                    <button type="button" class="sf-btn ghost" disabled="@_saving" @onclick="CloseReturn">إلغاء</button>
++                                </div>
++                            </div>
++                        }
+                     }
+-                </div>
++                </section>
+             }
+         }
+     </div>
+@@ -186,75 +219,138 @@ else
+ 
+ <style>
+     .sf-loading { min-height: 40vh; display: grid; place-items: center; }
+-    .sf-page { padding: 1rem; display: flex; flex-direction: column; gap: .85rem; }
++    .sf-page { padding: 1rem; display: flex; flex-direction: column; gap: .85rem; font-size: .875rem; }
+     .sf-head {
+-        display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+-        background: var(--mud-palette-drawer-background); color: #fff;
+-        border-radius: 18px; padding: 1.1rem 1.2rem;
++        display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; align-items: stretch;
++        background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text);
++        border-radius: 18px; padding: 1rem 1.2rem;
++    }
++    .sf-head-text { align-self: center; min-width: min(22rem, 100%); }
++    .sf-head h1 { margin: 0; font-size: 1.4rem; font-weight: 800; }
++    .sf-head p { margin: .35rem 0 0; color: var(--mud-palette-drawer-text); opacity: .82; line-height: 1.6; }
++    .sf-kpis { display: grid; grid-template-columns: repeat(4, minmax(8.5rem, 1fr)); gap: .55rem; flex: 1 1 34rem; }
++    .sf-kpi {
++        text-align: right; cursor: pointer; border-radius: 14px; padding: .6rem .8rem;
++        background: color-mix(in srgb, var(--mud-palette-drawer-text) 7%, transparent);
++        border: 1px solid color-mix(in srgb, var(--mud-palette-drawer-text) 16%, transparent);
++        color: var(--mud-palette-drawer-text); font: inherit;
+     }
+-    .sf-kicker { color: var(--gold-light); font-size: .78rem; font-weight: 800; }
+-    .sf-head h1 { margin: .15rem 0 0; font-size: 1.45rem; font-weight: 800; }
+-    .sf-head p { margin: .35rem 0 0; max-width: 46rem; color: rgba(255,255,255,.82); line-height: 1.6; }
+-    .sf-counts { display: flex; gap: .45rem; align-items: flex-start; flex-wrap: wrap; }
+-    .sf-counts span {
+-        background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.14);
+-        border-radius: 12px; padding: .45rem .65rem; font-size: .78rem; font-weight: 800;
++    .sf-kpi b { display: block; font-size: 1.7rem; line-height: 1.15; font-weight: 800; }
++    .sf-kpi span { display: block; font-weight: 800; }
++    .sf-kpi small { display: block; margin-top: .15rem; font-size: .75rem; opacity: .75; }
++    .sf-kpi.late b { color: var(--mud-palette-error-lighten); }
++    .sf-kpi.quality b { color: var(--mud-palette-warning); }
++    .sf-kpi.managers b { color: var(--mud-palette-info-lighten, var(--gold-light)); }
++    .sf-kpi.running b { color: var(--gold-light); }
++    .sf-kpi.on.late { border-color: var(--mud-palette-error); }
++    .sf-kpi.on.quality { border-color: var(--mud-palette-warning); }
++    .sf-kpi.on.managers { border-color: var(--mud-palette-info, var(--gold)); }
++    .sf-kpi.on.running { border-color: var(--gold); }
++    .sf-tools { display: flex; gap: .8rem; flex-wrap: wrap; align-items: flex-end; }
++    .sf-field label { display: block; font-size: .78rem; font-weight: 800; color: var(--mud-palette-text-secondary); margin-bottom: .3rem; }
++    .sf-search { flex: 1 1 18rem; }
++    .sf-box {
++        height: 48px; border-radius: 12px; display: flex; align-items: center; gap: .45rem; padding: 0 .7rem;
++        background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider);
+     }
+-    .sf-counts b { display: block; color: var(--gold-light); font-size: 1.15rem; }
+-    .sf-filters { display: flex; gap: .4rem; flex-wrap: wrap; }
+-    .sf-filters button, .sf-btn, .sf-link {
+-        border-radius: 12px; min-height: 40px; padding: .35rem .75rem; font-weight: 800; cursor: pointer;
++    .sf-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
++    .sf-box-icon { color: var(--gold); font-size: 1.1rem; }
++    .sf-box input, .sf-box select, .sf-box textarea {
++        flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit;
++        color: var(--mud-palette-text-primary);
+     }
+-    .sf-filters button {
++    .sf-box-area { height: auto; padding: .55rem .7rem; }
++    .sf-box-area textarea { resize: vertical; }
++    .sf-pills { display: flex; gap: .4rem; flex-wrap: wrap; margin-inline-start: auto; }
++    .sf-pills button {
++        border-radius: 999px; min-height: 40px; padding: .3rem .8rem; font: inherit; font-weight: 800; cursor: pointer;
+         background: var(--mud-palette-surface); color: var(--mud-palette-text-secondary);
+         border: 1px solid var(--mud-palette-divider);
+     }
+-    .sf-filters button.on { background: var(--mud-palette-drawer-background); color: var(--gold-light); border-color: transparent; }
+-    .sf-list { display: flex; flex-direction: column; gap: .8rem; }
+-    .sf-card {
++    .sf-pills button i {
++        font-style: normal; border-radius: 999px; padding: .05rem .45rem; margin-inline-start: .3rem;
++        background: var(--mud-palette-background); color: var(--mud-palette-text-secondary);
++    }
++    .sf-pills button.on { background: var(--mud-palette-drawer-background); color: var(--gold-light); border-color: transparent; }
++    .sf-pills button.on i { background: var(--gold); color: var(--mud-palette-drawer-background); }
++    .sf-group {
+         background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider);
+-        border-right: 4px solid var(--gold); border-radius: 16px; padding: .9rem 1rem;
+-        box-shadow: 0 10px 24px rgba(10,22,40,.05);
++        border-radius: 16px; overflow: hidden; box-shadow: 0 10px 24px rgba(10,22,40,.05);
++    }
++    .sf-group-head {
++        display: flex; justify-content: space-between; gap: .8rem; flex-wrap: wrap; align-items: center;
++        padding: .7rem 1rem; background: var(--gold-subtle); border-bottom: 1px solid var(--mud-palette-divider);
++    }
++    .sf-group.late .sf-group-head { background: color-mix(in srgb, var(--mud-palette-error) 8%, var(--mud-palette-surface)); }
++    .sf-group-title { display: flex; gap: .7rem; flex-wrap: wrap; align-items: center; }
++    .sf-group-title strong { font-size: 1.05rem; font-weight: 800; }
++    .sf-order { color: var(--gold-dark); font-weight: 800; }
++    .sf-due { color: var(--mud-palette-text-secondary); }
++    .sf-due .bad { color: var(--mud-palette-error); }
++    .sf-group-side { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
++    .sf-progress-text { color: var(--mud-palette-text-secondary); font-weight: 700; }
++    .sf-progress { width: 7rem; height: .45rem; border-radius: 999px; background: var(--mud-palette-divider); overflow: hidden; display: inline-block; }
++    .sf-progress i { display: block; height: 100%; background: var(--gold); border-radius: 999px; }
++    .sf-open {
++        border: 0; border-radius: 10px; min-height: 40px; padding: .3rem .9rem; cursor: pointer;
++        background: linear-gradient(135deg, var(--gold), var(--gold-dark));
++        color: var(--mud-palette-drawer-background); font: inherit; font-weight: 800;
++    }
++    .sf-row {
++        display: grid; align-items: center; gap: .7rem; padding: .55rem 1rem;
++        grid-template-columns: minmax(8rem, 1.2fr) minmax(6.5rem, .9fr) minmax(6.5rem, .9fr) minmax(10rem, 1.3fr) minmax(9rem, 1.1fr) auto;
++        border-top: 1px solid var(--mud-palette-divider);
+     }
+-    .sf-card.late { border-right-color: var(--mud-palette-error); }
+-    .sf-card.wait { border-right-color: var(--mud-palette-warning); }
+-    .sf-card.run { border-right-color: var(--mud-palette-info); }
+-    .sf-top { display: flex; justify-content: space-between; gap: .75rem; align-items: flex-start; }
+-    .sf-order { color: var(--gold-dark); font-size: .78rem; font-weight: 800; }
+-    .sf-card h2 { margin: .1rem 0 0; font-size: 1.25rem; font-weight: 800; overflow-wrap: anywhere; }
+-    .sf-card h2 + p { margin: .15rem 0 0; color: var(--mud-palette-text-secondary); font-weight: 800; }
+-    .sf-pills { display: flex; gap: .35rem; flex-wrap: wrap; justify-content: flex-end; }
+-    .sf-pill {
+-        border-radius: 999px; padding: .18rem .55rem; font-size: .72rem; font-weight: 800;
++    .sf-row-head { border-top: 0; padding-top: .45rem; padding-bottom: .3rem; color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 800; }
++    .sf-stage { display: flex; align-items: center; gap: .5rem; }
++    .sf-stage i {
++        font-style: normal; width: 1.7rem; height: 1.7rem; border-radius: 50%; display: grid; place-items: center;
++        background: var(--mud-palette-drawer-background); color: var(--gold-light); font-weight: 800; flex: none;
++    }
++    .sf-dates small, .sf-approvals { display: block; color: var(--mud-palette-text-secondary); font-size: .75rem; margin-top: .15rem; }
++    .sf-status { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
++    .chip {
++        font-style: normal; border-radius: 999px; padding: .15rem .6rem; font-size: .78rem; font-weight: 800;
+         border: 1px solid var(--mud-palette-divider); color: var(--mud-palette-text-secondary);
++        background: var(--mud-palette-background);
+     }
+-    .sf-pill.late { color: var(--mud-palette-error); border-color: var(--mud-palette-error); }
+-    .sf-pill.wait { color: var(--mud-palette-warning); border-color: var(--mud-palette-warning); }
+-    .sf-pill.run { color: var(--mud-palette-info); border-color: var(--mud-palette-info); }
+-    .sf-meta { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .45rem; margin-top: .75rem; }
+-    .sf-meta div { background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: .45rem .55rem; min-width: 0; }
+-    .sf-meta span, .sf-note span, .sf-return label { display: block; color: var(--mud-palette-text-secondary); font-size: .72rem; font-weight: 800; }
+-    .sf-meta strong { display: block; margin-top: .12rem; font-size: .9rem; font-weight: 800; overflow-wrap: anywhere; }
+-    .sf-note, .sf-return {
+-        margin: .7rem 0 0; background: var(--mud-palette-background); border: 1px dashed var(--mud-palette-divider);
+-        border-radius: 12px; padding: .6rem .7rem; line-height: 1.6;
++    .chip.late, .chip.late-days { color: var(--mud-palette-error); border-color: var(--mud-palette-error); background: color-mix(in srgb, var(--mud-palette-error) 10%, var(--mud-palette-surface)); }
++    .chip.late-days { background: var(--mud-palette-error); color: var(--mud-palette-surface); }
++    .chip.quality { color: var(--mud-palette-warning); border-color: var(--mud-palette-warning); background: color-mix(in srgb, var(--mud-palette-warning) 12%, var(--mud-palette-surface)); }
++    .chip.managers { color: var(--mud-palette-info, var(--gold-dark)); border-color: var(--mud-palette-info, var(--gold)); background: var(--gold-subtle); }
++    .chip.running { color: var(--gold-dark); border-color: var(--gold-border); background: var(--gold-subtle); }
++    .chip.done { color: var(--mud-palette-success); border-color: var(--mud-palette-success); background: color-mix(in srgb, var(--mud-palette-success) 10%, var(--mud-palette-surface)); }
++    .sf-actions { display: flex; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; }
++    .sf-btn {
++        border-radius: 10px; min-height: 40px; padding: .3rem .75rem; cursor: pointer; font: inherit; font-weight: 800;
++        background: var(--mud-palette-drawer-background); color: var(--gold-light); border: 1px solid transparent;
+     }
+-    .sf-actions { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .75rem; }
+-    .sf-btn { background: var(--gold); color: var(--mud-palette-drawer-background); border: 0; }
+-    .sf-btn.ghost, .sf-link { background: transparent; color: var(--mud-palette-text-primary); border: 1px solid var(--mud-palette-divider); }
+-    .sf-btn.danger { background: transparent; color: var(--mud-palette-error); border: 1px solid var(--mud-palette-error); }
++    .sf-btn.ghost { background: transparent; color: var(--mud-palette-text-primary); border-color: var(--mud-palette-divider); }
++    .sf-btn.danger { background: transparent; color: var(--mud-palette-error); border-color: var(--mud-palette-error); }
+     .sf-btn:disabled { opacity: .55; cursor: default; }
+-    .sf-return textarea {
+-        width: 100%; margin-top: .35rem; border-radius: 12px; border: 1px solid var(--mud-palette-divider);
+-        background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); padding: .6rem .7rem; resize: vertical;
+-    }
++    .sf-note, .sf-return { margin: 0; padding: .55rem 1rem; background: var(--mud-palette-background); border-top: 1px dashed var(--mud-palette-divider); line-height: 1.6; }
++    .sf-note span { font-weight: 800; color: var(--mud-palette-text-secondary); }
++    .sf-return .sf-actions { margin-top: .55rem; justify-content: flex-start; }
+     .sf-empty {
+-        background: var(--mud-palette-surface); border: 1px dashed var(--mud-palette-divider);
+-        border-radius: 14px; padding: 1rem; color: var(--mud-palette-text-secondary); font-weight: 800;
++        background: var(--mud-palette-surface); border: 1px dashed var(--mud-palette-divider); border-radius: 16px;
++        padding: 2.2rem 1rem; text-align: center;
++    }
++    .sf-empty-icon {
++        display: inline-grid; place-items: center; width: 3.4rem; height: 3.4rem; border-radius: 50%;
++        background: color-mix(in srgb, var(--mud-palette-success) 14%, var(--mud-palette-surface));
++        color: var(--mud-palette-success); margin-bottom: .6rem;
+     }
+-    @@media (max-width: 800px) {
+-        .sf-meta, .sf-top { grid-template-columns: 1fr; }
+-        .sf-top { flex-wrap: wrap; }
++    .sf-empty strong { display: block; font-size: 1.05rem; font-weight: 800; }
++    .sf-empty p { margin: .35rem 0 0; color: var(--mud-palette-text-secondary); }
++    @@media (max-width: 1100px) {
++        .sf-row { grid-template-columns: minmax(8rem, 1fr) minmax(6rem, .8fr) minmax(10rem, 1.2fr) auto; }
++        .sf-row > :nth-child(3), .sf-row-head > :nth-child(3) { display: none; }
++    }
++    @@media (max-width: 760px) {
++        .sf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
++        .sf-row { grid-template-columns: 1fr auto; }
++        .sf-row-head { display: none; }
++        .sf-row > :nth-child(2), .sf-row > :nth-child(4) { display: none; }
+     }
+ </style>
+ 
+@@ -271,7 +367,8 @@ else
+     private int _userId;
+     private string _userName = "system";
+     private string _filter = "all";
+-    private string _view = "action";
++    private string _search = "";
++    private string _sort = "late";
+     private int? _returnStageId;
+     private string _returnReason = "";
+     private List<StageFollowRow> _rows = new();
+@@ -289,19 +386,23 @@ else
+         _productionManager = user.IsInRole(SystemRoles.ProductionManager);
+         _officer = user.IsInRole(SystemRoles.ProductionOfficer);
+         _canView = admin || factory || _productionManager || user.IsInRole(SystemRoles.PlanningManager) || user.IsInRole(SystemRoles.ProductionOfficer);
++        await ReloadAsync();
++        _denied = !_canView && _rows.Count == 0 && _allRows.Count == 0;
++        _loading = false;
++    }
++
++    private async Task ReloadAsync()
++    {
+         var snapshot = await Schedule.LoadFollowAsync();
+         _needsScript = snapshot.NeedsScript;
+         _returnsReady = snapshot.ReturnsReady;
+-        _rows = snapshot.Rows;
+-        _allRows = snapshot.AllRows;
+-        if (!_canView)
+-        {
+-            _rows = _rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+-            _allRows = _allRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+-            _denied = _rows.Count == 0 && _allRows.Count == 0;
+-        }
++        _rows = _canView
++            ? snapshot.Rows
++            : snapshot.Rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
++        _allRows = _canView
++            ? snapshot.AllRows
++            : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+         await LoadExecutionSeatsAsync();
+-        _loading = false;
+     }
+ 
+     private async Task LoadExecutionSeatsAsync()
+@@ -316,34 +417,126 @@ else
+         }
+     }
+ 
+-    private IEnumerable<StageFollowRow> Visible() => _filter switch
++    private sealed class OrderGroup
+     {
+-        "late" => _rows.Where(row => row.IsLate),
+-        "quality" => _rows.Where(row => row.WaitingQuality),
+-        "managers" => _rows.Where(row => row.WaitingManagers),
+-        _ => _rows
+-    };
++        public int OrderId { get; set; }
++        public string Number => $"EXE-{OrderId:D5}";
++        public string CustomerName { get; set; } = "";
++        public DateTime DueDate { get; set; }
++        public List<StageFollowRow> Rows { get; set; } = new();
++        public int Total { get; set; }
++        public int Done { get; set; }
++        public int Percent { get; set; }
++    }
++
++    private IEnumerable<StageFollowRow> VisibleRows()
++    {
++        IEnumerable<StageFollowRow> rows = _filter switch
++        {
++            "late" => _rows.Where(row => row.IsLate),
++            "quality" => _rows.Where(row => row.WaitingQuality),
++            "managers" => _rows.Where(row => row.WaitingManagers),
++            "running" => _rows.Where(row => row.IsRunning),
++            "everything" => _allRows,
++            _ => _rows
++        };
++        var term = _search.Trim();
++        if (term.Length > 0)
++            rows = rows.Where(row => row.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase)
++                || row.Number.Contains(term, StringComparison.OrdinalIgnoreCase)
++                || row.OrderId.ToString().Contains(term));
++        return rows;
++    }
++
++    private List<OrderGroup> Groups()
++    {
++        var groups = VisibleRows()
++            .GroupBy(row => row.OrderId)
++            .Select(g =>
++            {
++                var all = _allRows.Where(row => row.OrderId == g.Key).ToList();
++                return new OrderGroup
++                {
++                    OrderId = g.Key,
++                    CustomerName = g.First().CustomerName,
++                    DueDate = g.First().DueDate,
++                    Rows = g.OrderBy(row => row.SortOrder).ThenBy(row => row.StageId).ToList(),
++                    Total = all.Count,
++                    Done = all.Count(row => row.Status == "Done"),
++                    Percent = all.Count == 0 ? 0 : (int)all.Average(row => row.Status == "Done" ? 100 : row.Status == "Started" ? StageProgress(row) : 0)
++                };
++            });
++        groups = _sort switch
++        {
++            "due" => groups.OrderBy(g => g.DueDate),
++            "end" => groups.OrderBy(g => g.Rows.Min(row => row.PlannedEnd ?? DateTime.MaxValue)),
++            _ => groups
++                .OrderByDescending(g => g.Rows.Max(row => row.LateDays))
++                .ThenByDescending(g => g.Rows.Any(row => row.WaitingQuality || row.WaitingManagers))
++                .ThenBy(g => g.DueDate)
++        };
++        return groups.ToList();
++    }
++
++    private static int StageProgress(StageFollowRow row)
++    {
++        if (row.Status == "Done") return 100;
++        if (!row.PlannedStart.HasValue || !row.PlannedEnd.HasValue) return 0;
++        var total = (row.PlannedEnd.Value.Date - row.PlannedStart.Value.Date).Days + 1;
++        if (total <= 0) return 0;
++        var elapsed = (DateTime.Today - row.PlannedStart.Value.Date).Days + 1;
++        elapsed = Math.Clamp(elapsed, 0, total);
++        return (int)Math.Round(elapsed * 100.0 / total);
++    }
++
++    private int StageNumber(StageFollowRow row)
++    {
++        var ordered = _allRows.Where(r => r.PlanId == row.PlanId)
++            .OrderBy(r => r.SortOrder).ThenBy(r => r.StageId).ToList();
++        var index = ordered.FindIndex(r => r.StageId == row.StageId);
++        return index >= 0 ? index + 1 : row.SortOrder;
++    }
++
++    private static int RemainingDays(OrderGroup group) => (group.DueDate.Date - DateTime.Today).Days;
++
++    private static string RemainingText(OrderGroup group)
++    {
++        var days = RemainingDays(group);
++        return days < 0 ? $"تجاوز بـ {Math.Abs(days)} {(Math.Abs(days) == 1 ? "يوم" : "أيام")}"
++            : days == 0 ? "التسليم اليوم"
++            : $"متبقٍّ {days} {(days == 1 ? "يوم" : "يومًا")}";
++    }
++
++    private static string PlannedText(StageFollowRow row) =>
++        row.PlannedStart.HasValue && row.PlannedEnd.HasValue
++            ? $"{row.PlannedStart.Value:yyyy/MM/dd} ← {row.PlannedEnd.Value:yyyy/MM/dd}"
++            : row.PlannedEnd.HasValue ? $"حتى {row.PlannedEnd.Value:yyyy/MM/dd}" : "المواعيد غير محددة";
++
++    private static string ActualText(StageFollowRow row) =>
++        row.ActualEnd.HasValue ? $"انتهت فعليًا {row.ActualEnd.Value:yyyy/MM/dd}"
++        : row.ActualStart.HasValue ? $"بدأت فعليًا {row.ActualStart.Value:yyyy/MM/dd}{(row.Status == "Started" ? " ولم تنتهِ" : "")}"
++        : "لم تبدأ فعليًا بعد";
+ 
+     private int Count(string key) => key switch
+     {
+         "late" => _rows.Count(row => row.IsLate),
+         "quality" => _rows.Count(row => row.WaitingQuality),
+         "managers" => _rows.Count(row => row.WaitingManagers),
++        "running" => _rows.Count(row => row.IsRunning),
+         _ => _rows.Count
+     };
+ 
+     private string FilterClass(string key) => _filter == key ? "on" : "";
+-    private string ViewClass(string key) => _view == key ? "on" : "";
+-    private string ActionEmptyText() => _rows.Count == 0 ? "لا توجد مراحل تحتاج إجراء الآن" : "لا توجد مراحل في هذه التصفية.";
+-    private static string Tone(StageFollowRow row) => row.IsLate ? "late" : row.WaitingQuality ? "wait" : row.WaitingManagers ? "run" : "";
++
+     private static string ManagerText(StageFollowRow row)
+     {
+-        if (row.Status != "Done") return "بعد انتهاء مسؤول المرحلة";
+-        var parts = new List<string>();
+-        parts.Add(row.QualityStatus == "Approved" ? "الجودة تم" : "الجودة معلّقة");
+-        parts.Add(row.ProductionApprovedAt.HasValue ? "الإنتاج تم" : "الإنتاج معلّق");
+-        parts.Add(row.FactoryApprovedAt.HasValue ? "المصنع تم" : "المصنع معلّق");
+-        parts.Add(row.ExecutionApprovedAt.HasValue ? "التنفيذ تم" : "التنفيذ معلّق");
++        var parts = new List<string>
++        {
++            row.QualityStatus == "Approved" ? "الجودة تم" : "الجودة معلّقة",
++            row.ProductionApprovedAt.HasValue ? "الإنتاج تم" : "الإنتاج معلّق",
++            row.FactoryApprovedAt.HasValue ? "المصنع تم" : "المصنع معلّق",
++            row.ExecutionApprovedAt.HasValue ? "التنفيذ تم" : "التنفيذ معلّق"
++        };
+         return string.Join(" · ", parts);
+     }
+ 
+@@ -390,16 +583,7 @@ else
+             var result = await action();
+             Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+             if (!result.Ok) return false;
+-            var snapshot = await Schedule.LoadFollowAsync();
+-            _needsScript = snapshot.NeedsScript;
+-            _returnsReady = snapshot.ReturnsReady;
+-            _rows = _canView
+-                ? snapshot.Rows
+-                : snapshot.Rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+-            _allRows = _canView
+-                ? snapshot.AllRows
+-                : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+-            await LoadExecutionSeatsAsync();
++            await ReloadAsync();
+             return true;
+         }
+         catch
+diff --git a/Services/ProductionStageScheduleService.cs b/Services/ProductionStageScheduleService.cs
+index 4a8ea99..5531c01 100644
+--- a/Services/ProductionStageScheduleService.cs
++++ b/Services/ProductionStageScheduleService.cs
+@@ -686,49 +686,14 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+             return snapshot;
+         }
+         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
+-        var today = DateTime.Today;
+-        List<StageFollowRow> raw;
+         List<StageFollowRow> allRaw;
+         try
+         {
+-            // ⚡ شرط «تحتاج متابعة» نفسه (NeedsFollow) داخل الاستعلام بدل
+-            // تحميل كل مراحل الخطط المحفوظة وترشيحها في الذاكرة: مرحلة
+-            // منتهية غير مغلقة بالكامل، أو بادئة متجاوزة تاريخ نهايتها.
+-            // يبقى ترشيح الذاكرة بعده كما هو تأكيدًا إضافيًا.
+-            raw = await (
+-                from stage in db.ProductionStages.AsNoTracking()
+-                join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+-                join order in db.ExecutionOrders.AsNoTracking() on plan.ExecutionOrderId equals order.ExecutionOrderId
+-                join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+-                join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+-                where plan.Status == "Saved"
+-                    && order.Status == "Approved"
+-                    && invoice.TransactionType == TransactionTypes.Sale
+-                    && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+-                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null && stage.ExecutionApprovedAt != null))
+-                        || (stage.Status == "Started" && stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date < today))
+-                select new StageFollowRow
+-                {
+-                    StageId = stage.StageId,
+-                    OrderId = order.ExecutionOrderId,
+-                    CustomerName = party.PartyName ?? "عميل",
+-                    StageName = stage.StageName,
+-                    Status = stage.Status,
+-                    QualityStatus = stage.QualityStatus,
+-                    WorkerName = stage.WorkerName,
+-                    QualityUserName = stage.QualityUserName,
+-                    QualityUserId = stage.QualityUserId,
+-                    WorkerUserId = stage.WorkerUserId,
+-                    PlannedEnd = stage.PlannedEnd,
+-                    ProductionApprovedAt = stage.ProductionApprovedAt,
+-                    FactoryApprovedAt = stage.FactoryApprovedAt,
+-                    ExecutionApprovedBy = stage.ExecutionApprovedBy,
+-                    ExecutionApprovedAt = stage.ExecutionApprovedAt,
+-                    PartyId = party.PartyId
+-                }).ToListAsync();
+-            // عرض «كل المراحل»: الاستعلام الأساسي نفسه — بوابات الخطة والأمر
+-            // والفاتورة والتجميع ذاتها — لكن دون قيد «تحتاج متابعة»، فيشمل
+-            // كل مراحل الخطط المحفوظة للاطّلاع فقط.
++            // مصدر واحد: مراحل الخطط المحفوظة لأوامر تنفيذ معتمدة — وهي
++            // المراحل نفسها في شاشة الخطة (ProductionStages). الأسماء القديمة
++            // التي قد تظهر هي مراحل خطط أقدم محفوظة في الجدول نفسه، لا جدول
++            // منفصل. «تحتاج إجراء» والجارية تُشتقان في الذاكرة بتعريفات
++            // شاشة الخطة نفسها.
+             allRaw = await (
+                 from stage in db.ProductionStages.AsNoTracking()
+                 join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
+@@ -742,16 +707,22 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+                 select new StageFollowRow
+                 {
+                     StageId = stage.StageId,
++                    PlanId = plan.PlanId,
+                     OrderId = order.ExecutionOrderId,
+                     CustomerName = party.PartyName ?? "عميل",
+                     StageName = stage.StageName,
++                    SortOrder = stage.SortOrder,
+                     Status = stage.Status,
+                     QualityStatus = stage.QualityStatus,
+                     WorkerName = stage.WorkerName,
+                     QualityUserName = stage.QualityUserName,
+                     QualityUserId = stage.QualityUserId,
+                     WorkerUserId = stage.WorkerUserId,
++                    PlannedStart = stage.PlannedStart,
+                     PlannedEnd = stage.PlannedEnd,
++                    ActualStart = stage.ActualStart,
++                    ActualEnd = stage.ActualEnd,
++                    DueDate = order.DueDate,
+                     ProductionApprovedAt = stage.ProductionApprovedAt,
+                     FactoryApprovedAt = stage.FactoryApprovedAt,
+                     ExecutionApprovedBy = stage.ExecutionApprovedBy,
+@@ -764,7 +735,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >=
+             snapshot.NeedsScript = true;
+             return snapshot;
+         }
+-        snapshot.Rows = raw.Where(row => row.NeedsFollow)
++        snapshot.Rows = allRaw.Where(row => row.NeedsFollow || row.IsRunning)
+             .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
+             .ThenBy(row => row.OrderId)
+             .ToList();
+@@ -1044,7 +1015,9 @@ public sealed class StageFollowSnapshot
+ public sealed class StageFollowRow
+ {
+     public int StageId { get; set; }
++    public int PlanId { get; set; }
+     public int OrderId { get; set; }
++    public int SortOrder { get; set; }
+     public string Number => $"EXE-{OrderId:D5}";
+     public string CustomerName { get; set; } = "";
+     public string StageName { get; set; } = "";
+@@ -1054,7 +1027,11 @@ public sealed class StageFollowRow
+     public string? QualityUserName { get; set; }
+     public int? QualityUserId { get; set; }
+     public int? WorkerUserId { get; set; }
++    public DateTime? PlannedStart { get; set; }
+     public DateTime? PlannedEnd { get; set; }
++    public DateTime? ActualStart { get; set; }
++    public DateTime? ActualEnd { get; set; }
++    public DateTime DueDate { get; set; }
+     public DateTime? ProductionApprovedAt { get; set; }
+     public DateTime? FactoryApprovedAt { get; set; }
+     public string? ExecutionApprovedBy { get; set; }
+@@ -1063,8 +1040,13 @@ public sealed class StageFollowRow
+     public string? LastReturnReason { get; set; }
+     public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
+     public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null || ExecutionApprovedAt == null);
+-    public bool IsLate => PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today && (Status == "Started" || WaitingQuality || WaitingManagers);
+-    public bool NeedsFollow => (Status == "Started" && IsLate) || WaitingQuality || WaitingManagers;
++    // تعريفات موحدة مع شاشة الخطة: المتأخرة بادئة تجاوزت نهايتها ولم تنتهِ،
++    // والجارية بادئة غير متأخرة، والمنتظرة منتهية اعتماداتها الأربعة لم تكتمل
++    // مقسومة بمن تبقّى (الجودة و/أو المديرون ومهندس التنفيذ).
++    public bool IsLate => Status == "Started" && PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today;
++    public bool IsRunning => Status == "Started" && !IsLate;
++    public int LateDays => IsLate ? (DateTime.Today - PlannedEnd!.Value.Date).Days : 0;
++    public bool NeedsFollow => IsLate || WaitingQuality || WaitingManagers;
+ }
+ 
+ public sealed class StageNameRow

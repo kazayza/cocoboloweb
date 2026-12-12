@@ -263,7 +263,7 @@ else
                         <p>مراجعة فنية موثقة على جولات، للمتابعة والتوثيق فقط. لا تعتمد الأمر ولا تغيّر التكلفة أو الميعاد.</p>
                         @if (_reviewReady)
                         {
-                            <small>@_review.PhaseText · آخر حركة: @LastReviewText</small>
+                            <small>@_review.PhaseText@(_review.Closed && _review.ApprovedAt.HasValue ? $" · تاريخ الاعتماد {_review.ApprovedAt.Value:yyyy/MM/dd}" : "") · آخر حركة: @LastReviewText</small>
                         }
                     </div>
                     @if (_reviewReady)
@@ -281,12 +281,30 @@ else
                 @if (!_reviewReady)
                 {
                     <div class="js-rv-body">
-                        <p class="js-hint">شغّل سكربت مراجعة الجوب أوردر مرة واحدة حتى تُحفظ المراجعة. الجوب أوردر نفسه لا يتوقف.</p>
+                        <p class="js-hint">شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة حتى تُحفظ المراجعة على مستوى الفاتورة. الجوب أوردر نفسه لا يتوقف.</p>
                     </div>
                 }
                 else if (_reviewExpanded)
                 {
                     <div class="js-rv-body">
+                        @if (_reviewInvoices.Count == 0)
+                        {
+                            <p class="js-hint">لا توجد فاتورة لهذا العميل بعد. مراجعة التنفيذ تُفتح على فاتورة بعينها ومنتجاتها.</p>
+                        }
+                        else
+                        {
+                            <label class="js-label" for="js-review-invoice">فاتورة المراجعة</label>
+                            <select id="js-review-invoice" class="js-target" value="@_reviewInvoiceId" @onchange="OnReviewInvoicePick">
+                                @foreach (var inv in _reviewInvoices)
+                                {
+                                    <option value="@inv.TransactionId">@inv.Number · @inv.Date.ToString("yyyy/MM/dd") · @(inv.HasApprovedOrder ? "أمر تنفيذ معتمد" : "بدون أمر معتمد")</option>
+                                }
+                            </select>
+                            @if (SelectedReviewInvoice is ReviewInvoiceVm selInv && selInv.Products.Count > 0)
+                            {
+                                <p class="js-hint">منتجات الفاتورة: @string.Join("، ", selInv.Products)</p>
+                            }
+                        }
                         <div class="js-rv-steps">
                             <div class="js-rv-step @ReviewStepClass(1, ReviewStepNo)">
                                 <div class="js-rv-dot">@(ReviewStepNo > 1 ? "✓" : "1")</div>
@@ -301,16 +319,16 @@ else
                                 <span class="js-rv-badge @ReviewStepBadge(2, ReviewStepNo)">@ReviewStepText(2, ReviewStepNo)</span>
                             </div>
                             <div class="js-rv-step @ReviewStepClass(3, ReviewStepNo)">
-                                <div class="js-rv-dot">3</div>
+                                <div class="js-rv-dot">@(_review.Closed ? "✓" : "3")</div>
                                 <div class="js-rv-st">متابعة المبيعات والتصميم</div>
                                 <div class="js-rv-ss">التواصل مع العميل وتسجيل نتيجة المتابعة</div>
                                 <span class="js-rv-badge @ReviewStepBadge(3, ReviewStepNo)">@ReviewStepText(3, ReviewStepNo)</span>
                             </div>
-                            <div class="js-rv-step">
-                                <div class="js-rv-dot">4</div>
-                                <div class="js-rv-st">إعادة المراجعة</div>
-                                <div class="js-rv-ss">مهندس التنفيذ يفتح جولة جديدة برقم جديد</div>
-                                <span class="js-rv-badge next">التالية</span>
+                            <div class="js-rv-step @(_review.Closed ? "done" : "")">
+                                <div class="js-rv-dot">@(_review.Closed ? "✓" : "4")</div>
+                                <div class="js-rv-st">@(_review.Closed ? "اعتماد العميل" : "إعادة المراجعة")</div>
+                                <div class="js-rv-ss">@(_review.Closed ? "المراجعة منتهية باعتماد أمر التنفيذ" : "مهندس التنفيذ يفتح جولة جديدة برقم جديد")</div>
+                                <span class="js-rv-badge @(_review.Closed ? "ok" : "next")">@(_review.Closed ? "اكتملت" : "التالية")</span>
                             </div>
                         </div>
                         <div class="js-rv-cards">
@@ -342,10 +360,10 @@ else
                             <span class="js-rv-tag">دورك: @ReviewRoleText</span>
                             <span>@(ReviewNeedsYou ? "عليك خطوة الآن، سجّلها من الأسفل." : "ليست عليك خطوة الآن. تصلك شارة هنا فور انتقال الجولة إليك.")</span>
                         </div>
-                        @if (_review.CanInquire || _review.CanNote || _review.CanComment || _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction)
+                        @if (_review.CanInquire || _review.CanNote || _review.CanComment || _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanClientApprove)
                         {
                             <label class="js-label" for="js-review-text">نص المراجعة</label>
-                            <textarea id="js-review-text" class="js-target js-review-box" rows="6" @bind="_reviewText" placeholder="اكتب الاستفسار أو الملاحظة أو طلب التعديل"></textarea>
+                            <textarea id="js-review-text" class="js-target js-review-box" rows="6" @bind="_reviewText" placeholder="@(_review.CanClientApprove ? "اكتب تعديل العميل المطلوب، أو اتركه فارغًا عند موافقته" : "اكتب الاستفسار أو الملاحظة أو طلب التعديل")"></textarea>
                             @if (_review.CanCloseFactory || _review.CanCloseProduction)
                             {
                                 <label class="js-hint"><input type="checkbox" @bind="_reviewAffectsCost" /> طلب التعديل له أثر على التكلفة. السعر لا يتغير من هنا، ويصل علم للمصنع بلا مبلغ.</label>
@@ -378,6 +396,11 @@ else
                             @if (_review.CanComment)
                             {
                                 <button type="button" class="js-rv-ghost" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindComment, null, null)'>تعليق</button>
+                            }
+                            @if (_review.CanClientApprove)
+                            {
+                                <button type="button" class="js-rv-cta" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindClientApproved, null, null)'>وافق العميل</button>
+                                <button type="button" class="js-rv-ghost" disabled="@_reviewSaving" @onclick='() => SendReview(JobOrderReviewService.KindClientChange, null, null)'>طلب العميل تعديلًا</button>
                             }
                             @if (_review.CanReopen)
                             {
@@ -1499,6 +1522,7 @@ else
     [Parameter] public int PartyId { get; set; }
     [Parameter] public int ProductId { get; set; }
     [SupplyParameterFromQuery(Name = "product")] public int? FocusProductId { get; set; }
+    [SupplyParameterFromQuery(Name = "invoice")] public int? FocusInvoiceId { get; set; }
 
     private bool _loading = true;
     private bool _canView;
@@ -1573,6 +1597,12 @@ else
     {
         if (_partyId > 0)
         {
+            // Job order sheet gate: production/factory staff, the two engineers, client's sales employee.
+            if (_user == null || !await JobOrderSheetAccess.CanPrintAsync(Db, _user, _partyId))
+            {
+                Snackbar.Add("طباعة أمر التشغيل لطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.", Severity.Warning);
+                return;
+            }
             _sheetStep = 1;
             _sheetSelectedInvoice = null;
             _sheetItems = new();
@@ -3208,6 +3238,17 @@ else
 
     private JobOrderReviewView _review = new();
     private bool _reviewReady;
+    private int _reviewInvoiceId;
+    private List<ReviewInvoiceVm> _reviewInvoices = new();
+    private sealed class ReviewInvoiceVm
+    {
+        public int TransactionId { get; init; }
+        public string Number { get; init; } = "";
+        public DateTime Date { get; init; }
+        public bool HasApprovedOrder { get; init; }
+        public List<string> Products { get; init; } = new();
+    }
+    private ReviewInvoiceVm? SelectedReviewInvoice => _reviewInvoices.FirstOrDefault(x => x.TransactionId == _reviewInvoiceId);
     private bool _reviewSaving;
     private string _reviewText = "";
     private bool _reviewAffectsCost;
@@ -3226,8 +3267,66 @@ else
 
     private async Task LoadReviewAsync()
     {
-        _review = await Reviews.GetAsync(_partyId, _userName);
+        await LoadReviewInvoicesAsync();
+        _review = _reviewInvoiceId > 0
+            ? await Reviews.GetAsync(_partyId, _reviewInvoiceId, _userName)
+            : new JobOrderReviewView();
         _reviewReady = _review.Ready;
+    }
+
+    private async Task LoadReviewInvoicesAsync()
+    {
+        _reviewInvoices = new();
+        if (_partyId <= 0) return;
+        var rows = await Db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionType == TransactionTypes.Sale
+                && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                && t.PartyId == _partyId
+                && Db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId))
+            .OrderByDescending(t => t.TransactionDate)
+            .Take(200)
+            .Select(t => new
+            {
+                t.TransactionId,
+                Number = t.ReferenceNumber ?? ("#" + t.TransactionId),
+                Date = t.TransactionDate,
+                HasApprovedOrder = Db.ExecutionOrders.Any(o => o.TransactionId == t.TransactionId && o.Status == "Approved")
+            })
+            .ToListAsync();
+        var ids = rows.Select(r => r.TransactionId).ToList();
+        var products = ids.Count == 0
+            ? new List<(int TransactionId, string Name)>()
+            : (await (from d in Db.TransactionDetails.AsNoTracking()
+                      join pr in Db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
+                      where ids.Contains(d.TransactionId)
+                      select new { d.TransactionId, pr.ProductName }).ToListAsync())
+                .Select(x => (x.TransactionId, Name: x.ProductName ?? "")).ToList();
+        _reviewInvoices = rows.Select(r => new ReviewInvoiceVm
+        {
+            TransactionId = r.TransactionId,
+            Number = r.Number,
+            Date = r.Date,
+            HasApprovedOrder = r.HasApprovedOrder,
+            Products = products.Where(p => p.TransactionId == r.TransactionId).Select(p => p.Name).Distinct().ToList()
+        }).ToList();
+        if (_reviewInvoices.All(x => x.TransactionId != _reviewInvoiceId))
+        {
+            // الافتراضي: فاتورة الإشعار إن وُجدت، وإلا أحدث فاتورة بلا أمر معتمد، وإلا أحدث فاتورة.
+            _reviewInvoiceId = _reviewInvoices.FirstOrDefault(x => x.TransactionId == (FocusInvoiceId ?? 0))?.TransactionId
+                ?? _reviewInvoices.FirstOrDefault(x => !x.HasApprovedOrder)?.TransactionId
+                ?? _reviewInvoices.FirstOrDefault()?.TransactionId
+                ?? 0;
+        }
+    }
+
+    private async Task OnReviewInvoicePick(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var id) && id > 0 && id != _reviewInvoiceId)
+        {
+            _reviewInvoiceId = id;
+            _reviewText = "";
+            await LoadReviewAsync();
+        }
     }
 
     private async Task SendReview(string kind, string? target, string? seat)
@@ -3236,7 +3335,7 @@ else
         _reviewSaving = true;
         try
         {
-            var (ok, message) = await Reviews.AddAsync(_partyId, kind, _reviewText, target, seat, _reviewAffectsCost, _userName);
+            var (ok, message) = await Reviews.AddAsync(_partyId, _reviewInvoiceId, kind, _reviewText, target, seat, _reviewAffectsCost, _userName);
             Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
             if (ok)
             {
@@ -3254,7 +3353,7 @@ else
         _reviewSaving = true;
         try
         {
-            var (ok, message) = await Reviews.ReopenAsync(_partyId, _userName);
+            var (ok, message) = await Reviews.ReopenAsync(_partyId, _reviewInvoiceId, _userName);
             Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
             if (ok) await LoadReviewAsync();
         }
@@ -3650,9 +3749,10 @@ else
 
     private void PickProduct(int id) => _pickedProductId = id;
 
-    private bool ReviewNeedsYou => _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanReopen || _review.CanInquire || _review.CanNote || _review.CanComment;
+    private bool ReviewNeedsYou => _review.CanFinish || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanReopen || _review.CanClientApprove;
 
     private int ReviewStepNo => !_reviewReady ? 1
+        : _review.Closed ? 4
         : _review.Phase == JobOrderReviewService.PhaseWaiting ? 2
         : _review.Phase == JobOrderReviewService.PhaseFollowUp ? 3 : 1;
 
@@ -3662,19 +3762,24 @@ else
 
     private static string ReviewStepText(int step, int current) => step < current ? "اكتملت" : step == current ? "جارية الآن" : "التالية";
 
-    private string ReviewNowText => _review.Phase == JobOrderReviewService.PhaseWaiting
+    private string ReviewNowText => _review.Closed
+        ? $"أمر التنفيذ معتمد{(_review.ApprovedAt.HasValue ? $" بتاريخ {_review.ApprovedAt.Value:yyyy/MM/dd}" : "")}. المراجعة منتهية، ولا خطوة مطلوبة هنا."
+        : _review.Phase == JobOrderReviewService.PhaseWaiting
         ? "مدير المصنع ومدير الإنتاج يسجّلان اعتمادًا مبدئيًا أو طلب تعديل. الاعتماد المبدئي لا يعتمد أمر التنفيذ ولا يغيّر تاريخ التسليم."
         : _review.Phase == JobOrderReviewService.PhaseFollowUp
-        ? "المبيعات والتصميم يتابعان مع العميل بناءً على نتيجة المراجعة، ثم يستكمل مهندس التنفيذ بجولة جديدة."
+        ? "المبيعات ومهندس التصميم يتابعان مع العميل: إن وافق سجّلا «وافق العميل» فينتهي السيكشن، وإن طلب تعديلًا كتباه وسجّلاه فتعود المراجعة لمهندس التنفيذ بجولة جديدة."
         : "مهندس التنفيذ يراجع الأمر فنياً: استفسارات وملاحظات، ثم إنهاء المراجعة لتنتقل للمديرين.";
 
-    private string[] ReviewNowChips => _review.Phase == JobOrderReviewService.PhaseWaiting
+    private string[] ReviewNowChips => _review.Closed
+        ? new[] { "معتمد ومنتهى" }
+        : _review.Phase == JobOrderReviewService.PhaseWaiting
         ? new[] { "مدير المصنع", "مدير الإنتاج" }
         : _review.Phase == JobOrderReviewService.PhaseFollowUp
         ? new[] { "المبيعات", "التصميم" }
         : new[] { "مهندس التنفيذ" };
 
-    private string ReviewRoleText => _review.CanFinish ? "مهندس التنفيذ"
+    private string ReviewRoleText => _review.CanClientApprove ? "مبيعات / تصميم — متابعة العميل"
+        : _review.CanFinish ? "مهندس التنفيذ"
         : _review.CanCloseFactory ? "مدير المصنع"
         : _review.CanCloseProduction ? "مدير الإنتاج"
         : _review.CanComment ? "مدير"

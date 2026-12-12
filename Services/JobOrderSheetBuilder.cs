@@ -16,15 +16,57 @@ public sealed class JobOrderSheetRequest
 /// <summary>
 /// Builds the أمر تشغيل sheet model from data the app stores today.
 /// Everything the print template shows comes from here; the template never reads the database.
+///
+/// Structure (owner-approved 2026-12-11): one index/cover page for the whole invoice, then per
+/// product its own pages (product + components, piece details, رسم 2D, تصميم مصنع), then one
+/// approval page for the whole invoice. No prices or costs anywhere on the sheet.
+///
+/// Speed: every query is a projection. The old builder loaded full Product and ProductImage rows,
+/// which dragged the Pdffile and ImageProduct blobs out of the database on every print — that was
+/// the 10-30 second wait. Spec answers/images load in parallel (each call owns its DbContext),
+/// and the standard question set is cached briefly because reading it also seeds/checks lists.
 /// </summary>
 public static class JobOrderSheetBuilder
 {
-    // 780pt page - 126pt header - 34pt footer strip, with a little slack for font metrics.
-    private const double DetailsPageHeightPt = 610;
-    // continuation pages carry a 52pt compact header instead of the 113pt band
-    private const double DetailsContinuationHeightPt = 670;
-    private const double MaterialsFontPt = 15;
-    private const double NoPhotoTableTopPt = 180;
+    // 780pt page - header - footer, with slack for font metrics.
+    private const double DetailsPageHeightPt = 600;
+    private const double DetailsContinuationHeightPt = 660;
+
+    private static readonly SemaphoreSlim QuestionsLock = new(1, 1);
+    private static List<SpecQuestionDto>? _questionsCache;
+    private static DateTime _questionsCacheAt;
+
+    private static async Task<List<SpecQuestionDto>> QuestionsAsync(ISpecService specs)
+    {
+        if (_questionsCache is { Count: > 0 } && DateTime.UtcNow - _questionsCacheAt < TimeSpan.FromMinutes(2))
+            return _questionsCache;
+        await QuestionsLock.WaitAsync();
+        try
+        {
+            if (_questionsCache is { Count: > 0 } && DateTime.UtcNow - _questionsCacheAt < TimeSpan.FromMinutes(2))
+                return _questionsCache;
+            var fresh = await specs.GetStandardQuestionsAsync();
+            if (fresh.Count > 0)
+            {
+                _questionsCache = fresh;
+                _questionsCacheAt = DateTime.UtcNow;
+            }
+            return fresh;
+        }
+        finally { QuestionsLock.Release(); }
+    }
+
+    private sealed class ProductRow
+    {
+        public int ProductId; public string Name = ""; public string Description = "";
+        public string Manufacturing = ""; public int? Qty; public int? Period; public DateTime? CreatedAt;
+    }
+
+    private sealed class PieceRow2
+    {
+        public int ComponentId; public int ProductId; public string Name = "";
+        public int Quantity; public int? LinkedProductId; public string SpecNote = "";
+    }
 
     public static async Task<SheetModel> BuildAsync(db24804Context db, ISpecService specs, JobOrderSheetRequest request)
     {
@@ -32,34 +74,49 @@ public static class JobOrderSheetBuilder
         var ids = request.ProductIds.Where(id => id > 0).Distinct().ToList();
         if (ids.Count == 0) return model;
 
-        // ---- customer ----
-        Party? party = null;
+        // ---- customer (projection only) ----
+        string city = "", area = "", address = "";
         if (request.PartyId > 0)
-            party = await db.Parties.AsNoTracking().FirstOrDefaultAsync(p => p.PartyId == request.PartyId);
-        if (party != null)
         {
-            model.CustomerName = party.PartyName ?? "";
-            model.ReceiveAddress = Compose(party.City, party.Area) ?? party.Address ?? "";
-            model.DeliveryAddress = string.IsNullOrWhiteSpace(party.Address)
-                ? Compose(party.City, party.Area)
-                : party.Address;
+            var party = await db.Parties.AsNoTracking()
+                .Where(p => p.PartyId == request.PartyId)
+                .Select(p => new { p.PartyName, p.Phone, p.City, p.Area, p.Address })
+                .FirstOrDefaultAsync();
+            if (party != null)
+            {
+                model.CustomerName = party.PartyName ?? "";
+                model.Phone = party.Phone ?? "";
+                city = party.City ?? ""; area = party.Area ?? ""; address = party.Address ?? "";
+            }
         }
+        model.Address = ComposeAddress(address, area, city);
+        model.ReceiveAddress = Compose(city, area) ?? address;
+        model.DeliveryAddress = model.Address;
 
-        // ---- invoice: reference, delivery date and per-line quantity ----
-        var lines = new Dictionary<int, TransactionDetail>();
+        // ---- invoice: reference, dates, sales employee, per-line quantity ----
+        var lines = new Dictionary<int, (decimal Quantity, DateTime? DeliveryDate, bool IsCustom)>();
         var invoiceRef = "";
         var invoiceDate = "";
+        int? invoiceEmpId = null;
+        var invoiceCreatedBy = "";
         if (request.InvoiceId is int invoiceId && invoiceId > 0)
         {
             var rows = await db.TransactionDetails.AsNoTracking()
                 .Where(d => d.TransactionId == invoiceId)
+                .Select(d => new { d.ProductId, d.Quantity, d.DeliveryDate, d.DeliveryDateIsCustom })
                 .ToListAsync();
             foreach (var row in rows)
-                if (!lines.ContainsKey(row.ProductId)) lines[row.ProductId] = row;
+                if (!lines.ContainsKey(row.ProductId))
+                    lines[row.ProductId] = (row.Quantity, row.DeliveryDate, row.DeliveryDateIsCustom);
 
-            var invoice = await db.Transactions.AsNoTracking().FirstOrDefaultAsync(t => t.TransactionId == invoiceId);
+            var invoice = await db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionId == invoiceId)
+                .Select(t => new { t.ReferenceNumber, t.TransactionDate, t.DueDate, t.EmpId, t.CreatedBy })
+                .FirstOrDefaultAsync();
             invoiceRef = invoice?.ReferenceNumber ?? "";
             invoiceDate = invoice == null ? "" : invoice.TransactionDate.ToString("yyyy/MM/dd");
+            invoiceEmpId = invoice?.EmpId;
+            invoiceCreatedBy = invoice?.CreatedBy ?? "";
             var lineDate = rows.Where(r => r.DeliveryDate.HasValue)
                 .OrderByDescending(r => r.DeliveryDateIsCustom)
                 .Select(r => r.DeliveryDate)
@@ -67,115 +124,198 @@ public static class JobOrderSheetBuilder
             var due = lineDate ?? invoice?.DueDate;
             if (due.HasValue) model.DeliveryDate = due.Value.ToString("yyyy/MM/dd");
         }
+        model.InvoiceRef = invoiceRef;
+        model.ApprovalDate = invoiceDate;
 
-        // ---- products, in the order the screen chose ----
-        var loaded = await db.Products.AsNoTracking().Where(p => ids.Contains(p.ProductId)).ToListAsync();
+        // ---- products, in the order the screen chose (no Pdffile blob) ----
+        var loaded = await db.Products.AsNoTracking()
+            .Where(p => ids.Contains(p.ProductId))
+            .Select(p => new ProductRow
+            {
+                ProductId = p.ProductId,
+                Name = p.ProductName ?? "",
+                Description = p.ProductDescription ?? "",
+                Manufacturing = p.ManufacturingDescription ?? "",
+                Qty = p.Qty,
+                Period = p.Period,
+                CreatedAt = p.CreatedAt
+            })
+            .ToListAsync();
         var products = ids.Select(id => loaded.FirstOrDefault(p => p.ProductId == id)).Where(p => p != null).Select(p => p!).ToList();
         if (products.Count == 0) return model;
 
-        var images = await db.ProductImages.AsNoTracking()
-            .Where(i => ids.Contains(i.ProductId))
-            .OrderByDescending(i => i.IsPrimary)
-            .ThenBy(i => i.ProductImagesId)
-            .ToListAsync();
-        var imagesByProduct = images.GroupBy(i => i.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+        // hero image ids only — never the ImageProduct blob
+        var heroByProduct = (await db.ProductImages.AsNoTracking()
+                .Where(i => ids.Contains(i.ProductId))
+                .OrderByDescending(i => i.IsPrimary).ThenBy(i => i.ProductImagesId)
+                .Select(i => new { i.ProductId, i.ProductImagesId })
+                .ToListAsync())
+            .GroupBy(i => i.ProductId)
+            .ToDictionary(g => g.Key, g => g.First().ProductImagesId);
 
         var components = await db.ProductComponents.AsNoTracking()
             .Where(c => ids.Contains(c.ProductId))
             .OrderBy(c => c.ComponentId)
+            .Select(c => new PieceRow2
+            {
+                ComponentId = c.ComponentId,
+                ProductId = c.ProductId,
+                Name = c.ComponentName ?? "",
+                Quantity = c.Quantity,
+                LinkedProductId = c.LinkedProductId,
+                SpecNote = c.SpecNote ?? ""
+            })
             .ToListAsync();
         var componentsByProduct = components.GroupBy(c => c.ProductId).ToDictionary(g => g.Key, g => g.ToList());
 
         var alternatives = await db.ProductFactoryAlternatives.AsNoTracking()
             .Where(a => ids.Contains(a.ProductId) && a.Status != ProductFactoryAlternativeStatuses.Rejected)
-            .OrderByDescending(a => a.IsPrimary)
-            .ThenBy(a => a.AlternativeId)
+            .OrderByDescending(a => a.IsPrimary).ThenBy(a => a.AlternativeId)
+            .Select(a => new AltRow
+            {
+                AlternativeId = a.AlternativeId, ProductId = a.ProductId, Name = a.AlternativeName ?? "",
+                Summary = a.SpecificationSummary ?? "", Manufacturing = a.ManufacturingDescription ?? "",
+                Period = a.Period, Status = a.Status ?? ""
+            })
             .ToListAsync();
         var alternativesByProduct = alternatives.GroupBy(a => a.ProductId).ToDictionary(g => g.Key, g => g.ToList());
         var alternativeIds = alternatives.Select(a => a.AlternativeId).ToList();
-        var alternativeImages = alternativeIds.Count == 0
-            ? new List<ProductFactoryAlternativeImage>()
-            : await db.ProductFactoryAlternativeImages.AsNoTracking()
-                .Where(i => alternativeIds.Contains(i.AlternativeId))
-                .OrderByDescending(i => i.IsPrimary)
-                .ThenBy(i => i.AlternativeImageId)
-                .ToListAsync();
-        var altImagesById = alternativeImages.GroupBy(i => i.AlternativeId).ToDictionary(g => g.Key, g => g.ToList());
+        var altImagesById = alternativeIds.Count == 0
+            ? new Dictionary<int, List<(string Path, string Caption)>>()
+            : (await db.ProductFactoryAlternativeImages.AsNoTracking()
+                    .Where(i => alternativeIds.Contains(i.AlternativeId))
+                    .OrderByDescending(i => i.IsPrimary).ThenBy(i => i.AlternativeImageId)
+                    .Select(i => new { i.AlternativeId, i.ImagePath, i.Caption })
+                    .ToListAsync())
+                .GroupBy(i => i.AlternativeId)
+                .ToDictionary(g => g.Key, g => g.Select(x => (x.ImagePath ?? "", x.Caption ?? "")).ToList());
 
-        // ---- spec answers: product, component, alternative ----
         var componentIds = components.Where(c => c.ComponentId > 0).Select(c => c.ComponentId).Distinct().ToList();
-        var productAnswers = await specs.GetAnswersForOwnersAsync(SpecOwners.Product, ids);
-        var componentAnswers = componentIds.Count == 0
-            ? new Dictionary<int, List<SpecAnswerDto>>()
-            : await specs.GetAnswersForOwnersAsync(SpecOwners.Component, componentIds);
-        var alternativeAnswers = alternativeIds.Count == 0
-            ? new Dictionary<int, List<SpecAnswerDto>>()
-            : await specs.GetAnswersForOwnersAsync(SpecOwners.Alternative, alternativeIds);
 
-        // linked products carry their own spec answers too
+        // spec data in parallel: each service call opens its own DbContext
+        var productAnswersTask = specs.GetAnswersForOwnersAsync(SpecOwners.Product, ids);
+        var componentAnswersTask = componentIds.Count == 0
+            ? Task.FromResult(new Dictionary<int, List<SpecAnswerDto>>())
+            : specs.GetAnswersForOwnersAsync(SpecOwners.Component, componentIds);
+        var alternativeAnswersTask = alternativeIds.Count == 0
+            ? Task.FromResult(new Dictionary<int, List<SpecAnswerDto>>())
+            : specs.GetAnswersForOwnersAsync(SpecOwners.Alternative, alternativeIds);
+        var componentVarImagesTask = componentIds.Count == 0
+            ? Task.FromResult(new Dictionary<int, List<SpecVariableImageDto>>())
+            : specs.GetVariableImagesForOwnersAsync(SpecOwners.Component, componentIds);
+        var productVarImagesTask = specs.GetVariableImagesForOwnersAsync(SpecOwners.Product, ids);
+        var questionsTask = QuestionsAsync(specs);
+        await Task.WhenAll(productAnswersTask, componentAnswersTask, alternativeAnswersTask,
+            componentVarImagesTask, productVarImagesTask, questionsTask);
+        var productAnswers = productAnswersTask.Result;
+        var componentAnswers = componentAnswersTask.Result;
+        var alternativeAnswers = alternativeAnswersTask.Result;
+        var componentVarImages = componentVarImagesTask.Result;
+        var productVarImages = productVarImagesTask.Result;
+        var questions = questionsTask.Result;
+
         var linkedIds = components.Where(c => c.LinkedProductId is int lid && lid > 0)
             .Select(c => c.LinkedProductId!.Value).Distinct().Where(id => !ids.Contains(id)).ToList();
-        var linkedProducts = linkedIds.Count == 0
-            ? new Dictionary<int, Product>()
-            : (await db.Products.AsNoTracking().Where(p => linkedIds.Contains(p.ProductId)).ToListAsync())
-                .GroupBy(p => p.ProductId).ToDictionary(g => g.Key, g => g.First());
+        var linkedNames = linkedIds.Count == 0
+            ? new Dictionary<int, string>()
+            : (await db.Products.AsNoTracking().Where(p => linkedIds.Contains(p.ProductId))
+                    .Select(p => new { p.ProductId, p.ProductName }).ToListAsync())
+                .GroupBy(p => p.ProductId).ToDictionary(g => g.Key, g => g.First().ProductName ?? "");
 
-        // ---- inquiries (factory notes) ----
         var inquiries = await db.PriceHistories.AsNoTracking()
             .Where(h => ids.Contains(h.ProductId) && h.PriceType == "FactoryInquiry")
             .OrderBy(h => h.ChangedAt)
+            .Select(h => new { h.ProductId, h.ChangeReason, h.ChangedBy, h.ChangedAt })
             .ToListAsync();
-        var inquiriesByProduct = inquiries.GroupBy(h => h.ProductId).ToDictionary(g => g.Key, g => g.ToList());
+        var inquiriesByProduct = inquiries.GroupBy(h => h.ProductId)
+            .ToDictionary(g => g.Key, g => g.Select(x => ((string?)x.ChangeReason, (string?)x.ChangedBy, x.ChangedAt)).ToList());
         var userNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (inquiries.Count > 0)
+        var inquiryUsers = inquiries.Select(h => h.ChangedBy).Where(u => !string.IsNullOrWhiteSpace(u))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (inquiryUsers.Count > 0)
         {
             var users = await db.Users.AsNoTracking()
-                .Where(u => u.Username != null)
+                .Where(u => u.Username != null && inquiryUsers.Contains(u.Username))
                 .Select(u => new { u.Username, u.FullName })
                 .ToListAsync();
             foreach (var user in users.GroupBy(u => u.Username!, StringComparer.OrdinalIgnoreCase))
                 userNames[user.Key] = string.IsNullOrWhiteSpace(user.First().FullName) ? user.Key : user.First().FullName!;
         }
 
-        var partImages = await LoadComponentImagesAsync(db, components);
-        var componentVarImages = componentIds.Count == 0
-            ? new Dictionary<int, List<SpecVariableImageDto>>()
-            : await specs.GetVariableImagesForOwnersAsync(SpecOwners.Component, componentIds);
+        var partImages = await LoadComponentImagesAsync(db, components.Select(c => c.ComponentId).ToList());
 
-        var productVarImages = await specs.GetVariableImagesForOwnersAsync(SpecOwners.Product, ids);
-
-        // The screen builds its cards against the standard question set, so the sheet reads the same set.
-        var questions = await specs.GetStandardQuestionsAsync();
-
-        // ---- the index page, the first sheet: the customer, the address, every product with its own
-        //      components, and the three names. Built before the per-product pages because it comes first.
-        var indexNames = await JobOrderSheetNameSource.ReadAsync(db, request.PartyId);
-        model.Pages.AddRange(BuildIndexPages(model, products, componentsByProduct, componentAnswers, questions,
-            invoiceRef, invoiceDate, indexNames));
-
-        foreach (var product in products)
+        // ---- names: design/execution seats + the invoice's sales employee ----
+        var names = await JobOrderSheetNameSource.ReadAsync(db, request.PartyId);
+        model.DesignName = names.Design;
+        model.ExecutionName = names.Execution;
+        model.SalesName = names.Sales;
+        if (invoiceEmpId is int empId && empId > 0)
         {
+            var salesName = await db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == empId).Select(e => e.FullName).FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(salesName)) model.SalesName = salesName!.Trim();
+        }
+        if (string.IsNullOrWhiteSpace(model.SalesName) && !string.IsNullOrWhiteSpace(invoiceCreatedBy))
+        {
+            var creator = await db.Users.AsNoTracking()
+                .Where(u => u.Username == invoiceCreatedBy)
+                .Select(u => new { u.EmployeeId, u.FullName }).FirstOrDefaultAsync();
+            if (creator?.EmployeeId is int creatorEmpId)
+            {
+                var creatorName = await db.Employees.AsNoTracking()
+                    .Where(e => e.EmployeeId == creatorEmpId).Select(e => e.FullName).FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(creatorName)) model.SalesName = creatorName!.Trim();
+            }
+            // Same rule the job-spec screen shows: the invoice creator's user full name.
+            if (string.IsNullOrWhiteSpace(model.SalesName))
+                model.SalesName = string.IsNullOrWhiteSpace(creator?.FullName)
+                    ? invoiceCreatedBy.Trim() : creator!.FullName!.Trim();
+        }
+
+        // ---- per-product piece facts, computed once and shared by every page of the product ----
+        var pieceFacts = new Dictionary<int, PieceFacts>();
+        foreach (var piece in components)
+        {
+            var answers = componentAnswers.TryGetValue(piece.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>();
+            pieceFacts[piece.ComponentId] = Facts(questions, answers);
+        }
+
+        // ---- index page(s) first; page ranges are filled after assembly ----
+        var indexPages = BuildIndexPages(model, products, componentsByProduct, pieceFacts, lines);
+        model.Pages.AddRange(indexPages);
+        var productSpans = new List<(int ProductId, int Start, int End)>();
+
+        for (var productIndex = 0; productIndex < products.Count; productIndex++)
+        {
+            var product = products[productIndex];
+            var startPage = model.Pages.Count;
             var quantity = lines.TryGetValue(product.ProductId, out var line) && line.Quantity > 0
                 ? line.Quantity
                 : product.Qty ?? 0;
             var ownAnswers = productAnswers.TryGetValue(product.ProductId, out var pa) ? pa : new List<SpecAnswerDto>();
-            var pieces = componentsByProduct.TryGetValue(product.ProductId, out var cl) ? cl : new List<ProductComponent>();
-            var alts = alternativesByProduct.TryGetValue(product.ProductId, out var al) ? al : new List<ProductFactoryAlternative>();
+            var pieces = componentsByProduct.TryGetValue(product.ProductId, out var cl) ? cl : new List<PieceRow2>();
+            var alts = alternativesByProduct.TryGetValue(product.ProductId, out var al) ? al : new List<AltRow>();
+            var ownFacts = Facts(questions, ownAnswers);
 
-            var topLine = string.Join(" · ", new[] { "أمر تشغيل", model.CustomerName, party?.City ?? "" }
+            var topLine = string.Join(" · ", new[] { "أمر تشغيل", model.CustomerName, model.Address }
                 .Where(x => !string.IsNullOrWhiteSpace(x)));
             var subParts = new List<string>();
             if (product.Period is int periodDays && periodDays > 0) subParts.Add("مدة التصنيع " + periodDays + " يوم");
             if (product.CreatedAt is DateTime createdOn) subParts.Add("أُضيف " + createdOn.ToString("yyyy/MM/dd"));
 
+            // ---- product page: photo large, components under it ----
             var page = new SheetPage
             {
                 Kind = SheetPageKind.Spec,
-                TypeLabel = product.ProductName ?? "",
+                Section = "المنتج ومكوناته",
+                ProductNo = productIndex + 1,
+                TypeLabel = product.Name,
                 QuantityText = FormatQty(quantity),
                 TopLine = topLine,
-                ProductTitle = product.ProductName ?? "",
+                ProductTitle = product.Name,
                 SubLine = string.Join(" · ", subParts),
+                Description = IsNoneValue(product.Description) ? "" : product.Description.Trim(),
+                ManufacturingNotes = IsNoneValue(product.Manufacturing) ? "" : product.Manufacturing.Trim(),
                 MetaCells =
                 {
                     new SheetMetaCell { Label = "الكود", Value = product.ProductId.ToString() },
@@ -184,194 +324,245 @@ public static class JobOrderSheetBuilder
                     new SheetMetaCell { Label = "تاريخ التسليم", Value = model.DeliveryDate ?? "" }
                 }
             };
+            if (heroByProduct.TryGetValue(product.ProductId, out var heroId))
+                page.HeroUrl = SheetImages.ImageFor(SheetImageKind.Hero, heroId);
 
-            // the main product photo only: full width under the band, and nothing at all when there is no photo
-            var pics = imagesByProduct.TryGetValue(product.ProductId, out var pl) ? pl : new List<ProductImage>();
-            if (pics.Count > 0)
-                page.HeroUrl = SheetImages.ImageFor(SheetImageKind.Hero, pics[0].ProductImagesId);
-
-            // المقاسات: the size answers of the product and of every piece, one card per owner
-            var owners = new List<(string? Name, string Qty, List<SpecAnswerDto> Answers)>();
-            if (ownAnswers.Count > 0) owners.Add((null, FormatQty(quantity), ownAnswers));
-            foreach (var component in pieces)
+            if (pieces.Count == 0)
             {
-                if (component.ComponentId <= 0) continue;
-                if (componentAnswers.TryGetValue(component.ComponentId, out var ca) && ca.Count > 0)
-                    owners.Add((ComponentLabel(component), FormatQty(component.Quantity), ca));
-            }
-
-            foreach (var owner in owners)
-            {
-                var sizes = SpecLines(questions, owner.Answers).Where(x => IsSizeLabel(x.Label)).ToList();
-                if (sizes.Count == 0) continue;
-                page.SizeCards.Add(new SheetPieceCard
+                page.Components.Add(new SheetComponentRow
                 {
-                    Name = string.IsNullOrWhiteSpace(owner.Name) ? (product.ProductName ?? "") : owner.Name!,
-                    Qty = owner.Qty,
-                    Value = string.Join(" × ", sizes.Select(x => x.Value))
+                    No = 1,
+                    Name = product.Name,
+                    Qty = FormatQty(quantity) + " قطعة",
+                    Size = ownFacts.Size,
+                    Variables = ownFacts.Variables,
+                    Exclusions = ownFacts.Exclusions
                 });
             }
-
-            // الخامات: every other answer, one card per owner, "بدون" values dropped entirely
-            foreach (var owner in owners)
+            else
             {
-                var chips = SpecLines(questions, owner.Answers)
-                    .Where(x => !IsSizeLabel(x.Label) && !IsNoneValue(x.Value))
-                    .Select(x => x.Label + ": " + x.Value)
-                    .ToList();
-                if (chips.Count == 0) continue;
-                page.MaterialCards.Add(new SheetPieceCard
+                for (var i = 0; i < pieces.Count; i++)
                 {
-                    Name = string.IsNullOrWhiteSpace(owner.Name) ? (product.ProductName ?? "") : owner.Name!,
-                    Chips = chips
-                });
-            }
-
-            // ملاحظات: piece notes and the factory inquiries; a note that says nothing prints nothing
-            var notes = pieces
-                .Where(c => !string.IsNullOrWhiteSpace(c.SpecNote) && !IsNoneValue(c.SpecNote))
-                .Select(c => string.IsNullOrWhiteSpace(c.ComponentName) ? c.SpecNote! : $"{c.ComponentName}: {c.SpecNote}")
-                .ToList();
-            if (inquiriesByProduct.TryGetValue(product.ProductId, out var productInquiries))
-            {
-                foreach (var inquiry in productInquiries)
-                {
-                    var parsed = ParseInquiry(inquiry.ChangeReason);
-                    if (!string.IsNullOrWhiteSpace(parsed.Text))
-                        notes.Add($"{parsed.Target} ({parsed.Side}): {parsed.Text}");
+                    var piece = pieces[i];
+                    var facts = pieceFacts.TryGetValue(piece.ComponentId, out var f) ? f : new PieceFacts();
+                    page.Components.Add(new SheetComponentRow
+                    {
+                        No = i + 1,
+                        Name = PieceLabel(piece),
+                        Qty = FormatQty(piece.Quantity) + " قطعة",
+                        Size = facts.Size,
+                        Variables = facts.Variables,
+                        Exclusions = facts.Exclusions
+                    });
                 }
             }
-            if (!string.IsNullOrWhiteSpace(product.ManufacturingDescription) && !IsNoneValue(product.ManufacturingDescription))
-                notes.Add("ملاحظات التصنيع: " + product.ManufacturingDescription!.Trim());
-            page.NoteLines.AddRange(notes);
-
             model.Pages.Add(page);
 
-            // ---- the details page: same header as page 1, gold section titles, cards for pieces and alternatives ----
-            var detailBlocks = DetailBlocks(questions, product, quantity, invoiceRef, model.DeliveryDate, ownAnswers,
-                pieces, componentAnswers, linkedProducts, alts, alternativeAnswers, inquiriesByProduct, userNames,
+            // ---- details pages ----
+            var detailBlocks = DetailBlocks(questions, product, quantity, ownAnswers, pieces, componentAnswers,
+                pieceFacts, linkedNames, alts, alternativeAnswers, inquiriesByProduct, userNames,
                 partImages, componentVarImages, productVarImages, altImagesById);
+            var tailStart = detailBlocks.FindIndex(b => b.IsSection && (b.Title == "بدائل المصنع" || b.Title == "الاستفسارات"));
+            var bodyBlocks = tailStart < 0 ? detailBlocks : detailBlocks.Take(tailStart).ToList();
+            var tailBlocks = tailStart < 0 ? new List<SheetDetailBlock>() : detailBlocks.Skip(tailStart).ToList();
 
             var detailSubParts = new List<string> { "الكمية: " + FormatQty(quantity) };
             if (!string.IsNullOrWhiteSpace(invoiceRef)) detailSubParts.Add(invoiceRef.Trim());
             if (!string.IsNullOrWhiteSpace(model.DeliveryDate)) detailSubParts.Add("تسليم " + model.DeliveryDate!.Trim());
 
-            // one page per رسم 2D and one per تصميم مصنع, in the order the pieces appear
-            var drawingPages = new List<SheetPage>();
+            SheetPage DetailPage(List<SheetDetailBlock> blocks, bool continuation) => new()
+            {
+                Kind = SheetPageKind.Details,
+                Section = "تفاصيل القطع والمتغيرات",
+                ProductNo = productIndex + 1,
+                TypeLabel = product.Name,
+                QuantityText = FormatQty(quantity),
+                TopLine = topLine,
+                ProductTitle = product.Name,
+                SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x))),
+                Continuation = continuation,
+                Blocks = blocks
+            };
+
+            var detailPages = SplitBlocks(bodyBlocks, DetailsPageHeightPt, DetailsContinuationHeightPt);
+            for (var i = 0; i < detailPages.Count; i++)
+                model.Pages.Add(DetailPage(detailPages[i], i > 0));
+
+            // ---- رسم 2D then تصميم مصنع: a section per piece, two pieces per page ----
             foreach (var kind in new[] { ("Drawing", "رسم 2D"), ("Manufacturing", "تصميم مصنع") })
             {
-                foreach (var component in pieces)
+                var sections = new List<SheetDrawingSection>();
+                var source = pieces.Count > 0 ? pieces : new List<PieceRow2>
                 {
-                    if (!partImages.TryGetValue(component.ComponentId, out var shots)) continue;
-                    foreach (var shot in shots.Where(x => string.Equals(x.Kind, kind.Item1, StringComparison.OrdinalIgnoreCase)))
+                    new() { ComponentId = 0, ProductId = product.ProductId, Name = product.Name, Quantity = (int)quantity }
+                };
+                for (var i = 0; i < source.Count; i++)
+                {
+                    var piece = source[i];
+                    var facts = piece.ComponentId > 0 && pieceFacts.TryGetValue(piece.ComponentId, out var f)
+                        ? f : ownFacts;
+                    var shots = piece.ComponentId > 0 && partImages.TryGetValue(piece.ComponentId, out var list)
+                        ? list.Where(x => string.Equals(x.Kind, kind.Item1, StringComparison.OrdinalIgnoreCase)).ToList()
+                        : new List<(string Url, string Kind)>();
+                    if (shots.Count == 0)
                     {
-                        drawingPages.Add(new SheetPage
+                        sections.Add(new SheetDrawingSection
                         {
-                            Kind = SheetPageKind.Drawing,
-                            DrawingUrl = shot.Url,
-                            DrawingTitle = ComponentLabel(component),
-                            DrawingKind = kind.Item2
+                            No = i + 1, Name = PieceLabel(piece),
+                            Qty = FormatQty(piece.Quantity) + " قطعة",
+                            Size = facts.Size, Variables = facts.Variables, ImageUrl = null
                         });
                     }
+                    else
+                    {
+                        foreach (var shot in shots)
+                            sections.Add(new SheetDrawingSection
+                            {
+                                No = i + 1, Name = PieceLabel(piece),
+                                Qty = FormatQty(piece.Quantity) + " قطعة",
+                                Size = facts.Size, Variables = facts.Variables, ImageUrl = shot.Url
+                            });
+                    }
+                }
+                for (var s = 0; s < sections.Count; s += 2)
+                {
+                    model.Pages.Add(new SheetPage
+                    {
+                        Kind = SheetPageKind.Drawing,
+                        Section = kind.Item2,
+                        ProductNo = productIndex + 1,
+                        TypeLabel = product.Name,
+                        TopLine = topLine,
+                        ProductTitle = product.Name,
+                        SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x))),
+                        DrawingKind = kind.Item2,
+                        MetaCells = { new SheetMetaCell { Label = "الكود", Value = product.ProductId.ToString() } },
+                        DrawingSections = sections.Skip(s).Take(2).ToList()
+                    });
                 }
             }
 
-            var tailStart = detailBlocks.FindIndex(b => b.IsSection && (b.Title == "بدائل المصنع" || b.Title == "الاستفسارات"));
-            var bodyBlocks = tailStart < 0 ? detailBlocks : detailBlocks.Take(tailStart).ToList();
-            var tailBlocks = tailStart < 0 ? new List<SheetDetailBlock>() : detailBlocks.Skip(tailStart).ToList();
-
-            var detailPages = SplitBlocks(bodyBlocks, DetailsPageHeightPt, DetailsContinuationHeightPt);
+            // ---- alternatives / inquiries tail ----
             var tailPages = SplitBlocks(tailBlocks, DetailsContinuationHeightPt, DetailsContinuationHeightPt);
-            var totalPages = detailPages.Count + drawingPages.Count + tailPages.Count;
-            for (var pageIndex = 0; pageIndex < detailPages.Count; pageIndex++)
-            {
-                var meta = new List<string>();
-                if (!string.IsNullOrWhiteSpace(invoiceRef)) meta.Add(invoiceRef.Trim());
-                meta.Add("صفحة " + (pageIndex + 1) + " / " + totalPages);
-                model.Pages.Add(new SheetPage
-                {
-                    Kind = SheetPageKind.Details,
-                    TypeLabel = product.ProductName ?? "",
-                    QuantityText = FormatQty(quantity),
-                    TopLine = "أمر تشغيل — التفاصيل · " + model.CustomerName,
-                    ProductTitle = product.ProductName ?? "",
-                    SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x))),
-                    Continuation = pageIndex > 0,
-                    CompactMeta = string.Join(" · ", meta),
-                    Blocks = detailPages[pageIndex]
-                });
-            }
+            foreach (var tail in tailPages)
+                model.Pages.Add(DetailPage(tail, true));
 
-            for (var d = 0; d < drawingPages.Count; d++)
-            {
-                var dpg = drawingPages[d];
-                dpg.TypeLabel = product.ProductName ?? "";
-                dpg.TopLine = "أمر تشغيل — التفاصيل · " + model.CustomerName;
-                dpg.ProductTitle = product.ProductName ?? "";
-                dpg.SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x)));
-                dpg.CompactMeta = string.Join(" · ", new[]
-                {
-                    invoiceRef.Trim(),
-                    "صفحة " + (detailPages.Count + d + 1) + " / " + totalPages
-                }.Where(x => !string.IsNullOrWhiteSpace(x)));
-                model.Pages.Add(dpg);
-            }
-
-            for (var t = 0; t < tailPages.Count; t++)
-            {
-                var tailMeta = new List<string>();
-                if (!string.IsNullOrWhiteSpace(invoiceRef)) tailMeta.Add(invoiceRef.Trim());
-                tailMeta.Add("صفحة " + (detailPages.Count + drawingPages.Count + t + 1) + " / " + totalPages);
-                model.Pages.Add(new SheetPage
-                {
-                    Kind = SheetPageKind.Details,
-                    TypeLabel = product.ProductName ?? "",
-                    QuantityText = FormatQty(quantity),
-                    TopLine = "أمر تشغيل — التفاصيل · " + model.CustomerName,
-                    ProductTitle = product.ProductName ?? "",
-                    SubLine = string.Join(" · ", detailSubParts.Where(x => !string.IsNullOrWhiteSpace(x))),
-                    Continuation = true,
-                    CompactMeta = string.Join(" · ", tailMeta),
-                    Blocks = tailPages[t]
-                });
-            }
+            productSpans.Add((product.ProductId, startPage, model.Pages.Count - 1));
         }
 
-        // ---- the running header: the address and the delivery date ----
-        // The spec band and the first details band already print both of them (the address in the top
-        // line, the delivery date in the meta strip or the sub line), so the note is set only where a
-        // page would otherwise carry neither: the continuation strips and the drawing pages.
-        var headerNote = string.Join(" · ", new[]
-        {
-            string.IsNullOrWhiteSpace(model.ReceiveAddress) ? "" : "العنوان: " + model.ReceiveAddress.Trim(),
-            string.IsNullOrWhiteSpace(model.DeliveryDate) ? "" : "تاريخ التسليم: " + model.DeliveryDate!.Trim()
-        }.Where(x => !string.IsNullOrWhiteSpace(x)));
-        foreach (var sheetPage in model.Pages)
-        {
-            var needsNote = sheetPage.Kind is SheetPageKind.Drawing
-                || (sheetPage.Kind is SheetPageKind.Details && sheetPage.Continuation);
-            if (needsNote) sheetPage.HeaderNote = headerNote;
-        }
+        model.Pages.Add(new SheetPage { Kind = SheetPageKind.Approval, Section = "الاعتماد" });
 
-        model.Pages.Add(new SheetPage { Kind = SheetPageKind.Approval });
-        // ---- one numbering for the whole sheet: the spec page is page 1 and stays unnumbered,
-        //      every page after it reads "صفحة k / N" where N is the sheet's real page count ----
-        var sheetTotalPages = model.Pages.Count;
-        for (var pageNo = 1; pageNo < model.Pages.Count; pageNo++)
+        // ---- one numbering for the whole sheet, index page ranges, sheet page list ----
+        var total = model.Pages.Count;
+        for (var i = 0; i < total; i++)
         {
-            var numbered = model.Pages[pageNo];
-            if (string.IsNullOrWhiteSpace(numbered.CompactMeta)) continue;
-            numbered.CompactMeta = System.Text.RegularExpressions.Regex.Replace(
-                numbered.CompactMeta, @"صفحة\s*\d+\s*/\s*\d+", "صفحة " + (pageNo + 1) + " / " + sheetTotalPages);
+            model.Pages[i].Number = i + 1;
+            model.Pages[i].Total = total;
+            model.Pages[i].CompactMeta = string.Join(" · ", new[]
+            {
+                invoiceRef.Trim(), "صفحة " + (i + 1) + " / " + total
+            }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        }
+        foreach (var indexPage in indexPages)
+        {
+            foreach (var row in indexPage.IndexProducts)
+            {
+                var span = productSpans.FirstOrDefault(s => s.ProductId == rowProductId(row, products));
+                if (span.End >= span.Start && span.Start > 0)
+                    row.PageRange = "الصفحات " + (span.Start + 1) + " - " + (span.End + 1);
+            }
+            indexPage.SheetPagesList = SheetPagesList(model, products.Count);
         }
         return model;
     }
 
+    private static int rowProductId(SheetIndexProduct row, List<ProductRow> products)
+        => row.No >= 1 && row.No <= products.Count ? products[row.No - 1].ProductId : 0;
+
+    private static List<string> SheetPagesList(SheetModel model, int productCount)
+    {
+        var list = new List<string> { "1 · فهرس أمر التشغيل" };
+        if (productCount == 1)
+        {
+            list.Add("2 · المنتج ومكوناته");
+            list.Add("3 · تفاصيل القطع والمتغيرات");
+            list.Add("4 · رسم 2D");
+            list.Add("5 · تصميم مصنع");
+        }
+        else
+        {
+            list.Add("لكل منتج صفحاته: المنتج ومكوناته · تفاصيل القطع والمتغيرات · رسم 2D · تصميم مصنع");
+        }
+        list.Add(model.Pages.Count + " · الاعتماد");
+        return list;
+    }
+
+    private sealed class AltRow
+    {
+        public int AlternativeId; public int ProductId; public string Name = "";
+        public string Summary = ""; public string Manufacturing = ""; public int? Period; public string Status = "";
+    }
+
+    private sealed class PieceFacts
+    {
+        public string Size = "";
+        public string Variables = "";
+        public string Exclusions = "";
+    }
+
+    /// <summary>Full file size (all dimensions joined), variables as text, and the «بدون» exclusions.</summary>
+    private static PieceFacts Facts(List<SpecQuestionDto> questions, List<SpecAnswerDto> answers)
+    {
+        var items = SpecItems(questions, answers);
+        var sizeItems = items.Where(x => IsSizeLabel(x.Label) && !IsNoneValue(x.Value)).ToList();
+        var order = new[] { "الطول", "العرض", "الارتفاع", "العمق", "القطر" };
+        var ordered = sizeItems
+            .OrderBy(x =>
+            {
+                var at = Array.IndexOf(order, x.Label.Trim());
+                return at < 0 ? 99 : at;
+            })
+            .Select(x => StripUnit(x.Value))
+            .Where(x => x.Length > 0)
+            .ToList();
+        var variables = items
+            .Where(x => !IsSizeLabel(x.Label) && !IsNoneValue(x.Value) && !IsExclusion(x.Value))
+            .Select(x => x.Label + ": " + x.Value.Trim())
+            .ToList();
+        var exclusions = items
+            .Where(x => IsExclusion(x.Value))
+            .Select(x => x.Value.Trim())
+            .Distinct()
+            .ToList();
+        return new PieceFacts
+        {
+            Size = ordered.Count == 0 ? "" : string.Join(" × ", ordered) + " سم",
+            Variables = string.Join(" · ", variables),
+            Exclusions = string.Join(" · ", exclusions)
+        };
+    }
+
+    private static string StripUnit(string value)
+    {
+        var text = (value ?? "").Trim();
+        foreach (var unit in new[] { "سم", "cm", "CM" })
+            if (text.EndsWith(unit, StringComparison.OrdinalIgnoreCase))
+                text = text[..^unit.Length].Trim();
+        return text;
+    }
+
+    private static bool IsExclusion(string? value)
+    {
+        var text = (value ?? "").Trim();
+        return text.StartsWith("بدون", StringComparison.Ordinal) && text.Length > 4;
+    }
+
     /// <summary>Piece photos live in a legacy table the model does not map; read them when it exists.</summary>
-    private static async Task<Dictionary<int, List<(string Url, string Kind)>>> LoadComponentImagesAsync(db24804Context db, List<ProductComponent> components)
+    private static async Task<Dictionary<int, List<(string Url, string Kind)>>> LoadComponentImagesAsync(
+        db24804Context db, List<int> componentIds)
     {
         var result = new Dictionary<int, List<(string Url, string Kind)>>();
-        var ids = components.Where(c => c.ComponentId > 0).Select(c => c.ComponentId).Distinct().ToList();
+        var ids = componentIds.Where(id => id > 0).Distinct().ToList();
         if (ids.Count == 0) return result;
         try
         {
@@ -384,7 +575,8 @@ public static class JobOrderSheetBuilder
                 check.CommandText = "SELECT OBJECT_ID(N'dbo.ComponentImages', N'U')";
                 if (await check.ExecuteScalarAsync() is null or DBNull) return result;
                 await using var cmd = conn.CreateCommand();
-                cmd.CommandText = "SELECT ComponentId, ImagePath, ImageKind FROM ComponentImages WHERE ComponentId IN (" + string.Join(",", ids) + ") ORDER BY ComponentImageId";
+                cmd.CommandText = "SELECT ComponentId, ImagePath, ImageKind FROM ComponentImages WHERE ComponentId IN ("
+                    + string.Join(",", ids) + ") ORDER BY ComponentImageId";
                 await using var reader = await cmd.ExecuteReaderAsync();
                 while (await reader.ReadAsync())
                 {
@@ -401,60 +593,63 @@ public static class JobOrderSheetBuilder
         return result;
     }
 
-    // ---- the index page: geometry shared with the screen so both print the same page ----
-    private const double IndexTopPt = 184;        // the first product header, under the address rule
-    private const double IndexBottomPt = 676;     // the last component row ends above this
-    private const double IndexProductHeadPt = 26; // product line plus its gold rule
-    private const double IndexRowPt = 23;         // one component row
-    private const double IndexGapPt = 16;         // air between two products
+    // ---- index page geometry, shared by screen and PDF ----
+    private const double IndexTopPt = 330;
+    private const double IndexBottomPt = 640;
+    private const double IndexProductHeadPt = 30;
+    private const double IndexRowPt = 21;
+    private const double IndexGapPt = 14;
 
-    /// <summary>
-    /// Splits the products into index pages. A page holds as many products as fit; the rest continue
-    /// on another sheet with the same heading, and the products keep counting across the sheets
-    /// (the components restart at 1 under each product).
-    /// </summary>
     private static List<SheetPage> BuildIndexPages(
         SheetModel model,
-        List<Product> products,
-        Dictionary<int, List<ProductComponent>> componentsByProduct,
-        Dictionary<int, List<SpecAnswerDto>> componentAnswers,
-        List<SpecQuestionDto> questions,
-        string invoiceRef,
-        string invoiceDate,
-        JobOrderSheetNames names)
+        List<ProductRow> products,
+        Dictionary<int, List<PieceRow2>> componentsByProduct,
+        Dictionary<int, PieceFacts> pieceFacts,
+        Dictionary<int, (decimal Quantity, DateTime? DeliveryDate, bool IsCustom)> lines)
     {
-        var pages = new List<SheetPage>();
         var rows = new List<SheetIndexProduct>();
         foreach (var product in products)
         {
-            var pieces = componentsByProduct.TryGetValue(product.ProductId, out var list) ? list : new List<ProductComponent>();
+            var pieces = componentsByProduct.TryGetValue(product.ProductId, out var list) ? list : new List<PieceRow2>();
+            var quantity = lines.TryGetValue(product.ProductId, out var line) && line.Quantity > 0
+                ? line.Quantity : product.Qty ?? 0;
             var row = new SheetIndexProduct
             {
-                Name = product.ProductName ?? "",
-                CountText = ComponentsText(pieces.Count)
+                Name = product.Name,
+                CountText = ComponentsText(pieces.Count),
+                Code = product.ProductId.ToString(),
+                Qty = FormatQty(quantity)
             };
             foreach (var piece in pieces)
             {
-                var size = "";
-                if (piece.ComponentId > 0 && componentAnswers.TryGetValue(piece.ComponentId, out var answers) && answers.Count > 0)
-                    size = SpecLines(questions, answers).Where(x => IsSizeLabel(x.Label)).Select(x => x.Value).FirstOrDefault() ?? "";
+                var facts = pieceFacts.TryGetValue(piece.ComponentId, out var f) ? f : new PieceFacts();
                 row.Components.Add(new SheetIndexComponent
                 {
-                    Name = ComponentLabel(piece),
+                    Name = PieceLabel(piece),
                     Qty = FormatQty(piece.Quantity) + " قطعة",
-                    Size = ShortSize(size)
+                    Size = facts.Size
                 });
             }
             rows.Add(row);
         }
+        var pages = new List<SheetPage>();
         if (rows.Count == 0) return pages;
 
-        var meta = string.Join(" · ", new[] { "أمر تشغيل", invoiceRef, invoiceDate }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var period = products.Where(p => p.Period is > 0).Select(p => p.Period!.Value).DefaultIfEmpty(0).Max();
+        var cells = new List<SheetMetaCell>
+        {
+            new() { Label = "رقم الفاتورة", Value = model.InvoiceRef },
+            new() { Label = "تاريخ الاعتماد", Value = model.ApprovalDate },
+            new() { Label = "تاريخ التسليم", Value = model.DeliveryDate ?? "" },
+            new() { Label = "العنوان", Value = model.Address },
+            new() { Label = "الهاتف", Value = model.Phone },
+            new() { Label = "مدة التصنيع", Value = period > 0 ? period + " يوم" : "" }
+        };
         var footer = new List<SheetIndexName>
         {
-            new SheetIndexName { Label = "مهندس التصميم", Value = names.Design.Trim() },
-            new SheetIndexName { Label = "مهندس التنفيذ", Value = names.Execution.Trim() },
-            new SheetIndexName { Label = "موظف المبيعات", Value = names.Sales.Trim() }
+            new() { Label = "مهندس التصميم", Value = model.DesignName },
+            new() { Label = "مهندس التنفيذ", Value = model.ExecutionName, HasSignature = false },
+            new() { Label = "موظف المبيعات", Value = model.SalesName }
         };
 
         var available = IndexBottomPt - IndexTopPt;
@@ -465,24 +660,25 @@ public static class JobOrderSheetBuilder
             var page = new SheetPage
             {
                 Kind = SheetPageKind.Index,
+                Section = "فهرس أمر التشغيل",
                 IndexHeading = model.CustomerName,
-                IndexMeta = meta,
-                IndexAddress = model.ReceiveAddress,
+                IndexMeta = "أمر تشغيل · فهرس المنتجات والمكونات",
+                IndexAddress = model.Address,
+                IndexCells = cells,
                 IndexNames = footer
             };
             var used = 0.0;
             while (index < rows.Count)
             {
                 var row = rows[index];
-                var height = IndexProductHeadPt + row.Components.Count * IndexRowPt + (page.IndexProducts.Count > 0 ? IndexGapPt : 0);
+                var height = IndexProductHeadPt + Math.Max(1, row.Components.Count) * IndexRowPt
+                    + (page.IndexProducts.Count > 0 ? IndexGapPt : 0);
                 if (page.IndexProducts.Count > 0 && used + height > available) break;
                 number++;
                 page.IndexProducts.Add(new SheetIndexProduct
                 {
-                    No = number,
-                    Name = row.Name,
-                    CountText = row.CountText,
-                    Components = row.Components
+                    No = number, Name = row.Name, CountText = row.CountText,
+                    Code = row.Code, Qty = row.Qty, Components = row.Components
                 });
                 used += height;
                 index++;
@@ -492,7 +688,6 @@ public static class JobOrderSheetBuilder
         return pages;
     }
 
-    /// <summary>How many components a product carries, in words.</summary>
     private static string ComponentsText(int count) => count switch
     {
         0 => "بدون مكونات",
@@ -501,66 +696,60 @@ public static class JobOrderSheetBuilder
         _ => count + " مكونات"
     };
 
-    /// <summary>The main size only: the first dimension of the answer with its unit, e.g. "200 سم".</summary>
-    private static string ShortSize(string size)
-    {
-        if (string.IsNullOrWhiteSpace(size)) return "بدون مقاس";
-        var first = size.Split('×')[0].Trim();
-        return string.IsNullOrWhiteSpace(first) ? "بدون مقاس" : first;
-    }
-
-    private static string ComponentLabel(ProductComponent component)
-        => string.IsNullOrWhiteSpace(component.ComponentName) ? "قطعة" : component.ComponentName;
+    private static string PieceLabel(PieceRow2 piece)
+        => string.IsNullOrWhiteSpace(piece.Name) ? "قطعة" : piece.Name.Trim();
 
     private static List<SheetDetailBlock> DetailBlocks(
         List<SpecQuestionDto> questions,
-        Product product,
+        ProductRow product,
         decimal quantity,
-        string invoiceRef,
-        string deliveryDate,
         List<SpecAnswerDto> productAnswers,
-        List<ProductComponent> pieces,
+        List<PieceRow2> pieces,
         Dictionary<int, List<SpecAnswerDto>> componentAnswers,
-        Dictionary<int, Product> linkedProducts,
-        List<ProductFactoryAlternative> alternatives,
+        Dictionary<int, PieceFacts> pieceFacts,
+        Dictionary<int, string> linkedNames,
+        List<AltRow> alternatives,
         Dictionary<int, List<SpecAnswerDto>> alternativeAnswers,
-        Dictionary<int, List<PriceHistory>> inquiriesByProduct,
+        Dictionary<int, List<(string? Reason, string? By, DateTime At)>> inquiriesByProduct,
         Dictionary<string, string> userNames,
         Dictionary<int, List<(string Url, string Kind)>> partImages,
         Dictionary<int, List<SpecVariableImageDto>> componentVarImages,
         Dictionary<int, List<SpecVariableImageDto>> productVarImages,
-        Dictionary<int, List<ProductFactoryAlternativeImage>> altImagesById)
+        Dictionary<int, List<(string Path, string Caption)>> altImagesById)
     {
         var blocks = new List<SheetDetailBlock>();
         void Section(string title) => blocks.Add(new SheetDetailBlock { IsSection = true, Title = title });
+        string QuestionLabel(int questionId)
+        {
+            var q = questions.FirstOrDefault(x => x.QuestionId == questionId);
+            if (q == null) return "متغير";
+            return string.IsNullOrWhiteSpace(q.QuestionNameAr)
+                ? (string.IsNullOrWhiteSpace(q.ListNameAr) ? "متغير" : q.ListNameAr!)
+                : q.QuestionNameAr;
+        }
 
-        // ---- بيانات المنتج: the approved two rows, nothing else ----
+        // ---- وصف المنتج / ملاحظات التصنيع ----
+        var descLines = new List<SheetDetailLine>();
+        if (!IsNoneValue(product.Description) && !string.IsNullOrWhiteSpace(product.Description))
+            descLines.Add(new SheetDetailLine { Label = "وصف المنتج", Value = product.Description.Trim() });
+        descLines.Add(new SheetDetailLine
+        {
+            Label = "ملاحظات التصنيع",
+            Value = IsNoneValue(product.Manufacturing) || string.IsNullOrWhiteSpace(product.Manufacturing)
+                ? "لا توجد ملاحظات تصنيع" : product.Manufacturing.Trim()
+        });
         Section("بيانات المنتج");
-        var dataLines = new List<SheetDetailLine>();
-        if (!string.IsNullOrWhiteSpace(product.ProductName))
-            dataLines.Add(new SheetDetailLine
-            {
-                Label = "المنتج",
-                Value = product.ProductName!.Trim() + (product.ProductId > 0 ? " (كود " + product.ProductId + ")" : "")
-            });
-        var mfg = new List<string>();
-        if (product.Period is int periodDays && periodDays > 0) mfg.Add(periodDays + " يوم");
-        if (product.CreatedAt is DateTime createdOn) mfg.Add("أُضيف " + createdOn.ToString("yyyy/MM/dd"));
-        if (!string.IsNullOrWhiteSpace(deliveryDate)) mfg.Add("تسليم " + deliveryDate.Trim());
-        if (mfg.Count > 0) dataLines.Add(new SheetDetailLine { Label = "مدة التصنيع", Value = string.Join(" · ", mfg) });
-        if (!string.IsNullOrWhiteSpace(product.ProductDescription) && !IsNoneValue(product.ProductDescription))
-            dataLines.Add(new SheetDetailLine { Label = "الوصف", Value = product.ProductDescription!.Trim() });
-        if (dataLines.Count > 0) blocks[^1].Lines = dataLines; else blocks.RemoveAt(blocks.Count - 1);
+        blocks[^1].Lines = descLines;
 
-        // ---- المواصفات والمتغيرات: every product answer, its own variant photo on its own line ----
+        // ---- product-level variables, each with its own photo beside its name and value ----
         var specLines = new List<SheetDetailLine>();
         productVarImages.TryGetValue(product.ProductId, out var productShots);
         foreach (var item in SpecItems(questions, productAnswers))
         {
-            if (IsNoneValue(item.Value)) continue;
+            if (IsNoneValue(item.Value) || IsSizeLabel(item.Label)) continue;
             var line = new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() };
             var shot = productShots?.FirstOrDefault(x => x.QuestionId == item.QuestionId);
-            if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = "صورة المتغير"; }
+            if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = item.Label + ": " + item.Value.Trim(); }
             specLines.Add(line);
         }
         if (specLines.Count > 0)
@@ -569,72 +758,65 @@ public static class JobOrderSheetBuilder
             blocks[^1].Lines = specLines;
         }
 
-        // ---- القطع: a card per piece, all of its text first, its photos last ----
+        // ---- القطع: a full card per piece ----
         if (pieces.Count > 0)
         {
             Section("القطع");
-            foreach (var component in pieces)
+            blocks[^1].Note = pieces.Count == 2 ? "قطعتان" : pieces.Count + " قطع";
+            for (var i = 0; i < pieces.Count; i++)
             {
-                var name = ComponentLabel(component);
-                var answers = componentAnswers.TryGetValue(component.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>();
+                var piece = pieces[i];
+                var answers = componentAnswers.TryGetValue(piece.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>();
                 var items = SpecItems(questions, answers).Where(x => !IsNoneValue(x.Value)).ToList();
+                var facts = pieceFacts.TryGetValue(piece.ComponentId, out var f) ? f : new PieceFacts();
 
-                var card = new SheetDetailBlock { IsSection = false, Title = name };
-                var noteParts = new List<string>();
-                if (component.Quantity > 0) noteParts.Add(FormatQty(component.Quantity) + " قطعة");
-                var size = items.FirstOrDefault(x => IsSizeLabel(x.Label));
-                if (!string.IsNullOrWhiteSpace(size.Value)) noteParts.Add(size.Value.Trim());
-                card.Note = noteParts.Count == 0 ? null : string.Join(" · ", noteParts);
+                var card = new SheetDetailBlock
+                {
+                    IsSection = false,
+                    No = i + 1,
+                    Title = PieceLabel(piece),
+                    Size = facts.Size,
+                    Exclusions = facts.Exclusions,
+                    Note = piece.Quantity > 0 ? FormatQty(piece.Quantity) + " قطعة" : null
+                };
 
-                componentVarImages.TryGetValue(component.ComponentId, out var varShots);
+                componentVarImages.TryGetValue(piece.ComponentId, out var varShots);
                 var lines = new List<SheetDetailLine>();
-                if (component.LinkedProductId is int linkedId && linkedProducts.TryGetValue(linkedId, out var linked)
-                    && !string.IsNullOrWhiteSpace(linked.ProductName))
-                    lines.Add(new SheetDetailLine { Label = "المنتج المرتبط", Value = linked.ProductName!.Trim() });
+                if (piece.LinkedProductId is int linkedId && linkedNames.TryGetValue(linkedId, out var linkedName)
+                    && !string.IsNullOrWhiteSpace(linkedName))
+                    lines.Add(new SheetDetailLine { Label = "المنتج المرتبط", Value = linkedName.Trim() });
 
-                foreach (var item in items.Where(x => !IsSizeLabel(x.Label)))
+                foreach (var item in items.Where(x => !IsSizeLabel(x.Label) && !IsExclusion(x.Value)))
                 {
                     var line = new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() };
                     var shot = varShots?.FirstOrDefault(x => x.QuestionId == item.QuestionId);
-                    if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = "صورة المتغير"; }
+                    if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = item.Label + ": " + item.Value.Trim(); }
                     lines.Add(line);
                 }
-                // a variant photo whose question printed nothing still belongs to the piece
+                // a variant photo whose question printed nothing still prints with its question name
                 if (varShots is { Count: > 0 })
                 {
                     var printed = items.Select(x => x.QuestionId).ToHashSet();
                     foreach (var shot in varShots.Where(x => !printed.Contains(x.QuestionId)))
-                        lines.Add(new SheetDetailLine { Label = "صورة المتغير", Value = "", ImageUrl = shot.Path, ImageCaption = "صورة المتغير" });
-                }
-                if (!string.IsNullOrWhiteSpace(component.SpecNote) && !IsNoneValue(component.SpecNote))
-                    lines.Add(new SheetDetailLine { Label = "ملاحظة", Value = component.SpecNote!.Trim() });
-                card.Lines = lines;
-
-                if (partImages.TryGetValue(component.ComponentId, out var pieceShots) && pieceShots.Count > 0)
-                {
-                    foreach (var group in new[] { ("Drawing", "رسم 2D"), ("Manufacturing", "تصميم مصنع"), ("Final", "صورة نهائية") })
                     {
-                        var urls = pieceShots
-                            .Where(x => string.Equals(x.Kind, group.Item1, StringComparison.OrdinalIgnoreCase))
-                            .Select(x => x.Url).ToList();
-                        if (urls.Count == 0) continue;
-                        card.Groups.Add(new SheetKindGroup { Label = group.Item2, Images = urls });
+                        var label = QuestionLabel(shot.QuestionId);
+                        lines.Add(new SheetDetailLine { Label = label, Value = "", ImageUrl = shot.Path, ImageCaption = label });
                     }
                 }
+                if (!string.IsNullOrWhiteSpace(piece.SpecNote) && !IsNoneValue(piece.SpecNote))
+                    lines.Add(new SheetDetailLine { Label = "ملاحظة", Value = piece.SpecNote.Trim() });
+                card.Lines = lines;
 
-                if (partImages.TryGetValue(component.ComponentId, out var photoShots))
-                {
-                    // the piece's own final photo sits beside its text
+                if (partImages.TryGetValue(piece.ComponentId, out var photoShots))
                     card.PiecePhotoUrl = photoShots
                         .Where(x => string.Equals(x.Kind, "Final", StringComparison.OrdinalIgnoreCase))
                         .Select(x => x.Url)
                         .FirstOrDefault();
-                }
                 blocks.Add(card);
             }
         }
 
-        // ---- بدائل المصنع: name, caption and photo together in one card ----
+        // ---- بدائل المصنع ----
         if (alternatives.Count > 0)
         {
             Section("بدائل المصنع");
@@ -642,7 +824,7 @@ public static class JobOrderSheetBuilder
             foreach (var alternative in alternatives)
             {
                 number++;
-                var altName = string.IsNullOrWhiteSpace(alternative.AlternativeName) ? "بديل" : alternative.AlternativeName!.Trim();
+                var altName = string.IsNullOrWhiteSpace(alternative.Name) ? "بديل" : alternative.Name.Trim();
                 var card = new SheetDetailBlock
                 {
                     IsSection = false,
@@ -650,21 +832,20 @@ public static class JobOrderSheetBuilder
                     Note = StatusText(alternative.Status)
                 };
                 var lines = new List<SheetDetailLine>();
-                if (!string.IsNullOrWhiteSpace(alternative.SpecificationSummary) && !IsNoneValue(alternative.SpecificationSummary))
-                    lines.Add(new SheetDetailLine { Label = "المواصفات", Value = alternative.SpecificationSummary!.Trim() });
-                if (!string.IsNullOrWhiteSpace(alternative.ManufacturingDescription) && !IsNoneValue(alternative.ManufacturingDescription))
-                    lines.Add(new SheetDetailLine { Label = "التصنيع", Value = alternative.ManufacturingDescription!.Trim() });
+                if (!string.IsNullOrWhiteSpace(alternative.Summary) && !IsNoneValue(alternative.Summary))
+                    lines.Add(new SheetDetailLine { Label = "المواصفات", Value = alternative.Summary.Trim() });
+                if (!string.IsNullOrWhiteSpace(alternative.Manufacturing) && !IsNoneValue(alternative.Manufacturing))
+                    lines.Add(new SheetDetailLine { Label = "التصنيع", Value = alternative.Manufacturing.Trim() });
                 if (alternative.Period is int altPeriod && altPeriod > 0)
                     lines.Add(new SheetDetailLine { Label = "المدة", Value = altPeriod + " يوم" });
                 if (alternativeAnswers.TryGetValue(alternative.AlternativeId, out var altAnswers))
                     foreach (var item in SpecItems(questions, altAnswers).Where(x => !IsNoneValue(x.Value)))
                         lines.Add(new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() });
                 card.Lines = lines;
-
                 if (altImagesById.TryGetValue(alternative.AlternativeId, out var altShots) && altShots.Count > 0)
                 {
-                    card.ImageUrl = altShots[0].ImagePath;
-                    card.ImageCaption = string.IsNullOrWhiteSpace(altShots[0].Caption) ? "صورة البديل" : altShots[0].Caption!.Trim();
+                    card.ImageUrl = altShots[0].Path;
+                    card.ImageCaption = string.IsNullOrWhiteSpace(altShots[0].Caption) ? "صورة البديل" : altShots[0].Caption.Trim();
                 }
                 blocks.Add(card);
             }
@@ -676,12 +857,12 @@ public static class JobOrderSheetBuilder
             var lines = new List<SheetDetailLine>();
             foreach (var inquiry in inquiries)
             {
-                var parsed = ParseInquiry(inquiry.ChangeReason);
+                var parsed = ParseInquiry(inquiry.Reason);
                 if (string.IsNullOrWhiteSpace(parsed.Text)) continue;
-                var by = inquiry.ChangedBy is string user && !string.IsNullOrWhiteSpace(user)
-                    ? (userNames.TryGetValue(user, out var full) ? full : user)
+                var by = !string.IsNullOrWhiteSpace(inquiry.By)
+                    ? (userNames.TryGetValue(inquiry.By!, out var full) ? full : inquiry.By!)
                     : "";
-                var who = string.Join(" — ", new[] { by, inquiry.ChangedAt.ToString("yyyy/MM/dd HH:mm") }
+                var who = string.Join(" — ", new[] { by, inquiry.At.ToString("yyyy/MM/dd HH:mm") }
                     .Where(x => !string.IsNullOrWhiteSpace(x)));
                 lines.Add(new SheetDetailLine
                 {
@@ -702,26 +883,11 @@ public static class JobOrderSheetBuilder
     /// <summary>Estimated printed height of one detail block, in points, from the CSS box sizes.</summary>
     private static double DetailBlockHeight(SheetDetailBlock block)
     {
-        if (block.IsSection) return 26 + block.Lines.Count * 25.0;   // gold title rule + its plain lines
-
-        var head = 30.0;                                              // card padding + title row
-        if (!string.IsNullOrWhiteSpace(block.ImageUrl)) head = Math.Max(head, 66);   // photo + caption
-        var height = head + block.Lines.Count * 23.0;
-
-        if (block.Groups.Count > 0)
-        {
-            const double rowWidth = 486;                              // usable card width in points
-            var rows = 1;
-            var used = 0.0;
-            foreach (var group in block.Groups)
-            {
-                var width = 60 + group.Images.Count * 49;
-                if (used > 0 && used + width > rowWidth) { rows++; used = width; }
-                else used += width + 10;
-            }
-            height += 8 + rows * 51.0;
-        }
-        return height + 14;                                           // card margins
+        if (block.IsSection) return 30 + block.Lines.Count * 30.0;
+        var height = 58.0 + block.Lines.Count * 34.0;   // head + size line + variable rows with photos
+        if (!string.IsNullOrWhiteSpace(block.PiecePhotoUrl)) height = Math.Max(height, 150);
+        if (!string.IsNullOrWhiteSpace(block.Exclusions)) height += 20;
+        return height + 12;
     }
 
     /// <summary>Splits detail blocks into pages by estimated height, repeating the section title on a continuation page.</summary>
@@ -745,7 +911,7 @@ public static class JobOrderSheetBuilder
                 if (!block.IsSection && !string.IsNullOrWhiteSpace(section))
                 {
                     current.Add(new SheetDetailBlock { IsSection = true, Title = section + " (تابع)" });
-                    used = 26;
+                    used = 30;
                 }
             }
             current.Add(block);
@@ -809,15 +975,13 @@ public static class JobOrderSheetBuilder
         return rows;
     }
 
-    private static List<(string Label, string Value)> SpecLines(List<SpecQuestionDto> questions, List<SpecAnswerDto> answers)
-        => SpecItems(questions, answers).Select(x => (x.Label, x.Value)).ToList();
-
     private static readonly string[] NoneValues = { "بدون", "لا يوجد", "لايوجد", "لاتوجد", "لا توجد", "-", "—" };
 
     private static bool IsNoneValue(string? value)
     {
         var compact = new string((value ?? "").Where(c => !char.IsWhiteSpace(c)).ToArray());
-        return NoneValues.Any(n => string.Equals(new string(n.Where(c => !char.IsWhiteSpace(c)).ToArray()), compact, StringComparison.OrdinalIgnoreCase));
+        return compact.Length == 0
+            || NoneValues.Any(n => string.Equals(new string(n.Where(c => !char.IsWhiteSpace(c)).ToArray()), compact, StringComparison.OrdinalIgnoreCase));
     }
 
     private static readonly string[] SizeLabels = { "الطول", "العرض", "الارتفاع", "العمق", "القطر", "طول", "عرض", "ارتفاع", "عمق", "قطر" };
@@ -851,6 +1015,19 @@ public static class JobOrderSheetBuilder
         return parts.Count == 0 ? null : string.Join(" - ", parts);
     }
 
+    private static string ComposeAddress(string address, string area, string city)
+    {
+        var parts = new List<string>();
+        foreach (var part in new[] { address, area, city })
+        {
+            var text = (part ?? "").Trim();
+            if (text.Length == 0) continue;
+            if (parts.Any(p => p.Contains(text, StringComparison.OrdinalIgnoreCase))) continue;
+            parts.Add(text);
+        }
+        return string.Join(" - ", parts);
+    }
+
     /// <summary>One row of the "المقاسات والخامات" table: a piece with its size and materials.</summary>
     public sealed record PieceRow(string Piece, string Size, string Materials);
 
@@ -861,49 +1038,47 @@ public static class JobOrderSheetBuilder
         var ids = productIds.Where(id => id > 0).Distinct().ToList();
         if (ids.Count == 0) return rows;
 
-        var products = await db.Products.AsNoTracking().Where(p => ids.Contains(p.ProductId)).ToListAsync();
+        var products = await db.Products.AsNoTracking()
+            .Where(p => ids.Contains(p.ProductId))
+            .Select(p => new { p.ProductId, p.ProductName })
+            .ToListAsync();
         var components = await db.ProductComponents.AsNoTracking()
             .Where(c => ids.Contains(c.ProductId))
             .OrderBy(c => c.ComponentId)
+            .Select(c => new { c.ComponentId, c.ProductId, c.ComponentName, c.SpecNote })
             .ToListAsync();
 
         var componentIds = components.Where(c => c.ComponentId > 0).Select(c => c.ComponentId).Distinct().ToList();
-        var componentAnswers = componentIds.Count == 0
-            ? new Dictionary<int, List<SpecAnswerDto>>()
-            : await specs.GetAnswersForOwnersAsync(SpecOwners.Component, componentIds);
-        var productAnswers = await specs.GetAnswersForOwnersAsync(SpecOwners.Product, ids);
+        var componentAnswersTask = componentIds.Count == 0
+            ? Task.FromResult(new Dictionary<int, List<SpecAnswerDto>>())
+            : specs.GetAnswersForOwnersAsync(SpecOwners.Component, componentIds);
+        var productAnswersTask = specs.GetAnswersForOwnersAsync(SpecOwners.Product, ids);
+        var questionsTask = QuestionsAsync(specs);
+        await Task.WhenAll(componentAnswersTask, productAnswersTask, questionsTask);
+        var componentAnswers = componentAnswersTask.Result;
+        var productAnswers = productAnswersTask.Result;
+        var questions = questionsTask.Result;
 
-        var questions = await specs.GetStandardQuestionsAsync();
         foreach (var product in products)
         {
             var pieces = components.Where(c => c.ProductId == product.ProductId).ToList();
             if (pieces.Count == 0)
             {
-                var own = SizeText(questions, productAnswers.TryGetValue(product.ProductId, out var pa) ? pa : new List<SpecAnswerDto>());
-                rows.Add(new PieceRow(product.ProductName ?? "المنتج", own, ""));
+                var own = Facts(questions, productAnswers.TryGetValue(product.ProductId, out var pa) ? pa : new List<SpecAnswerDto>());
+                rows.Add(new PieceRow(product.ProductName ?? "المنتج", own.Size, own.Variables));
                 continue;
             }
-
             foreach (var piece in pieces)
             {
-                var size = SizeText(questions, componentAnswers.TryGetValue(piece.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>());
-                var materials = string.IsNullOrWhiteSpace(piece.SpecNote) ? "" : piece.SpecNote.Trim();
-                rows.Add(new PieceRow(string.IsNullOrWhiteSpace(piece.ComponentName) ? "قطعة" : piece.ComponentName, size, materials));
+                var facts = Facts(questions, componentAnswers.TryGetValue(piece.ComponentId, out var ca) ? ca : new List<SpecAnswerDto>());
+                var materials = !string.IsNullOrWhiteSpace(facts.Variables)
+                    ? facts.Variables
+                    : (piece.SpecNote ?? "").Trim();
+                rows.Add(new PieceRow(
+                    string.IsNullOrWhiteSpace(piece.ComponentName) ? "قطعة" : piece.ComponentName,
+                    facts.Size, materials));
             }
         }
         return rows;
-    }
-
-    private static string SizeText(List<SpecQuestionDto> questions, List<SpecAnswerDto> answers)
-    {
-        if (answers.Count == 0) return "";
-        var values = new List<string>();
-        foreach (var question in questions)
-        {
-            if (!SpecVariableRules.IsBasicDimension(question)) continue;
-            var answer = answers.FirstOrDefault(a => a.QuestionId == question.QuestionId);
-            if (answer?.NumberValue is decimal number) values.Add(number.ToString("0.##"));
-        }
-        return string.Join(" × ", values);
     }
 }

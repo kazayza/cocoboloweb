@@ -686,49 +686,14 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             return snapshot;
         }
         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
-        var today = DateTime.Today;
-        List<StageFollowRow> raw;
         List<StageFollowRow> allRaw;
         try
         {
-            // ⚡ شرط «تحتاج متابعة» نفسه (NeedsFollow) داخل الاستعلام بدل
-            // تحميل كل مراحل الخطط المحفوظة وترشيحها في الذاكرة: مرحلة
-            // منتهية غير مغلقة بالكامل، أو بادئة متجاوزة تاريخ نهايتها.
-            // يبقى ترشيح الذاكرة بعده كما هو تأكيدًا إضافيًا.
-            raw = await (
-                from stage in db.ProductionStages.AsNoTracking()
-                join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
-                join order in db.ExecutionOrders.AsNoTracking() on plan.ExecutionOrderId equals order.ExecutionOrderId
-                join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
-                join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
-                where plan.Status == "Saved"
-                    && order.Status == "Approved"
-                    && invoice.TransactionType == TransactionTypes.Sale
-                    && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
-                    && ((stage.Status == "Done" && !(stage.QualityStatus == "Approved" && stage.ProductionApprovedAt != null && stage.FactoryApprovedAt != null && stage.ExecutionApprovedAt != null))
-                        || (stage.Status == "Started" && stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date < today))
-                select new StageFollowRow
-                {
-                    StageId = stage.StageId,
-                    OrderId = order.ExecutionOrderId,
-                    CustomerName = party.PartyName ?? "عميل",
-                    StageName = stage.StageName,
-                    Status = stage.Status,
-                    QualityStatus = stage.QualityStatus,
-                    WorkerName = stage.WorkerName,
-                    QualityUserName = stage.QualityUserName,
-                    QualityUserId = stage.QualityUserId,
-                    WorkerUserId = stage.WorkerUserId,
-                    PlannedEnd = stage.PlannedEnd,
-                    ProductionApprovedAt = stage.ProductionApprovedAt,
-                    FactoryApprovedAt = stage.FactoryApprovedAt,
-                    ExecutionApprovedBy = stage.ExecutionApprovedBy,
-                    ExecutionApprovedAt = stage.ExecutionApprovedAt,
-                    PartyId = party.PartyId
-                }).ToListAsync();
-            // عرض «كل المراحل»: الاستعلام الأساسي نفسه — بوابات الخطة والأمر
-            // والفاتورة والتجميع ذاتها — لكن دون قيد «تحتاج متابعة»، فيشمل
-            // كل مراحل الخطط المحفوظة للاطّلاع فقط.
+            // مصدر واحد: مراحل الخطط المحفوظة لأوامر تنفيذ معتمدة — وهي
+            // المراحل نفسها في شاشة الخطة (ProductionStages). الأسماء القديمة
+            // التي قد تظهر هي مراحل خطط أقدم محفوظة في الجدول نفسه، لا جدول
+            // منفصل. «تحتاج إجراء» والجارية تُشتقان في الذاكرة بتعريفات
+            // شاشة الخطة نفسها.
             allRaw = await (
                 from stage in db.ProductionStages.AsNoTracking()
                 join plan in db.ProductionPlans.AsNoTracking() on stage.PlanId equals plan.PlanId
@@ -742,16 +707,22 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                 select new StageFollowRow
                 {
                     StageId = stage.StageId,
+                    PlanId = plan.PlanId,
                     OrderId = order.ExecutionOrderId,
                     CustomerName = party.PartyName ?? "عميل",
                     StageName = stage.StageName,
+                    SortOrder = stage.SortOrder,
                     Status = stage.Status,
                     QualityStatus = stage.QualityStatus,
                     WorkerName = stage.WorkerName,
                     QualityUserName = stage.QualityUserName,
                     QualityUserId = stage.QualityUserId,
                     WorkerUserId = stage.WorkerUserId,
+                    PlannedStart = stage.PlannedStart,
                     PlannedEnd = stage.PlannedEnd,
+                    ActualStart = stage.ActualStart,
+                    ActualEnd = stage.ActualEnd,
+                    DueDate = order.DueDate,
                     ProductionApprovedAt = stage.ProductionApprovedAt,
                     FactoryApprovedAt = stage.FactoryApprovedAt,
                     ExecutionApprovedBy = stage.ExecutionApprovedBy,
@@ -764,7 +735,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             snapshot.NeedsScript = true;
             return snapshot;
         }
-        snapshot.Rows = raw.Where(row => row.NeedsFollow)
+        snapshot.Rows = allRaw.Where(row => row.NeedsFollow || row.IsRunning)
             .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
             .ThenBy(row => row.OrderId)
             .ToList();
@@ -1044,7 +1015,9 @@ public sealed class StageFollowSnapshot
 public sealed class StageFollowRow
 {
     public int StageId { get; set; }
+    public int PlanId { get; set; }
     public int OrderId { get; set; }
+    public int SortOrder { get; set; }
     public string Number => $"EXE-{OrderId:D5}";
     public string CustomerName { get; set; } = "";
     public string StageName { get; set; } = "";
@@ -1054,7 +1027,11 @@ public sealed class StageFollowRow
     public string? QualityUserName { get; set; }
     public int? QualityUserId { get; set; }
     public int? WorkerUserId { get; set; }
+    public DateTime? PlannedStart { get; set; }
     public DateTime? PlannedEnd { get; set; }
+    public DateTime? ActualStart { get; set; }
+    public DateTime? ActualEnd { get; set; }
+    public DateTime DueDate { get; set; }
     public DateTime? ProductionApprovedAt { get; set; }
     public DateTime? FactoryApprovedAt { get; set; }
     public string? ExecutionApprovedBy { get; set; }
@@ -1063,8 +1040,13 @@ public sealed class StageFollowRow
     public string? LastReturnReason { get; set; }
     public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
     public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null || ExecutionApprovedAt == null);
-    public bool IsLate => PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today && (Status == "Started" || WaitingQuality || WaitingManagers);
-    public bool NeedsFollow => (Status == "Started" && IsLate) || WaitingQuality || WaitingManagers;
+    // تعريفات موحدة مع شاشة الخطة: المتأخرة بادئة تجاوزت نهايتها ولم تنتهِ،
+    // والجارية بادئة غير متأخرة، والمنتظرة منتهية اعتماداتها الأربعة لم تكتمل
+    // مقسومة بمن تبقّى (الجودة و/أو المديرون ومهندس التنفيذ).
+    public bool IsLate => Status == "Started" && PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today;
+    public bool IsRunning => Status == "Started" && !IsLate;
+    public int LateDays => IsLate ? (DateTime.Today - PlannedEnd!.Value.Date).Days : 0;
+    public bool NeedsFollow => IsLate || WaitingQuality || WaitingManagers;
 }
 
 public sealed class StageNameRow

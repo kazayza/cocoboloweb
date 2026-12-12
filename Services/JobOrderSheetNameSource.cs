@@ -48,15 +48,19 @@ public static class JobOrderSheetNameSource
             if (Convert.ToInt32(await exists.ExecuteScalarAsync() ?? 0) == 0) return "";
 
             await using var cmd = connection.CreateCommand();
-            cmd.CommandText = $@"SELECT TOP 1 e.FullName
-FROM dbo.JobOrderEngineers j
-JOIN dbo.Employees e ON e.EmployeeId = j.{column}
-WHERE j.PartyId = @party AND j.{column} IS NOT NULL";
+            cmd.CommandText = $"SELECT TOP 1 {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party AND {column} IS NOT NULL";
             var party = cmd.CreateParameter();
             party.ParameterName = "@party";
             party.Value = partyId;
             cmd.Parameters.Add(party);
-            return (await cmd.ExecuteScalarAsync() as string ?? "").Trim();
+            var seat = await cmd.ExecuteScalarAsync();
+            if (seat == null || seat == DBNull.Value) return "";
+            var employeeId = Convert.ToInt32(seat);
+            // Name through EF: the live Employees key column is EmployeeID and the database
+            // collation is case-sensitive, so a raw join on EmployeeId silently matched nothing.
+            var name = await db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == employeeId).Select(e => e.FullName).FirstOrDefaultAsync();
+            return (name ?? "").Trim();
         }
         catch
         {
@@ -66,47 +70,10 @@ WHERE j.PartyId = @party AND j.{column} IS NOT NULL";
     }
 
     /// <summary>
-    /// Sales: the distinct creators of the customer's sale invoices as full names, joined with "، ".
-    /// Swap point for a stored per-customer field: replace this method's body only.
+    /// Sales name is filled by the builder from the invoice's own EmpId (the client's sales
+    /// employee on that invoice). The old scan of every sale invoice of the customer was one of
+    /// the sheet's slow queries and could name the wrong person, so it is gone.
     /// </summary>
-    private static async Task<string> SalesAsync(db24804Context db, int partyId)
-    {
-        try
-        {
-            var creators = await (
-                from detail in db.TransactionDetails.AsNoTracking()
-                join invoice in db.Transactions.AsNoTracking() on detail.TransactionId equals invoice.TransactionId
-                join product in db.Products.AsNoTracking() on detail.ProductId equals product.ProductId
-                where product.Customer == partyId
-                    && invoice.TransactionType == TransactionTypes.Sale
-                    && (invoice.InvoiceStatus == null || invoice.InvoiceStatus != InvoiceStatuses.Cancelled)
-                select invoice.CreatedBy).Distinct().ToListAsync();
-
-            creators = creators.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct().ToList();
-            if (creators.Count == 0) return "";
-
-            // Only an account linked to an employee names a sales person on paper. An admin login
-            // that is not tied to an employee prints nothing at all.
-            var linked = await db.Users.AsNoTracking()
-                .Where(user => user.Username != null && creators.Contains(user.Username) && user.EmployeeId != null)
-                .Select(user => user.EmployeeId!.Value)
-                .Distinct()
-                .ToListAsync();
-            if (linked.Count == 0) return "";
-
-            var employees = await db.Employees.AsNoTracking()
-                .Where(employee => linked.Contains(employee.EmployeeId))
-                .Select(employee => new { employee.EmployeeId, employee.FullName })
-                .ToListAsync();
-
-            return string.Join("، ", employees
-                .Select(employee => employee.FullName)
-                .Where(name => !string.IsNullOrWhiteSpace(name))
-                .Distinct());
-        }
-        catch
-        {
-            return "";
-        }
-    }
+    private static Task<string> SalesAsync(db24804Context db, int partyId)
+        => Task.FromResult("");
 }

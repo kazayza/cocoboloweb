@@ -1,0 +1,68 @@
+diff --git a/Components/Pages/Production/ProductionPlanPage.razor b/Components/Pages/Production/ProductionPlanPage.razor
+index d74ccf9..84c9d50 100644
+--- a/Components/Pages/Production/ProductionPlanPage.razor
++++ b/Components/Pages/Production/ProductionPlanPage.razor
+@@ -332,7 +332,7 @@ else
+                         <button type="button" class="fpp-fchip @(_stageFilter == "" ? "on" : "")" @onclick="@(() => { _stageFilter = ""; })">الكل (@_stages.Count)</button>
+                         <button type="button" class="fpp-fchip @(_stageFilter == "late" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "late" ? "" : "late"; })">متأخرة (@(_stages.Count(s => StageIsLate(s))))</button>
+                         <button type="button" class="fpp-fchip @(_stageFilter == "unassigned" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "unassigned" ? "" : "unassigned"; })">بدون مسؤول (@(_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName))))</button>
+-                        <button type="button" class="fpp-fchip @(_stageFilter == "approval" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "approval" ? "" : "approval"; })">بانتظار الاعتماد (@(_stages.Count(s => s.Status == "Done" && !FullyClosed(s))))</button>
++                        <button type="button" class="fpp-fchip @(_stageFilter == "approval" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "approval" ? "" : "approval"; })">بانتظار الاعتماد (@(_stages.Count(s => AwaitingApproval(s))))</button>
+                     </div>
+                     @if (_runningCarpentry.Count > 0 && HasCarpentry)
+                     {
+@@ -371,7 +371,14 @@ else
+                                 </div>
+                                 <span class="fpp-status-chips">
+                                     <MudChip T="string" Size="Size.Small" Color="@StageColor(stage.Status)">@StageText(stage.Status)</MudChip>
+-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(stage.QualityStatus == "Approved" ? Color.Success : Color.Default)">@QualityText(stage.QualityStatus)</MudChip>
++                                    @if (FullyClosed(stage))
++                                    {
++                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="fpp-approved-chip">معتمدة</MudChip>
++                                    }
++                                    else if (AwaitingApproval(stage))
++                                    {
++                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="fpp-await-chip">بانتظار الاعتماد</MudChip>
++                                    }
+                                     @if (StageIsLate(stage))
+                                     {
+                                         <MudChip T="string" Size="Size.Small" Color="Color.Error">متأخر عن نهاية المرحلة</MudChip>
+@@ -1661,6 +1668,9 @@ else
+ .fpp-td-sub{display:block;font-size:12px;color:var(--fpp-muted);margin-top:2px}
+ .fpp-unassigned{color:var(--fpp-error);font-weight:700;display:inline-flex;align-items:center;gap:4px}
+ .fpp-status-chips{display:inline-flex;gap:4px;flex-wrap:wrap}
++.fpp-scard-head .mud-chip.mud-chip-outlined{color:var(--fpp-head-text)!important;border-color:color-mix(in srgb,var(--fpp-head-text) 55%,transparent)!important;background:color-mix(in srgb,var(--fpp-head-text) 10%,transparent)}
++.fpp-scard-head .fpp-await-chip{color:var(--gold-light)!important;border-color:color-mix(in srgb,var(--gold) 70%,transparent)!important;background:color-mix(in srgb,var(--gold) 16%,transparent)}
++.fpp-scard-head .fpp-approved-chip{color:var(--mud-palette-success-lighten)!important;border-color:color-mix(in srgb,var(--mud-palette-success) 70%,transparent)!important;background:color-mix(in srgb,var(--mud-palette-success) 18%,transparent)}
+ .fpp-sfoot{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+ .fpp-sfoot .mud-button-root{padding:0 10px}
+ .fpp-gate{display:block;font-size:12px;color:var(--fpp-muted);line-height:1.6;margin:4px 0}
+@@ -1965,7 +1975,7 @@ else
+     {
+         "late" => StageIsLate(stage),
+         "unassigned" => string.IsNullOrWhiteSpace(stage.WorkerName),
+-        "approval" => stage.Status == "Done" && !FullyClosed(stage),
++        "approval" => AwaitingApproval(stage),
+         _ => true
+     };
+     private int GuideStep
+@@ -4624,7 +4634,6 @@ else
+ 
+     private static Color StageColor(string status) => status switch { "Started" => Color.Warning, "Done" => Color.Success, _ => Color.Default };
+     private static string StageText(string status) => status switch { "Started" => "بدأت", "Done" => "انتهت", _ => "لم تبدأ" };
+-    private static string QualityText(string status) => status == "Approved" ? "معتمدة" : "بانتظار الاعتماد";
+     private void Open(int id) => Navigation.NavigateTo($"/factory/production-plans/{id}");
+     private async Task DeliverSample()
+     {
+@@ -4965,6 +4974,11 @@ else
+     private static bool FullyClosed(ProductionStage stage) =>
+         stage.Status == "Done" && QualityOpen(stage) && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue;
+ 
++    // Single definition for the «بانتظار الاعتماد» chip, its filter, and its count:
++    // a finished stage whose four approvals are not yet complete.
++    private static bool AwaitingApproval(ProductionStage stage) =>
++        stage.Status == "Done" && !FullyClosed(stage);
++
+     private static string MeetingScriptHint(Exception ex)
+     {
+         var text = ex.ToString();

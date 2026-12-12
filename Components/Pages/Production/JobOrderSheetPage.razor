@@ -25,6 +25,14 @@
         <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
     </div>
 }
+else if (_denied)
+{
+    <div class="jos-empty">
+        <MudAlert Severity="Severity.Error" Variant="Variant.Filled">
+            طباعة أمر التشغيل لطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
+        </MudAlert>
+    </div>
+}
 else if (_model == null || _model.Pages.Count == 0)
 {
     <div class="jos-empty">
@@ -80,6 +88,54 @@ else
     </div>
 }
 
+@if (_editOpen)
+{
+    <div class="jos-modal-back no-print" @onclick="CloseEdit">
+        <div class="jos-modal" @onclick:stopPropagation="true">
+            <div class="jos-modal-head">
+                <strong>تعديل اختيار المنتجات</strong>
+                @if (!string.IsNullOrWhiteSpace(_invoiceRef))
+                {
+                    <span>@_invoiceRef · @_model?.CustomerName</span>
+                }
+            </div>
+            @if (_editLoading)
+            {
+                <div style="display:flex;justify-content:center;padding:2rem;">
+                    <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                </div>
+            }
+            else if (_editProducts.Count == 0)
+            {
+                <p class="jos-modal-empty">لا توجد منتجات على هذه الفاتورة.</p>
+            }
+            else
+            {
+                <label class="jos-edit-all">
+                    <input type="checkbox" checked="@AllEditChecked" @onchange="ToggleAllEdit" />
+                    <span>تحديد الكل</span>
+                </label>
+                <div class="jos-edit-list">
+                    @foreach (var item in _editProducts)
+                    {
+                        <label class="jos-edit-row">
+                            <input type="checkbox" checked="@item.Checked"
+                                   @onchange="e => item.Checked = e.Value is true" />
+                            <span class="nm">@item.Name</span>
+                            <span class="qt">الكمية: @item.QtyText</span>
+                        </label>
+                    }
+                </div>
+            }
+            <div class="jos-modal-actions">
+                <button type="button" class="jos-btn" @onclick="CloseEdit">إلغاء</button>
+                <button type="button" class="jos-btn gold" disabled="@(!_editProducts.Any(x => x.Checked))"
+                        @onclick="ConfirmEdit">ورقة أمر التشغيل</button>
+            </div>
+        </div>
+    </div>
+}
+
 <style>
     .jos-wrap { background: #EDE7D9; min-height: 100%; padding: 0 0 2rem; }
     .jos-toolbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; background: #fff; border-bottom: 3px solid #D4AF37; padding: .7rem 1rem; box-shadow: 0 2px 10px rgba(10,22,40,.06); }
@@ -98,6 +154,20 @@ else
     .jos-stage { background: #E4DCCB; border-radius: 14px; padding: 1.2rem; display: flex; justify-content: center; overflow: auto; }
     .jos-zoom { zoom: .82; box-shadow: 0 18px 40px rgba(10,22,40,.18); }
     .jos-empty { display: grid; gap: 1rem; justify-items: center; padding: 3rem 1rem; }
+    .jos-modal-back { position: fixed; inset: 0; background: rgba(10,22,40,.55); z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+    .jos-modal { background: #fff; border-radius: 14px; width: min(560px, 100%); max-height: 88vh; overflow: auto; padding: 1.1rem 1.2rem; box-shadow: 0 24px 60px rgba(10,22,40,.35); }
+    .jos-modal-head { display: flex; flex-direction: column; gap: .15rem; color: #0A1628; margin-bottom: .8rem; }
+    .jos-modal-head strong { font-size: 1.05rem; font-weight: 900; }
+    .jos-modal-head span { font-size: .82rem; color: #6B7A90; }
+    .jos-modal-empty { color: #6B7A90; font-size: .9rem; }
+    .jos-edit-all { display: flex; align-items: center; gap: .5rem; font-weight: 800; color: #0A1628; padding: .45rem 0; cursor: pointer; }
+    .jos-edit-list { display: flex; flex-direction: column; gap: .45rem; }
+    .jos-edit-row { display: flex; align-items: center; gap: .6rem; border: 1px solid #E4E9F2; border-radius: 10px; padding: .55rem .8rem; cursor: pointer; color: #0A1628; }
+    .jos-edit-row:hover { border-color: #D4AF37; }
+    .jos-edit-row .nm { flex: 1; font-weight: 700; font-size: .9rem; }
+    .jos-edit-row .qt { font-size: .8rem; color: #6B7A90; white-space: nowrap; }
+    .jos-modal-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+    .jos-modal-actions .jos-btn:disabled { opacity: .45; cursor: not-allowed; }
     .jos-print-only { display: none; }
 
     @@media print {
@@ -115,6 +185,7 @@ else
     [Parameter, SupplyParameterFromQuery(Name = "pdf")] public int? PdfFlag { get; set; }
 
     private bool _loading = true;
+    private bool _denied;
     private SheetModel? _model;
     private SheetModel? _pageModel;
     private int _current;
@@ -123,6 +194,20 @@ else
     private bool _printPending;
     private bool _pdfBusy;
     private string _sheetCss = "";
+    private List<int> _currentProductIds = new();
+    private bool _editOpen;
+    private bool _editLoading;
+    private List<EditProduct> _editProducts = new();
+
+    private sealed class EditProduct
+    {
+        public int ProductId;
+        public string Name = "";
+        public string QtyText = "";
+        public bool Checked;
+    }
+
+    private bool AllEditChecked => _editProducts.Count > 0 && _editProducts.All(x => x.Checked);
 
     protected override void OnInitialized()
     {
@@ -199,12 +284,21 @@ else
 
             _resolvedPartyId = partyId;
 
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            _denied = !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId);
+            if (_denied)
+            {
+                _model = null;
+                return;
+            }
+
             if (ids.Count == 0)
             {
                 _model = null;
                 return;
             }
 
+            _currentProductIds = ids;
             _model = await JobOrderSheetBuilder.BuildAsync(db, SpecService, new JobOrderSheetRequest
             {
                 PartyId = partyId,
@@ -236,20 +330,30 @@ else
             ReceiveAddress = _model.ReceiveAddress,
             ClientNameLatin = _model.ClientNameLatin,
             EngineerName = _model.EngineerName,
+            InvoiceRef = _model.InvoiceRef,
+            Phone = _model.Phone,
+            Address = _model.Address,
+            ApprovalDate = _model.ApprovalDate,
+            DesignName = _model.DesignName,
+            ExecutionName = _model.ExecutionName,
+            SalesName = _model.SalesName,
             Assets = _model.Assets,
             Pages = new List<SheetPage> { _model.Pages[index] }
         };
     }
 
-    private void SelectPage(int index)
+    private async Task SelectPage(int index)
     {
         _current = index;
         BuildPageModel();
+        try { await JS.InvokeVoidAsync("eval", "window.scrollTo({top:0,behavior:'instant'})"); }
+        catch { }
     }
 
     private static string PageLabel(SheetPage page) => page.Kind switch
     {
-        SheetPageKind.Spec => string.IsNullOrWhiteSpace(page.TypeLabel) ? "مواصفات" : page.TypeLabel,
+        SheetPageKind.Index => "الفهرس",
+        SheetPageKind.Spec => string.IsNullOrWhiteSpace(page.TypeLabel) ? "المنتج" : page.TypeLabel,
         SheetPageKind.Images => "صور",
         SheetPageKind.Details => "تفاصيل",
         SheetPageKind.Drawing => string.IsNullOrWhiteSpace(page.DrawingKind) ? "رسم" : page.DrawingKind,
@@ -354,9 +458,67 @@ else
         return found;
     }
 
-    private void EditSelection()
+    /// <summary>
+    /// تعديل الاختيار stays on the sheet: the invoice's products open here with the current
+    /// selection checked; confirming reloads this same sheet with the new selection and
+    /// cancelling leaves the sheet exactly as it was. No trip to the job-orders list.
+    /// </summary>
+    private async Task EditSelection()
     {
+        if (InvoiceId is not int invoiceId || invoiceId <= 0)
+        {
+            var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
+            Navigation.NavigateTo(party > 0 ? $"/production/job-orders?print=1&party={party}" : "/production/job-orders?print=1");
+            return;
+        }
+        _editOpen = true;
+        _editLoading = true;
+        _editProducts = new();
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var rows = await (from d in db.TransactionDetails.AsNoTracking()
+                              join pr in db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
+                              where d.TransactionId == invoiceId
+                              select new { d.ProductId, pr.ProductName, d.Quantity }).ToListAsync();
+            _editProducts = rows
+                .GroupBy(r => r.ProductId)
+                .Select(g => new EditProduct
+                {
+                    ProductId = g.Key,
+                    Name = g.First().ProductName ?? "",
+                    QtyText = g.Sum(r => r.Quantity).ToString("0.###"),
+                    Checked = _currentProductIds.Contains(g.Key)
+                })
+                .ToList();
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تحميل منتجات الفاتورة.", Severity.Error);
+            _editOpen = false;
+        }
+        finally
+        {
+            _editLoading = false;
+        }
+    }
+
+    private void ToggleAllEdit(ChangeEventArgs e)
+    {
+        var on = e.Value is true;
+        foreach (var item in _editProducts) item.Checked = on;
+    }
+
+    private void CloseEdit() => _editOpen = false;
+
+    private void ConfirmEdit()
+    {
+        var chosen = _editProducts.Where(x => x.Checked).Select(x => x.ProductId).ToList();
+        if (chosen.Count == 0 || InvoiceId is not int invoiceId) return;
+        _editOpen = false;
         var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
-        Navigation.NavigateTo(party > 0 ? $"/production/job-orders?print=1&party={party}" : "/production/job-orders?print=1");
+        Navigation.NavigateTo(
+            $"/production/job-order-sheet?invoice={invoiceId}&products={string.Join(",", chosen)}&party={party}",
+            forceLoad: false);
     }
 }
