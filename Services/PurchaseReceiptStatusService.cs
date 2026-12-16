@@ -6,28 +6,53 @@ namespace COCOBOLOERPNEW.Services;
 
 public class PurchaseReceiptStatusService : IPurchaseReceiptStatusService
 {
-    private readonly IDbContextFactory<db24804Context> _factory;
+    /// <summary>طرف المصنع — مورّد فواتير شراء المعرض المباشرة.</summary>
+    public const int FactoryPartyId = 11;
 
-    public PurchaseReceiptStatusService(IDbContextFactory<db24804Context> factory)
+    private readonly IDbContextFactory<db24804Context> _factory;
+    private readonly IHttpContextAccessor _http;
+
+    public PurchaseReceiptStatusService(
+        IDbContextFactory<db24804Context> factory,
+        IHttpContextAccessor http)
     {
         _factory = factory;
+        _http = http;
     }
+
+    // بوابة داخل الخدمة لا في الواجهة فقط: مستخدم مصادَق بلا صلاحية
+    // الاستلامات لا تصله أي صفوف، ومن لا يرى المبالغ تُصفّى عنه خادميًا.
+    // بلا مستخدم HTTP (مهام خلفية) لا حجب، فلا تنكسر الملخصات الداخلية.
+    private bool CurrentUserDenied =>
+        _http.HttpContext?.User is { Identity.IsAuthenticated: true } u
+        && !DeliveryPermissions.CanViewPurchaseReceipts(u);
+
+    private bool CurrentUserCannotSeeAmounts =>
+        _http.HttpContext?.User is { Identity.IsAuthenticated: true } u
+        && !DeliveryPermissions.CanSeePurchaseAmounts(u);
 
     public async Task<List<PurchaseReceiptListDto>> GetFilteredAsync(
         DateTime? dateFrom,
         DateTime? dateTo,
         string dateFilterType,
         string? searchText,
-        string? receiptStatus)
+        string? receiptStatus,
+        int? supplierId = null)
     {
+        if (CurrentUserDenied)
+            return new List<PurchaseReceiptListDto>();
+
         using var db = await _factory.CreateDbContextAsync();
 
         var query = BuildBaseQuery(db);
+        if (supplierId.HasValue)
+            query = query.Where(t => t.PartyId == supplierId.Value);
         query = ApplyDateFilter(query, dateFrom, dateTo, dateFilterType);
 
         var term = string.IsNullOrWhiteSpace(searchText) ? null : searchText.Trim();
 
         var items = await query
+            // الترتيب كما كان حرفيًا: الأبعد استحقاقًا أولًا ثم الأحدث رقمًا
             .OrderByDescending(t => t.DueDate ?? t.TransactionDate)
             .ThenByDescending(t => t.TransactionId)
             .Select(t => new PurchaseReceiptListDto
@@ -57,6 +82,26 @@ public class PurchaseReceiptStatusService : IPurchaseReceiptStatusService
                 : (item.DueDate.Value.Date - DateTime.Today).Days;
         }
 
+        // البحث النصي كان يُستقبل ولا يُستخدم أبدًا في الشاشة القديمة —
+        // الآن: رقم الفاتورة أو مرجعها أو المورّد أو المخزن.
+        if (term != null)
+        {
+            items = items.Where(x =>
+                x.TransactionId.ToString().Contains(term)
+                || (x.ReferenceNumber != null && x.ReferenceNumber.Contains(term))
+                || x.SupplierName.Contains(term)
+                || x.WarehouseName.Contains(term)).ToList();
+        }
+
+        if (CurrentUserCannotSeeAmounts)
+        {
+            foreach (var item in items)
+            {
+                item.GrandTotal = 0;
+                item.PaidAmount = 0;
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(receiptStatus))
             items = items.Where(x => x.ReceiptStatus == receiptStatus).ToList();
 
@@ -68,9 +113,12 @@ public class PurchaseReceiptStatusService : IPurchaseReceiptStatusService
         DateTime? dateTo,
         string dateFilterType,
         string? searchText,
-        string? receiptStatus)
+        string? receiptStatus,
+        int? supplierId = null)
     {
-        var items = await GetFilteredAsync(dateFrom, dateTo, dateFilterType, searchText, receiptStatus);
+        // العدّادات والإجماليات قبل فلتر الحالة حتى تطابق البطاقات الجدول
+        // ولا تنهار عند اختيار حالة — receiptStatus يُتجاهل هنا عمدًا.
+        var items = await GetFilteredAsync(dateFrom, dateTo, dateFilterType, searchText, null, supplierId);
 
         return new PurchaseReceiptSummaryDto
         {

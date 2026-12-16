@@ -19,7 +19,7 @@
 
 <PageTitle>تفاصيل التسليم #@TransactionId</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.Large" Class="mt-4">
+<MudContainer MaxWidth="MaxWidth.False" Class="mt-4 dd-page">
 
     @* ── Header مع زرار رجوع ─────────────────────────────── *@
     <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-3">
@@ -40,14 +40,14 @@
             @if (_canCreateTask && _detail is not null)
             {
                 <MudButton Variant="Variant.Outlined"
-                           Color="Color.Warning"
+                           Color="Color.Default" Class="dd-task-btn"
                            StartIcon="@Icons.Material.Filled.AddTask"
                            OnClick="OpenCreateTaskAsync">تكليف جديد</MudButton>
             }
         </MudStack>
     </MudStack>
 
-    @if (_loading)
+    @if (_loading && _detail is null)
     {
         <MudStack AlignItems="AlignItems.Center" Justify="Justify.Center" Style="min-height:400px;" Spacing="2">
             <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
@@ -62,6 +62,10 @@
     }
     else
     {
+        @if (_refreshing)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Secondary" Class="mb-2" />
+        }
         @* ── Hero Header ────────────────────────────────── *@
         <MudPaper Class="pa-4 mb-3 rounded-lg"
                   Style="background:linear-gradient(135deg,#060C18 0%,#0D1B30 60%,#132A47 100%); color:white; border-bottom:2px solid var(--gold);"
@@ -84,10 +88,16 @@
                 <MudStack AlignItems="AlignItems.End" Spacing="1" Style="margin-inline-start:auto;">
                     <MudChip T="string"
                              Variant="Variant.Filled"
+                             Class="@(_detail.DeliveryStatus == "متأخر" ? "dd-head-chip-late" : "")"
                              Color="@GetChipColor(_detail.DeliveryStatus)"
                              Icon="@GetStatusIcon(_detail.DeliveryStatus)"
                              Size="Size.Large">
                         @_detail.DeliveryStatus
+                        @if (_detail.DaysRemaining.HasValue && _detail.DeliveryStatus != "تم التسليم")
+                        {
+                            var d0 = _detail.DaysRemaining.Value;
+                            <span> — @(d0 < 0 ? $"متأخر {Math.Abs(d0)} يومًا" : $"باقي {d0} يوم")</span>
+                        }
                     </MudChip>
                     @if (_progress?.CompletedBySettlement == true)
                     {
@@ -96,25 +106,53 @@
                             اكتملت بتسوية (ردّ نهائي)
                         </MudChip>
                     }
-                    @if (_detail.DaysRemaining.HasValue && _detail.DeliveryStatus != "تم التسليم")
-                    {
-                        var d = _detail.DaysRemaining.Value;
-                        <MudText Typo="Typo.body2" Style="opacity:.9;">
-                            @(d < 0 ? $"متأخر {Math.Abs(d)} يوم" : $"باقي {d} يوم")
-                        </MudText>
-                    }
                 </MudStack>
             </MudStack>
         </MudPaper>
 
-        @* ── Customer / Salesman / Delivery Person Cards ── *@
+        @* ── طلب تعديل موعد معلّق: قرب الهيدر، بنفس بوابات قسم الطلبات حرفيًا ── *@
+        @if (_pendingSchedRequest is not null && (_canRequestSchedule || _canDecideSchedule || _schedRequests.Count > 0))
+        {
+            <MudPaper Class="pa-3 mb-3 dd-pending" Elevation="0">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap" Spacing="2">
+                    <div>
+                        <MudText Typo="Typo.subtitle1" Style="font-weight:800;">
+                            <MudIcon Icon="@Icons.Material.Filled.HourglassTop" Size="Size.Small" />
+                            طلب تعديل موعد بانتظار البتّ
+                        </MudText>
+                        <MudText Typo="Typo.body2">
+                            طلبه @(_pendingSchedRequest.RequesterName ?? _pendingSchedRequest.RequesterUserName)
+                            بتاريخ @_pendingSchedRequest.CreatedAt.ToString("yyyy/MM/dd HH:mm")
+                            — السبب: @_pendingSchedRequest.Reason
+                            @if (_pendingSchedRequest.ProposedDueDate.HasValue)
+                            {
+                                <span> • التاريخ الكلي المقترح: <b>@_pendingSchedRequest.ProposedDueDate.Value.ToString("yyyy/MM/dd")</b></span>
+                            }
+                        </MudText>
+                    </div>
+                    @if (_canDecideSchedule)
+                    {
+                        <MudStack Row="true" Spacing="1">
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Verified"
+                                       OnClick="@(() => OpenDecideScheduleAsync(_pendingSchedRequest, false))">اعتماد</MudButton>
+                            <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                                       StartIcon="@Icons.Material.Filled.Block"
+                                       OnClick="@(() => OpenDecideScheduleAsync(_pendingSchedRequest, true))">رفض</MudButton>
+                        </MudStack>
+                    }
+                </MudStack>
+            </MudPaper>
+        }
+
+        @* ── Customer / Financial / Responsible Cards ── *@
         <MudGrid Spacing="2" Class="mb-3">
-            <MudItem xs="12" md="4">
-                <MudPaper Class="pa-3" Elevation="1" Style="height:100%;">
+            <MudItem xs="12" md="@(_canSeeAmounts ? 4 : 6)">
+                <MudPaper Class="pa-3 dd-info-card" Elevation="1" Style="height:100%;">
                     <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
                         <MudIcon Icon="@Icons.Material.Filled.Person" Color="Color.Primary" Style="font-size:2rem;" />
                         <div style="flex:1;">
-                            <MudText Typo="Typo.overline" Color="Color.Primary">العميل</MudText>
+                            <MudText Typo="Typo.overline" Class="dd-label">العميل</MudText>
                             <MudText Typo="Typo.h6">@_detail.PartyName</MudText>
                             @if (!string.IsNullOrWhiteSpace(_detail.PartyPhone))
                             {
@@ -138,75 +176,88 @@
                     </MudStack>
                 </MudPaper>
             </MudItem>
-            <MudItem xs="12" md="4">
-                <MudPaper Class="pa-3" Elevation="1" Style="height:100%;">
-                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
-                        <MudIcon Icon="@Icons.Material.Filled.Badge" Color="Color.Secondary" Style="font-size:2rem;" />
-                        <div style="flex:1;">
-                            <MudText Typo="Typo.overline" Color="Color.Secondary">مسئول المبيعات</MudText>
-                            <MudText Typo="Typo.h6">@(_detail.SalesEmployeeName ?? "—")</MudText>
-                        </div>
-                    </MudStack>
-                </MudPaper>
-            </MudItem>
-            <MudItem xs="12" md="4">
-                <MudPaper Class="pa-3" Elevation="1" Style="height:100%;">
-                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Start">
-                        <MudIcon Icon="@Icons.Material.Filled.DeliveryDining" Color="Color.Tertiary" Style="font-size:2rem;" />
-                        <div style="flex:1;">
-                            <MudText Typo="Typo.overline" Color="Color.Tertiary">مسئول التسليم</MudText>
-                            <MudText Typo="Typo.h6">@(_detail.DeliveryEmployeeName ?? "لم يُحدد")</MudText>
-                            @if (_detail.DeliveredAt.HasValue)
-                            {
-                                <MudText Typo="Typo.caption" Color="Color.Success">
-                                    سُلّمت في @_detail.DeliveredAt.Value.ToString("yyyy/MM/dd HH:mm")
-                                </MudText>
+            @if (_canSeeAmounts)
+            {
+                <MudItem xs="12" md="5">
+                    <MudPaper Class="pa-3 dd-info-card" Elevation="1" Style="height:100%;">
+                        <MudText Typo="Typo.overline" Class="dd-label">الملخص المالي</MudText>
+                        <MudStack Spacing="1" Class="mt-1">
+                            <MudStack Row="true" Justify="Justify.SpaceBetween"><span>الإجمالي</span><b>@_detail.GrandTotal.ToString("N2") ج.م</b></MudStack>
+                            <MudStack Row="true" Justify="Justify.SpaceBetween"><span>المدفوع</span><b>@_detail.PaidAmount.ToString("N2") ج.م</b></MudStack>
+                            <MudStack Row="true" Justify="Justify.SpaceBetween"><span>المتبقي</span><b>@_detail.RemainingAmount.ToString("N2") ج.م</b></MudStack>
+                            @{
+                                var paidPctTop = _detail.GrandTotal > 0 ? (double)(_detail.PaidAmount / _detail.GrandTotal * 100) : 0;
                             }
-                        </div>
+                            <MudProgressLinear Value="@paidPctTop" Color="Color.Success" Class="mt-1" />
+                            <MudText Typo="Typo.caption" Class="dd-label">نسبة السداد @paidPctTop.ToString("N0")%</MudText>
+                        </MudStack>
+                    </MudPaper>
+                </MudItem>
+            }
+            <MudItem xs="12" md="@(_canSeeAmounts ? 3 : 6)">
+                <MudPaper Class="pa-3 dd-info-card" Elevation="1" Style="height:100%;">
+                    <MudText Typo="Typo.overline" Class="dd-label">المسؤولون</MudText>
+                    <MudStack Spacing="1" Class="mt-1">
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                            <span class="dd-label">مسئول المبيعات</span><b>@(_detail.SalesEmployeeName ?? "—")</b>
+                        </MudStack>
+                        <MudStack Row="true" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                            <span class="dd-label">مندوب التسليم</span><b>@(_detail.DeliveryEmployeeName ?? "لم يُحدد")</b>
+                        </MudStack>
+                        @if (_detail.DeliveredAt.HasValue)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Success">
+                                سُلّمت في @_detail.DeliveredAt.Value.ToString("yyyy/MM/dd HH:mm")
+                            </MudText>
+                        }
                     </MudStack>
                 </MudPaper>
             </MudItem>
         </MudGrid>
 
         @* ── Products (كروت / جدول) ───────────────────── *@
-        <MudPaper Class="pa-4 mb-3" Elevation="1">
+        <MudPaper Class="pa-4 mb-3 dd-products" Elevation="1">
             <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-3" Wrap="Wrap.Wrap">
                 <MudText Typo="Typo.h6">
                     <MudIcon Icon="@Icons.Material.Filled.Inventory2" /> المنتجات (@_detail.Products.Count)
                 </MudText>
-                <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
-                    <MudButton StartIcon="@Icons.Material.Filled.TableRows"
-                               Variant="@(!_viewCards ? Variant.Filled : Variant.Outlined)"
-                               Color="@(!_viewCards ? Color.Primary : Color.Default)"
-                               OnClick="@(() => _viewCards = false)">جدول</MudButton>
-                    <MudButton StartIcon="@Icons.Material.Filled.GridView"
-                               Variant="@(_viewCards ? Variant.Filled : Variant.Outlined)"
-                               Color="@(_viewCards ? Color.Primary : Color.Default)"
-                               OnClick="@(() => _viewCards = true)">كروت</MudButton>
-                </MudButtonGroup>
+                <div class="dd-view-toggle" role="group" aria-label="طريقة عرض المنتجات">
+                    <button type="button" class="dd-view-btn @(!_viewCards ? "dd-view-active" : "dd-view-idle")"
+                            aria-pressed="@(!_viewCards)" @onclick="() => SetViewCards(false)">
+                        <MudIcon Icon="@Icons.Material.Filled.TableRows" Size="Size.Small" /> جدول
+                    </button>
+                    <button type="button" class="dd-view-btn @(_viewCards ? "dd-view-active" : "dd-view-idle")"
+                            aria-pressed="@(_viewCards)" @onclick="() => SetViewCards(true)">
+                        <MudIcon Icon="@Icons.Material.Filled.GridView" Size="Size.Small" /> كروت مدمجة
+                    </button>
+                </div>
             </MudStack>
 
             @if (_detail.Products.Count == 0)
             {
                 <MudAlert Severity="Severity.Info">لا توجد منتجات</MudAlert>
             }
-            else if (_viewCards)
+            else
             {
+              <div style="@(_viewCards ? null : "display:none;")">
                 <MudGrid Spacing="2">
                     @foreach (var p in _detail.Products)
                     {
-                        <MudItem xs="12" sm="6" md="4">
+                        <MudItem xs="12" sm="6" lg="4">
                             <MudPaper Elevation="2" Class="product-card" Style="overflow:hidden; cursor:pointer;"
                                       @onclick="@(async () => await OpenImagePreview(p))">
-                                <div style="position:relative; width:100%; padding-top:75%; background:#f5f5f5; overflow:hidden;">
+                                <div class="dd-thumb-wrap">
                                     <img src="/api/product-images/@p.ProductId"
                                          alt="@p.ProductName"
                                          loading="lazy"
-                                         onerror="this.onerror=null;this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 75%22><rect fill=%22%23eee%22 width=%22100%22 height=%2275%22/><text x=%2250%22 y=%2240%22 text-anchor=%22middle%22 font-size=%228%22 fill=%22%23999%22>لا توجد صورة</text></svg>';"
-                                         style="position:absolute; top:0; left:0; width:100%; height:100%; object-fit:cover; transition:transform .3s;" />
+                                         class="dd-thumb"
+                                         onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                                    <span class="dd-thumb-fallback" style="display:none;">
+                                        <MudIcon Icon="@Icons.Material.Filled.ImageNotSupported" Size="Size.Small" />
+                                    </span>
                                 </div>
                                 <div style="padding:10px;">
-                                    <MudText Typo="Typo.body1" Style="font-weight:600; min-height:48px;">
+                                    <MudText Typo="Typo.body1" Style="font-weight:700;">
                                         @p.ProductName
                                     </MudText>
                                     <MudStack Row="true" Justify="Justify.SpaceBetween" Class="mt-1">
@@ -215,8 +266,8 @@
                                         </MudChip>
                                         @if (_canSeeAmounts)
                                         {
-                                            <MudText Typo="Typo.body2" Color="Color.Primary" Style="font-weight:700;">
-                                                @p.TotalAmount.ToString("N2") ج
+                                            <MudText Typo="Typo.body2" Style="font-weight:800; color:var(--mud-palette-text-primary);">
+                                                @p.TotalAmount.ToString("N2") ج.م
                                             </MudText>
                                         }
                                     </MudStack>
@@ -239,7 +290,7 @@
                                         </MudText>
                                     }
                                     <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="mt-1">
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">موعد التسليم:</MudText>
+                                        <MudText Typo="Typo.caption" Class="dd-card-label">موعد التسليم:</MudText>
                                         <DeliveryDateChip Date="@p.ScheduledDate"
                                                           IsOverdue="@p.IsScheduleOverdue"
                                                           IsDelivered="@(p.RemainingQty <= DeliveryScheduleResolver.QtyEpsilon)"
@@ -261,8 +312,8 @@
                                     }
                                     @if (_canSeeAmounts && p.UnitPrice.HasValue)
                                     {
-                                        <MudText Typo="Typo.caption" Color="Color.Secondary">
-                                            سعر الوحدة: @p.UnitPrice.Value.ToString("N2") ج
+                                        <MudText Typo="Typo.caption" Class="dd-card-label">
+                                            سعر الوحدة: @p.UnitPrice.Value.ToString("N2") ج.م
                                         </MudText>
                                     }
                                 </div>
@@ -270,9 +321,8 @@
                         </MudItem>
                     }
                 </MudGrid>
-            }
-            else
-            {
+              </div>
+              <div style="@(_viewCards ? "display:none;" : null)">
                 <div class="table-wrap">
                     <MudSimpleTable Dense="true" Hover="true" Striped="true">
                         <thead>
@@ -297,7 +347,21 @@
                                 rowNo++;
                                 <tr>
                                     <td>@rowNo</td>
-                                    <td>@p.ProductName</td>
+                                    <td>
+                                        <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                                            <span class="dd-thumb-wrap dd-thumb-sm">
+                                                <img src="/api/product-images/@p.ProductId" alt="@p.ProductName" loading="lazy" class="dd-thumb"
+                                                     onerror="this.onerror=null;this.style.display='none';this.nextElementSibling.style.display='flex';" />
+                                                <span class="dd-thumb-fallback" style="display:none;"><MudIcon Icon="@Icons.Material.Filled.ImageNotSupported" Size="Size.Small" /></span>
+                                            </span>
+                                            <span>@p.ProductName</span>
+                                            <MudTooltip Text="معاينة صورة المنتج">
+                                                <MudIconButton Icon="@Icons.Material.Filled.Visibility" Size="Size.Small"
+                                                               aria-label="معاينة صورة المنتج"
+                                                               OnClick="@(async () => await OpenImagePreview(p))" />
+                                            </MudTooltip>
+                                        </MudStack>
+                                    </td>
                                     <td>
                                         <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
                                             <DeliveryDateChip Date="@p.ScheduledDate"
@@ -344,6 +408,7 @@
                         </tbody>
                     </MudSimpleTable>
                 </div>
+              </div>
             }
         </MudPaper>
 
@@ -353,12 +418,6 @@
                 <MudText Typo="Typo.h6">
                     <MudIcon Icon="@Icons.Material.Filled.History" /> سجل التسليمات (@(_progress?.Events.Count(e => !e.IsVoided) ?? 0))
                 </MudText>
-                @if (_canConfirmDelivery && _detail.DeliveryStatus != "تم التسليم" && _detail.DeliveryStatus != "مرتجع")
-                {
-                    <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
-                               StartIcon="@Icons.Material.Filled.AddCircle"
-                               OnClick="OpenRecordDeliveryAsync">تسجيل تسليمة جديدة</MudButton>
-                }
             </MudStack>
             @if (_progress is null || _progress.Events.Count == 0)
             {
@@ -459,7 +518,7 @@
                                             @foreach (var mc in ev.ModificationCharges)
                                             {
                                                 <MudChip T="string" Size="Size.Small" Color="Color.Secondary" Variant="Variant.Outlined">
-                                                    💰 رسوم تعديل: @mc.StatusName@(_canSeeAmounts ? (mc.ChargeAmount.HasValue ? $" — {mc.ChargeAmount.Value:N2} ج" : " — بلا مبلغ بعد") : "")
+                                                    💰 رسوم تعديل: @mc.StatusName@(_canSeeAmounts ? (mc.ChargeAmount.HasValue ? $" — {mc.ChargeAmount.Value:N2} ج.م" : " — بلا مبلغ بعد") : "")
                                                 </MudChip>
                                             }
                                         </MudStack>
@@ -490,55 +549,6 @@
             }
         </MudPaper>
 
-        @* ── Financial Summary (مخفي عن User) ───────────── *@
-        @if (_canSeeAmounts)
-        {
-            <MudPaper Class="pa-4 mb-3" Elevation="1">
-                <MudText Typo="Typo.h6" Class="mb-3">
-                    <MudIcon Icon="@Icons.Material.Filled.AccountBalance" /> الملخص المالي
-                </MudText>
-                <MudGrid>
-                    <MudItem xs="6" md="3">
-                        <MudPaper Class="pa-3 text-center" Elevation="0" Style="background:rgba(33,150,243,.10);">
-                            <MudText Typo="Typo.caption">الإجمالي</MudText>
-                            <MudText Typo="Typo.h5" Color="Color.Primary">@_detail.GrandTotal.ToString("N2")</MudText>
-                            <MudText Typo="Typo.caption">ج.م</MudText>
-                        </MudPaper>
-                    </MudItem>
-                    <MudItem xs="6" md="3">
-                        <MudPaper Class="pa-3 text-center" Elevation="0" Style="background:rgba(76,175,80,.12);">
-                            <MudText Typo="Typo.caption">المدفوع</MudText>
-                            <MudText Typo="Typo.h5" Color="Color.Success">@_detail.PaidAmount.ToString("N2")</MudText>
-                            <MudText Typo="Typo.caption">ج.م</MudText>
-                        </MudPaper>
-                    </MudItem>
-                    <MudItem xs="6" md="3">
-                        <MudPaper Class="pa-3 text-center" Elevation="0"
-                                  Style="@($"background:{(_detail.RemainingAmount > 0 ? "rgba(244,67,54,.12)" : "rgba(76,175,80,.12)")};")">
-                            <MudText Typo="Typo.caption">المتبقي</MudText>
-                            <MudText Typo="Typo.h5"
-                                     Color="@(_detail.RemainingAmount > 0 ? Color.Error : Color.Success)">
-                                @_detail.RemainingAmount.ToString("N2")
-                            </MudText>
-                            <MudText Typo="Typo.caption">ج.م</MudText>
-                        </MudPaper>
-                    </MudItem>
-                    <MudItem xs="6" md="3">
-                        <MudPaper Class="pa-3 text-center" Elevation="0" Style="background:rgba(255,152,0,.12);">
-                            <MudText Typo="Typo.caption">نسبة السداد</MudText>
-                            @{
-                                var paidPct = _detail.GrandTotal > 0
-                                    ? (decimal)(_detail.PaidAmount / _detail.GrandTotal * 100)
-                                    : 0m;
-                            }
-                            <MudText Typo="Typo.h5" Color="Color.Warning">@paidPct.ToString("N0")%</MudText>
-                            <MudProgressLinear Value="@((double)paidPct)" Color="Color.Warning" Class="mt-1" />
-                        </MudPaper>
-                    </MudItem>
-                </MudGrid>
-            </MudPaper>
-        }
-
         @* ── قاعدة المبالغ المتبقية ────────────────────── *@
         @if (_detail.DeliveryStatus != "تم التسليم" && _remaining > 0)
         {
@@ -546,10 +556,10 @@
             {
                 <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-3">
                     <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
-                        <span>⚠️ يوجد مبلغ متبقٍ @(_remaining.ToString("N2")) ج — تسليمك يتم بموافقتك ويتوثق في السجل.</span>
+                        <span>⚠️ يوجد مبلغ متبقٍ @(_remaining.ToString("N2")) ج.م — تسليمك يتم بموافقتك ويتوثق في السجل.</span>
                         @if (_permState is { HasPendingRequest: true })
                         {
-                            <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
+                            <MudButton Variant="Variant.Outlined" Color="Color.Success" Size="Size.Small" Class="dd-grant-btn"
                                        StartIcon="@Icons.Material.Filled.Verified"
                                        OnClick="GrantPermissionAsync">منح إذن التسليم (طلب @(_permState.RequestedBy))</MudButton>
                         }
@@ -626,9 +636,12 @@
                                 <span style="margin-inline-start:auto;"></span>
                                 @if (r.Status == DeliveryScheduleRequestStatuses.Pending && _canDecideSchedule)
                                 {
-                                    <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
-                                               StartIcon="@Icons.Material.Filled.FactCheck"
-                                               OnClick="@(() => OpenDecideScheduleAsync(r))">اعتماد / رفض</MudButton>
+<MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
+                                               StartIcon="@Icons.Material.Filled.Verified"
+                                               OnClick="@(() => OpenDecideScheduleAsync(r, false))">اعتماد</MudButton>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
+                                               StartIcon="@Icons.Material.Filled.Block"
+                                               OnClick="@(() => OpenDecideScheduleAsync(r, true))">رفض</MudButton>
                                 }
                                 @if (r.Status == DeliveryScheduleRequestStatuses.Pending
                                      && string.Equals(r.RequesterUserName, _currentUserName, StringComparison.OrdinalIgnoreCase))
@@ -648,17 +661,21 @@
                             @if (r.Lines.Count > 0)
                             {
                                 <MudStack Spacing="0" Class="mt-1">
-                                    @foreach (var l in r.Lines)
+                                    @foreach (var g in r.Lines.GroupBy(l => (l.ProposedIsCustom, l.ProposedDate)))
                                     {
                                         <MudText Typo="Typo.body2">
-                                            • @l.ProductName —
-                                            @if (l.ProposedIsCustom && l.ProposedDate.HasValue)
+                                            • @(g.Count() == r.Lines.Count && g.Count() > 1 ? $"كل المنتجات ({g.Count()})" : g.Count() > 1 ? $"{g.Count()} منتجات" : g.First().ProductName) —
+                                            @if (g.Key.ProposedIsCustom && g.Key.ProposedDate.HasValue)
                                             {
-                                                <span>موعد خاص: <b>@l.ProposedDate.Value.ToString("yyyy/MM/dd")</b></span>
+                                                <span>موعد خاص: <b>@g.Key.ProposedDate.Value.ToString("yyyy/MM/dd")</b></span>
                                             }
                                             else
                                             {
                                                 <span>اتباع تاريخ الفاتورة</span>
+                                            }
+                                            @if (g.Count() > 1)
+                                            {
+                                                <span class="dd-sched-names">(@string.Join("، ", g.Select(x => x.ProductName)))</span>
                                             }
                                         </MudText>
                                     }
@@ -697,10 +714,11 @@
                 <MudForm @ref="_form" Model="@_model">
                     <MudGrid Spacing="2">
                         <MudItem xs="12" md="6">
+                            <div class="dd-field-label">الحالة</div>
+                            <div class="dd-field-box">
                             <MudSelect T="string"
                                        @bind-Value="_model.Status"
-                                       Label="الحالة"
-                                       Variant="Variant.Outlined"
+                                       Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field"
                                        Required="true"
                                        Disabled="@(!_canEditFull)"
                                        AdornmentIcon="@GetStatusIcon(_model.Status)"
@@ -709,27 +727,36 @@
                                 <MudSelectItem T="string" Value='"متأخر"'>متأخر</MudSelectItem>
                                 <MudSelectItem T="string" Value='"مرتجع"'>مرتجع</MudSelectItem>
                             </MudSelect>
+                            <MudIcon Icon="@Icons.Material.Filled.KeyboardArrowDown" Class="dd-select-chevron" aria-hidden="true" />
+                            </div>
                         </MudItem>
                         <MudItem xs="12" md="6">
+                            <div class="dd-field-label">مندوب التسليم</div>
+                            <div class="dd-field-box">
                             <MudAutocomplete T="EmployeeLookupDto"
                                              @bind-Value="_selectedEmployee"
                                              SearchFunc="SearchEmployeesAsync"
                                              ToStringFunc="@(e => e?.FullName ?? "")"
-                                             Label="مسئول التسليم"
-                                             Variant="Variant.Outlined"
+                                             Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field"
                                              Clearable="true"
                                              Disabled="@(!_canEditFull)"
                                              AdornmentIcon="@Icons.Material.Filled.DeliveryDining"
                                              Adornment="Adornment.Start" />
+                            <MudIcon Icon="@Icons.Material.Filled.KeyboardArrowDown" Class="dd-select-chevron" aria-hidden="true" />
+                            </div>
                         </MudItem>
                         <MudItem xs="12">
+                            <div class="dd-field-label">ملاحظات التسليم</div>
+                            <div class="dd-field-box dd-field-box-notes">
                             <MudTextField T="string"
                                           @bind-Value="_model.Notes"
-                                          Label="ملاحظات التسليم"
-                                          Variant="Variant.Outlined"
+                                          Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field"
+                                          Placeholder="اكتب ملاحظة..."
                                           Lines="3"
                                           MaxLength="500"
-                                          Counter="500" />
+                                          Immediate="true" />
+                            </div>
+                            <div class="dd-notes-counter" dir="ltr">@(_model.Notes?.Length ?? 0) / 500</div>
                         </MudItem>
                     </MudGrid>
 
@@ -752,39 +779,36 @@
                                 حفظ التعديلات
                             </MudButton>
                         }
-                        @if (_canConfirmDelivery && _detail.DeliveryStatus != "تم التسليم" && _detail.DeliveryStatus != "مرتجع")
-                        {
-                            <MudButton Variant="Variant.Filled"
-                                       Color="Color.Success"
-                                       Size="Size.Large"
-                                       StartIcon="@Icons.Material.Filled.LocalShipping"
-                                       OnClick="OpenRecordDeliveryAsync"
-                                       Disabled="_saving">
-                                تسجيل تسليمة
-                            </MudButton>
-                        }
                     </MudStack>
                 </MudForm>
             }
         </MudPaper>
     }
 
-    @* ── شريط التسليم الثابت (موبايل فقط) ── *@
-    @if (_detail is not null && !_loading && _canConfirmDelivery && _detail.DeliveryStatus != "تم التسليم" && _detail.DeliveryStatus != "مرتجع")
+    @* ── شريط الإجراء الرئيسي الثابت — نفس بوابات التسجيل والطباعة والمبالغ حرفيًا ── *@
+    @if (_detail is not null && _canConfirmDelivery && _detail.DeliveryStatus != "تم التسليم" && _detail.DeliveryStatus != "مرتجع")
     {
         <div class="dl-sticky-bar">
             <div class="dl-sticky-info">
                 <span class="dl-sticky-title">فاتورة #@_detail.TransactionId</span>
-                <span class="dl-sticky-sub">@_detail.PartyName</span>
+                <span class="dl-sticky-sub">@_detail.PartyName@(_canSeeAmounts ? $" • المتبقي {_detail.RemainingAmount:N2} ج.م" : "")</span>
             </div>
-            <MudButton Variant="Variant.Filled" Color="Color.Success"
-                       StartIcon="@Icons.Material.Filled.LocalShipping"
-                       OnClick="OpenRecordDeliveryAsync">تسجيل تسليمة</MudButton>
+            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                @if (_canPrint)
+                {
+                    <MudButton Variant="Variant.Outlined" Class="dl-sticky-print"
+                               StartIcon="@Icons.Material.Filled.Print"
+                               OnClick="PrintAsync">طباعة إذن التسليم</MudButton>
+                }
+                <MudButton Variant="Variant.Filled" Class="dl-sticky-primary"
+                           StartIcon="@Icons.Material.Filled.LocalShipping"
+                           OnClick="OpenRecordDeliveryAsync" Disabled="_saving">تسجيل تسليمة</MudButton>
+            </MudStack>
         </div>
     }
 
     @* ── ورقة طباعة إذن التسليم الشامل (بدون أسعار — تظهر في الطباعة فقط) ── *@
-    @if (_detail is not null && !_loading && _eventPermit is null)
+    @if (_detail is not null && _eventPermit is null)
     {
         <div class="dl-print-sheet">
             <div class="dlp-title">إذن تسليم</div>
@@ -915,6 +939,126 @@
 </MudContainer>
 
 <style>
+    .dd-page {
+        width: 100%; max-width: none;
+        padding-inline: clamp(12px, 2vw, 32px);
+        padding-bottom: 16px;
+    }
+    .dd-label { color: var(--mud-palette-text-secondary) !important; font-weight: 800; }
+    .dd-info-card { border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 14px); }
+    .dd-pending { background: var(--gold-subtle); border: 1px solid var(--gold-border); border-inline-start: 4px solid var(--gold); border-radius: var(--radius-lg, 14px); color: var(--mud-palette-text-primary); }
+    .dd-products .table-wrap thead th { background: var(--mud-palette-drawer-background) !important; color: #fff !important; font-weight: 800; white-space: nowrap; }
+    .dd-thumb-wrap { display: inline-flex; width: 64px; height: 64px; flex: 0 0 64px; align-items: center; justify-content: center; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; overflow: hidden; margin: 10px 10px 0; }
+    .dd-thumb-sm { width: 44px; height: 44px; flex-basis: 44px; margin: 0; border-radius: 10px; }
+    .dd-thumb { width: 100%; height: 100%; object-fit: cover; }
+    .dd-thumb-fallback { align-items: center; justify-content: center; width: 100%; height: 100%; color: var(--mud-palette-text-secondary); }
+    .product-card { display: flex; align-items: flex-start; }
+    .product-card > div:last-child { flex: 1; min-width: 0; }
+    .dd-field-label { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); margin-bottom: 6px; }
+    .dd-field-box { min-height: 48px; display: flex; align-items: center; padding: 0 12px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; }
+    .dd-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .dd-field-box-notes { align-items: stretch; padding-top: 6px; padding-bottom: 6px; }
+    ::deep .bare-field { flex: 1; }
+    ::deep .bare-field .mud-input-control { margin: 0; }
+    ::deep .bare-field .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .bare-field .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
+    ::deep .bare-field .mud-input-underline:before, ::deep .bare-field .mud-input-underline:after { display: none; }
+    ::deep .bare-field .mud-input-adornment .mud-icon-root { color: var(--gold); }
+    .dl-sticky-bar {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        position: sticky; bottom: 0; z-index: 60;
+        margin-top: 12px;
+        padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+        background: var(--mud-palette-drawer-background);
+        color: #fff;
+        box-shadow: 0 -4px 18px rgba(2, 6, 23, .25);
+        border-top: 2px solid var(--gold);
+    }
+    .dl-sticky-info { display: flex; flex-direction: column; min-width: 0; }
+    .dl-sticky-title { font-weight: 800; font-size: .9rem; color: #fff; }
+    .dl-sticky-sub { font-size: .78rem; color: rgba(255,255,255,.85); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dl-sticky-primary { background: linear-gradient(135deg, var(--gold), var(--gold-dark)) !important; color: var(--mud-palette-drawer-background) !important; font-weight: 800; border-radius: 12px; min-height: 44px; }
+    .dl-sticky-print { color: #fff !important; border-color: rgba(255,255,255,.55) !important; border-radius: 12px; min-height: 44px; }
+
+
+    /* ── مطابقة صورة التصميم: شارات فاتحة بنص داكن مقروء ── */
+    .dd-page .mud-chip.mud-chip-filled.mud-chip-color-warning {
+        background: color-mix(in srgb, var(--mud-palette-warning) 20%, var(--mud-palette-surface)) !important;
+        color: color-mix(in srgb, var(--mud-palette-warning) 52%, var(--mud-palette-text-primary)) !important;
+    }
+    .dd-page .mud-chip.mud-chip-filled.mud-chip-color-error {
+        background: color-mix(in srgb, var(--mud-palette-error) 16%, var(--mud-palette-surface)) !important;
+        color: color-mix(in srgb, var(--mud-palette-error) 62%, var(--mud-palette-text-primary)) !important;
+    }
+    .dd-page .mud-chip.mud-chip-filled.mud-chip-color-success {
+        background: color-mix(in srgb, var(--mud-palette-success) 18%, var(--mud-palette-surface)) !important;
+        color: color-mix(in srgb, var(--mud-palette-success) 55%, var(--mud-palette-text-primary)) !important;
+    }
+    .dd-page .mud-chip.mud-chip-filled.mud-chip-color-info {
+        background: color-mix(in srgb, var(--mud-palette-info) 16%, var(--mud-palette-surface)) !important;
+        color: color-mix(in srgb, var(--mud-palette-info) 60%, var(--mud-palette-text-primary)) !important;
+        cursor: default;
+    }
+    .dd-page .mud-chip.mud-chip-outlined.mud-chip-color-warning {
+        color: color-mix(in srgb, var(--mud-palette-warning) 52%, var(--mud-palette-text-primary)) !important;
+        border-color: color-mix(in srgb, var(--mud-palette-warning) 55%, var(--mud-palette-surface)) !important;
+    }
+    /* شارة التأخير في الهيدر: أحمر عميق بنص أبيض كما في الصورة */
+    .dd-page .mud-chip.dd-head-chip-late {
+        background: color-mix(in srgb, var(--mud-palette-error) 80%, #000) !important;
+        color: #fff !important;
+    }
+    .dd-page .mud-chip.dd-head-chip-late .mud-icon-root { color: #fff !important; }
+    /* نصوص دلالية صغيرة مقروءة على الأبيض */
+    .dd-page .mud-warning-text { color: color-mix(in srgb, var(--mud-palette-warning) 52%, var(--mud-palette-text-primary)) !important; }
+    .dd-page .mud-error-text { color: color-mix(in srgb, var(--mud-palette-error) 68%, var(--mud-palette-text-primary)) !important; }
+    .dd-page .mud-success-text { color: color-mix(in srgb, var(--mud-palette-success) 58%, var(--mud-palette-text-primary)) !important; }
+    .dd-page .mud-info-text { color: color-mix(in srgb, var(--mud-palette-info) 62%, var(--mud-palette-text-primary)) !important; }
+    .dd-card-label { color: var(--mud-palette-text-secondary) !important; font-weight: 700; }
+    .dd-task-btn { color: var(--mud-palette-text-primary) !important; border-color: var(--gold-dark) !important; font-weight: 700; }
+    .dd-task-btn .mud-icon-root { color: var(--gold-dark) !important; }
+
+    /* ── مبدّل جدول/كروت: النشط داكن مملوء كما في الصورة ── */
+    .dd-view-toggle .dd-view-active {
+        background: var(--mud-palette-drawer-background) !important;
+        color: #fff !important; font-weight: 800;
+    }
+    .dd-view-toggle .dd-view-active .mud-icon-root { color: var(--gold) !important; }
+    .dd-view-toggle .dd-view-idle {
+        background: var(--mud-palette-surface) !important;
+        color: var(--mud-palette-text-primary) !important;
+    }
+
+    /* ── سهم القائمة وعدّاد الملاحظات ── */
+    .dd-field-box { position: relative; }
+    .dd-select-chevron {
+        position: absolute; inset-inline-end: 10px; top: 50%; transform: translateY(-50%);
+        color: var(--mud-palette-text-secondary); pointer-events: none;
+    }
+    .dd-field-box ::deep .bare-field .mud-input-slot { padding-inline-end: 30px; }
+    .dd-notes-counter {
+        text-align: left; font-size: .75rem; margin-top: 4px;
+        color: var(--mud-palette-text-secondary);
+    }
+
+    /* العرض الضيق: مساحة لزر زكي العائم فلا يحجب نص الشريط */
+    @@media (max-width: 959.95px) {
+        .dl-sticky-bar { padding-inline-start: 96px; }
+        .dl-sticky-sub { display: none; }
+    }
+
+    /* ── إنهاء الفروق: مبدّل أصلي فوري، ذهبي مقروء، شريط لا يزاحمه زكي ── */
+    .dd-view-toggle { display: inline-flex; border: 1px solid var(--mud-palette-divider); border-radius: 10px; overflow: hidden; }
+    .dd-view-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 14px;
+        border: 0; cursor: pointer; font: inherit; font-size: .85rem; background: var(--mud-palette-surface);
+        color: var(--mud-palette-text-primary); }
+    .dd-view-btn:focus-visible { outline: 2px solid var(--gold-dark); outline-offset: -2px; }
+    .dd-page .dd-card-label { color: var(--mud-palette-text-secondary) !important; font-weight: 800; }
+    .dd-page .dd-task-btn, .dd-page .dd-task-btn .mud-button-label { color: var(--mud-palette-text-primary) !important; font-weight: 800; }
+    .dd-page .dd-task-btn .mud-icon-root { color: color-mix(in srgb, var(--gold-dark) 72%, var(--mud-palette-text-primary)) !important; }
+    .dd-grant-btn { font-weight: 800; background: var(--mud-palette-surface); }
+    .dd-sched-names { color: var(--mud-palette-text-secondary); font-size: .82rem; }
+    .dl-sticky-bar { bottom: 12px; border-radius: 14px; padding-inline-start: 96px; }
     .product-card { transition: transform .2s, box-shadow .2s; }
     .product-card:hover { transform: translateY(-4px); box-shadow: 0 6px 16px rgba(0,0,0,.15); }
     .product-card:hover img { transform: scale(1.05); }
@@ -923,22 +1067,6 @@
     .table-wrap { overflow-x: auto; }
     .table-wrap table { min-width: 420px; }
 
-    /* شريط التأكيد الثابت — موبايل فقط */
-    .dl-sticky-bar { display: none; }
-    @@media (max-width: 960px) {
-        .dl-sticky-bar {
-            display: flex; align-items: center; justify-content: space-between; gap: 10px;
-            position: fixed; bottom: 0; right: 0; left: 0; z-index: 60;
-            padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
-            background: var(--mud-palette-surface);
-            box-shadow: 0 -4px 18px rgba(2, 6, 23, .18);
-            border-top: 2px solid var(--gold);
-        }
-        .dl-sticky-info { display: flex; flex-direction: column; min-width: 0; }
-        .dl-sticky-title { font-weight: 800; font-size: .9rem; color: var(--mud-palette-primary); }
-        .dl-sticky-sub { font-size: .78rem; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .mud-container { padding-bottom: 84px; }
-    }
 
     /* ── ورقة إذن التسليم (طباعة فقط) ── */
     .dl-print-sheet { display: none; }
@@ -987,6 +1115,7 @@
     private DeliveryEventPermitDto? _eventPermit;   // إذن الدفعة الجاهز للطباعة (يُصفَّر عند طباعة الإذن الشامل)
     private MudForm?           _form;
     private bool               _loading = true;
+    private bool               _refreshing = false;
     private bool               _saving  = false;
 
     private List<EmployeeLookupDto> _employees = new();
@@ -1002,6 +1131,7 @@
     private bool   _canCreateTask;
     private bool   _canOverride;
     private bool   _viewCards = false;   // الافتراضي: عرض الجدول — الكروت هي الخيار الثانوي
+    private void SetViewCards(bool cards) { if (_viewCards != cards) { _viewCards = cards; StateHasChanged(); } }
     private decimal _remaining;
     private string _currentUserName = "system";
     private DeliveryPermissionStateDto? _permState;
@@ -1030,11 +1160,11 @@
         // لو الـ TransactionId اتغير من URL
         if (!_loading && _detail is not null && _detail.TransactionId != TransactionId)
         {
-            _loading = true;
+            _refreshing = true;
             await Task.WhenAll(SafeLoadDetailAsync(), SafeLoadProgressAsync());
             await LoadScheduleRequestsAsync();
             if (_detail is not null) BindFromDetail();
-            _loading = false;
+            _refreshing = false;
         }
     }
 
@@ -1199,11 +1329,12 @@
             await ReloadAllAsync();
     }
 
-    private async Task OpenDecideScheduleAsync(ScheduleChangeRequestDto r)
+    private async Task OpenDecideScheduleAsync(ScheduleChangeRequestDto r, bool startWithReject)
     {
         var parameters = new DialogParameters<DecideScheduleChangeDialog>
         {
-            { x => x.RequestId, r.Id }
+            { x => x.RequestId, r.Id },
+            { x => x.StartWithReject, startWithReject }
         };
         var options = new DialogOptions
         {
@@ -1212,7 +1343,7 @@
             CloseOnEscapeKey = true,
             BackdropClick = false
         };
-        var dialog = await DialogService.ShowAsync<DecideScheduleChangeDialog>("اعتماد طلب تعديل مواعيد", parameters, options);
+        var dialog = await DialogService.ShowAsync<DecideScheduleChangeDialog>(startWithReject ? "رفض طلب تعديل مواعيد" : "اعتماد طلب تعديل مواعيد", parameters, options);
         var result = await dialog.Result;
         if (result is not null && !result.Canceled && result.Data is true)
             await ReloadAllAsync();
@@ -1259,7 +1390,10 @@
             DeliveredAt = _detail.DeliveredAt ?? DateTime.Today
         };
         _selectedEmployee = _employees.FirstOrDefault(e => e.EmployeeId == _detail.DeliveryEmployeeId)
-                         ?? _employees.FirstOrDefault(e => e.FullName == _detail.DeliveryEmployeeName);
+                         ?? _employees.FirstOrDefault(e => e.FullName == _detail.DeliveryEmployeeName)
+                         ?? (!string.IsNullOrWhiteSpace(_detail.DeliveryEmployeeName)
+                                ? new EmployeeLookupDto { EmployeeId = _detail.DeliveryEmployeeId ?? 0, FullName = _detail.DeliveryEmployeeName }
+                                : null);
     }
 
     private void ResetForm() => BindFromDetail();

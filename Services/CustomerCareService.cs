@@ -112,12 +112,12 @@ public class CustomerCareService : ICustomerCareService
                                 where d.DeliveredAt.HasValue
                                       && d.DeliveredAt >= fromDate
                                       && (!hasTo || d.DeliveredAt < toEx)
-                                      && !excludedB2bPartyIds.Contains(d.PartyId)
+                                      && !(d.PartyId.HasValue && excludedB2bPartyIds.Contains(d.PartyId.Value))
                                 orderby d.DeliveredAt descending
                                 select new
                                 {
                                     d.TransactionId,
-                                    d.PartyId,
+                                    PartyId = d.PartyId ?? 0,
                                     d.PartyName,
                                     d.DeliveredAt
                                 }).Take(400).ToListAsync();
@@ -158,12 +158,12 @@ public class CustomerCareService : ICustomerCareService
                                          && t.DeliveryStatus != "مرتجع"
                                          && t.TransactionDate >= fromDate
                                          && (!hasTo || t.TransactionDate < toEx)
-                                         && !excludedB2bPartyIds.Contains(t.PartyId)
+                                         && !(t.PartyId.HasValue && excludedB2bPartyIds.Contains(t.PartyId.Value))
                                    orderby t.TransactionDate descending
                                    select new
                                    {
                                        t.TransactionId,
-                                       t.PartyId,
+                                       PartyId = t.PartyId ?? 0,
                                        t.PartyName,
                                        t.TransactionDate,
                                        t.DeliveryStatus

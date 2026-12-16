@@ -27,13 +27,13 @@ public static class DeliveryScheduleResolver
     /// هامش الأيام ولا يسبق تاريخ الفاتورة — نفس دلالات MaskValues حرفيًا.
     /// </summary>
     public static DateTime? DisplayDate(
-        DateTime? effectiveDate, DateTime transactionDate, bool seesRealDate, int bufferDays)
+        DateTime? effectiveDate, DateTime? transactionDate, bool seesRealDate, int bufferDays)
     {
         if (effectiveDate == null) return null;
         if (seesRealDate) return effectiveDate.Value.Date;
 
         var shown = effectiveDate.Value.Date.AddDays(-bufferDays);
-        var floor = transactionDate.Date;
+        var floor = transactionDate?.Date ?? DateTime.MinValue;
         if (shown < floor) shown = floor;   // المعروض لا يسبق تاريخ الفاتورة
         return shown;
     }

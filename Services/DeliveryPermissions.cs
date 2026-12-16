@@ -181,6 +181,91 @@ public static class DeliveryPermissions
             || user.HasClaim("Permission", PermPurchaseInvoiceView)
             || IsSupplyCrew(user));
 
+    // ════════════════════════════════════════════════════════
+    //   استلامات شراء المصنع (فواتير شراء المعرض المباشرة من المصنع —
+    //   ليست المرآة ولا شراء الخامات المحجوب) — نفس بوابات الشاشة
+    //   القديمة حرفيًا بلا أي توسيع، صارت هنا مرجعًا واحدًا للواجهة والخدمات.
+    // ════════════════════════════════════════════════════════
+
+    public const string PermPurchaseReceiptView = "frm_PurchaseReceiptStatus:View";
+    public const string PermPurchaseReceiptEdit = "frm_PurchaseReceiptStatus:Edit";
+
+    /// <summary>دخول تبويب استلامات شراء المصنع.</summary>
+    public static bool CanViewPurchaseReceipts(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true &&
+        (user.IsInRole(RoleAdmin)
+         || user.IsInRole(RoleGeneralManager)
+         || user.IsInRole("AccountManager")
+         || user.IsInRole(RoleSales)
+         || user.IsInRole(RoleUser)
+         || user.IsInRole("factory")
+         || user.IsInRole(RoleProductionManager)
+         || user.IsInRole(RoleFactoryManager)
+         || user.HasClaim("Permission", PermPurchaseReceiptView)
+         || user.HasClaim("Permission", PermPurchaseInvoiceView));
+
+    /// <summary>مبالغ شراء المصنع: الإدارة والحسابات والمصنع فقط.</summary>
+    public static bool CanSeePurchaseAmounts(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole("AccountManager")
+        || user.IsInRole("factory")
+        || user.IsInRole(RoleProductionManager)
+        || user.IsInRole(RoleFactoryManager)
+        || user.HasClaim("Permission", PermPurchaseInvoiceView);
+
+    /// <summary>
+    /// تأكيد استلام شراء المصنع: دائرة الشاشة القديمة، مضافًا إليها حامل
+    /// صلاحية فواتير الشراء لأنه يؤكد اليوم فعلًا من شاشة مشتريات المصنع —
+    /// فلا تضييق لكسر مسار قائم ولا توسيع عن مجموع السطحين الحاليين.
+    /// </summary>
+    public static bool CanConfirmPurchaseReceipt(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true &&
+        (user.IsInRole(RoleAdmin)
+         || user.IsInRole(RoleGeneralManager)
+         || user.IsInRole("factory")
+         || user.IsInRole(RoleProductionManager)
+         || user.IsInRole(RoleFactoryManager)
+         || user.HasClaim("Permission", PermPurchaseReceiptEdit)
+         || user.HasClaim("Permission", PermPurchaseInvoiceView));
+
+    /// <summary>
+    /// تأكيد استلام شراء المصنع من تبويب الاستلامات المدمج — حرفيًا كما كانت
+    /// الشاشة القديمة: دخول التبويب أولًا، ثم دور مؤكِّد أو صلاحية التعديل.
+    /// فحامل التعديل وحده لا يدخل ولا يؤكد، وحامل صلاحية فواتير الشراء وحده
+    /// لا يؤكد من هنا.
+    /// </summary>
+    public static bool CanConfirmPurchaseReceiptStrict(ClaimsPrincipal user) =>
+        CanViewPurchaseReceipts(user) &&
+        (user.IsInRole(RoleAdmin)
+         || user.IsInRole(RoleGeneralManager)
+         || user.IsInRole("factory")
+         || user.IsInRole(RoleProductionManager)
+         || user.IsInRole(RoleFactoryManager)
+         || user.HasClaim("Permission", PermPurchaseReceiptEdit));
+
+    /// <summary>
+    /// بوابة خدمة استلام فاتورة الشراء: دائرة شاشة الاستلامات أعلاه، أو
+    /// دائرة شاشة مشتريات المصنع كما كانت حرفيًا (صلاحية فواتير الشراء أو
+    /// Admin أو المصنع) — فلا ينكسر مسار قائم ولا يتسع مجموع السطحين.
+    /// </summary>
+    public static bool CanReceivePurchaseInvoice(ClaimsPrincipal user) =>
+        CanConfirmPurchaseReceiptStrict(user)
+        || (user.Identity?.IsAuthenticated == true
+            && (user.IsInRole(RoleAdmin)
+                || user.IsInRole("factory")
+                || user.HasClaim("Permission", PermPurchaseInvoiceView)));
+
+    /// <summary>فتح أمر التشغيل — نفس بوابة صفحته حرفيًا حتى لا يظهر زر ميت.</summary>
+    public static bool CanOpenJobOrder(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole("SalesManager")
+        || user.IsInRole(RoleSales)
+        || user.IsInRole("AccountManager")
+        || user.IsInRole("HrManager")
+        || user.IsInRole(RoleProductionManager)
+        || user.IsInRole(RoleFactoryManager)
+        || user.IsInRole("factory");
+
     /// <summary>
     /// مبالغ العميل على شاشات التسليم: البائع والإدارة والحسابات فقط.
     /// طاقم التوريد ومسئول التسليمات لا يرونها حتى لو فُتحت لهم شاشة الصيانة.

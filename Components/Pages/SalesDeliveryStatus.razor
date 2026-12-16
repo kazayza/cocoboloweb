@@ -4,406 +4,557 @@
 @using COCOBOLOERPNEW.Services
 @using COCOBOLOERPNEW.Components.Shared
 @using MudBlazor
+@using ClosedXML.Excel
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
 
 @inject ISalesDeliveryStatusService DeliveryService
+@inject IPurchaseReceiptStatusService PurchaseReceiptService
+@inject IInvoiceService InvoiceService
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject ILogger<SalesDeliveryStatus> Logger
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Nav
 @inject IJSRuntime JS
-@inject PersistentComponentState AppState
 
 @attribute [Authorize]
 @implements IDisposable
 
-<PageTitle>متابعة التسليمات</PageTitle>
+<PageTitle>متابعة التسليمات والاستلامات</PageTitle>
 
-<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4">
+@* ════════════════════════════════════════════════════════════════════
+   شاشة موحّدة: تسليمات المبيعات + استلامات شراء المصنع (فواتير شراء
+   المعرض المباشرة من المصنع). شراء الخامات خارجها تمامًا ومحجوب كما هو،
+   وفواتير المرآة ليست هنا. الصلاحيات كما كانت في الشاشتين بلا توسيع:
+   كل تبويب لأصحابه فقط، والمبالغ تُصفّى في الخدمة قبل الوصول للمتصفح.
+   «المندوب» = مندوب التسليم (DeliveryEmployeeName) عمود مستقل، لا مندوب
+   البيع ولا اسم تحت العميل.
+   ════════════════════════════════════════════════════════════════════ *@
 
-    @* ── Header ────────────────────────────────────────────── *@
-    <MudPaper Elevation="0"
-              Class="pa-4 mb-4 rounded-lg"
-              Style="background:linear-gradient(135deg,#060C18 0%,#0D1B30 60%,#132A47 100%); color:white; border-bottom:2px solid var(--gold);">
-        <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
-            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
-                <MudIcon Icon="@Icons.Material.Filled.LocalShipping" Style="color:#ffd700; font-size:2rem;" />
-                <div>
-                    <MudText Typo="Typo.h5">متابعة التسليمات</MudText>
-                    @if (_canSeeAmounts)
-                    {
-                        <MudText Typo="Typo.caption" Style="opacity:.85;">
-                            الإجمالي: @_summary.TotalGrandTotal.ToString("N2") ج |
-                            المدفوع: @_summary.TotalPaidAmount.ToString("N2") ج |
-                            المتبقي: @_summary.TotalRemaining.ToString("N2") ج
-                        </MudText>
-                    }
-                    else
-                    {
-                        <MudText Typo="Typo.caption" Style="opacity:.85;">
-                            عدد الفواتير: @_summary.TotalCount
-                            | عليها مديونية: @_items.Count(i => i.GrandTotal - i.PaidAmount > 0)
-                        </MudText>
-                    }
-                </div>
-            </MudStack>
-            <MudStack Row="true" Spacing="1">
-                @if (_canViewPurchaseReceipts)
-                {
-                    <MudButton Variant="Variant.Outlined"
-                               Color="Color.Inherit"
-                               StartIcon="@Icons.Material.Filled.Inventory2"
-                               OnClick="OpenPurchaseReceiptsPage">
-                        استلامات الشراء
-                    </MudButton>
-                }
-                <MudTooltip Text="كشف التسليمات غير المسلَّمة (طباعة)">
-                    <MudIconButton Icon="@Icons.Material.Filled.Print"
-                                   Color="Color.Inherit"
-                                   Disabled="_loading"
-                                   OnClick="PrintDailySheetAsync" />
+<MudContainer MaxWidth="MaxWidth.ExtraLarge" Class="mt-4 md-page">
+
+    @* ── الهيدر الداكن بلغة خطط الإنتاج ── *@
+    <div class="md-head">
+        <div class="md-head-main">
+            <div class="md-head-tile"><MudIcon Icon="@Icons.Material.Filled.LocalShipping" /></div>
+            <div>
+                <div class="md-head-title">متابعة التسليمات والاستلامات</div>
+                <div class="md-head-sub">تسليمات المبيعات للعملاء واستلامات شراء المصنع في شاشة واحدة</div>
+            </div>
+        </div>
+        <div class="md-head-actions">
+            @if (_canViewMaintenance)
+            {
+                <MudTooltip Text="صيانة التسليمات">
+                    <MudIconButton Icon="@Icons.Material.Filled.Build" title="صيانة التسليمات" aria-label="صيانة التسليمات" Class="md-ghost-btn"
+                                   OnClick="@(() => Nav.NavigateTo("/delivery-maintenance"))" />
                 </MudTooltip>
-                <MudTooltip Text="تحديث">
-                    <MudIconButton Icon="@Icons.Material.Filled.Refresh"
-                                   Color="Color.Inherit"
-                                   Disabled="_loading"
-                                   OnClick="RefreshAsync" />
+            }
+            @if (_canViewSales)
+            {
+                <MudTooltip Text="طباعة كشف التسليمات غير المسلَّمة للفترة (بلا مبالغ)">
+                    <MudIconButton Icon="@Icons.Material.Filled.Assignment" Class="md-ghost-btn"
+                                   Disabled="_loading" OnClick="PrintDailySheetAsync" />
                 </MudTooltip>
-            </MudStack>
-        </MudStack>
-    </MudPaper>
+            }
+            <MudTooltip Text="طباعة الجدول المفلتر الحالي">
+                <MudIconButton Icon="@Icons.Material.Filled.Print" title="طباعة الجدول المفلتر الحالي" aria-label="طباعة الجدول المفلتر الحالي" Class="md-ghost-btn"
+                               Disabled="_loading" OnClick="PrintFilteredAsync" />
+            </MudTooltip>
+            <MudTooltip Text="تصدير الجدول المفلتر الحالي إلى Excel">
+                <MudIconButton Icon="@Icons.Material.Filled.TableView" title="تصدير الجدول المفلتر الحالي إلى Excel" aria-label="تصدير الجدول المفلتر الحالي إلى Excel" Class="md-ghost-btn"
+                               Disabled="_loading" OnClick="ExportExcelAsync" />
+            </MudTooltip>
+            <MudTooltip Text="تحديث">
+                <MudIconButton Icon="@Icons.Material.Filled.Refresh" title="تحديث" aria-label="تحديث" Class="md-ghost-btn"
+                               Disabled="_loading" OnClick="RefreshAsync" />
+            </MudTooltip>
+        </div>
+    </div>
 
-    @* ── Summary Cards (Quick Filters) ─────────────────────── *@
-    <MudGrid Spacing="2" Class="mb-4">
-        @foreach (var card in BuildCards())
+    @* ── مقسّم نوع التسليم + المصنع فقط ── *@
+    <div class="md-segment-row">
+        <div class="md-segment" role="tablist">
+            @if (_canViewSales && _canViewPurchase)
+            {
+                <button class="md-seg @(_tab == TabAll ? "md-seg--active" : "")" @onclick="() => SetTabAsync(TabAll)">
+                    الكل <span class="md-seg-count">@(SalesRowCount + PurchaseRowCount)</span>
+                </button>
+            }
+            @if (_canViewSales)
+            {
+                <button class="md-seg @(_tab == TabSales ? "md-seg--active" : "")" @onclick="() => SetTabAsync(TabSales)">
+                    <MudIcon Icon="@Icons.Material.Filled.LocalShipping" Size="Size.Small" /> تسليمات مبيعات
+                    <span class="md-seg-count">@SalesRowCount</span>
+                </button>
+            }
+            @if (_canViewPurchase)
+            {
+                <button class="md-seg @(_tab == TabPurchase ? "md-seg--active" : "")" @onclick="() => SetTabAsync(TabPurchase)">
+                    <MudIcon Icon="@Icons.Material.Filled.Inventory2" Size="Size.Small" /> استلامات شراء المصنع
+                    <span class="md-seg-count">@PurchaseRowCount</span>
+                </button>
+            }
+        </div>
+        @if (_canViewPurchase)
         {
-            <MudItem xs="6" sm="4" md="2">
+            <MudTooltip Text="ضغطة واحدة: تبويب الشراء والمورّد «المصنع» وحده">
+                <MudButton Variant="@(FactoryOnlyActive ? Variant.Filled : Variant.Outlined)"
+                           Color="Color.Primary" Class="@(FactoryOnlyActive ? "md-factory-only--active" : "")"
+                           StartIcon="@(FactoryOnlyActive ? Icons.Material.Filled.CheckCircle : Icons.Material.Filled.Factory)"
+                           aria-pressed="@FactoryOnlyActive"
+                           OnClick="FactoryOnlyAsync">@(FactoryOnlyActive ? "المصنع فقط — مفعّل" : "المصنع فقط")</MudButton>
+            </MudTooltip>
+        }
+    </div>
+
+    @* ── بطاقات الحالة: عدّاداتها على مجموعة الفترة والبحث قبل فلتر الحالة فلا تنهار وتطابق الجدول ── *@
+    @{ var cards = BuildCards().ToList(); }
+    <MudGrid Spacing="2" Class="mb-3">
+        @foreach (var card in cards)
+        {
+            <MudItem xs="6" sm="4" md="@(12 / cards.Count)">
                 <MudPaper Elevation="@(card.IsActive ? 6 : 1)"
-                          Class="@($"pa-4 rounded-lg cursor-pointer status-card {(card.IsActive ? "status-card--active" : "")}")"
+                          Class="@($"pa-3 rounded-lg cursor-pointer status-card {(card.IsActive ? "status-card--active" : "")}")"
                           Style="@($"background:var(--mud-palette-surface); border-right:4px solid var(--mud-palette-{card.ColorKey}); transition:all .2s;")"
-                          @onclick="(() => SetStatusAsync(card.Status))">
+                          @onclick="(() => SetStatusKey(card.Key))">
                     <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
                         <div>
                             <MudText Typo="Typo.body2" Style="opacity:.75;">@card.Label</MudText>
                             <MudText Typo="Typo.h4" Style="@($"color:var(--mud-palette-{card.ColorKey}); font-weight:800;")">@card.Count</MudText>
                         </div>
-                        <MudIcon Icon="@card.Icon" Style="@($"font-size:2.2rem; color:var(--mud-palette-{card.ColorKey}); opacity:.45;")" />
+                        <MudIcon Icon="@card.Icon" Style="@($"font-size:2rem; color:var(--mud-palette-{card.ColorKey}); opacity:.45;")" />
                     </MudStack>
                 </MudPaper>
             </MudItem>
         }
     </MudGrid>
 
-    @* ── Filters ───────────────────────────────────────────── *@
+    @* ── إجماليات منفصلة أبدًا لا تُجمع، وكلٌّ لأصحاب صلاحيتها فقط ── *@
+    <div class="md-totals">
+        @if (_canViewSales && _tab != TabPurchase)
+        {
+            <div class="md-total-panel">
+                <span class="md-total-title"><MudIcon Icon="@Icons.Material.Filled.LocalShipping" Size="Size.Small" /> مبيعات</span>
+                @if (_canSeeSalesAmounts)
+                {
+                    <span>الإجمالي: <b>@SalesTotals.Grand.ToString("N2")</b> ج</span>
+                    <span>المدفوع: <b>@SalesTotals.Paid.ToString("N2")</b> ج</span>
+                    <span>المتبقي: <b>@((SalesTotals.Grand - SalesTotals.Paid).ToString("N2"))</b> ج</span>
+                }
+                else
+                {
+                    <span>عدد الفواتير: <b>@SalesTotals.Invoices</b></span>
+                    <span>عليها مديونية: <b>@SalesTotals.WithDebt</b></span>
+                }
+            </div>
+        }
+        @if (_canViewPurchase && _tab != TabSales)
+        {
+            <div class="md-total-panel">
+                <span class="md-total-title"><MudIcon Icon="@Icons.Material.Filled.Inventory2" Size="Size.Small" /> شراء المصنع</span>
+                @if (_canSeePurchaseAmounts)
+                {
+                    <span>الإجمالي: <b>@PurchaseTotals.Grand.ToString("N2")</b> ج</span>
+                    <span>المدفوع: <b>@PurchaseTotals.Paid.ToString("N2")</b> ج</span>
+                    <span>المتبقي: <b>@((PurchaseTotals.Grand - PurchaseTotals.Paid).ToString("N2"))</b> ج</span>
+                }
+                else
+                {
+                    <span>عدد الفواتير: <b>@PurchaseTotals.Invoices</b></span>
+                }
+            </div>
+        }
+    </div>
+
+    @* ── الفلاتر: الشكل 1 ── *@
     <MudPaper Class="pa-4 mb-4" Elevation="1">
-        <div class="df-row">
-            <MudDatePicker @bind-Date="_from"
-                           Label="من"
-                           Variant="Variant.Outlined"
-                           Margin="Margin.Dense"
-                           Clearable="true"
-                           Class="df-date"
-                           MaxDate="_to ?? DateTime.Today" />
-            <MudDatePicker @bind-Date="_to"
-                           Label="إلى"
-                           Variant="Variant.Outlined"
-                           Margin="Margin.Dense"
-                           Clearable="true"
-                           Class="df-date"
-                           MinDate="_from" />
-            <MudSelect T="string"
-                       @bind-Value="_dateFilterType"
-                       Label="نوع التاريخ"
-                       Variant="Variant.Outlined"
-                       Margin="Margin.Dense"
-                       Class="df-type">
-                <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.DueDate">تاريخ الاستحقاق</MudSelectItem>
-                <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.InvoiceDate">تاريخ الفاتورة</MudSelectItem>
-                <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.DeliveredDate">تاريخ التسليم</MudSelectItem>
-            </MudSelect>
-            <MudTextField T="string"
-                          @bind-Value="_search"
-                          @bind-Value:after="OnSearchChangedAsync"
-                          Label="العميل"
-                          Variant="Variant.Outlined"
-                          Margin="Margin.Dense"
-                          Class="df-search"
-                          DebounceInterval="400"
-                          Adornment="Adornment.Start"
-                          AdornmentIcon="@Icons.Material.Filled.Search"
-                          Immediate="true"
-                          Clearable="true" />
-            <div class="df-actions">
-                <MudButton Variant="Variant.Filled"
-                           Color="Color.Primary"
-                           StartIcon="@Icons.Material.Filled.Search"
-                           OnClick="RefreshAsync"
-                           Disabled="_loading">بحث</MudButton>
-                <MudButton Variant="Variant.Outlined"
-                           Color="Color.Default"
-                           StartIcon="@Icons.Material.Filled.Clear"
-                           OnClick="ClearAsync"
-                           Disabled="_loading">مسح</MudButton>
+        <div class="md-filters">
+            <div class="md-field md-field--search">
+                <label>بحث برقم الفاتورة أو العميل/المورّد أو الهاتف أو المخزن</label>
+                <div class="md-field-box">
+                    <MudIcon Icon="@Icons.Material.Filled.Search" Class="md-field-icon" />
+                    <MudTextField T="string" @bind-Value="_search" @bind-Value:after="OnSearchChangedAsync"
+                                  Variant="Variant.Text" Class="bare-field" DebounceInterval="400"
+                                  Immediate="true" Clearable="true" Placeholder="ابحث هنا" />
+                </div>
+            </div>
+            <div class="md-field">
+                <label>من تاريخ</label>
+                <div class="md-field-box">
+                    <MudDatePicker @bind-Date="_from" Variant="Variant.Text" Class="bare-field" Culture="@ArCulture" DateFormat="yyyy/MM/dd"
+                                   Clearable="true" MaxDate="_to" />
+                </div>
+            </div>
+            <div class="md-field">
+                <label>إلى تاريخ</label>
+                <div class="md-field-box">
+                    <MudDatePicker @bind-Date="_to" Variant="Variant.Text" Class="bare-field" Culture="@ArCulture" DateFormat="yyyy/MM/dd"
+                                   Clearable="true" MinDate="_from" />
+                </div>
+            </div>
+            <div class="md-field">
+                <label>نوع التاريخ</label>
+                <div class="md-field-box">
+                    <MudSelect T="string" @bind-Value="_dateFilterType" Variant="Variant.Text" Class="bare-field">
+                        <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.DueDate">@(_tab == TabPurchase ? "الاستلام المتوقع" : "موعد التسليم/الاستلام")</MudSelectItem>
+                        <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.InvoiceDate">تاريخ الفاتورة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@DeliveryDateFilterTypes.DeliveredDate">@(_tab == TabPurchase ? "الاستلام الفعلي" : "التسليم/الاستلام الفعلي")</MudSelectItem>
+                    </MudSelect>
+                </div>
+            </div>
+            @if (_canViewPurchase && _tab != TabSales)
+            {
+                <div class="md-field">
+                    <label>المورّد</label>
+                    <div class="md-field-box">
+                        <MudSelect T="string" @bind-Value="_supplierMode" @bind-Value:after="RefreshAsync"
+                                   Variant="Variant.Text" Class="bare-field">
+                            <MudSelectItem T="string" Value="@SupplierFactory">المصنع فقط</MudSelectItem>
+                            <MudSelectItem T="string" Value="@SupplierAll">كل الموردين</MudSelectItem>
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="md-field">
+                    <label>المخزن</label>
+                    <div class="md-field-box">
+                        <MudSelect T="string" @bind-Value="_warehouse" Variant="Variant.Text" Class="bare-field" Clearable="true">
+                            @foreach (var w in WarehouseOptions)
+                            {
+                                <MudSelectItem T="string" Value="@w">@w</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+            }
+            <div class="md-filter-actions">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Search" OnClick="RefreshAsync" Disabled="_loading">بحث</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Default"
+                           StartIcon="@Icons.Material.Filled.Clear" OnClick="ClearAsync" Disabled="_loading">مسح الكل</MudButton>
             </div>
         </div>
 
-        @* ── شيبس سريعة: فترة + مديونية ── *@
         <div class="df-chips">
-            <span class="df-chips-label"><MudIcon Icon="@Icons.Material.Filled.Bolt" Size="Size.Small" Style="vertical-align:-2px;" /> فترة:</span>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(IsPeriodActive("today") ? Color.Primary : Color.Default)"
-                     Variant="@(IsPeriodActive("today") ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetPeriodAsync("today"))">اليوم</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(IsPeriodActive("week") ? Color.Primary : Color.Default)"
-                     Variant="@(IsPeriodActive("week") ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetPeriodAsync("week"))">هذا الأسبوع</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(IsPeriodActive("month") ? Color.Primary : Color.Default)"
-                     Variant="@(IsPeriodActive("month") ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetPeriodAsync("month"))">هذا الشهر</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(!_from.HasValue && !_to.HasValue ? Color.Primary : Color.Default)"
-                     Variant="@(!_from.HasValue && !_to.HasValue ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetPeriodAsync("all"))">كل الفترات</MudChip>
-
-            <span class="df-chips-label df-chips-label--gap"><MudIcon Icon="@Icons.Material.Filled.Paid" Size="Size.Small" Style="vertical-align:-2px;" /> المديونية:</span>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(_debtFilter == "yes" ? Color.Error : Color.Default)"
-                     Variant="@(_debtFilter == "yes" ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetDebtFilter("yes"))">عليها مديونية</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(_debtFilter == "no" ? Color.Success : Color.Default)"
-                     Variant="@(_debtFilter == "no" ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetDebtFilter("no"))">مفيش مديونية</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(_debtFilter == "all" ? Color.Primary : Color.Default)"
-                     Variant="@(_debtFilter == "all" ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetDebtFilter("all"))">الكل</MudChip>
-
-            <span class="df-chips-label df-chips-label--gap"><MudIcon Icon="@Icons.Material.Filled.EventRepeat" Size="Size.Small" Style="vertical-align:-2px;" /> المواعيد:</span>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(!_multiOnly ? Color.Primary : Color.Default)"
-                     Variant="@(!_multiOnly ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetMultiOnly(false))">الكل</MudChip>
-            <MudChip T="string" Size="Size.Small"
-                     Color="@(_multiOnly ? Color.Secondary : Color.Default)"
-                     Variant="@(_multiOnly ? Variant.Filled : Variant.Outlined)"
-                     OnClick="@(() => SetMultiOnly(true))">متعددة المواعيد</MudChip>
+            <span class="df-chips-label"><MudIcon Icon="@Icons.Material.Filled.Bolt" Size="Size.Small" /> فترة:</span>
+            @foreach (var (key, label) in new[] { ("today", "اليوم"), ("week", "هذا الأسبوع"), ("month", "هذا الشهر"), ("all", "كل الفترات") })
+            {
+                <MudChip T="string" Size="Size.Small" Class="@(IsPeriodActive(key) ? "md-chip-active" : "")"
+                         Color="@(IsPeriodActive(key) ? Color.Primary : Color.Default)"
+                         Variant="@(IsPeriodActive(key) ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetPeriodAsync(key))">@label</MudChip>
+            }
+            @if (_canViewSales && _tab != TabPurchase)
+            {
+                <span class="df-chips-label df-chips-label--gap"><MudIcon Icon="@Icons.Material.Filled.Paid" Size="Size.Small" /> المديونية:</span>
+                <MudChip T="string" Size="Size.Small" Color="@(_debtFilter == "yes" ? Color.Error : Color.Default)"
+                         Variant="@(_debtFilter == "yes" ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetDebtFilter("yes"))">عليها مديونية</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="@(_debtFilter == "no" ? Color.Success : Color.Default)"
+                         Variant="@(_debtFilter == "no" ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetDebtFilter("no"))">لا مديونية</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="@(_debtFilter == "all" ? Color.Primary : Color.Default)"
+                         Variant="@(_debtFilter == "all" ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetDebtFilter("all"))">الكل</MudChip>
+                <span class="df-chips-label df-chips-label--gap"><MudIcon Icon="@Icons.Material.Filled.EventRepeat" Size="Size.Small" /> المواعيد:</span>
+                <MudChip T="string" Size="Size.Small" Color="@(!_multiOnly ? Color.Primary : Color.Default)"
+                         Variant="@(!_multiOnly ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetMultiOnly(false))">الكل</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="@(_multiOnly ? Color.Secondary : Color.Default)"
+                         Variant="@(_multiOnly ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => SetMultiOnly(true))">متعددة المواعيد</MudChip>
+            }
         </div>
+
+        @if (ActiveFilterChips.Count > 0 || _filtersRestored)
+        {
+            <div class="df-chips">
+                @if (_filtersRestored)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info"
+                             Icon="@Icons.Material.Filled.History"
+                             OnClose="@(() => _filtersRestored = false)">فلاتر مستعادة من زيارتك السابقة</MudChip>
+                }
+                @foreach (var chip in ActiveFilterChips)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                             OnClose="@(() => chip.Clear())">@chip.Label</MudChip>
+                }
+            </div>
+        }
     </MudPaper>
 
-    @* ── Data Table ────────────────────────────────────────── *@
+    @* ── الجدول الموحّد ── *@
     <MudPaper Elevation="1">
-        <MudTable T="DeliveryListRow"
-                  Items="_displayRows"
-                  Dense="true"
-                  Hover="true"
-                  Striped="true"
-                  Loading="_loading"
-                  LoadingProgressColor="Color.Primary"
-                  Breakpoint="Breakpoint.Sm"
-                  Elevation="0">
+        <MudTable T="UnifiedRow" Items="_displayRows" Hover="true" Striped="true"
+                  Loading="_loading" LoadingProgressColor="Color.Primary" Class="md-table"
+                  RowClassFunc="@((row, _) => $"md-row md-row--{row.StatusKey}")"
+                  Breakpoint="Breakpoint.Md" Elevation="0">
             <NoRecordsContent>
                 <AppEmpty Icon="@Icons.Material.Filled.LocalShipping"
-                          Message="لا توجد فواتير مطابقة"
+                          Message="لا توجد صفوف مطابقة"
                           Description="جرّب تغيير الفلاتر أو الفترة الزمنية" />
             </NoRecordsContent>
             <HeaderContent>
+                <MudTh>النوع</MudTh>
                 <MudTh>رقم</MudTh>
-                <MudTh>التاريخ</MudTh>
-                <MudTh>التسليم</MudTh>
-                <MudTh>العميل</MudTh>
-                <MudTh>المندوب</MudTh>
-                @if (_canSeeAmounts)
+                <MudTh>تاريخ الفاتورة</MudTh>
+                <MudTh>الموعد</MudTh>
+                <MudTh>الطرف</MudTh>
+                <MudTh>مندوب التسليم / المخزن</MudTh>
+                @if (ShowAmountColumns)
                 {
                     <MudTh Style="text-align:end;">الإجمالي</MudTh>
                     <MudTh Style="text-align:end;">المتبقي</MudTh>
                 }
                 <MudTh>الحالة</MudTh>
-                <MudTh>التقدم</MudTh>
+                <MudTh>التقدم / البنود</MudTh>
                 <MudTh Style="text-align:center;">إجراءات</MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd DataLabel="رقم">@context.Item.TransactionId</MudTd>
-                <MudTd DataLabel="التاريخ">@context.Item.TransactionDate.ToString("yyyy/MM/dd")</MudTd>
-                <MudTd DataLabel="التسليم">
-                    @if (context.Group is not null)
-                    {
-                        @* ⭐ صف الموعد: موعد هذا الصف وحده — شيب التاريخ + حالة الموعد + عدّاد من التاريخ المعروض *@
-                        var g = context.Group;
-                        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
-                            <DeliveryDateChip Date="@g.DisplayDate"
-                                              IsOverdue="@(context.FilterStatus == StatusOverdue)"
-                                              IsDelivered="@(g.PendingLineCount == 0)"
-                                              Size="Size.Small" />
-                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
-                                     Color="@context.StateColor" Icon="@context.StateIcon" Class="appt-state">
-                                @context.StateText
-                            </MudChip>
-                            @if (context.AppointmentCount >= 2)
-                            {
-                                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Secondary"
-                                         Icon="@Icons.Material.Filled.EventRepeat">
-                                    موعد @context.AppointmentIndex من @context.AppointmentCount
-                                </MudChip>
-                            }
-                            @if (g.DisplayDate.HasValue && g.PendingLineCount > 0 && context.Item.DeliveryStatus != StatusDelivered)
-                            {
-                                var dd = (g.DisplayDate.Value.Date - DateTime.Today).Days;
-                                <MudChip T="string" Size="Size.Small"
-                                         Color="@(dd < 0 ? Color.Error : dd <= 2 ? Color.Warning : Color.Default)">
-                                    @(dd < 0 ? $"متأخر {Math.Abs(dd)} يوم" : $"باقي {dd} يوم")
-                                </MudChip>
-                            }
-                        </MudStack>
-                        <div class="appt-meta-line">
-                            بنود مستحقة: @g.PendingLineCount@(g.LineCount != g.PendingLineCount ? $" (من {g.LineCount})" : "")
-                            • كمية متبقية: @g.PendingQty.ToString("0.###")
-                        </div>
-                        @if (context.NextDate.HasValue)
+                @if (context.Sales is { } sr)
+                {
+                    var item = sr.Item;
+                    <MudTd DataLabel="النوع">
+                        <span class="md-type-tile md-type-tile--sales">
+                            <MudIcon Icon="@Icons.Material.Filled.LocalShipping" Size="Size.Small" /> مبيعات
+                        </span>
+                    </MudTd>
+                    <MudTd DataLabel="رقم">@item.TransactionId</MudTd>
+                    <MudTd DataLabel="تاريخ الفاتورة">@(item.TransactionDate?.ToString("yyyy/MM/dd") ?? "—")</MudTd>
+                    <MudTd DataLabel="الموعد">
+                        @if (sr.Group is not null)
                         {
-                            <div class="appt-meta-line">
-                                الموعد التالي: @DeliveryDisplay.FormatWeekdayDate(context.NextDate.Value)
-                            </div>
-                        }
-                        @if (context.OtherDates.Count > 0)
-                        {
-                            <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap" Class="mt-1">
-                                @foreach (var od in context.OtherDates)
+                            var g = sr.Group;
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap">
+                                <DeliveryDateChip Date="@g.DisplayDate"
+                                                  IsOverdue="@(sr.FilterStatus == StatusOverdue)"
+                                                  IsDelivered="@(g.PendingLineCount == 0)" Size="Size.Small" />
+                                @if (sr.AppointmentCount >= 2)
                                 {
-                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info"
-                                             Icon="@Icons.Material.Filled.EventRepeat">
-                                        لها موعد آخر: @(od.HasValue ? DeliveryDisplay.FormatWeekdayDate(od.Value) : "بلا موعد")
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Secondary"
+                                             Icon="@Icons.Material.Filled.EventRepeat">موعد @sr.AppointmentIndex من @sr.AppointmentCount</MudChip>
+                                }
+                                @if (g.DisplayDate.HasValue && g.PendingLineCount > 0 && item.DeliveryStatus != StatusDelivered)
+                                {
+                                    var dd = (g.DisplayDate.Value.Date - DateTime.Today).Days;
+                                    <MudChip T="string" Size="Size.Small"
+                                             Color="@(dd < 0 ? Color.Error : dd <= 2 ? Color.Warning : Color.Default)">
+                                        @(dd < 0 ? $"متأخر {Math.Abs(dd)} يوم" : $"باقي {dd} يوم")
+                                    </MudChip>
+                                }
+                            </MudStack>
+                            <div class="appt-meta-line">
+                                بنود مستحقة: @g.PendingLineCount@(g.LineCount != g.PendingLineCount ? $" (من {g.LineCount})" : "")
+                                • كمية متبقية: @g.PendingQty.ToString("0.###")
+                            </div>
+                            @if (sr.NextDate.HasValue)
+                            {
+                                <div class="appt-meta-line">الموعد التالي: @DeliveryDisplay.FormatWeekdayDate(sr.NextDate.Value)</div>
+                            }
+                            @if (sr.OtherDates.Count > 0)
+                            {
+                                <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap" Class="mt-1">
+                                    @foreach (var od in sr.OtherDates)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info"
+                                                 Icon="@Icons.Material.Filled.EventRepeat">
+                                            لها موعد آخر: @(od.HasValue ? DeliveryDisplay.FormatWeekdayDate(od.Value) : "بلا موعد")
+                                        </MudChip>
+                                    }
+                                </MudStack>
+                            }
+                        }
+                        else if (item.DueDate.HasValue)
+                        {
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <span>@item.DueDate.Value.ToString("yyyy/MM/dd")</span>
+                                @if (item.DaysRemaining.HasValue && item.DeliveryStatus != StatusDelivered)
+                                {
+                                    var d = item.DaysRemaining.Value;
+                                    <MudChip T="string" Size="Size.Small"
+                                             Color="@(d < 0 ? Color.Error : d <= 2 ? Color.Warning : Color.Default)">
+                                        @(d < 0 ? $"متأخر {Math.Abs(d)} يوم" : $"باقي {d} يوم")
                                     </MudChip>
                                 }
                             </MudStack>
                         }
-                    }
-                    else if (context.Item.DueDate.HasValue)
+                        else { <span>—</span> }
+                    </MudTd>
+                    <MudTd DataLabel="الطرف">
+                        <MudLink Href="@($"/sales-delivery-status/{item.TransactionId}")"
+                                 Style="text-decoration:none; color:inherit;">@item.PartyName</MudLink>
+                    </MudTd>
+                    @* مندوب التسليم: عمود مستقل من DeliveryEmployeeName — لقطة آخر حدث تسليم أو إسناد التعديل السريع، و«—» عند غيابه *@
+                    <MudTd DataLabel="مندوب التسليم">@(string.IsNullOrWhiteSpace(item.DeliveryEmployeeName) ? "— لم يُحدد بعد" : item.DeliveryEmployeeName)</MudTd>
+                    @if (ShowAmountColumns)
                     {
-                        @* لا بيانات جدولة (تخزين الميزة غائب) — عرض تاريخ الفاتورة كما كان قبل التقسيم *@
-                        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-                            <span>@context.Item.DueDate.Value.ToString("yyyy/MM/dd")</span>
-                            @if (context.Item.DaysRemaining.HasValue && context.Item.DeliveryStatus != StatusDelivered)
+                        @if (_canSeeSalesAmounts)
+                        {
+                            <MudTd DataLabel="الإجمالي" Style="text-align:end;">@((item.GrandTotal ?? 0).ToString("N2"))</MudTd>
+                            <MudTd DataLabel="المتبقي" Style="text-align:end;">
+                                @{ var remaining = (item.GrandTotal ?? 0) - (item.PaidAmount ?? 0); }
+                                <span style="@(remaining > 0 ? "color:var(--mud-palette-error); font-weight:600;" : "color:var(--mud-palette-success);")">@remaining.ToString("N2")</span>
+                            </MudTd>
+                        }
+                        else { <MudTd>—</MudTd><MudTd>—</MudTd> }
+                    }
+                    <MudTd DataLabel="الحالة">
+                        <MudStack Column="true" Spacing="0" AlignItems="AlignItems.Start">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                     Icon="@GetStatusIcon(item.DeliveryStatus)" Color="@GetStatusColor(item.DeliveryStatus)">
+                                <span class="md-status-dot"></span>@item.DeliveryStatus
+                            </MudChip>
+                            @if (!_canSeeSalesAmounts && item.HasRemainingDebt)
                             {
-                                var d = context.Item.DaysRemaining.Value;
-                                <MudChip T="string" Size="Size.Small"
-                                         Color="@(d < 0 ? Color.Error : d <= 2 ? Color.Warning : Color.Default)">
-                                    @(d < 0 ? $"متأخر {Math.Abs(d)} يوم" : $"باقي {d} يوم")
-                                </MudChip>
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                         Color="Color.Error" Icon="@Icons.Material.Filled.Payments">عليها مديونية</MudChip>
+                            }
+                            @if (_permStates.TryGetValue(item.TransactionId, out var pst))
+                            {
+                                @if (pst.HasPendingRequest)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                             Color="Color.Warning" Icon="@Icons.Material.Filled.HourglassTop">طلب إذن معلق</MudChip>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(pst.GrantedBy) && item.DeliveryStatus != StatusDelivered)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                             Color="Color.Success" Icon="@Icons.Material.Filled.Verified">إذن ممنوح: @pst.GrantedBy</MudChip>
+                                }
+                            }
+                            @if (_schedStates.TryGetValue(item.TransactionId, out var sst) && sst.HasPendingRequest)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                         Color="Color.Warning" Icon="@Icons.Material.Filled.EditCalendar">طلب تعديل موعد قيد الانتظار</MudChip>
                             }
                         </MudStack>
-                    }
-                    else { <span>—</span> }
-                </MudTd>
-                <MudTd DataLabel="العميل">
-                    <MudLink Href="@($"/sales-delivery-status/{context.Item.TransactionId}")"
-                             Style="text-decoration:none; color:inherit;">@context.Item.PartyName</MudLink>
-                </MudTd>
-                <MudTd DataLabel="المندوب">@(string.IsNullOrWhiteSpace(context.Item.DeliveryEmployeeName) ? "—" : context.Item.DeliveryEmployeeName)</MudTd>
-
-                @if (_canSeeAmounts)
-                {
-                    <MudTd DataLabel="الإجمالي" Style="text-align:end;">@context.Item.GrandTotal.ToString("N2")</MudTd>
-                    <MudTd DataLabel="المتبقي" Style="text-align:end;">
-                        @{ var remaining = context.Item.GrandTotal - context.Item.PaidAmount; }
-                        <span style="@(remaining > 0 ? "color:#d32f2f; font-weight:600;" : "color:#388e3c;")">
-                            @remaining.ToString("N2")
-                        </span>
+                    </MudTd>
+                    <MudTd DataLabel="التقدم">
+                        @if (_progress.TryGetValue(item.TransactionId, out var pg) && pg.HasEvents)
+                        {
+                            <div style="min-width:120px;">
+                                <MudProgressLinear Value="@pg.PercentDelivered"
+                                                   Color="@(pg.TotalRemainingQty <= 0 ? Color.Success : Color.Info)"
+                                                   Size="Size.Small" Rounded="true" />
+                                <MudText Typo="Typo.caption"><b>@pg.PercentDelivered.ToString("0")%</b> — سُلّم @pg.TotalDeliveredQty.ToString("0.###") من @pg.TotalInvoicedQty.ToString("0.###")</MudText>
+                            </div>
+                        }
+                        else
+                        {
+                            var pct = item.DeliveryStatus == StatusDelivered ? 100
+                                : sr.Group is { LineCount: > 0 } gg
+                                    ? (gg.LineCount - gg.PendingLineCount) * 100.0 / gg.LineCount : 0;
+                            <div style="min-width:120px;">
+                                <MudProgressLinear Value="@pct" Color="@(pct >= 100 ? Color.Success : Color.Info)"
+                                                   Size="Size.Small" Rounded="true" />
+                                <MudText Typo="Typo.caption"><b>@pct.ToString("0")%</b>@(pct == 0 ? " — لم يبدأ التسليم" : "")</MudText>
+                            </div>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="إجراءات" Style="text-align:center;">
+                        <MudStack Row="true" Spacing="0" Justify="Justify.Center">
+                            <MudTooltip Text="فتح التفاصيل الكاملة">
+                                <MudIconButton Icon="@Icons.Material.Filled.OpenInFull" title="فتح التفاصيل الكاملة" aria-label="فتح التفاصيل الكاملة" Size="Size.Small" Color="Color.Primary"
+                                               OnClick="@(() => OpenFullPage(item.TransactionId))" />
+                            </MudTooltip>
+                            @if (_canEditFull)
+                            {
+                                <MudTooltip Text="تعديل سريع: مندوب التسليم والملاحظات">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Edit" title="تعديل سريع" aria-label="تعديل سريع" Size="Size.Small" Color="Color.Secondary"
+                                                   OnClick="@(() => OpenDialogAsync(item.TransactionId))" />
+                                </MudTooltip>
+                            }
+                            @if (_canConfirmDelivery && item.DeliveryStatus != StatusDelivered
+                                 && (sr.Group is null || sr.Group.PendingLineCount > 0))
+                            {
+                                <MudTooltip Text="تسجيل تسليمة">
+                                    <MudIconButton Icon="@Icons.Material.Filled.CheckCircle" title="تسجيل تسليمة" aria-label="تسجيل تسليمة" Size="Size.Small"
+                                                   Variant="Variant.Filled" Color="Color.Warning" Class="md-primary-action"
+                                                   OnClick="@(() => QuickConfirmDeliveryAsync(item, sr.Group))" />
+                                </MudTooltip>
+                            }
+                        </MudStack>
                     </MudTd>
                 }
-
-                <MudTd DataLabel="الحالة">
-                    <MudStack Column="true" Spacing="0" AlignItems="AlignItems.Start">
-                        <MudChip T="string"
-                                 Size="Size.Small"
-                                 Variant="Variant.Filled"
-                                 Icon="@GetStatusIcon(context.Item.DeliveryStatus)"
-                                 Color="@GetStatusColor(context.Item.DeliveryStatus)">
-                            @context.Item.DeliveryStatus
+                else if (context.Purchase is { } pr)
+                {
+                    <MudTd DataLabel="النوع">
+                        <span class="md-type-tile md-type-tile--purchase">
+                            <MudIcon Icon="@Icons.Material.Filled.Inventory2" Size="Size.Small" /> شراء مصنع
+                        </span>
+                    </MudTd>
+                    <MudTd DataLabel="رقم">@(!string.IsNullOrWhiteSpace(pr.ReferenceNumber) ? pr.ReferenceNumber : $"#{pr.TransactionId}")</MudTd>
+                    <MudTd DataLabel="تاريخ الفاتورة">@pr.TransactionDate.ToString("yyyy/MM/dd")</MudTd>
+                    <MudTd DataLabel="الموعد">
+                        @if (pr.DueDate.HasValue)
+                        {
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
+                                <span>@pr.DueDate.Value.ToString("yyyy/MM/dd")</span>
+                                @if (pr.DaysRemaining.HasValue && !pr.IsDelivered)
+                                {
+                                    var d = pr.DaysRemaining.Value;
+                                    <MudChip T="string" Size="Size.Small"
+                                             Color="@(d < 0 ? Color.Error : d <= 2 ? Color.Warning : Color.Default)">
+                                        @(d < 0 ? $"متأخر {Math.Abs(d)} يوم" : $"باقي {d} يوم")
+                                    </MudChip>
+                                }
+                            </MudStack>
+                        }
+                        else { <span>—</span> }
+                        @if (pr.DeliveredAt.HasValue)
+                        {
+                            <div class="appt-meta-line">الاستلام الفعلي: @pr.DeliveredAt.Value.ToString("yyyy/MM/dd HH:mm")</div>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="الطرف">@pr.SupplierName</MudTd>
+                    <MudTd DataLabel="المخزن">@(string.IsNullOrWhiteSpace(pr.WarehouseName) ? "—" : pr.WarehouseName)</MudTd>
+                    @if (ShowAmountColumns)
+                    {
+                        @if (_canSeePurchaseAmounts)
+                        {
+                            <MudTd DataLabel="الإجمالي" Style="text-align:end;">@pr.GrandTotal.ToString("N2")</MudTd>
+                            <MudTd DataLabel="المتبقي" Style="text-align:end;">
+                                <span style="@(pr.RemainingAmount > 0 ? "color:var(--mud-palette-error); font-weight:600;" : "color:var(--mud-palette-success);")">@pr.RemainingAmount.ToString("N2")</span>
+                            </MudTd>
+                        }
+                        else { <MudTd>—</MudTd><MudTd>—</MudTd> }
+                    }
+                    <MudTd DataLabel="الحالة">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                 Icon="@GetReceiptStatusIcon(pr.ReceiptStatus)" Color="@GetReceiptStatusColor(pr.ReceiptStatus)">
+                            <span class="md-status-dot"></span>@pr.ReceiptStatus
                         </MudChip>
-                        @if (!_canSeeAmounts && context.Item.GrandTotal - context.Item.PaidAmount > 0)
-                        {
-                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
-                                     Color="Color.Error" Icon="@Icons.Material.Filled.Payments">
-                                عليها مديونية
-                            </MudChip>
-                        }
-                        @if (_permStates.TryGetValue(context.Item.TransactionId, out var pst))
-                        {
-                            @if (pst.HasPendingRequest)
+                    </MudTd>
+                    <MudTd DataLabel="البنود">بنود: @pr.ItemsCount</MudTd>
+                    <MudTd DataLabel="إجراءات" Style="text-align:center;">
+                        <MudStack Row="true" Spacing="0" Justify="Justify.Center">
+                            @if (_canOpenPurchaseInvoice)
                             {
-                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
-                                         Color="Color.Warning" Icon="@Icons.Material.Filled.HourglassTop">
-                                    طلب إذن معلق
-                                </MudChip>
+                                <MudTooltip Text="فتح الفاتورة">
+                                    <MudIconButton Icon="@Icons.Material.Filled.OpenInNew" title="فتح الفاتورة" aria-label="فتح الفاتورة" Size="Size.Small" Color="Color.Primary"
+                                                   OnClick="@(() => OpenInvoice(pr.TransactionId))" />
+                                </MudTooltip>
                             }
-                            else if (!string.IsNullOrWhiteSpace(pst.GrantedBy) && context.Item.DeliveryStatus != StatusDelivered)
+                            @if (_canOpenJobOrder)
                             {
-                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
-                                         Color="Color.Success" Icon="@Icons.Material.Filled.Verified">
-                                    إذن ممنوح: @pst.GrantedBy
-                                </MudChip>
+                                <MudTooltip Text="أمر التشغيل — عرض المنتجات (بدون مبالغ)">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Assignment" title="أمر التشغيل" aria-label="أمر التشغيل" Size="Size.Small" Color="Color.Secondary"
+                                                   OnClick="@(() => OpenJobOrder(pr.TransactionId))" />
+                                </MudTooltip>
                             }
-                        }
-                        @if (_schedStates.TryGetValue(context.Item.TransactionId, out var sst) && sst.HasPendingRequest)
-                        {
-                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
-                                     Color="Color.Warning" Icon="@Icons.Material.Filled.EditCalendar">
-                                طلب تعديل موعد قيد الانتظار
-                            </MudChip>
-                        }
-                    </MudStack>
-                </MudTd>
-                <MudTd DataLabel="التقدم">
-                    @if (_progress.TryGetValue(context.Item.TransactionId, out var pg) && pg.HasEvents)
-                    {
-                        <div style="min-width:120px;">
-                            <MudProgressLinear Value="@pg.PercentDelivered"
-                                               Color="@(pg.TotalRemainingQty <= 0 ? Color.Success : Color.Info)"
-                                               Size="Size.Small" Rounded="true" />
-                            <MudText Typo="Typo.caption">
-                                سُلّم @pg.TotalDeliveredQty.ToString("0.###") من @pg.TotalInvoicedQty.ToString("0.###")
-                            </MudText>
-                        </div>
-                    }
-                    else
-                    {
-                        <span>—</span>
-                    }
-                </MudTd>
-                <MudTd DataLabel="إجراءات" Style="text-align:center;">
-                    <MudStack Row="true" Spacing="0" Justify="Justify.Center">
-                        <MudTooltip Text="فتح التفاصيل الكاملة">
-                            <MudIconButton Icon="@Icons.Material.Filled.OpenInFull"
-                                           Size="Size.Small"
-                                           Color="Color.Primary"
-                                           OnClick="@(() => OpenFullPage(context.Item.TransactionId))" />
-                        </MudTooltip>
-                        @if (_canEditFull)
-                        {
-                            <MudTooltip Text="تعديل سريع">
-                                <MudIconButton Icon="@Icons.Material.Filled.Edit"
-                                               Size="Size.Small"
-                                               Color="Color.Secondary"
-                                               OnClick="@(() => OpenDialogAsync(context.Item.TransactionId))" />
-                            </MudTooltip>
-                        }
-                        @if (_canConfirmDelivery && context.Item.DeliveryStatus != StatusDelivered
-                             && (context.Group is null || context.Group.PendingLineCount > 0))
-                        {
-                            <MudTooltip Text="تسجيل تسليمة">
-                                <MudIconButton Icon="@Icons.Material.Filled.CheckCircle"
-                                               Size="Size.Small"
-                                               Color="Color.Success"
-                                               OnClick="@(() => QuickConfirmDeliveryAsync(context.Item, context.Group))" />
-                            </MudTooltip>
-                        }
-                    </MudStack>
-                </MudTd>
+                            @if (_canConfirmReceipt && !pr.IsDelivered)
+                            {
+                                <MudTooltip Text="تأكيد الاستلام وإدخال المخزون">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Inventory" title="تأكيد الاستلام وإدخال المخزون" aria-label="تأكيد الاستلام وإدخال المخزون" Size="Size.Small"
+                                                   Variant="Variant.Filled" Color="Color.Primary" Class="md-primary-action"
+                                                   OnClick="@(() => ConfirmReceiptAsync(pr))" />
+                                </MudTooltip>
+                            }
+                        </MudStack>
+                    </MudTd>
+                }
             </RowTemplate>
             <PagerContent>
                 <MudTablePager PageSizeOptions="@(new int[] { 10, 25, 50, 100 })"
@@ -413,8 +564,45 @@
         </MudTable>
     </MudPaper>
 
-    @* ── ورقة طباعة كشف التسليم (تظهر في الطباعة فقط — بدون مبالغ) ── *@
-    @if (_sheetRows.Count > 0)
+
+    @* ── ورقة طباعة الجدول المفلتر ── *@
+    @if (_printMode == "filtered" && _printRows.Count > 0)
+    {
+        <div class="dds-print-sheet">
+            <div class="dds-title">متابعة التسليمات والاستلامات — الجدول المفلتر</div>
+            <div class="dds-meta">
+                الفترة: @((_from?.ToString("yyyy/MM/dd") ?? "البداية")) — @((_to?.ToString("yyyy/MM/dd") ?? "اليوم"))
+                &nbsp;|&nbsp; عدد الصفوف: @_printRows.Count
+                &nbsp;|&nbsp; طُبع في: @_sheetPrintedAt?.ToString("yyyy/MM/dd HH:mm")
+            </div>
+            <table>
+                <thead>
+                    <tr><th>النوع</th><th>رقم</th><th>تاريخ الفاتورة</th><th>الموعد</th><th>الطرف</th>
+                        <th>مندوب التسليم / المخزن</th><th>الحالة</th>
+                        @if (ShowAmountColumns) { <th>الإجمالي</th><th>المتبقي</th> }</tr>
+                </thead>
+                <tbody>
+                    @foreach (var r in _printRows)
+                    {
+                        <tr>
+                            <td>@r.KindLabel</td><td>@r.NumberLabel</td>
+                            <td>@(r.InvoiceDate?.ToString("yyyy/MM/dd") ?? "—")</td>
+                            <td>@(r.SortDate?.ToString("yyyy/MM/dd") ?? "—")</td>
+                            <td>@r.PartyLabel</td><td>@r.DelegateOrWarehouse</td><td>@r.StatusLabel</td>
+                            @if (ShowAmountColumns)
+                            {
+                                <td>@(r.GrandTotal?.ToString("N2") ?? "—")</td>
+                                <td>@(r.Remaining?.ToString("N2") ?? "—")</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    @* ── ورقة كشف التسليمات غير المسلَّمة (بلا مبالغ) ── *@
+    @if (_printMode == "sheet" && _sheetRows.Count > 0)
     {
         <div class="dds-print-sheet">
             <div class="dds-title">كشف التسليمات غير المسلَّمة</div>
@@ -426,14 +614,9 @@
             <table>
                 <thead>
                     <tr>
-                        <th style="width:34px;">م</th>
-                        <th style="width:64px;">رقم</th>
-                        <th>العميل</th>
-                        <th style="width:110px;">التليفون</th>
-                        <th>العنوان</th>
-                        <th>البنود المستحقة</th>
-                        <th style="width:88px;">موعد التسليم</th>
-                        <th style="width:64px;">الحالة</th>
+                        <th style="width:34px;">م</th><th style="width:64px;">رقم</th><th>العميل</th>
+                        <th style="width:110px;">التليفون</th><th>العنوان</th><th>البنود المستحقة</th>
+                        <th style="width:88px;">موعد التسليم</th><th style="width:64px;">الحالة</th>
                         <th style="width:110px;">مندوب التسليم</th>
                     </tr>
                 </thead>
@@ -463,287 +646,366 @@
 </MudContainer>
 
 <style>
-    /* ── صف الفلاتر: سطر واحد متناسق حسب حجم الشاشة ── */
-    .df-row { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
-    .df-row .mud-input-control { margin: 0; }
-    .df-date   { flex: 1 1 150px; min-width: 140px; max-width: 200px; }
-    .df-type   { flex: 1 1 160px; min-width: 150px; max-width: 210px; }
-    .df-search { flex: 3 1 220px; min-width: 180px; }
-    .df-actions { display: flex; gap: .4rem; flex: 0 0 auto; margin-inline-start: auto; }
-    .df-chips { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .75rem; }
-    .df-chips-label { font-size: .78rem; opacity: .7; margin-inline-end: .2rem; }
-    .df-chips-label--gap { margin-inline-start: .8rem; }
+    .md-head { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; justify-content:space-between;
+        background:var(--mud-palette-drawer-background); color:#fff; border-bottom:3px solid var(--gold);
+        border-radius:12px; padding:1rem 1.25rem; margin-bottom:1rem; }
+    .md-head-main { display:flex; align-items:center; gap:.9rem; }
+    .md-head-tile { width:44px; height:44px; border:1px solid var(--gold-border, var(--gold)); border-radius:10px;
+        display:flex; align-items:center; justify-content:center; color:var(--gold); }
+    .md-head-title { font-size:1.375rem; font-weight:800; }
+    .md-head-sub { font-size:.8125rem; opacity:.75; }
+    .md-head-actions { display:flex; gap:.25rem; }
+    .md-ghost-btn { color:#fff !important; border:1px solid var(--gold-border, var(--gold)); border-radius:10px; }
+
+    .md-segment-row { display:flex; flex-wrap:wrap; gap:.75rem; align-items:center; justify-content:space-between; margin-bottom:1rem; }
+    .md-segment { display:flex; flex-wrap:wrap; gap:.25rem; background:var(--mud-palette-surface);
+        border:1px solid var(--mud-palette-divider); border-radius:12px; padding:.25rem; }
+    .md-seg { display:inline-flex; align-items:center; gap:.4rem; border:0; background:transparent; cursor:pointer;
+        padding:.55rem 1rem; border-radius:9px; font:inherit; font-weight:700; color:var(--mud-palette-text-primary); }
+    .md-seg--active { background:var(--gold); color:var(--mud-palette-drawer-background); }
+    .md-seg-count { background:var(--gold-subtle); border-radius:999px; padding:0 .5rem; font-size:.8rem; }
+    .md-seg--active .md-seg-count { background:rgba(255,255,255,.35); }
+
+    .md-totals { display:flex; flex-wrap:wrap; gap:.75rem; margin-bottom:1rem; }
+    .md-total-panel { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; flex:1 1 320px;
+        background:var(--mud-palette-surface); border:1px solid var(--mud-palette-divider);
+        border-right:4px solid var(--gold); border-radius:12px; padding:.7rem 1rem; }
+    .md-total-title { font-weight:800; color:var(--gold-dark, var(--gold)); display:inline-flex; gap:.35rem; align-items:center; }
+
+    /* الشكل 1 */
+    .md-filters { display:flex; flex-wrap:wrap; gap:.75rem; align-items:flex-end; }
+    .md-field { flex:1 1 160px; min-width:150px; }
+    .md-field--search { flex:3 1 260px; }
+    .md-field label { display:block; font-size:.78rem; font-weight:800;
+        color:var(--mud-palette-text-secondary); margin-bottom:.3rem; }
+    .md-field-box { display:flex; align-items:center; gap:.35rem; height:48px; padding:0 .6rem;
+        background:var(--mud-palette-background); border:1px solid var(--mud-palette-divider); border-radius:12px; }
+    .md-field-box:focus-within { background:var(--mud-palette-surface); border-color:var(--gold);
+        box-shadow:0 0 0 3px var(--gold-subtle); }
+    .md-field-icon { color:var(--gold); }
+    .md-field-box .mud-input-control { margin:0; flex:1; }
+    .md-filter-actions { display:flex; gap:.4rem; margin-inline-start:auto; }
+
+    .df-chips { display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; margin-top:.75rem; }
+    .df-chips-label { font-size:.78rem; opacity:.7; margin-inline-end:.2rem; display:inline-flex; gap:.2rem; align-items:center; }
+    .df-chips-label--gap { margin-inline-start:.8rem; }
 
     .status-card { user-select:none; }
-    .status-card:hover { transform: translateY(-2px); }
-    .status-card--active { outline: 3px solid var(--gold); outline-offset: -3px; }
-    .cursor-pointer { cursor: pointer; }
+    .status-card:hover { transform:translateY(-2px); }
+    .status-card--active { outline:3px solid var(--gold); outline-offset:-3px; }
+    .cursor-pointer { cursor:pointer; }
+    .appt-state { font-weight:700; }
+    .appt-meta-line { font-size:.78rem; opacity:.85; margin-top:2px; }
+    .md-perm-note { display:flex; gap:.4rem; align-items:center; margin-top:.75rem; font-size:.8rem;
+        color:var(--mud-palette-text-secondary); }
 
-    /* ── صف الموعد: حالة الموعد وسطر بنوده/كميته داخل خلية التسليم ── */
-    .appt-state { font-weight: 700; }
-    .appt-meta-line { font-size: .78rem; opacity: .85; margin-top: 2px; }
+    /* الجدول v5: شريط حالة على طرف الصف، بلاطة نوع، مساحات أوسع */
+    .md-table .mud-table-head th, .md-table .mud-table-head th * {
+        background:var(--mud-palette-drawer-background); color:#fff !important;
+        border-bottom:3px solid var(--gold); font-weight:800; font-size:.82rem;
+        padding:.65rem .5rem; white-space:nowrap; }
+    .md-table .mud-table-container { overflow-x:auto; }
+    .md-table .mud-table-body td { max-width:340px; }
+    .md-chip-active { background:var(--gold) !important; color:var(--mud-palette-drawer-background) !important;
+        font-weight:800; outline:2px solid var(--gold-dark, var(--gold)); }
+    .md-factory-only--active { background:var(--gold) !important; color:var(--mud-palette-drawer-background) !important; font-weight:800; }
+    @@media (max-width:960px) { .md-page { padding-bottom:120px; } }
+    .md-table .mud-table-body td { padding-top:.75rem; padding-bottom:.75rem; vertical-align:middle;
+        font-variant-numeric:tabular-nums; }
+    .md-table .md-row td:first-child { border-inline-start:4px solid var(--mud-palette-divider); }
+    .md-table .md-row--pending td:first-child { border-inline-start-color:var(--mud-palette-warning); }
+    .md-table .md-row--partial td:first-child { border-inline-start-color:var(--mud-palette-info); }
+    .md-table .md-row--overdue td:first-child { border-inline-start-color:var(--mud-palette-error); }
+    .md-table .md-row--returned td:first-child { border-inline-start-color:var(--mud-palette-dark); }
+    .md-table .md-row--delivered td:first-child { border-inline-start-color:var(--mud-palette-success); }
+    .md-type-tile { display:inline-flex; align-items:center; gap:.35rem; font-weight:800; font-size:.8rem;
+        padding:.35rem .6rem; border-radius:10px; white-space:nowrap; }
+    .md-type-tile--sales { background:var(--gold-subtle); color:var(--gold-dark, var(--gold));
+        border:1px solid var(--gold-border, var(--gold)); }
+    .md-type-tile--purchase { background:var(--mud-palette-drawer-background); color:#fff;
+        border:1px solid var(--mud-palette-drawer-background); }
+    .md-status-dot { display:inline-block; width:8px; height:8px; border-radius:50%;
+        background:currentColor; margin-inline-end:.35rem; vertical-align:middle; }
+    .md-primary-action { border-radius:10px !important; }
+    .md-table .mud-table-pagination { border-top:1px solid var(--mud-palette-divider); }
 
-    /* ── ورقة كشف التسليم (طباعة فقط) ── */
-    .dds-print-sheet { display: none; }
-
+    .dds-print-sheet { display:none; }
     @@media print {
-        @@page { size: A4 landscape; margin: 10mm; }
-        body * { visibility: hidden !important; }
-        .dds-print-sheet, .dds-print-sheet * { visibility: visible !important; }
-        .dds-print-sheet {
-            display: block !important;
-            position: absolute; top: 0; right: 0; left: 0;
-            background: #fff; color: #000;
-            font-family: 'Tajawal', 'Segoe UI', sans-serif;
-        }
-        .dds-print-sheet .dds-title { font-size: 22px; font-weight: 800; text-align: center;
-            border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px; }
-        .dds-print-sheet .dds-meta { font-size: 12px; margin-bottom: 8px; }
-        .dds-print-sheet table { width: 100%; border-collapse: collapse; }
-        .dds-print-sheet th, .dds-print-sheet td { border: 1px solid #333; padding: 5px 7px; font-size: 12px; text-align: right; }
-        .dds-print-sheet th { background: #eee; }
-        .dds-print-sheet .dds-sign { margin-top: 26px; font-size: 13px; }
+        @@page { size:A4 landscape; margin:10mm; }
+        body * { visibility:hidden !important; }
+        .dds-print-sheet, .dds-print-sheet * { visibility:visible !important; }
+        .dds-print-sheet { display:block !important; position:absolute; top:0; right:0; left:0;
+            background:#fff; color:#000; font-family:'Tajawal','Segoe UI',sans-serif; }
+        .dds-print-sheet .dds-title { font-size:22px; font-weight:800; text-align:center;
+            border-bottom:2px solid #000; padding-bottom:6px; margin-bottom:6px; }
+        .dds-print-sheet .dds-meta { font-size:12px; margin-bottom:8px; }
+        .dds-print-sheet table { width:100%; border-collapse:collapse; }
+        .dds-print-sheet th, .dds-print-sheet td { border:1px solid #333; padding:5px 7px; font-size:12px; text-align:right; }
+        .dds-print-sheet th { background:#eee; }
+        .dds-print-sheet .dds-sign { margin-top:26px; font-size:13px; }
     }
 </style>
 
 @code {
-    // ─── Constants ─────────────────────────────────────────
     private const string StatusPending   = "جارى";
     private const string StatusPartial   = "جزئي";
     private const string StatusDelivered = "تم التسليم";
     private const string StatusOverdue   = "متأخر";
     private const string StatusReturned  = "مرتجع";
 
-    // ─── State ─────────────────────────────────────────────
-    private const string FilterStorageKey = "sales_delivery_status_filters_v2";
-    private List<VwSalesDeliveryStatus> _items   = new();
-    private DeliverySummaryDto          _summary = new();
-    private bool        _loading = true;
-    private DateTime?   _from;
-    private DateTime?   _to;
-    private string _dateFilterType = DeliveryDateFilterTypes.DueDate;
-    private string?     _search;
-    private string?     _status;
-    private string      _debtFilter = "all";   // all | yes | no — نعم/لا بدون أي مبالغ
-    private bool        _multiOnly;            // فلتر «متعددة المواعيد»
+    private const string TabAll = "all";
+    private const string TabSales = "sales";
+    private const string TabPurchase = "purchase";
+    private const string SupplierFactory = "factory";
+    private const string SupplierAll = "all";
 
-    // ─── Permissions ───────────────────────────────────────
-    private bool _canSeeAmounts;
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabParam { get; set; }
+
+    private const string FilterStorageKey = "merged_deliveries_filters_v1";
+    private List<VwSalesDeliveryStatus> _items = new();
+    private List<PurchaseReceiptListDto> _purchaseItems = new();
+    private bool _loading = true;
+    private string _tab = TabSales;
+    private DateTime? _from;
+    private DateTime? _to;
+    private string _dateFilterType = DeliveryDateFilterTypes.DueDate;
+    private string? _search;
+    private string? _statusKey;
+    private string _debtFilter = "all";
+    private bool _multiOnly;
+    private string _supplierMode = SupplierAll;
+    private string? _warehouse;
+    private bool _filtersRestored;
+    private readonly Dictionary<string, MergedFilterState> _tabStates = new();
+
+    private bool _canViewSales;
+    private bool _canViewPurchase;
+    private bool _canSeeSalesAmounts;
+    private bool _canSeePurchaseAmounts;
     private bool _canEditFull;
     private bool _canConfirmDelivery;
-    private bool _canViewPurchaseReceipts;
-    private bool _canOverride;
+    private bool _canConfirmReceipt;
+    private bool _canOpenPurchaseInvoice;
+    private bool _canOpenJobOrder;
+    private bool _canViewMaintenance;
     private string _currentUserName = "system";
+
     private Dictionary<int, DeliveryPermissionStateDto> _permStates = new();
     private Dictionary<int, ScheduleChangePendingStateDto> _schedStates = new();
     private Dictionary<int, DeliveryProgressSummaryDto> _progress = new();
     private Dictionary<int, InvoiceScheduleSummaryDto> _schedules = new();
     private List<DailyDeliverySheetRowDto> _sheetRows = new();
+    private List<UnifiedRow> _printRows = new();
+    private string? _printMode;
     private DateTime? _sheetPrintedAt;
-
     private CancellationTokenSource? _cts;
 
-    // ─── Lifecycle ─────────────────────────────────────────
+    private static readonly System.Globalization.CultureInfo ArCulture =
+        System.Globalization.CultureInfo.GetCultureInfo("ar-EG");
+    private bool FactoryOnlyActive => _tab == TabPurchase && _supplierMode == SupplierFactory;
+    private int _refreshGen;
+
+    private bool ShowAmountColumns =>
+        (_canViewSales && _tab != TabPurchase && _canSeeSalesAmounts)
+        || (_canViewPurchase && _tab != TabSales && _canSeePurchaseAmounts);
+
     protected override async Task OnInitializedAsync()
     {
         await LoadPermissionsAsync();
-        await RestoreFilterStateAsync();
-
-        // ⚡ إعادة استخدام نتيجة البناء المسبق بدل إعادة تحميل السجل واشتقاقه
-        // من جديد — اللقطة تُقبل فقط إن طابقت بصمتها الفلاتر المستعادة حاليًا،
-        // وأي اختلاف يعيد التحميل الكامل كما كان.
-        DeliverySnapshot? snapshot = null;
-        try { AppState.TryTakeFromJson<DeliverySnapshot>(DeliverySnapshotKey, out snapshot); }
-        catch { snapshot = null; }
-
-        if (snapshot != null && snapshot.Fingerprint == DeliveryFingerprint())
+        if (!_canViewSales && !_canViewPurchase)
         {
-            _items       = snapshot.Items;
-            _summary     = snapshot.Summary;
-            _permStates  = snapshot.PermStates;
-            _schedStates = snapshot.SchedStates;
-            _progress    = snapshot.Progress;
-            _schedules   = snapshot.Schedules;
-            _loading     = false;
+            Nav.NavigateTo("/");
             return;
         }
-
-        _persistSubscription = AppState.RegisterOnPersisting(PersistDeliverySnapshot);
+        await RestoreFilterStateAsync();
+        if (TabParam == TabPurchase && _canViewPurchase) _tab = TabPurchase;
+        else if (TabParam == TabSales && _canViewSales) _tab = TabSales;
+        if (!_canViewSales) _tab = TabPurchase;
+        if (!_canViewPurchase) _tab = TabSales;
         await RefreshAsync();
-    }
-
-    // ─── ⚡ لقطة البناء المسبق ───────────────────────────────
-    private const string DeliverySnapshotKey = "sales-delivery-status-v1";
-    private PersistingComponentStateSubscription? _persistSubscription;
-
-    private sealed class DeliverySnapshot
-    {
-        public string Fingerprint { get; set; } = "";
-        public List<VwSalesDeliveryStatus> Items { get; set; } = new();
-        public DeliverySummaryDto Summary { get; set; } = new();
-        public Dictionary<int, DeliveryPermissionStateDto> PermStates { get; set; } = new();
-        public Dictionary<int, ScheduleChangePendingStateDto> SchedStates { get; set; } = new();
-        public Dictionary<int, DeliveryProgressSummaryDto> Progress { get; set; } = new();
-        public Dictionary<int, InvoiceScheduleSummaryDto> Schedules { get; set; } = new();
-    }
-
-    private string DeliveryFingerprint() => string.Join("|",
-        _from?.ToString("yyyy-MM-dd") ?? "-",
-        _to?.ToString("yyyy-MM-dd") ?? "-",
-        _dateFilterType ?? "",
-        _search ?? "",
-        _status ?? "");
-
-    private Task PersistDeliverySnapshot()
-    {
-        try
-        {
-            AppState.PersistAsJson(DeliverySnapshotKey, new DeliverySnapshot
-            {
-                Fingerprint  = DeliveryFingerprint(),
-                Items        = _items,
-                Summary      = _summary,
-                PermStates   = _permStates,
-                SchedStates  = _schedStates,
-                Progress     = _progress,
-                Schedules    = _schedules
-            });
-        }
-        catch { }
-        return Task.CompletedTask;
     }
 
     private async Task LoadPermissionsAsync()
     {
         var auth = await AuthProvider.GetAuthenticationStateAsync();
         var user = auth.User;
-
-        if (!DeliveryPermissions.CanView(user))
-        {
-            Nav.NavigateTo("/");
-            return;
-        }
-
-        _currentUserName    = user.Identity?.Name ?? "system";
-        _canSeeAmounts      = DeliveryPermissions.CanSeeAmounts(user);
-        _canEditFull        = DeliveryPermissions.CanEditFull(user);
+        _currentUserName = user.Identity?.Name ?? "system";
+        _canViewSales = DeliveryPermissions.CanView(user);
+        _canViewPurchase = DeliveryPermissions.CanViewPurchaseReceipts(user);
+        _canSeeSalesAmounts = DeliveryPermissions.CanSeeAmounts(user);
+        _canSeePurchaseAmounts = DeliveryPermissions.CanSeePurchaseAmounts(user);
+        _canEditFull = DeliveryPermissions.CanEditFull(user);
         _canConfirmDelivery = DeliveryPermissions.CanConfirmDelivery(user);
-        _canOverride        = DeliveryPermissions.CanOverrideRemaining(user);
-        _canViewPurchaseReceipts = user.IsInRole("Admin")
-            || user.IsInRole(SystemRoles.Admin)
-            || user.IsInRole(SystemRoles.GeneralManager)
-            || user.IsInRole("AccountManager")
-            || user.IsInRole(SystemRoles.AccountManager)
-            || user.IsInRole(SystemRoles.Sales)
-            || user.IsInRole("User") // مندوب التسليمات
-            || user.IsInRole("factory")
-            || user.IsInRole(SystemRoles.ProductionManager)
-            || user.IsInRole(SystemRoles.FactoryManager)
-            || user.HasClaim("Permission", "frm_PurchaseReceiptStatus:View")
-            || user.HasClaim("Permission", "frm_SupplierInvoices:View");
+        _canConfirmReceipt = DeliveryPermissions.CanConfirmPurchaseReceiptStrict(user);
+        _canOpenPurchaseInvoice = DeliveryPermissions.CanOpenPurchaseInvoice(user);
+        _canOpenJobOrder = DeliveryPermissions.CanOpenJobOrder(user);
+        _canViewMaintenance = DeliveryPermissions.CanViewMaintenance(user);
     }
 
     public void Dispose()
     {
-        _persistSubscription?.Dispose();
         _cts?.Cancel();
         _cts?.Dispose();
     }
 
-    // ─── Data Loading ──────────────────────────────────────
+    private string PurchaseDateType => _dateFilterType switch
+    {
+        DeliveryDateFilterTypes.InvoiceDate => PurchaseReceiptDateFilterTypes.InvoiceDate,
+        DeliveryDateFilterTypes.DeliveredDate => PurchaseReceiptDateFilterTypes.ReceivedDate,
+        _ => PurchaseReceiptDateFilterTypes.DueDate
+    };
+
+    // حالة فلاتر تبويب بعينه: الحالي إن كان هو المعروض أو «الكل»،
+    // وإلا حالته المحفوظة/الافتراضية — حتى لا تتغير أعداد التبويبات
+    // والبطاقات بتغيّر فلاتر تبويب آخر
+    private MergedFilterState StateFor(string tab) =>
+        _tab == tab || _tab == TabAll ? CaptureState()
+        : _tabStates.TryGetValue(tab, out var saved) ? saved : DefaultState(tab);
+
     private async Task RefreshAsync()
     {
         _cts?.Cancel();
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
-
+        var gen = ++_refreshGen;
+        var salesState = StateFor(TabSales);
+        var purchaseState = StateFor(TabPurchase);
         _loading = true;
         StateHasChanged();
-
         try
         {
-            // ⚡ تحميل واحد مشتق يغذي القائمة والملخص معًا بدل تحميلين كاملين
-            var (loadedItems, loadedSummary) = await DeliveryService.GetListAndSummaryAsync(_from, _to, _dateFilterType, _search, _status);
-
-            if (token.IsCancellationRequested) return;
-
-            _items   = loadedItems
-                .OrderBy(i => i.DeliveryStatus == StatusDelivered)   // غير المسلَّمة أولاً
-                .ThenBy(i => i.DueDate ?? DateTime.MaxValue)         // ثم الأقرب استحقاقاً
-                .ThenByDescending(i => i.TransactionId)
-                .ToList();
-            _summary = loadedSummary;
-
-            // حالات إذن التسليم (طلبات معلقة / أذون ممنوحة)
-            try
+            if (_canViewSales)
             {
-                _permStates = await DeliveryService.GetDeliveryPermissionStatesAsync(
-                    _items.Select(i => i.TransactionId).ToList());
+                try
+                {
+                    var (loadedItems, _) = await DeliveryService.GetListAndSummaryAsync(
+                        salesState.From, salesState.To, salesState.DateFilterType ?? DeliveryDateFilterTypes.DueDate,
+                        salesState.Search, null);
+                    if (token.IsCancellationRequested || gen != _refreshGen) return;
+                    _items = loadedItems;
+                    var ids = _items.Select(i => i.TransactionId).ToList();
+                    try { _permStates = await DeliveryService.GetDeliveryPermissionStatesAsync(ids); } catch { _permStates = new(); }
+                    try { _schedStates = await DeliveryService.GetPendingScheduleRequestStatesAsync(ids); } catch { _schedStates = new(); }
+                    try { _progress = await DeliveryService.GetDeliveryProgressBatchAsync(ids); } catch { _progress = new(); }
+                    try { _schedules = await DeliveryService.GetLineScheduleSummariesBatchAsync(ids); } catch { _schedules = new(); }
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Failed to load deliveries");
+                    Snackbar.Add("تعذّر تحميل تسليمات المبيعات: " + ex.Message, Severity.Error);
+                    _items = new();
+                }
             }
-            catch { _permStates = new(); }
-
-            // حالات طلبات تعديل المواعيد المعلّقة — تدهور آمن إن غابت الجداول
-            try
+            if (_canViewPurchase)
             {
-                _schedStates = await DeliveryService.GetPendingScheduleRequestStatesAsync(
-                    _items.Select(i => i.TransactionId).ToList());
+                try
+                {
+                    var loadedPurchase = await PurchaseReceiptService.GetFilteredAsync(
+                        purchaseState.From, purchaseState.To,
+                        purchaseState.DateFilterType switch
+                        {
+                            DeliveryDateFilterTypes.InvoiceDate => PurchaseReceiptDateFilterTypes.InvoiceDate,
+                            DeliveryDateFilterTypes.DeliveredDate => PurchaseReceiptDateFilterTypes.ReceivedDate,
+                            _ => PurchaseReceiptDateFilterTypes.DueDate
+                        },
+                        purchaseState.Search, null,
+                        purchaseState.SupplierMode == SupplierFactory ? PurchaseReceiptStatusService.FactoryPartyId : null);
+                    if (token.IsCancellationRequested || gen != _refreshGen) return;
+                    _purchaseItems = loadedPurchase;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogError(ex, "Failed to load purchase receipts");
+                    Snackbar.Add("تعذّر تحميل استلامات شراء المصنع: " + ex.Message, Severity.Error);
+                    _purchaseItems = new();
+                }
             }
-            catch { _schedStates = new(); }
-
-            // تقدم التسليم الجزئي (عمود التقدم) — تدهور آمن إن غابت الجداول
-            try
-            {
-                _progress = await DeliveryService.GetDeliveryProgressBatchAsync(
-                    _items.Select(i => i.TransactionId).ToList());
-            }
-            catch { _progress = new(); }
-
-            // جدولة البنود (مواعيد الفاتورة المميزة) — تدهور آمن إن غاب التخزين
-            try
-            {
-                _schedules = await DeliveryService.GetLineScheduleSummariesBatchAsync(
-                    _items.Select(i => i.TransactionId).ToList());
-            }
-            catch { _schedules = new(); }
-
             await SaveFilterStateAsync();
         }
-        catch (OperationCanceledException) { /* normal */ }
-        catch (Exception ex)
-        {
-            Logger.LogError(ex, "Failed to load deliveries");
-            Snackbar.Add("تعذّر تحميل البيانات: " + ex.Message, Severity.Error);
-            _items = new();
-            _summary = new();
-        }
+        catch (OperationCanceledException) { }
         finally
         {
-            _loading = false;
-            StateHasChanged();
+            if (gen == _refreshGen)
+            {
+                _loading = false;
+                StateHasChanged();
+            }
         }
     }
 
     private Task OnSearchChangedAsync() => RefreshAsync();
 
+    private MergedFilterState CaptureState() => new()
+    {
+        Tab = _tab, From = _from, To = _to, DateFilterType = _dateFilterType,
+        Search = _search, StatusKey = _statusKey, DebtFilter = _debtFilter,
+        MultiOnly = _multiOnly, SupplierMode = _supplierMode, Warehouse = _warehouse
+    };
+
+    private void ApplyState(MergedFilterState state)
+    {
+        _from = state.From; _to = state.To;
+        _dateFilterType = string.IsNullOrWhiteSpace(state.DateFilterType)
+            ? DeliveryDateFilterTypes.DueDate : state.DateFilterType;
+        _search = state.Search;
+        _statusKey = state.StatusKey;
+        _debtFilter = string.IsNullOrWhiteSpace(state.DebtFilter) ? "all" : state.DebtFilter;
+        _multiOnly = state.MultiOnly;
+        _supplierMode = state.SupplierMode ?? SupplierAll;
+        _warehouse = state.Warehouse;
+    }
+
+    // افتراضيات كل تبويب كما كانت شاشته القديمة حرفيًا:
+    // المبيعات «هذا الشهر»، واستلامات الشراء كل الفترات وكل الموردين
+    private MergedFilterState DefaultState(string tab)
+    {
+        var (f, t) = tab == TabPurchase ? (null, null) : PeriodRange("month");
+        return new MergedFilterState
+        {
+            Tab = tab, From = f, To = t,
+            DateFilterType = DeliveryDateFilterTypes.DueDate,
+            DebtFilter = "all", SupplierMode = SupplierAll
+        };
+    }
+
+    private async Task SetTabAsync(string tab)
+    {
+        if (tab == _tab) return;
+        _tabStates[_tab] = CaptureState();
+        _tab = tab;
+        ApplyState(_tabStates.TryGetValue(tab, out var saved) ? saved : DefaultState(tab));
+        await RefreshAsync();
+    }
+
+    private async Task FactoryOnlyAsync()
+    {
+        if (_tab != TabPurchase)
+        {
+            _tabStates[_tab] = CaptureState();
+            _tab = TabPurchase;
+            ApplyState(_tabStates.TryGetValue(TabPurchase, out var saved) ? saved : DefaultState(TabPurchase));
+        }
+        _supplierMode = SupplierFactory;
+        await RefreshAsync();
+    }
+
     private async Task ClearAsync()
     {
-        _from = null;
-        _to = null;
-        _search = null;
-        _status = null;
-        _debtFilter = "all";
-        _multiOnly = false;
+        _from = null; _to = null; _search = null; _statusKey = null;
+        _debtFilter = "all"; _multiOnly = false; _warehouse = null;
+        _supplierMode = SupplierAll;
         _dateFilterType = DeliveryDateFilterTypes.DueDate;
+        _filtersRestored = false;
         await RefreshAsync();
     }
 
-    private async Task SetStatusAsync(string? status)
+    private void SetStatusKey(string? key)
     {
-        _status = (_status == status) ? null : status;
-        await RefreshAsync();
+        _statusKey = _statusKey == key ? null : key;
+        _ = SaveFilterStateAsync();
     }
 
-    // ── الفترات السريعة: اليوم / هذا الأسبوع (من السبت) / هذا الشهر / الكل ──
     private static DateTime WeekStart(DateTime d) =>
         d.AddDays(-(((int)d.DayOfWeek - (int)DayOfWeek.Saturday) + 7) % 7);
 
@@ -753,10 +1015,10 @@
         return preset switch
         {
             "today" => (today, today),
-            "week"  => (WeekStart(today), WeekStart(today).AddDays(6)),
+            "week" => (WeekStart(today), WeekStart(today).AddDays(6)),
             "month" => (new DateTime(today.Year, today.Month, 1),
                         new DateTime(today.Year, today.Month, 1).AddMonths(1).AddDays(-1)),
-            _       => (null, null)
+            _ => (null, null)
         };
     }
 
@@ -772,13 +1034,48 @@
         await RefreshAsync();
     }
 
-    // ════════════════════════════════════════════════════════════
-    // ⭐ وحدة الصف في القائمة = (فاتورة × موعد): الفاتورة التي لبنودها موعدان
-    // مميزان تظهر صفين كاملين — صف لكل موعد بحالته وبنوده وإجراء تسجيله —
-    // فيرى المستخدم المواعيد واضحة من القائمة نفسها دون فتح التفاصيل.
-    // كروت الملخص تبقى محسوبة من خدمة الملخص على مستوى الفاتورة (مميزة) —
-    // لا تُحسب من الصفوف أبدًا فلا تتضاعف الأعداد.
-    // ════════════════════════════════════════════════════════════
+    private void SetDebtFilter(string f) { _debtFilter = f; _ = SaveFilterStateAsync(); }
+    private void SetMultiOnly(bool multi) { _multiOnly = multi; _ = SaveFilterStateAsync(); }
+
+    private List<string> WarehouseOptions => _purchaseItems
+        .Select(p => p.WarehouseName).Where(w => !string.IsNullOrWhiteSpace(w))
+        .Distinct().OrderBy(w => w).ToList();
+
+    private sealed record FilterChip(string Label, Action Clear);
+
+    private List<FilterChip> ActiveFilterChips
+    {
+        get
+        {
+            var chips = new List<FilterChip>();
+            if (!string.IsNullOrWhiteSpace(_search))
+                chips.Add(new($"بحث: {_search}", () => { _search = null; _ = RefreshAsync(); }));
+            if (_statusKey != null)
+                chips.Add(new($"الحالة: {StatusKeyLabel(_statusKey)}", () => SetStatusKey(_statusKey)));
+            if (_debtFilter != "all")
+                chips.Add(new(_debtFilter == "yes" ? "عليها مديونية" : "لا مديونية",
+                    () => SetDebtFilter("all")));
+            if (_multiOnly)
+                chips.Add(new("متعددة المواعيد", () => SetMultiOnly(false)));
+            if (_canViewPurchase && _tab != TabSales && _supplierMode == SupplierFactory)
+                chips.Add(new("المصنع فقط", () => { _supplierMode = SupplierAll; _ = RefreshAsync(); }));
+            if (!string.IsNullOrWhiteSpace(_warehouse))
+                chips.Add(new($"مخزن: {_warehouse}", () => _warehouse = null));
+            return chips;
+        }
+    }
+
+    private string StatusKeyLabel(string key) => key switch
+    {
+        "pending" => _tab == TabPurchase ? PurchaseReceiptStatusNames.Pending : "جارية/بانتظار الاستلام",
+        "partial" => StatusPartial,
+        "overdue" => StatusOverdue,
+        "returned" => StatusReturned,
+        "delivered" => _tab == TabPurchase ? PurchaseReceiptStatusNames.Received : "تم التسليم/الاستلام",
+        _ => key
+    };
+
+    // ─── صفوف المبيعات: فاتورة × موعد كما كانت ───
     private sealed class DeliveryListRow
     {
         public required VwSalesDeliveryStatus Item { get; init; }
@@ -786,62 +1083,43 @@
         public string StateText { get; init; } = "";
         public Color StateColor { get; init; } = Color.Default;
         public string StateIcon { get; init; } = "";
-        /// <summary>حالة الصف التي يُقيَّم عليها فلتر الحالة (على مستوى الموعد لا الفاتورة)</summary>
         public string FilterStatus { get; init; } = "";
-        /// <summary>مواعيد الفاتورة الأخرى (معروضة) لتلميح «لها موعد آخر»</summary>
         public List<DateTime?> OtherDates { get; init; } = new();
-        /// <summary>ترتيب هذا الموعد بين مواعيد فاتورته (1-based) وعددها — لشيب «موعد X من N»</summary>
         public int AppointmentIndex { get; init; }
         public int AppointmentCount { get; init; }
-        /// <summary>الموعد التالي بعد موعد هذا الصف (معروض) إن وجد</summary>
         public DateTime? NextDate { get; init; }
         public DateTime? SortDate => Group?.DisplayDate ?? Item.DueDate;
     }
 
-    private IEnumerable<DeliveryListRow> _displayRows => BuildDisplayRows();
-
-    private List<DeliveryListRow> BuildDisplayRows()
+    private List<DeliveryListRow> BuildSalesRows(MergedFilterState? state = null)
     {
+        var debt = state?.DebtFilter ?? _debtFilter;
+        var multi = state?.MultiOnly ?? _multiOnly;
         var rows = new List<DeliveryListRow>();
         foreach (var item in _items)
         {
-            // فلتر المديونية: client-side على مستوى الفاتورة — نعم/لا فقط بدون أي مبالغ
-            if (_debtFilter == "yes" && item.GrandTotal - item.PaidAmount <= 0) continue;
-            if (_debtFilter == "no"  && item.GrandTotal - item.PaidAmount > 0)  continue;
-
+            if (debt == "yes" && !item.HasRemainingDebt) continue;
+            if (debt == "no" && item.HasRemainingDebt) continue;
             if (_schedules.TryGetValue(item.TransactionId, out var sched) && sched.Groups.Count > 0)
             {
-                // فلتر «متعددة المواعيد»: فواتير بلا موعدين مميزين على الأقل تُستبعد كلية
-                if (_multiOnly && sched.Groups.Count < 2) continue;
-
+                if (multi && sched.Groups.Count < 2) continue;
                 var allDates = sched.Groups.Select(g => g.DisplayDate).ToList();
                 for (var i = 0; i < sched.Groups.Count; i++)
                 {
                     var g = sched.Groups[i];
                     rows.Add(MakeRow(item, g,
                         allDates.Where(d => d != g.DisplayDate).ToList(),
-                        apptIndex: i + 1,
-                        apptCount: sched.Groups.Count,
-                        nextDate: i + 1 < sched.Groups.Count ? sched.Groups[i + 1].DisplayDate : null));
+                        i + 1, sched.Groups.Count,
+                        i + 1 < sched.Groups.Count ? sched.Groups[i + 1].DisplayDate : null));
                 }
             }
             else
             {
-                if (_multiOnly) continue;
-                // لا بيانات جدولة (فواتير بلا بنود/تخزين الميزة غائب) — صف واحد بتاريخ الفاتورة
+                if (multi) continue;
                 rows.Add(MakeRow(item, null, new List<DateTime?>()));
             }
         }
-
-        // فلتر الحالة يُقيَّم على صف الموعد نفسه (خدمة القائمة ضمنت الفاتورة
-        // بحالتها المعروضة — وهنا يُنتقى من صفوفها ما يطابق على مستوى موعده)
-        if (!string.IsNullOrWhiteSpace(_status))
-            rows = rows.Where(r => r.FilterStatus == _status).ToList();
-
-        // الترتيب: تاريخ الموعد ثم رقم الفاتورة — الترقيم يعدّ الصفوف
-        return rows.OrderBy(r => r.SortDate ?? DateTime.MaxValue)
-                   .ThenBy(r => r.Item.TransactionId)
-                   .ToList();
+        return rows;
     }
 
     private DeliveryListRow MakeRow(
@@ -851,109 +1129,246 @@
         string text, filter;
         Color color;
         string icon;
-
         if (item.DeliveryStatus == StatusReturned)
         {
-            // المرتجع حالة فاتورة نهائية — تظهر على صفوف مواعيدها كما هي
             text = filter = StatusReturned;
             color = Color.Dark;
             icon = Icons.Material.Filled.AssignmentReturn;
         }
         else if (g is null)
         {
-            text = filter = item.DeliveryStatus;
+            text = filter = item.DeliveryStatus ?? "";
             color = GetStatusColor(item.DeliveryStatus);
             icon = GetStatusIcon(item.DeliveryStatus);
         }
         else
         {
-            // حالة الموعد بنفس اشتقاق مداخل المواعيد السابقة (التأخر على التاريخ المعروض)
             var st = DeliveryDisplay.AppointmentState(g.DisplayDate, g.PendingLineCount, g.HasOverdue);
             text = st.Text; color = st.Color; icon = st.Icon;
-            filter = g.PendingLineCount == 0            ? StatusDelivered
-                   : g.HasOverdue                        ? StatusOverdue
-                   : item.DeliveryStatus == StatusPartial   ? StatusPartial
+            filter = g.PendingLineCount == 0 ? StatusDelivered
+                   : g.HasOverdue ? StatusOverdue
+                   : item.DeliveryStatus == StatusPartial ? StatusPartial
                    : item.DeliveryStatus == StatusDelivered ? StatusDelivered
                    : StatusPending;
         }
-
         return new DeliveryListRow
         {
-            Item = item, Group = g,
-            StateText = text, StateColor = color, StateIcon = icon,
+            Item = item, Group = g, StateText = text, StateColor = color, StateIcon = icon,
             FilterStatus = filter, OtherDates = otherDates,
             AppointmentIndex = apptIndex, AppointmentCount = apptCount, NextDate = nextDate
         };
     }
 
-    private void SetDebtFilter(string f)
+    // ─── الصف الموحّد ───
+    private sealed class UnifiedRow
     {
-        _debtFilter = f;
-        _ = SaveFilterStateAsync();
+        public DeliveryListRow? Sales { get; init; }
+        public PurchaseReceiptListDto? Purchase { get; init; }
+        public string StatusKey { get; init; } = "";
+        public DateTime? SortDate => Sales?.SortDate ?? Purchase?.DueDate;
+        public bool IsDone => StatusKey == "delivered";
+        public string KindLabel => Sales != null ? "مبيعات" : "شراء مصنع";
+        public string NumberLabel => Sales != null
+            ? Sales.Item.TransactionId.ToString()
+            : (!string.IsNullOrWhiteSpace(Purchase!.ReferenceNumber) ? Purchase.ReferenceNumber! : $"#{Purchase.TransactionId}");
+        public DateTime? InvoiceDate => Sales?.Item.TransactionDate ?? Purchase?.TransactionDate;
+        public string PartyLabel => Sales?.Item.PartyName ?? Purchase?.SupplierName ?? "";
+        public string DelegateOrWarehouse => Sales != null
+            ? (string.IsNullOrWhiteSpace(Sales.Item.DeliveryEmployeeName) ? "—" : Sales.Item.DeliveryEmployeeName!)
+            : (string.IsNullOrWhiteSpace(Purchase!.WarehouseName) ? "—" : Purchase.WarehouseName);
+        public string StatusLabel => Sales?.Item.DeliveryStatus ?? Purchase?.ReceiptStatus ?? "";
+        public decimal? GrandTotal { get; init; }
+        public decimal? Remaining { get; init; }
     }
 
-    private void SetMultiOnly(bool multi)
+    private static string SalesStatusKey(string filterStatus) => filterStatus switch
     {
-        _multiOnly = multi;
-        _ = SaveFilterStateAsync();
+        StatusPending => "pending",
+        StatusPartial => "partial",
+        StatusOverdue => "overdue",
+        StatusReturned => "returned",
+        StatusDelivered => "delivered",
+        _ => "pending"
+    };
+
+    private static string PurchaseStatusKey(string receiptStatus) =>
+        receiptStatus == PurchaseReceiptStatusNames.Received ? "delivered"
+        : receiptStatus == PurchaseReceiptStatusNames.Overdue ? "overdue"
+        : "pending";
+
+    private List<UnifiedRow> PreStatusRows
+    {
+        get
+        {
+            var rows = new List<UnifiedRow>();
+            if (_canViewSales && _tab != TabPurchase)
+                rows.AddRange(BuildSalesRows().Select(sr => new UnifiedRow
+                {
+                    Sales = sr,
+                    StatusKey = SalesStatusKey(sr.FilterStatus),
+                    GrandTotal = _canSeeSalesAmounts ? sr.Item.GrandTotal ?? 0 : null,
+                    Remaining = _canSeeSalesAmounts ? (sr.Item.GrandTotal ?? 0) - (sr.Item.PaidAmount ?? 0) : null
+                }));
+            if (_canViewPurchase && _tab != TabSales)
+                rows.AddRange(_purchaseItems
+                    .Where(p => string.IsNullOrWhiteSpace(_warehouse) || p.WarehouseName == _warehouse)
+                    .Select(p => new UnifiedRow
+                    {
+                        Purchase = p,
+                        StatusKey = PurchaseStatusKey(p.ReceiptStatus),
+                        GrandTotal = _canSeePurchaseAmounts ? p.GrandTotal : null,
+                        Remaining = _canSeePurchaseAmounts ? p.RemainingAmount : null
+                    }));
+            return rows;
+        }
     }
 
-    private async Task SaveFilterStateAsync()
+    private IEnumerable<UnifiedRow> _displayRows
     {
+        get
+        {
+            var rows = PreStatusRows
+                .Where(r => _statusKey == null || r.StatusKey == _statusKey);
+            // الترتيب كما كان في الشاشتين القديمتين حرفيًا:
+            // المبيعات بالأقرب موعدًا ثم رقم الفاتورة،
+            // واستلامات الشراء بالأبعد استحقاقًا ثم الأحدث رقمًا.
+            // تبويب «الكل» الجديد: غير المنتهي أولًا ثم الأقرب موعدًا.
+            return (_tab switch
+            {
+                TabSales => rows
+                    .OrderBy(r => r.SortDate ?? DateTime.MaxValue)
+                    .ThenBy(r => r.Sales!.Item.TransactionId),
+                TabPurchase => rows
+                    .OrderByDescending(r => r.Purchase!.DueDate ?? r.Purchase.TransactionDate)
+                    .ThenByDescending(r => r.Purchase!.TransactionId),
+                _ => rows
+                    .OrderBy(r => r.IsDone)
+                    .ThenBy(r => r.SortDate ?? DateTime.MaxValue)
+                    .ThenBy(r => r.NumberLabel)
+            }).ToList();
+        }
+    }
+
+    private int SalesRowCount => _canViewSales ? BuildSalesRows(StateFor(TabSales)).Count : 0;
+
+    private int PurchaseRowCount => _canViewPurchase
+        ? _purchaseItems.Count(p => string.IsNullOrWhiteSpace(StateFor(TabPurchase).Warehouse)
+                                    || p.WarehouseName == StateFor(TabPurchase).Warehouse)
+        : 0;
+
+    private (decimal Grand, decimal Paid, int Invoices, int WithDebt) SalesTotals
+    {
+        get
+        {
+            var invoices = PreStatusRows.Where(r => r.Sales != null)
+                .Select(r => r.Sales!.Item).GroupBy(i => i.TransactionId).Select(g => g.First()).ToList();
+            return (invoices.Sum(i => i.GrandTotal ?? 0), invoices.Sum(i => i.PaidAmount ?? 0),
+                    invoices.Count, invoices.Count(i => i.HasRemainingDebt));
+        }
+    }
+
+    private (decimal Grand, decimal Paid, int Invoices) PurchaseTotals
+    {
+        get
+        {
+            var invoices = PreStatusRows.Where(r => r.Purchase != null)
+                .Select(r => r.Purchase!).GroupBy(p => p.TransactionId).Select(g => g.First()).ToList();
+            return (invoices.Sum(p => p.GrandTotal), invoices.Sum(p => p.PaidAmount), invoices.Count);
+        }
+    }
+
+    private record CardModel(string Label, string? Key, int Count, string ColorKey, string Icon, bool IsActive);
+
+    private IEnumerable<CardModel> BuildCards()
+    {
+        var rows = PreStatusRows;
+        int Count(string key) => rows.Count(r => r.StatusKey == key);
+        // تبويب الشراء: البطاقات الأربع كما كانت في شاشته القديمة،
+        // فلا بطاقتا جزئي/مرتجع بصفر دائمًا
+        if (_tab == TabPurchase)
+            return new[]
+            {
+                new CardModel("الكل", null, rows.Count, "primary", Icons.Material.Filled.ListAlt, _statusKey is null),
+                new CardModel(PurchaseReceiptStatusNames.Pending,
+                    "pending", Count("pending"), "warning", Icons.Material.Filled.PendingActions, _statusKey == "pending"),
+                new CardModel(StatusOverdue, "overdue", Count("overdue"), "error",
+                    Icons.Material.Filled.Warning, _statusKey == "overdue"),
+                new CardModel(PurchaseReceiptStatusNames.Received,
+                    "delivered", Count("delivered"), "success", Icons.Material.Filled.Inventory, _statusKey == "delivered"),
+            };
+        return new[]
+        {
+            new CardModel("الكل", null, rows.Count, "primary", Icons.Material.Filled.ListAlt, _statusKey is null),
+            new CardModel(_tab == TabPurchase ? PurchaseReceiptStatusNames.Pending : "جارية/بانتظار الاستلام",
+                "pending", Count("pending"), "warning", Icons.Material.Filled.Pending, _statusKey == "pending"),
+            new CardModel(StatusPartial, "partial", Count("partial"), "info",
+                Icons.Material.Filled.PieChart, _statusKey == "partial"),
+            new CardModel(StatusOverdue, "overdue", Count("overdue"), "error",
+                Icons.Material.Filled.Warning, _statusKey == "overdue"),
+            new CardModel(StatusReturned, "returned", Count("returned"), "dark",
+                Icons.Material.Filled.AssignmentReturn, _statusKey == "returned"),
+            new CardModel(_tab == TabPurchase ? PurchaseReceiptStatusNames.Received : "تم التسليم/الاستلام",
+                "delivered", Count("delivered"), "success", Icons.Material.Filled.CheckCircle, _statusKey == "delivered"),
+        };
+    }
+
+    // ─── الإجراءات ───
+    private void OpenFullPage(int transactionId) => Nav.NavigateTo($"/sales-delivery-status/{transactionId}");
+    private void OpenInvoice(int transactionId) => Nav.NavigateTo($"/sales/invoices/{transactionId}");
+    private void OpenJobOrder(int transactionId) => Nav.NavigateTo($"/sales/invoices/{transactionId}/job-order");
+
+    private async Task OpenDialogAsync(int transactionId)
+    {
+        var parameters = new DialogParameters<DeliveryDetailDialog> { { x => x.TransactionId, transactionId } };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = false };
+        var dialog = await DialogService.ShowAsync<DeliveryDetailDialog>("تفاصيل التسليم", parameters, options);
+        var result = await dialog.Result;
+        if (result is not null && !result.Canceled && result.Data is true)
+            await RefreshAsync();
+    }
+
+    private async Task QuickConfirmDeliveryAsync(VwSalesDeliveryStatus item, DeliveryScheduleGroupDto? appointment = null)
+    {
+        var parameters = new DialogParameters<RecordDeliveryDialog> { { x => x.TransactionId, item.TransactionId } };
+        if (appointment is not null)
+        {
+            parameters.Add(x => x.AppointmentDate, appointment.DisplayDate);
+            parameters.Add(x => x.HasAppointmentScope, true);
+        }
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true, BackdropClick = false };
+        var dialog = await DialogService.ShowAsync<RecordDeliveryDialog>("تسجيل تسليمة", parameters, options);
+        var result = await dialog.Result;
+        if (result is not null && !result.Canceled && result.Data is true)
+            await RefreshAsync();
+    }
+
+    private async Task ConfirmReceiptAsync(PurchaseReceiptListDto item)
+    {
+        var parameters = new DialogParameters<MudMessageBox>
+        {
+            { x => x.Title, "تأكيد الاستلام" },
+            { x => x.Message, $"هل تريد تأكيد استلام فاتورة الشراء {(item.ReferenceNumber ?? $"#{item.TransactionId}")} للمخزن {item.WarehouseName}؟ سيُدخل كل بنودها المخزون دفعة واحدة." },
+            { x => x.YesText, "نعم، تم الاستلام" },
+            { x => x.CancelText, "إلغاء" }
+        };
+        var msgDialog = await DialogService.ShowAsync<MudMessageBox>(
+            "تأكيد الاستلام", parameters, new DialogOptions { MaxWidth = MaxWidth.ExtraSmall });
+        var msgResult = await msgDialog.Result;
+        if (msgResult is null || msgResult.Canceled) return;
         try
         {
-            var state = System.Text.Json.JsonSerializer.Serialize(new DeliveryFilterState
-            {
-                From = _from,
-                To = _to,
-                DateFilterType = _dateFilterType,
-                Search = _search,
-                Status = _status,
-                DebtFilter = _debtFilter,
-                MultiOnly = _multiOnly
-            });
-            await JS.InvokeVoidAsync("localStorage.setItem", FilterStorageKey, state);
+            var (success, message) = await InvoiceService.ReceivePurchaseInvoiceAsync(
+                item.TransactionId, _currentUserName, "تم الاستلام من شاشة متابعة التسليمات والاستلامات");
+            Snackbar.Add(message, success ? Severity.Success : Severity.Error);
+            if (success) await RefreshAsync();
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Confirm purchase receipt failed for {Id}", item.TransactionId);
+            Snackbar.Add("حدث خطأ أثناء تأكيد الاستلام: " + ex.Message, Severity.Error);
+        }
     }
 
-    private async Task RestoreFilterStateAsync()
-    {
-        try
-        {
-            var json = await JS.InvokeAsync<string>("localStorage.getItem", FilterStorageKey);
-            if (string.IsNullOrWhiteSpace(json))
-            {
-                // ⭐ أول فتح للشاشة: الافتراضي «هذا الشهر»
-                (_from, _to) = PeriodRange("month");
-                return;
-            }
-
-            var saved = System.Text.Json.JsonSerializer.Deserialize<DeliveryFilterState>(json);
-            if (saved == null)
-                return;
-
-            _from = saved.From;
-            _to = saved.To;
-            _dateFilterType = string.IsNullOrWhiteSpace(saved.DateFilterType)
-                ? DeliveryDateFilterTypes.DueDate
-                : saved.DateFilterType;
-            _search = saved.Search;
-            _status = saved.Status;
-            _debtFilter = string.IsNullOrWhiteSpace(saved.DebtFilter) ? "all" : saved.DebtFilter;
-            _multiOnly = saved.MultiOnly;
-        }
-        catch (InvalidOperationException)
-        {
-            // ⚡ أثناء البناء المسبق لا يعمل JS فلا تُقرأ الحالة المحفوظة —
-            // نطبّق نفس افتراضي «أول فتح» (هذا الشهر) حتى تطابق بصمة لقطة
-            // البناء المسبق ما تستعيده الجلسة التفاعلية بلا حالة محفوظة.
-            (_from, _to) = PeriodRange("month");
-        }
-        catch { }
-    }
-
-    // ─── Actions ───────────────────────────────────────────
     private async Task PrintDailySheetAsync()
     {
         try
@@ -964,6 +1379,7 @@
                 Snackbar.Add("لا توجد فواتير غير مسلَّمة في الفترة المحددة", Severity.Info);
                 return;
             }
+            _printMode = "sheet";
             _sheetPrintedAt = DateTime.Now;
             StateHasChanged();
             await Task.Delay(250);
@@ -976,110 +1392,189 @@
         }
     }
 
-    private void OpenFullPage(int transactionId)
-        => Nav.NavigateTo($"/sales-delivery-status/{transactionId}");
-
-    private void OpenPurchaseReceiptsPage()
-        => Nav.NavigateTo("/purchase-receipt-status");
-
-    private async Task OpenDialogAsync(int transactionId)
+    private async Task PrintFilteredAsync()
     {
-        var parameters = new DialogParameters<DeliveryDetailDialog>
+        _printRows = _displayRows.ToList();
+        if (_printRows.Count == 0)
         {
-            { x => x.TransactionId, transactionId }
-        };
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseOnEscapeKey = true,
-            BackdropClick = false
-        };
-
-        var dialog = await DialogService.ShowAsync<DeliveryDetailDialog>("تفاصيل التسليم", parameters, options);
-        var result = await dialog.Result;
-
-        if (result is not null && !result.Canceled && result.Data is true)
-            await RefreshAsync();
-    }
-
-    private async Task QuickConfirmDeliveryAsync(
-        VwSalesDeliveryStatus item, DeliveryScheduleGroupDto? appointment = null)
-    {
-        // بوابة التغطية المالية صارت على مستوى الدفعة (المدفوع مقابل المسلَّم +
-        // هذه الدفعة) ولا تُحسم من القائمة — حوار التسجيل نفسه يعرض حالة التغطية
-        // وزر إرسال طلب الإذن، وخادم التسجيل يفرضها عند الحفظ.
-
-        // ⭐ التسليم الجزئي: التأكيد الكلي الفوري استُبدل بحوار تسجيل تسليمة
-        // بكميات البنود (قد تكون دفعة جزئية) — الحوار مهيأ بالمتبقي كاملًا افتراضيًا.
-        // من مدخل «موعد» يُفتح الحوار مُنطقًا على بنود ذلك الموعد وحده.
-        await OpenRecordDeliveryAsync(item.TransactionId, appointment);
-    }
-
-    private async Task OpenRecordDeliveryAsync(
-        int transactionId, DeliveryScheduleGroupDto? appointment = null)
-    {
-        var parameters = new DialogParameters<RecordDeliveryDialog>
-        {
-            { x => x.TransactionId, transactionId }
-        };
-        if (appointment is not null)
-        {
-            // الموعد بصيغة العرض لهذا المستخدم — والحوار يقارنه بمواعيد بنوده المعروضة
-            // بنفس الصيغة (ScheduledDate في DTO التقدم)، فالتطابق متسق داخل جلسة المستخدم
-            parameters.Add(x => x.AppointmentDate, appointment.DisplayDate);
-            parameters.Add(x => x.HasAppointmentScope, true);
+            Snackbar.Add("لا توجد صفوف مطابقة للطباعة", Severity.Info);
+            return;
         }
-
-        var options = new DialogOptions
-        {
-            MaxWidth = MaxWidth.Medium,
-            FullWidth = true,
-            CloseOnEscapeKey = true,
-            BackdropClick = false
-        };
-
-        var dialog = await DialogService.ShowAsync<RecordDeliveryDialog>("تسجيل تسليمة", parameters, options);
-        var result = await dialog.Result;
-
-        if (result is not null && !result.Canceled && result.Data is true)
-            await RefreshAsync();
+        _printMode = "filtered";
+        _sheetPrintedAt = DateTime.Now;
+        StateHasChanged();
+        await Task.Delay(250);
+        await JS.InvokeVoidAsync("window.print");
     }
 
-    // ─── UI Helpers ────────────────────────────────────────
-    private record CardModel(string Label, string? Status, int Count, string ColorKey, string Icon, bool IsActive);
-
-    private IEnumerable<CardModel> BuildCards() => new[]
+    private async Task ExportExcelAsync()
     {
-        new CardModel("الكل",           null,             _summary.TotalCount,     "primary", Icons.Material.Filled.ListAlt,    _status is null),
-        new CardModel(StatusPending,    StatusPending,    _summary.PendingCount,   "warning", Icons.Material.Filled.Pending,    _status == StatusPending),
-        new CardModel(StatusPartial,    StatusPartial,    _summary.PartialCount,   "info",    Icons.Material.Filled.PieChart,   _status == StatusPartial),
-        new CardModel(StatusDelivered,  StatusDelivered,  _summary.DeliveredCount, "success", Icons.Material.Filled.CheckCircle,_status == StatusDelivered),
-        new CardModel(StatusOverdue,    StatusOverdue,    _summary.OverdueCount,   "error",   Icons.Material.Filled.Warning,    _status == StatusOverdue),
-    };
+        var rows = _displayRows.ToList();
+        if (rows.Count == 0)
+        {
+            Snackbar.Add("لا توجد صفوف مطابقة للتصدير", Severity.Info);
+            return;
+        }
+        try
+        {
+            using var wb = new XLWorkbook();
+            var ws = wb.Worksheets.Add("التسليمات والاستلامات");
+            ws.RightToLeft = true;
+            var headers = new List<string> { "النوع", "رقم", "تاريخ الفاتورة", "الموعد", "الطرف", "مندوب التسليم / المخزن", "الحالة" };
+            if (ShowAmountColumns) { headers.Add("الإجمالي"); headers.Add("المتبقي"); }
+            for (var c = 0; c < headers.Count; c++)
+            {
+                var cell = ws.Cell(1, c + 1);
+                cell.Value = headers[c];
+                cell.Style.Font.Bold = true;
+                cell.Style.Font.FontColor = XLColor.White;
+                cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#0A1628");
+                cell.Style.Border.BottomBorder = XLBorderStyleValues.Thick;
+                cell.Style.Border.BottomBorderColor = XLColor.FromHtml("#D4AF37");
+            }
+            var r = 2;
+            foreach (var row in rows)
+            {
+                ws.Cell(r, 1).Value = row.KindLabel;
+                ws.Cell(r, 2).Value = row.NumberLabel;
+                ws.Cell(r, 3).Value = row.InvoiceDate?.ToString("yyyy/MM/dd") ?? "—";
+                ws.Cell(r, 4).Value = row.SortDate?.ToString("yyyy/MM/dd") ?? "—";
+                ws.Cell(r, 5).Value = row.PartyLabel;
+                ws.Cell(r, 6).Value = row.DelegateOrWarehouse;
+                ws.Cell(r, 7).Value = row.StatusLabel;
+                if (ShowAmountColumns)
+                {
+                    if (row.GrandTotal.HasValue) ws.Cell(r, 8).Value = row.GrandTotal.Value;
+                    if (row.Remaining.HasValue) ws.Cell(r, 9).Value = row.Remaining.Value;
+                    ws.Cell(r, 8).Style.NumberFormat.Format = "#,##0.00";
+                    ws.Cell(r, 9).Style.NumberFormat.Format = "#,##0.00";
+                }
+                r++;
+            }
+            ws.Columns().AdjustToContents();
+            ws.SheetView.FreezeRows(1);
+            using var ms = new MemoryStream();
+            wb.SaveAs(ms);
+            var base64 = Convert.ToBase64String(ms.ToArray());
+            await JS.InvokeVoidAsync("downloadFile",
+                $"deliveries-receipts-{DateTime.Now:yyyyMMdd-HHmm}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", base64);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Export deliveries excel failed");
+            Snackbar.Add("تعذّر تصدير Excel: " + ex.Message, Severity.Error);
+        }
+    }
 
-    private static Color GetStatusColor(string? status) => status switch
+    // ─── حفظ الفلاتر واستعادتها: حالة لكل تبويب، وترحيل من الشاشتين القديمتين ───
+    private const string OldSalesFilterKey = "sales_delivery_status_filters_v2";
+    private const string OldPurchaseFilterKey = "purchase_receipt_status_filters";
+
+    private async Task SaveFilterStateAsync()
     {
-        StatusPending   => Color.Warning,
-        StatusPartial   => Color.Info,
-        StatusOverdue   => Color.Error,
-        StatusDelivered => Color.Success,
-        StatusReturned  => Color.Dark,
-        _               => Color.Default
-    };
+        try
+        {
+            _tabStates[_tab] = CaptureState();
+            var state = CaptureState();
+            state.TabStates = _tabStates;
+            await JS.InvokeVoidAsync("localStorage.setItem", FilterStorageKey,
+                System.Text.Json.JsonSerializer.Serialize(state));
+        }
+        catch { }
+    }
 
-    private static string GetStatusIcon(string? status) => status switch
+    private async Task RestoreFilterStateAsync()
     {
-        StatusPending   => Icons.Material.Filled.Pending,
-        StatusPartial   => Icons.Material.Filled.PieChart,
-        StatusOverdue   => Icons.Material.Filled.Warning,
-        StatusDelivered => Icons.Material.Filled.CheckCircle,
-        StatusReturned  => Icons.Material.Filled.AssignmentReturn,
-        _               => Icons.Material.Filled.HelpOutline
-    };
+        // الافتراضي قبل أي استعادة: تبويب المبيعات «هذا الشهر» كما كانت
+        // شاشته، أو تبويب الشراء كل الفترات لمن لا يملك المبيعات
+        _tab = _canViewSales ? TabSales : TabPurchase;
+        ApplyState(DefaultState(_tab));
+        try
+        {
+            var json = await JS.InvokeAsync<string>("localStorage.getItem", FilterStorageKey);
+            if (!string.IsNullOrWhiteSpace(json))
+            {
+                var saved = System.Text.Json.JsonSerializer.Deserialize<MergedFilterState>(json);
+                if (saved != null)
+                {
+                    _filtersRestored = true;
+                    if (saved.TabStates is { Count: > 0 })
+                        foreach (var kv in saved.TabStates) _tabStates[kv.Key] = kv.Value;
+                    _tab = saved.Tab is TabSales or TabPurchase or TabAll ? saved.Tab : _tab;
+                    ApplyState(_tabStates.TryGetValue(_tab, out var tabSaved) ? tabSaved : saved);
+                    return;
+                }
+            }
 
-    private sealed class DeliveryFilterState
+            // أول فتح بعد الدمج: تُرحَّل فلاتر الشاشتين القديمتين مرة واحدة
+            // إلى تبويبيهما، فلا تضيع فلاتر محفوظة لأي مستخدم
+            var migrated = false;
+            var oldSalesJson = await JS.InvokeAsync<string>("localStorage.getItem", OldSalesFilterKey);
+            if (!string.IsNullOrWhiteSpace(oldSalesJson)
+                && System.Text.Json.JsonSerializer.Deserialize<OldSalesFilterState>(oldSalesJson) is { } os)
+            {
+                _tabStates[TabSales] = new MergedFilterState
+                {
+                    Tab = TabSales, From = os.From, To = os.To,
+                    DateFilterType = string.IsNullOrWhiteSpace(os.DateFilterType)
+                        ? DeliveryDateFilterTypes.DueDate : os.DateFilterType,
+                    Search = os.Search,
+                    StatusKey = os.Status == null ? null : SalesStatusKey(os.Status),
+                    DebtFilter = string.IsNullOrWhiteSpace(os.DebtFilter) ? "all" : os.DebtFilter,
+                    MultiOnly = os.MultiOnly, SupplierMode = SupplierAll
+                };
+                migrated = true;
+            }
+            var oldPurchaseJson = await JS.InvokeAsync<string>("localStorage.getItem", OldPurchaseFilterKey);
+            if (!string.IsNullOrWhiteSpace(oldPurchaseJson)
+                && System.Text.Json.JsonSerializer.Deserialize<OldPurchaseFilterState>(oldPurchaseJson) is { } op)
+            {
+                _tabStates[TabPurchase] = new MergedFilterState
+                {
+                    Tab = TabPurchase, From = op.From, To = op.To,
+                    DateFilterType = op.DateFilterType switch
+                    {
+                        PurchaseReceiptDateFilterTypes.InvoiceDate => DeliveryDateFilterTypes.InvoiceDate,
+                        PurchaseReceiptDateFilterTypes.ReceivedDate => DeliveryDateFilterTypes.DeliveredDate,
+                        _ => DeliveryDateFilterTypes.DueDate
+                    },
+                    Search = op.Search,
+                    StatusKey = op.Status == null ? null : PurchaseStatusKey(op.Status),
+                    DebtFilter = "all", SupplierMode = SupplierAll
+                };
+                migrated = true;
+            }
+            if (migrated)
+            {
+                _filtersRestored = true;
+                if (_tabStates.TryGetValue(_tab, out var migratedState))
+                    ApplyState(migratedState);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // أثناء البناء المسبق لا يعمل JS: تبقى افتراضيات الشاشة القديمة
+        }
+        catch { }
+    }
+
+    private sealed class MergedFilterState
+    {
+        public string? Tab { get; set; }
+        public DateTime? From { get; set; }
+        public DateTime? To { get; set; }
+        public string? DateFilterType { get; set; }
+        public string? Search { get; set; }
+        public string? StatusKey { get; set; }
+        public string? DebtFilter { get; set; }
+        public bool MultiOnly { get; set; }
+        public string? SupplierMode { get; set; }
+        public string? Warehouse { get; set; }
+        public Dictionary<string, MergedFilterState>? TabStates { get; set; }
+    }
+
+    private sealed class OldSalesFilterState
     {
         public DateTime? From { get; set; }
         public DateTime? To { get; set; }
@@ -1089,4 +1584,45 @@
         public string? DebtFilter { get; set; }
         public bool MultiOnly { get; set; }
     }
+
+    private sealed class OldPurchaseFilterState
+    {
+        public DateTime? From { get; set; }
+        public DateTime? To { get; set; }
+        public string? DateFilterType { get; set; }
+        public string? Search { get; set; }
+        public string? Status { get; set; }
+    }
+
+    private static Color GetStatusColor(string? status) => status switch
+    {
+        StatusPending => Color.Warning,
+        StatusPartial => Color.Info,
+        StatusOverdue => Color.Error,
+        StatusDelivered => Color.Success,
+        StatusReturned => Color.Dark,
+        _ => Color.Default
+    };
+
+    private static string GetStatusIcon(string? status) => status switch
+    {
+        StatusPending => Icons.Material.Filled.Pending,
+        StatusPartial => Icons.Material.Filled.PieChart,
+        StatusOverdue => Icons.Material.Filled.Warning,
+        StatusDelivered => Icons.Material.Filled.CheckCircle,
+        StatusReturned => Icons.Material.Filled.AssignmentReturn,
+        _ => Icons.Material.Filled.HelpOutline
+    };
+
+    private static Color GetReceiptStatusColor(string? status) =>
+        status == PurchaseReceiptStatusNames.Pending ? Color.Warning
+        : status == PurchaseReceiptStatusNames.Overdue ? Color.Error
+        : status == PurchaseReceiptStatusNames.Received ? Color.Success
+        : Color.Default;
+
+    private static string GetReceiptStatusIcon(string? status) =>
+        status == PurchaseReceiptStatusNames.Pending ? Icons.Material.Filled.PendingActions
+        : status == PurchaseReceiptStatusNames.Overdue ? Icons.Material.Filled.Warning
+        : status == PurchaseReceiptStatusNames.Received ? Icons.Material.Filled.Inventory
+        : Icons.Material.Filled.HelpOutline;
 }

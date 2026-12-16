@@ -304,11 +304,11 @@ public class ZakiDailyDigestService : BackgroundService
     }
 
     /// <summary>التاريخ المعروض للمستخدم: الحقيقي للمستثنين، ومنقوصًا الهامش لغيرهم (ولا يسبق تاريخ الفاتورة)</summary>
-    private DateTime ShownDue(DateTime realDue, DateTime transactionDate, bool seeReal)
+    private DateTime ShownDue(DateTime realDue, DateTime? transactionDate, bool seeReal)
     {
         if (seeReal) return realDue;
         var shown = realDue.AddDays(-_dateBufferDays);
-        return shown < transactionDate ? transactionDate : shown;
+        return transactionDate.HasValue && shown < transactionDate.Value ? transactionDate.Value : shown;
     }
 
     /// <summary>

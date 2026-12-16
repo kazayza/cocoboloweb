@@ -74,13 +74,13 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         _config.GetValue<int?>("Delivery:DateBufferDays") is int b && b >= 0 ? b : 4;
 
     /// <summary>يحسب قيم العرض المخفية (تاريخ/أيام متبقية/حالة) من القيم الحقيقية.</summary>
-    private (DateTime? DueDate, int? DaysRemaining, string Status) MaskValues(
-        DateTime? dueDate, DateTime transactionDate, int? daysRemaining, string status)
+    private (DateTime? DueDate, int? DaysRemaining, string? Status) MaskValues(
+        DateTime? dueDate, DateTime? transactionDate, int? daysRemaining, string? status)
     {
         if (dueDate == null) return (dueDate, daysRemaining, status);
 
         var shown = dueDate.Value.AddDays(-DateBufferDays);
-        if (shown < transactionDate) shown = transactionDate;   // المعروض لا يسبق تاريخ الفاتورة
+        if (transactionDate.HasValue && shown < transactionDate.Value) shown = transactionDate.Value;   // المعروض لا يسبق تاريخ الفاتورة
         var days = (shown.Date - DateTime.Today).Days;
         // الصفوف المعلَّقة («جارى») فقط تتحول لـ«متأخر» مبكرًا — المسَلَّمة والمرتجعة نتائج نهائية تحتفظ بحالتها
         if (status == "جارى" && shown.Date < DateTime.Today)
@@ -97,6 +97,62 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     }
 
     /// <summary>
+    /// تصفية المبالغ خادميًا: من لا يملك رؤيتها لا تصله أصلًا في الصفوف
+    /// ولا الملخص — كان الإخفاء بصريًا والمبالغ مسلسلة إلى المتصفح.
+    /// شارة المديونية نعم/لا تبقى محسوبة قبل التصفية. بلا مستخدم HTTP
+    /// (مهام خلفية) لا تصفية، فلا تنكسر الملخصات الداخلية.
+    /// </summary>
+    private bool CurrentUserCannotSeeAmounts =>
+        _http.HttpContext?.User is { Identity.IsAuthenticated: true } u
+        && !DeliveryPermissions.CanSeeAmounts(u);
+
+    /// <summary>
+    /// بوابة دخول داخلية لقراءات شاشة التسليمات: مستخدم مصادَق بلا صلاحية
+    /// دخول الشاشة تعود له القوائم فارغة والتفاصيل فارغة، فلا تعتمد الحماية
+    /// على الواجهة وحدها. بلا مستخدم HTTP (مهام خلفية) لا حجب، فلا تنكسر
+    /// الملخصات الداخلية. قراءات الأسطح الأخرى (تقدم الفواتير، مواعيد
+    /// الرئيسية، صيانة التسليمات) ببوابات أسطحها ولا تُحجب هنا.
+    /// </summary>
+    private bool CurrentUserBlockedFromView =>
+        _http.HttpContext?.User is { Identity.IsAuthenticated: true } u
+        && !DeliveryPermissions.CanView(u);
+
+    /// <summary>
+    /// تفاصيل التسليم: لداخلي الشاشة، ولمن يطلب تعديل الموعد أو يبتّ فيه
+    /// (مسئول التسليمات ومدير الإنتاج والمدير العام) حتى لا ينكسر حوارا
+    /// الطلب والبتّ القائمان.
+    /// </summary>
+    private bool CurrentUserBlockedFromDetails =>
+        _http.HttpContext?.User is { Identity.IsAuthenticated: true } u
+        && !DeliveryPermissions.CanView(u)
+        && !DeliveryPermissions.CanRequestScheduleChange(u)
+        && !DeliveryPermissions.CanDecideScheduleChange(u);
+
+    private void ScrubAmounts(List<VwSalesDeliveryStatus> rows)
+    {
+        foreach (var row in rows)
+            row.HasRemainingDebt = (row.GrandTotal ?? 0) - (row.PaidAmount ?? 0) > 0;
+
+        if (!CurrentUserCannotSeeAmounts) return;
+        foreach (var row in rows)
+        {
+            row.TotalAmount = 0;
+            row.DiscountAmount = 0;
+            row.NetTotalAmount = 0;
+            row.PaidAmount = 0;
+            row.TotalChargesAmount = 0;
+            row.GrandTotal = 0;
+        }
+    }
+
+    private void ScrubSummary(DeliverySummaryDto summary)
+    {
+        if (!CurrentUserCannotSeeAmounts) return;
+        summary.TotalGrandTotal = 0;
+        summary.TotalPaidAmount = 0;
+    }
+
+    /// <summary>
     /// فلاتر تاريخ الاستحقاق للمخفيين تُزاح +الهامش قبل الاستعلام، فتطابق النتائج التواريخ المعروضة لهم.
     /// (الترتيب بـ DueDate إزاحة ثابتة — لا يتأثر.)
     /// </summary>
@@ -110,6 +166,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
     public async Task<List<VwSalesDeliveryStatus>> GetAllAsync()
     {
+        if (CurrentUserBlockedFromView) return new List<VwSalesDeliveryStatus>();
         using var db = await _factory.CreateDbContextAsync();
         var rows = await db.VwSalesDeliveryStatuses
             .AsNoTracking()
@@ -119,6 +176,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         if (!CurrentUserSeesRealDate)
             foreach (var r in rows) MaskRow(r);
 
+        ScrubAmounts(rows);
         return rows;
     }
 
@@ -144,8 +202,15 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
         if (!string.IsNullOrWhiteSpace(partyName))
         {
+            // بحث حر: اسم العميل أو رقم الفاتورة أو هاتف العميل
             var term = partyName.Trim();
-            query = query.Where(x => x.PartyName != null && x.PartyName.Contains(term));
+            var termId = int.TryParse(term, out var parsedId) ? parsedId : (int?)null;
+            query = query.Where(x =>
+                (x.PartyName != null && x.PartyName.Contains(term))
+                || (termId.HasValue && x.TransactionId == termId.Value)
+                || db.Parties.Any(pp => pp.PartyId == x.PartyId
+                    && ((pp.Phone != null && pp.Phone.Contains(term))
+                        || (pp.Phone2 != null && pp.Phone2.Contains(term)))));
         }
 
         // ⭐ فلتر الحالة لم يعد في SQL: الحالة الفعّالة تُشتق في الذاكرة من أحداث
@@ -196,9 +261,67 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         DeliveredCount = data.Count(x => x.DeliveryStatus == "تم التسليم"),
         OverdueCount   = data.Count(x => x.DeliveryStatus == "متأخر"),
         ReturnedCount  = data.Count(x => x.DeliveryStatus == "مرتجع"),
-        TotalGrandTotal = data.Sum(x => x.GrandTotal),
-        TotalPaidAmount = data.Sum(x => x.PaidAmount)
+        TotalGrandTotal = data.Sum(x => x.GrandTotal ?? 0),
+        TotalPaidAmount = data.Sum(x => x.PaidAmount ?? 0)
     };
+
+    /// <summary>
+    /// ملخص الكروت بعدّ صفوف الشبكة نفسها (فاتورة × موعد): كل مجموعة مواعيد
+    /// صفٌّ بحالتها المشتقة كما في فلتر الحالة، وبلا جدولة صفٌّ واحد بحالة
+    /// الفاتورة. المبالغ على مستوى الفاتورة المميزة فلا تتضاعف بالمواعيد.
+    /// </summary>
+    private async Task<DeliverySummaryDto> BuildRowSummaryAsync(List<VwSalesDeliveryStatus> rows)
+    {
+        Dictionary<int, InvoiceScheduleSummaryDto> schedules;
+        try
+        {
+            schedules = await GetLineScheduleSummariesBatchAsync(
+                rows.Select(r => r.TransactionId).ToList());
+        }
+        catch (Exception ex) when (IsMissingStorageError(ex))
+        {
+            schedules = new Dictionary<int, InvoiceScheduleSummaryDto>();
+        }
+
+        var summary = new DeliverySummaryDto
+        {
+            TotalGrandTotal = rows.Sum(x => x.GrandTotal ?? 0),
+            TotalPaidAmount = rows.Sum(x => x.PaidAmount ?? 0)
+        };
+
+        foreach (var row in rows)
+        {
+            var statuses = new List<string?>();
+            if (row.DeliveryStatus == DeliveryEffectiveStatuses.Returned
+                || !schedules.TryGetValue(row.TransactionId, out var sched)
+                || sched.Groups.Count == 0)
+            {
+                statuses.Add(row.DeliveryStatus);
+            }
+            else
+            {
+                foreach (var g in sched.Groups)
+                    statuses.Add(
+                        g.PendingLineCount == 0            ? DeliveryEffectiveStatuses.Delivered
+                        : g.HasOverdue                     ? DeliveryEffectiveStatuses.Overdue
+                        : row.DeliveryStatus == DeliveryEffectiveStatuses.Partial   ? DeliveryEffectiveStatuses.Partial
+                        : row.DeliveryStatus == DeliveryEffectiveStatuses.Delivered ? DeliveryEffectiveStatuses.Delivered
+                        : DeliveryEffectiveStatuses.Pending);
+            }
+
+            foreach (var status in statuses)
+            {
+                summary.TotalCount++;
+                if (status == DeliveryEffectiveStatuses.Pending) summary.PendingCount++;
+                else if (status == DeliveryEffectiveStatuses.Partial) summary.PartialCount++;
+                else if (status == DeliveryEffectiveStatuses.Delivered) summary.DeliveredCount++;
+                else if (status == DeliveryEffectiveStatuses.Overdue) summary.OverdueCount++;
+                else if (status == DeliveryEffectiveStatuses.Returned) summary.ReturnedCount++;
+            }
+        }
+
+        return summary;
+    }
 
     /// <summary>
     /// ⚡ القائمة والملخص من تحميل واحد مشتق: الملخص بفلتر الحالة على مستوى
@@ -212,14 +335,16 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         string? partyName,
         string? deliveryStatus)
     {
+        if (CurrentUserBlockedFromView)
+            return (new List<VwSalesDeliveryStatus>(), new DeliverySummaryDto());
         using var db = await _factory.CreateDbContextAsync();
 
         var rows = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
 
-        var summaryData = string.IsNullOrWhiteSpace(deliveryStatus)
-            ? rows
-            : rows.Where(x => x.DeliveryStatus == deliveryStatus).ToList();
-        var summary = BuildSummary(summaryData);
+        // ⭐ الكروت تُعدّ على مستوى صفوف الشبكة (فاتورة × موعد) لا الفواتير:
+        // فاتورة بموعدين صفّان في الشبكة، فكان إجمالي الكروت أقل من الشبكة
+        // بواحد. المبالغ تبقى على مستوى الفاتورة حتى لا تتضاعف.
+        var summary = await BuildRowSummaryAsync(rows);
 
         var items = rows
             .OrderByDescending(x => x.DueDate ?? x.TransactionDate)
@@ -229,6 +354,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         if (!string.IsNullOrWhiteSpace(deliveryStatus))
             items = await FilterRowsByRowStatusAsync(items, deliveryStatus);
 
+        ScrubAmounts(items);
+        ScrubSummary(summary);
         return (items, summary);
     }
 
@@ -239,6 +366,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         string? partyName,
         string? deliveryStatus)
     {
+        if (CurrentUserBlockedFromView) return new List<VwSalesDeliveryStatus>();
         using var db = await _factory.CreateDbContextAsync();
 
         var rows = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
@@ -255,6 +383,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         if (!string.IsNullOrWhiteSpace(deliveryStatus))
             rows = await FilterRowsByRowStatusAsync(rows, deliveryStatus);
 
+        ScrubAmounts(rows);
         return rows;
     }
 
@@ -311,6 +440,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
     public async Task<VwSalesDeliveryStatus?> GetByTransactionIdAsync(int transactionId)
     {
+        if (CurrentUserBlockedFromView) return null;
         using var db = await _factory.CreateDbContextAsync();
         var row = await db.VwSalesDeliveryStatuses
             .AsNoTracking()
@@ -318,6 +448,9 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
         if (row != null && !CurrentUserSeesRealDate)
             MaskRow(row);
+
+        if (row != null)
+            ScrubAmounts(new List<VwSalesDeliveryStatus> { row });
 
         return row;
     }
@@ -329,20 +462,21 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         string? partyName,
         string? deliveryStatus)
     {
+        if (CurrentUserBlockedFromView) return new DeliverySummaryDto();
         using var db = await _factory.CreateDbContextAsync();
 
         // ⚡ نفس المسار المشتق الواحد (يشمل إخفاء المخفيين والحالات الفعّالة
         // قبل العدّ والفلترة — حتى لا يختلف الملخص عن القائمة أبدًا)
         var data = await LoadDerivedRowsAsync(db, dateFrom, dateTo, dateFilterType, partyName);
 
-        if (!string.IsNullOrWhiteSpace(deliveryStatus))
-            data = data.Where(x => x.DeliveryStatus == deliveryStatus).ToList();
-
-        return BuildSummary(data);
+        var summary = await BuildRowSummaryAsync(data);
+        ScrubSummary(summary);
+        return summary;
     }
 
     public async Task<DeliveryDetailDto?> GetDeliveryDetailsAsync(int transactionId)
     {
+        if (CurrentUserBlockedFromDetails) return null;
         using var db = await _factory.CreateDbContextAsync();
 
         var transaction = await db.VwSalesDeliveryStatuses
@@ -442,10 +576,10 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         return new DeliveryDetailDto
         {
             TransactionId = transaction.TransactionId,
-            TransactionDate = transaction.TransactionDate,
+            TransactionDate = transaction.TransactionDate ?? DateTime.MinValue,
             DueDate = dueDate,
             TransactionType = transaction.TransactionType,
-            PartyId = transaction.PartyId,
+            PartyId = transaction.PartyId ?? 0,
             PartyName = transaction.PartyName,
             PartyPhone = party?.Phone,
             PartyAddress = party?.Address,
@@ -456,8 +590,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             DeliveryStatus = deliveryStatus,
             DeliveredAt = transaction.DeliveredAt,
             DeliveredNotes = transaction.DeliveredNotes,
-            GrandTotal = transaction.GrandTotal,
-            PaidAmount = transaction.PaidAmount,
+            GrandTotal = transaction.GrandTotal ?? 0,
+            PaidAmount = transaction.PaidAmount ?? 0,
             DaysRemaining = daysRemaining,
             Products = products
         };
@@ -1402,7 +1536,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         {
             DeliveryId           = ev.DeliveryId,
             TransactionId        = ev.TransactionId,
-            TransactionDate      = viewRow.TransactionDate,
+            TransactionDate      = viewRow.TransactionDate ?? DateTime.MinValue,
             DueDate              = dueShown,
             PartyName            = viewRow.PartyName,
             PartyPhone           = party?.Phone,
@@ -2401,6 +2535,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     /// </summary>
     public async Task<List<DailyDeliverySheetRowDto>> GetDailyDeliverySheetAsync(DateTime? from, DateTime? to)
     {
+        if (CurrentUserBlockedFromView) return new List<DailyDeliverySheetRowDto>();
         try
         {
             return await GetDailyDeliverySheetByLinesAsync(from, to);
@@ -2496,8 +2631,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 {
                     TransactionId = c.TransactionId,
                     PartyName = c.PartyName,
-                    Phone = parties.TryGetValue(c.PartyId, out var pt) ? pt.Phone : null,
-                    Address = parties.TryGetValue(c.PartyId, out var pa) ? pa.Address : null,
+                    Phone = parties.TryGetValue(c.PartyId ?? 0, out var pt) ? pt.Phone : null,
+                    Address = parties.TryGetValue(c.PartyId ?? 0, out var pa) ? pa.Address : null,
                     DueDate = display,
                     DaysRemaining = display.HasValue
                         ? (display.Value.Date - DateTime.Today).Days : (int?)null,
@@ -2591,8 +2726,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             {
                 TransactionId = r.TransactionId,
                 PartyName = r.PartyName,
-                Phone = parties.TryGetValue(r.PartyId, out var pt) ? pt.Phone : null,
-                Address = parties.TryGetValue(r.PartyId, out var pa) ? pa.Address : null,
+                Phone = parties.TryGetValue(r.PartyId ?? 0, out var pt) ? pt.Phone : null,
+                Address = parties.TryGetValue(r.PartyId ?? 0, out var pa) ? pa.Address : null,
                 DueDate = due,
                 DaysRemaining = days,
                 DeliveryStatus = status,

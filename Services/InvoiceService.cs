@@ -2012,6 +2012,12 @@ public class InvoiceService : IInvoiceService
         var transaction = await _db.Transactions
             .FirstOrDefaultAsync(t => t.TransactionId == transactionId);
 
+        // بوابة تأكيد الاستلام داخل الخدمة لا في الأزرار فقط
+        var confirmUser = _http.HttpContext?.User;
+        if (confirmUser?.Identity?.IsAuthenticated == true
+            && !DeliveryPermissions.CanReceivePurchaseInvoice(confirmUser))
+            return (false, "غير مصرح لك بتأكيد استلام فواتير الشراء.");
+
         if (transaction == null) return (false, "فاتورة الشراء غير موجودة.");
         if (transaction.TransactionType != TransactionTypes.Purchase)
             return (false, "هذا الإجراء متاح لفواتير الشراء فقط.");

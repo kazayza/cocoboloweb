@@ -1895,7 +1895,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
             && OpenNotCompleted(x.TransactionId)
             && (!HasProgress(x.TransactionId, out var op) || op.TotalRemainingQty > qtyEpsilon)).ToList();
         dto.OverdueNow = overdue.Count;
-        dto.OverdueAmount = overdue.Sum(x => x.GrandTotal);
+        dto.OverdueAmount = overdue.Sum(x => x.GrandTotal ?? 0);
         dto.DueToday = openRows.Count(x => x.DueDate!.Value.Date == today
             && OpenNotCompleted(x.TransactionId));
         dto.DueTomorrow = openRows.Count(x => x.DueDate!.Value.Date == today.AddDays(1)

@@ -446,8 +446,8 @@ public class ZakiDeliveriesService
 
     private static IQueryable<DRow> Project(IQueryable<VwSalesDeliveryStatus> q) =>
         q.Select(x => new DRow(
-            x.TransactionId, x.TransactionDate, x.PartyId, x.PartyName,
-            x.DueDate, x.DeliveryStatus, x.GrandTotal, x.PaidAmount,
+            x.TransactionId, x.TransactionDate ?? DateTime.MinValue, x.PartyId ?? 0, x.PartyName ?? "",
+            x.DueDate, x.DeliveryStatus ?? "", x.GrandTotal ?? 0, x.PaidAmount ?? 0,
             x.DeliveryEmployeeId, x.DeliveryEmployeeName, x.DeliveredAt));
 
     /// <summary>أرقام/مراجع الفواتير من جدول المعاملات (الـ View مافيهوش ReferenceNumber)</summary>
@@ -614,7 +614,7 @@ public class ZakiDeliveriesService
                 return Message("مالقيتش عميل بالاسم ده.");
 
             var all = await Project(db.VwSalesDeliveryStatuses.AsNoTracking()
-                    .Where(x => matchedIds.Contains(x.PartyId)))
+                    .Where(x => x.PartyId.HasValue && matchedIds.Contains(x.PartyId.Value)))
                 .ToListAsync(ct);
             all = await AttachProgressAsync(db, all, ct);
 
