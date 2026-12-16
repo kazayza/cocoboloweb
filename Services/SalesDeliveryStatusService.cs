@@ -848,8 +848,10 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
         var settled = await db.DeliveryMaintenanceItems.AsNoTracking()
             .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided
+                     && m.Source == MaintenanceVocab.SourceDeliveryReturn
+                     && m.TransactionDetailId != null
                      && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
-            .GroupBy(m => m.TransactionDetailId)
+            .GroupBy(m => m.TransactionDetailId!.Value)
             .Select(g => new { DetailId = g.Key, Total = g.Sum(m => m.Quantity) })
             .ToListAsync();
         var settledByDetail = settled.ToDictionary(x => x.DetailId, x => x.Total);
@@ -1158,6 +1160,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         // المُسوّى بردّ نهائي + ما في حلقة الصيانة الآن (استعلامان مجمعان)
         var settled = await db.DeliveryMaintenanceItems.AsNoTracking()
             .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided
+                     && m.Source == MaintenanceVocab.SourceDeliveryReturn
                      && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
             .GroupBy(m => m.TransactionId)
             .Select(g => new { TransactionId = g.Key, Total = g.Sum(m => m.Quantity) })
@@ -1165,6 +1168,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         var inLoopStatuses = DeliveryMaintenanceStatuses.InLoop;
         var inLoop = await db.DeliveryMaintenanceItems.AsNoTracking()
             .Where(m => ids.Contains(m.TransactionId) && !m.IsVoided
+                     && m.Source == MaintenanceVocab.SourceDeliveryReturn
                      && inLoopStatuses.Contains(m.Status))
             .GroupBy(m => m.TransactionId)
             .Select(g => new { TransactionId = g.Key, Total = g.Sum(m => m.Quantity) })
@@ -1263,12 +1267,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             .ToDictionary(g => g.Key, g => g.ToList());
 
         var inLoopByDetail = maintenance
-            .Where(m => DeliveryMaintenanceStatuses.IsInLoop(m.Status))
-            .GroupBy(m => m.TransactionDetailId)
+            .Where(m => m.TransactionDetailId.HasValue && DeliveryMaintenanceStatuses.IsInLoop(m.Status))
+            .GroupBy(m => m.TransactionDetailId!.Value)
             .ToDictionary(g => g.Key, g => g.Sum(m => m.Quantity));
         var settledByDetail = maintenance
-            .Where(m => m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
-            .GroupBy(m => m.TransactionDetailId)
+            .Where(m => m.TransactionDetailId.HasValue && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
+            .GroupBy(m => m.TransactionDetailId!.Value)
             .ToDictionary(g => g.Key, g => g.Sum(m => m.Quantity));
 
         // التكلفة الداخلية لا تُعرض إلا لأدوارها (11.6) — حتى داخل DTO التقدم
@@ -1279,11 +1283,11 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         DeliveryMaintenanceItemDto MapMaint(DeliveryMaintenanceItem m) => new()
         {
             MaintenanceId       = m.MaintenanceId,
-            DeliveryItemId      = m.DeliveryItemId,
-            DeliveryId          = m.DeliveryId,
+            DeliveryItemId      = m.DeliveryItemId ?? 0,
+            DeliveryId          = m.DeliveryId ?? 0,
             TransactionId       = m.TransactionId,
-            TransactionDetailId = m.TransactionDetailId,
-            ProductName         = nameByDetail.TryGetValue(m.TransactionDetailId, out var pn) ? pn : "",
+            TransactionDetailId = m.TransactionDetailId ?? 0,
+            ProductName         = m.TransactionDetailId.HasValue && nameByDetail.TryGetValue(m.TransactionDetailId.Value, out var pn) ? pn : "",
             Quantity            = m.Quantity,
             ReasonClass         = m.ReasonClass,
             IssueDescription    = m.IssueDescription,
@@ -1447,7 +1451,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             }
 
             var records = await db.DeliveryMaintenanceItems.AsNoTracking()
-                .Where(m => m.TransactionId == transactionId && !m.IsVoided)
+                .Where(m => m.TransactionId == transactionId && !m.IsVoided
+                         && m.Source == MaintenanceVocab.SourceDeliveryReturn)
                 .Select(m => new { m.Quantity, m.Status })
                 .ToListAsync();
             var open = records.Where(r => DeliveryMaintenanceStatuses.IsInLoop(r.Status)).ToList();
@@ -1838,12 +1843,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 .Where(m => m.TransactionId == dto.TransactionId && !m.IsVoided)
                 .ToListAsync();
             var settledNow = txMaintenance
-                .Where(m => m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
-                .GroupBy(m => m.TransactionDetailId)
+                .Where(m => m.TransactionDetailId.HasValue && m.Status == DeliveryMaintenanceStatuses.ClosedByCredit)
+                .GroupBy(m => m.TransactionDetailId!.Value)
                 .ToDictionary(g => g.Key, g => g.Sum(m => m.Quantity));
             var inLoopNow = txMaintenance
-                .Where(m => DeliveryMaintenanceStatuses.IsInLoop(m.Status))
-                .GroupBy(m => m.TransactionDetailId)
+                .Where(m => m.TransactionDetailId.HasValue && DeliveryMaintenanceStatuses.IsInLoop(m.Status))
+                .GroupBy(m => m.TransactionDetailId!.Value)
                 .ToDictionary(g => g.Key, g => g.Sum(m => m.Quantity));
             var maintenanceById = txMaintenance.ToDictionary(m => m.MaintenanceId);
             decimal SettledOf(int detailId) => settledNow.TryGetValue(detailId, out var v) ? v : 0m;

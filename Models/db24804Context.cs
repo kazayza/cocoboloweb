@@ -2664,6 +2664,38 @@ modelBuilder.Entity<LeadInteraction>(entity =>
                 .HasForeignKey(d => d.HandledByEmployeeId)
                 .OnDelete(DeleteBehavior.Restrict)
                 .HasConstraintName("FK_DeliveryMaintenanceItems_Employees");
+
+            // ─── نظام الصيانة 2026-12-16 ───
+            entity.Property(e => e.Source).HasMaxLength(20).HasDefaultValue("DeliveryReturn");
+            entity.Property(e => e.CostBearer).HasMaxLength(20);
+            entity.Property(e => e.QuoteAmount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.QuoteStatus).HasMaxLength(20);
+            entity.Property(e => e.QuoteDecidedAt).HasColumnType("datetime2");
+            entity.Property(e => e.QuoteDecidedBy).HasMaxLength(100);
+            entity.Property(e => e.PenaltyDecision).HasMaxLength(20);
+            entity.Property(e => e.PenaltyDecidedBy).HasMaxLength(100);
+            entity.Property(e => e.PenaltyDecidedAt).HasColumnType("datetime2");
+            entity.Property(e => e.PenaltyWaiveReason).HasMaxLength(500);
+            entity.Property(e => e.DueDate).HasColumnType("datetime2");
+            entity.Property(e => e.ClientDeliveredAt).HasColumnType("datetime2");
+            entity.Property(e => e.DeliveryOverrideBy).HasMaxLength(100);
+            entity.Property(e => e.CreatedBy).HasMaxLength(100);
+        });
+
+        modelBuilder.Entity<MaintenanceCostLine>(entity =>
+        {
+            entity.HasKey(e => e.Id).HasName("PK_MaintenanceCostLines");
+            entity.ToTable("MaintenanceCostLines");
+            entity.HasIndex(e => e.MaintenanceId, "IX_MaintenanceCostLines_Maintenance");
+            entity.Property(e => e.LineType).HasMaxLength(20);
+            entity.Property(e => e.Description).HasMaxLength(300);
+            entity.Property(e => e.Amount).HasColumnType("decimal(18, 2)");
+            entity.Property(e => e.CreatedBy).HasMaxLength(100);
+            entity.Property(e => e.CreatedAt).HasColumnType("datetime2");
+            entity.HasOne(d => d.Maintenance).WithMany()
+                .HasForeignKey(d => d.MaintenanceId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .HasConstraintName("FK_MaintenanceCostLines_Maintenance");
         });
 
         // ─── طلبات تعديل مواعيد التسليم (مكتوبة يدويًا بنمط الـScaffold —

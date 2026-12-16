@@ -34,4 +34,30 @@ public interface IDeliveryMaintenanceService
 
     /// <summary>إعادة تصنيف سبب الرجوع (D12): مدير/مدير حسابات/مدير إنتاج + سبب إلزامي + تدقيق قبل/بعد</summary>
     Task<(bool Success, string Message)> ReclassifyAsync(int maintenanceId, string newClass, string reason, string userName);
+
+    // ── نظام الصيانة 2026-12-16 ──
+    Task<(bool Success, string Message, int? MaintenanceId)> CreateFromComplaintAsync(
+        int complaintId, string? issue, DateTime? dueDate, string userName);
+    Task<(bool Success, string Message, int? MaintenanceId)> CreateDirectAsync(
+        string invoiceRefOrId, string? issue, DateTime? dueDate, string userName);
+    /// <summary>بحث عميل بالاسم/الهاتف للإنشاء المباشر — عملاء لهم فواتير بيع فقط</summary>
+    Task<List<MaintenanceClientOptionDto>> SearchMaintenanceClientsAsync(string term);
+    /// <summary>فواتير بيع العميل بمنتجاتها للاختيار</summary>
+    Task<List<MaintenanceInvoiceOptionDto>> GetClientSaleInvoicesAsync(int partyId);
+    /// <summary>إنشاء مباشر باختيار فاتورة/منتج — الموعد الفارغ = اليوم + 7 أيام</summary>
+    Task<(bool Success, string Message, int? MaintenanceId)> CreateDirectBySelectionAsync(
+        int transactionId, int? transactionDetailId, string? issue, DateTime? dueDate, string userName);
+    Task<(bool Success, string Message)> SetCostBearerAsync(
+        int maintenanceId, string bearer, int? responsibleEmployeeId, string userName);
+    Task<(bool Success, string Message)> AddCostLineAsync(
+        int maintenanceId, string lineType, string? description, decimal amount, string userName);
+    Task<(bool Success, string Message)> DeleteCostLineAsync(int costLineId, string userName);
+    Task<(bool Success, string Message)> SetQuoteAsync(int maintenanceId, decimal amount, string userName);
+    Task<(bool Success, string Message)> DecideQuoteAsync(int maintenanceId, bool approved, string userName);
+    Task<(bool Success, string Message)> DecidePenaltyAsync(
+        int maintenanceId, bool waive, decimal? amount, string? reason, string userName);
+    Task<(bool Success, string Message)> CloseOrderAsync(
+        int maintenanceId, bool paymentOverride, string? notes, string userName);
+    Task<List<(int EmployeeId, string FullName)>> GetEmployeeOptionsAsync();
+    Task<DeliveryMaintenanceItemDto?> GetOrderAsync(int maintenanceId);
 }

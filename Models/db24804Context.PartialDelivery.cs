@@ -17,6 +17,8 @@ public partial class db24804Context
     public virtual DbSet<DeliveryMaintenanceItem> DeliveryMaintenanceItems { get; set; }
 
     /// <summary>طلبات تعديل مواعيد التسليم — الجدولان يُنشآن بـ delivery-schedule-requests.sql</summary>
+    public virtual DbSet<MaintenanceCostLine> MaintenanceCostLines { get; set; }
+
     public virtual DbSet<DeliveryScheduleChangeRequest> DeliveryScheduleChangeRequests { get; set; }
 
     public virtual DbSet<DeliveryScheduleChangeRequestLine> DeliveryScheduleChangeRequestLines { get; set; }

@@ -128,6 +128,14 @@ else
                 <span>الإجراءات السريعة</span>
             </div>
             <div class="action-bar-buttons">
+                @if (_canCreateMaintenance && !_detail.IsClosed)
+                {
+                    <MudButton Variant="Variant.Filled" Class="btn-action btn-action-info"
+                               StartIcon="@Icons.Material.Filled.Build"
+                               OnClick="OpenCreateMaintenanceAsync">
+                        إنشاء أمر صيانة
+                    </MudButton>
+                }
                 @if (_canChangeStatus && !_detail.IsClosed)
                 {
                     <MudButton Variant="Variant.Filled" Class="btn-action btn-action-success"
@@ -833,14 +841,15 @@ else
 
     private FollowUpFormDto _newFollowUp = new();
 
-    private bool _canEdit, _canChangeStatus, _canAssign, _canEscalate, _canAddFollowUp;
+    private bool _canEdit, _canChangeStatus, _canAssign, _canEscalate, _canAddFollowUp, _canCreateMaintenance;
     private bool _canViewRelatedInvoice;
     private string _currentUserName = "system";
     private int    _currentUserId   = 0;
     private int    _currentEmployeeId = 0;
 
     private bool HasAnyAction =>
-        (_canChangeStatus && !_detail!.IsClosed)
+        (_canCreateMaintenance && !_detail!.IsClosed)
+        || (_canChangeStatus && !_detail!.IsClosed)
         || (_canAssign && !_detail!.IsClosed)
         || (_canEscalate && !_detail!.IsClosed && _detail.Escalated != true)
         || (_detail!.IsClosed && _detail.SatisfactionLevel is null);
@@ -863,6 +872,21 @@ else
         }
     }
 
+    private async Task OpenCreateMaintenanceAsync()
+    {
+        if (_detail == null) return;
+        var parameters = new DialogParameters<MaintenanceCreateDialog>
+        {
+            { x => x.ComplaintId, _detail.ComplaintId },
+            { x => x.PresetIssue, _detail.Subject }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<MaintenanceCreateDialog>("أمر صيانة من الشكوى", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+            Navigation.NavigateTo("/delivery-maintenance");
+    }
+
     private async Task LoadPermissionsAsync()
     {
         var auth = await AuthProvider.GetAuthenticationStateAsync();
@@ -873,6 +897,7 @@ else
         _canAssign        = ComplaintPermissions.CanAssign(user);
         _canEscalate      = ComplaintPermissions.CanEscalate(user);
         _canAddFollowUp   = ComplaintPermissions.CanAddFollowUp(user);
+        _canCreateMaintenance = DeliveryPermissions.CanCreateMaintenanceOrder(user);
         _canViewRelatedInvoice = user.IsInRole("Admin") || user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
 
         // تحديد UserId + EmployeeId من Claims

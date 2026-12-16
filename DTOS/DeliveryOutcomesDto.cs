@@ -74,6 +74,74 @@ public static class DeliveryMaintenanceStatuses
         status != null && All.TryGetValue(status, out var n) ? n : status ?? "";
 }
 
+
+/// <summary>مفردات نظام الصيانة: المصدر ومتحمّل التكلفة وعرض السعر والجزاء وبنود التكلفة</summary>
+public static class MaintenanceVocab
+{
+    public const string SourceDeliveryReturn = "DeliveryReturn";
+    public const string SourceComplaint      = "Complaint";
+    public const string SourceDirect         = "Direct";
+    public static readonly Dictionary<string, string> Sources = new()
+    {
+        { SourceDeliveryReturn, "مرتجع تسليم" },
+        { SourceComplaint, "شكوى" },
+        { SourceDirect, "مباشر" }
+    };
+
+    public const string BearerCompany = "Company";
+    public const string BearerClient  = "Client";
+    public static readonly Dictionary<string, string> Bearers = new()
+    {
+        { BearerCompany, "على الشركة" },
+        { BearerClient, "على العميل" }
+    };
+
+    public const string QuotePending  = "PendingApproval";
+    public const string QuoteApproved = "Approved";
+    public const string QuoteRejected = "Rejected";
+    public static readonly Dictionary<string, string> QuoteStatuses = new()
+    {
+        { QuotePending, "بانتظار موافقة العميل" },
+        { QuoteApproved, "وافق العميل" },
+        { QuoteRejected, "رفض العميل" }
+    };
+
+    public const string PenaltyDecidedPenalty = "Penalty";
+    public const string PenaltyDecidedWaived  = "Waived";
+    public static readonly Dictionary<string, string> PenaltyDecisions = new()
+    {
+        { PenaltyDecidedPenalty, "جزاء على المتسبب" },
+        { PenaltyDecidedWaived, "إعفاء" }
+    };
+
+    public const string LineMaterials = "Materials";
+    public const string LineLabor     = "Labor";
+    public const string LineTransport = "Transport";
+    public const string LineOther     = "Other";
+    public static readonly Dictionary<string, string> CostLineTypes = new()
+    {
+        { LineMaterials, "خامات" },
+        { LineLabor, "مصنعية" },
+        { LineTransport, "نقل" },
+        { LineOther, "أخرى" }
+    };
+
+    public static string NameOf(Dictionary<string, string> map, string? key) =>
+        key != null && map.TryGetValue(key, out var n) ? n : key ?? "";
+}
+
+public class MaintenanceCostLineDto
+{
+    public int Id { get; set; }
+    public int MaintenanceId { get; set; }
+    public string LineType { get; set; } = "";
+    public string LineTypeName => MaintenanceVocab.NameOf(MaintenanceVocab.CostLineTypes, LineType);
+    public string? Description { get; set; }
+    public decimal Amount { get; set; }
+    public string? CreatedBy { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
 /// <summary>سجل صيانة واحد كما يُعرض في طابور الصيانة وسجل التسليمات وملخصات الفاتورة</summary>
 public class DeliveryMaintenanceItemDto
 {
@@ -119,6 +187,34 @@ public class DeliveryMaintenanceItemDto
     public string? StatusBy { get; set; }
     public string? ResolutionNotes { get; set; }
     public bool IsVoided { get; set; }
+
+    // ── نظام الصيانة 2026-12-16 ──
+    public string Source { get; set; } = MaintenanceVocab.SourceDeliveryReturn;
+    public string SourceName => MaintenanceVocab.NameOf(MaintenanceVocab.Sources, Source);
+    public int? ComplaintId { get; set; }
+    public int? ProductId { get; set; }
+    public string? CostBearer { get; set; }
+    public string? CostBearerName => CostBearer == null ? null
+        : MaintenanceVocab.NameOf(MaintenanceVocab.Bearers, CostBearer);
+    public decimal? QuoteAmount { get; set; }
+    public string? QuoteStatus { get; set; }
+    public string? QuoteStatusName => QuoteStatus == null ? null
+        : MaintenanceVocab.NameOf(MaintenanceVocab.QuoteStatuses, QuoteStatus);
+    public int? MaintenanceInvoiceId { get; set; }
+    public string? MaintenanceInvoiceRef { get; set; }
+    public decimal? MaintenanceInvoiceRemaining { get; set; }
+    public int? ResponsibleEmployeeId { get; set; }
+    public string? ResponsibleEmployeeName { get; set; }
+    public int? PenaltyId { get; set; }
+    public string? PenaltyDecision { get; set; }
+    public string? PenaltyDecisionName => PenaltyDecision == null ? null
+        : MaintenanceVocab.NameOf(MaintenanceVocab.PenaltyDecisions, PenaltyDecision);
+    public string? PenaltyDecidedBy { get; set; }
+    public string? PenaltyWaiveReason { get; set; }
+    public DateTime? DueDate { get; set; }
+    public DateTime? ClientDeliveredAt { get; set; }
+    public List<MaintenanceCostLineDto> CostLines { get; set; } = new();
+    public decimal CostLinesTotal => CostLines.Sum(l => l.Amount);
 }
 
 /// <summary>ملخص نتائج تسليم فاتورة واحدة — لشريط تفاصيل الفاتورة والبطاقات الخفيفة (القسم 11.5)</summary>
@@ -140,4 +236,30 @@ public class InvoiceOutcomesSummaryDto
 
     public bool HasOutcomes =>
         EventsWithRemarks > 0 || OpenMaintenanceRecords > 0 || PendingModificationCharges > 0;
+}
+
+// ── إنشاء مباشر: بحث عميل ← فواتيره ← منتج (2026-12-16) ──
+public class MaintenanceClientOptionDto
+{
+    public int PartyId { get; set; }
+    public string PartyName { get; set; } = "";
+    public string? Phone { get; set; }
+    public int SaleInvoicesCount { get; set; }
+    public string Display => string.IsNullOrWhiteSpace(Phone) ? PartyName : $"{PartyName} — {Phone}";
+}
+public class MaintenanceProductOptionDto
+{
+    public int DetailId { get; set; }
+    public int ProductId { get; set; }
+    public string ProductName { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public string Display => $"{ProductName} (كمية {Quantity:0.##})";
+}
+public class MaintenanceInvoiceOptionDto
+{
+    public int TransactionId { get; set; }
+    public string ReferenceNumber { get; set; } = "";
+    public DateTime TransactionDate { get; set; }
+    public List<MaintenanceProductOptionDto> Products { get; set; } = new();
+    public string Display => $"{ReferenceNumber} — {TransactionDate:yyyy/MM/dd}";
 }

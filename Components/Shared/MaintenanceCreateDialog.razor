@@ -1,0 +1,172 @@
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using MudBlazor
+@using Microsoft.AspNetCore.Components.Authorization
+
+@inject IDeliveryMaintenanceService MaintenanceService
+@inject ISnackbar Snackbar
+@inject AuthenticationStateProvider AuthProvider
+
+<MudDialog>
+    <TitleContent>
+        <div class="mc-title">
+            <MudIcon Icon="@Icons.Material.Outlined.Build" />
+            <strong>@(ComplaintId.HasValue ? $"أمر صيانة من الشكوى #{ComplaintId}" : "أمر صيانة جديد")</strong>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="mc" dir="rtl">
+            @if (!ComplaintId.HasValue)
+            {
+                <div class="mc-field">
+                    <span class="mc-label">ابحث بالعميل (الاسم أو الهاتف)</span>
+                    <div class="mc-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.PersonSearch" Class="mc-ficon" />
+                        <MudAutocomplete T="MaintenanceClientOptionDto" Value="_client" ValueChanged="OnClientChanged"
+                                         SearchFunc="SearchClientsAsync" ToStringFunc="@(c => c?.Display ?? "")"
+                                         Placeholder="اكتب حرفين على الأقل" Clearable="true"
+                                         Variant="Variant.Text" Margin="Margin.Dense" Class="mc-bare"
+                                         MinCharacters="2" DebounceInterval="300" />
+                    </div>
+                </div>
+                @if (_client != null)
+                {
+                    <div class="mc-field">
+                        <span class="mc-label">فاتورة البيع (@_invoices.Count)</span>
+                        <div class="mc-box">
+                            <MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" Class="mc-ficon" />
+                            <MudSelect T="MaintenanceInvoiceOptionDto" Value="_invoice" ValueChanged="OnInvoiceChanged"
+                                       Placeholder="اختر الفاتورة" Variant="Variant.Text" Margin="Margin.Dense"
+                                       Class="mc-bare" ToStringFunc="@(i => i?.Display ?? "")">
+                                @foreach (var inv in _invoices)
+                                {
+                                    <MudSelectItem T="MaintenanceInvoiceOptionDto" Value="@inv">@inv.Display</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </div>
+                    </div>
+                }
+                @if (_invoice != null && _invoice.Products.Count > 0)
+                {
+                    <div class="mc-field">
+                        <span class="mc-label">المنتج (اختياري)</span>
+                        <div class="mc-box">
+                            <MudIcon Icon="@Icons.Material.Outlined.Inventory2" Class="mc-ficon" />
+                            <MudSelect T="MaintenanceProductOptionDto" @bind-Value="_product"
+                                       Placeholder="كل الفاتورة / اختر منتجًا" Clearable="true"
+                                       Variant="Variant.Text" Margin="Margin.Dense" Class="mc-bare"
+                                       ToStringFunc="@(pr => pr?.Display ?? "")">
+                                @foreach (var pr in _invoice.Products)
+                                {
+                                    <MudSelectItem T="MaintenanceProductOptionDto" Value="@pr">@pr.Display</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </div>
+                    </div>
+                }
+            }
+            <div class="mc-field">
+                <span class="mc-label">وصف العيب</span>
+                <div class="mc-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.ReportProblem" Class="mc-ficon" />
+                    <MudTextField T="string" @bind-Value="_issue" Placeholder="مثال: ضلفة لا تغلق"
+                                  Variant="Variant.Text" Margin="Margin.Dense" Class="mc-bare" MaxLength="500" />
+                </div>
+            </div>
+            <div class="mc-field">
+                <span class="mc-label">موعد الحل / التسليم (افتراضيًا بعد 7 أيام)</span>
+                <div class="mc-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Event" Class="mc-ficon" />
+                    <MudDatePicker @bind-Date="_dueDate" Variant="Variant.Text" Margin="Margin.Dense"
+                                   Class="mc-bare" DateFormat="yyyy/MM/dd" Clearable="true" />
+                </div>
+            </div>
+            <p class="mc-muted">بعد الإنشاء يُحدَّد متحمّل التكلفة: على الشركة مستند داخلي وجزاء، أو على العميل عرض سعر وفاتورة.</p>
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <button type="button" class="mc-btn" @onclick="Cancel">إلغاء</button>
+        <button type="button" class="mc-btn gold" disabled="@_busy" @onclick="CreateAsync">
+            <MudIcon Icon="@Icons.Material.Outlined.AddTask" /> إنشاء الأمر
+        </button>
+    </DialogActions>
+</MudDialog>
+
+<style>
+    .mc-title { display: flex; align-items: center; gap: 0.6rem; color: var(--mud-palette-text-primary, #1E293B); }
+    .mc-title .mud-icon-root { color: var(--gold, #D4AF37); font-size: 1.5rem; }
+    .mc { display: flex; flex-direction: column; gap: 0.85rem; min-width: min(520px, 86vw); color: var(--mud-palette-text-primary, #1E293B); }
+    .mc-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary, #64748B); font-size: 0.75rem; font-weight: 800; }
+    .mc-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background, #F4F6F9); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; }
+    .mc-box:focus-within { background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,0.18)); }
+    .mc-ficon { color: var(--gold, #D4AF37); font-size: 1.15rem; }
+    ::deep .mc-bare { flex: 1; min-width: 0; }
+    ::deep .mc-bare .mud-input-control { margin: 0; }
+    ::deep .mc-bare .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .mc-bare .mud-input-underline:before, ::deep .mc-bare .mud-input-underline:after { display: none; }
+    .mc-muted { color: var(--mud-palette-text-secondary, #64748B); line-height: 1.7; margin: 0; }
+    .mc-btn { height: 44px; display: inline-flex; align-items: center; gap: 0.4rem; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: 0 1rem; background: var(--mud-palette-background, #F4F6F9); color: var(--mud-palette-text-primary, #1E293B); font-weight: 800; cursor: pointer; }
+    .mc-btn.gold { background: var(--gold, #D4AF37); border-color: var(--gold, #D4AF37); color: var(--mud-palette-drawer-background, #0A1628); }
+    .mc-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+</style>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+    [Parameter] public int? ComplaintId { get; set; }
+    [Parameter] public string? PresetIssue { get; set; }
+
+    private bool _busy;
+    private string? _issue;
+    private DateTime? _dueDate = DateTime.Today.AddDays(7);
+    private MaintenanceClientOptionDto? _client;
+    private List<MaintenanceInvoiceOptionDto> _invoices = new();
+    private MaintenanceInvoiceOptionDto? _invoice;
+    private MaintenanceProductOptionDto? _product;
+
+    protected override void OnInitialized() => _issue = PresetIssue;
+
+    private async Task<IEnumerable<MaintenanceClientOptionDto>> SearchClientsAsync(
+        string term, CancellationToken ct)
+        => await MaintenanceService.SearchMaintenanceClientsAsync(term ?? "");
+
+    private async Task OnClientChanged(MaintenanceClientOptionDto? client)
+    {
+        _client = client;
+        _invoice = null;
+        _product = null;
+        _invoices = client == null
+            ? new()
+            : await MaintenanceService.GetClientSaleInvoicesAsync(client.PartyId);
+        if (_invoices.Count == 1) _invoice = _invoices[0];
+    }
+
+    private void OnInvoiceChanged(MaintenanceInvoiceOptionDto? invoice)
+    {
+        _invoice = invoice;
+        _product = null;
+    }
+
+    private async Task CreateAsync()
+    {
+        _busy = true;
+        try
+        {
+            var state = await AuthProvider.GetAuthenticationStateAsync();
+            var userName = state.User.Identity?.Name ?? "";
+            if (!ComplaintId.HasValue && _invoice == null)
+            {
+                Snackbar.Add("ابحث بالعميل واختر فاتورة البيع أولًا.", Severity.Warning);
+                return;
+            }
+            var (ok, message, id) = ComplaintId.HasValue
+                ? await MaintenanceService.CreateFromComplaintAsync(ComplaintId.Value, _issue, _dueDate, userName)
+                : await MaintenanceService.CreateDirectBySelectionAsync(
+                    _invoice!.TransactionId, _product?.DetailId, _issue, _dueDate, userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Error);
+            if (ok) MudDialog.Close(DialogResult.Ok(id));
+        }
+        finally { _busy = false; }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+}

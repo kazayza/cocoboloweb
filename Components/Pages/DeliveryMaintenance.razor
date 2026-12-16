@@ -14,7 +14,7 @@
 
 @attribute [Authorize]
 
-<PageTitle>صيانة التسليمات</PageTitle>
+<PageTitle>متابعة الصيانة</PageTitle>
 
 @if (!_ready)
 {
@@ -38,12 +38,20 @@ else
             <div class="dm-header-main">
                 <div class="dm-icon"><MudIcon Icon="@Icons.Material.Outlined.Build" /></div>
                 <div>
-                    <h1>صيانة التسليمات</h1>
-                    <p>مرتجعات التسليم بانتظار الحل. رابط الفاتورة ومبالغ العميل يظهران لصاحب الصلاحية فقط، وتكلفة الإصلاح داخلية.</p>
+                    <h1>متابعة الصيانة</h1>
+                    <p>أوامر الصيانة من الشكاوى ومرتجعات التسليم والمباشرة. على الشركة مستند داخلي وجزاء، وعلى العميل عرض سعر وفاتورة. التكلفة الداخلية لأصحابها فقط.</p>
                 </div>
             </div>
             <div class="dm-header-actions">
-                <button type="button" class="dm-gold" @onclick="LoadAsync" disabled="@_loading">@(_loading ? "جارٍ التحديث" : "تحديث")</button>
+                @if (_canCreateOrder)
+                {
+                    <button type="button" class="dm-gold" @onclick="OpenCreateOrderAsync">
+                        <MudIcon Icon="@Icons.Material.Outlined.AddTask" /> أمر صيانة جديد
+                    </button>
+                }
+                <button type="button" class="dm-ghost" @onclick="LoadAsync" disabled="@_loading">
+                    <MudIcon Icon="@Icons.Material.Outlined.Refresh" /> @(_loading ? "جارٍ التحديث" : "تحديث")
+                </button>
                 <div class="dm-header-stats">
                     <div><span>في الحلقة</span><strong>@LoopCount</strong></div>
                     <div><span>الكمية</span><strong>@LoopQty.ToString("0.###")</strong></div>
@@ -76,6 +84,32 @@ else
                     </div>
                 </div>
                 <div class="dm-field">
+                    <span class="dm-label">المصدر</span>
+                    <div class="dm-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Source" Class="dm-field-icon" />
+                        <MudSelect T="string" Value="_sourceFilter" ValueChanged="OnSourceFilterChanged" Placeholder="كل المصادر"
+                                   Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="dm-bare" AnchorOrigin="Origin.BottomCenter">
+                            @foreach (var src in MaintenanceVocab.Sources)
+                            {
+                                <MudSelectItem T="string" Value="@src.Key">@src.Value</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="dm-field">
+                    <span class="dm-label">متحمّل التكلفة</span>
+                    <div class="dm-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.AccountBalanceWallet" Class="dm-field-icon" />
+                        <MudSelect T="string" Value="_bearerFilter" ValueChanged="OnBearerFilterChanged" Placeholder="الكل"
+                                   Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="dm-bare" AnchorOrigin="Origin.BottomCenter">
+                            @foreach (var b in MaintenanceVocab.Bearers)
+                            {
+                                <MudSelectItem T="string" Value="@b.Key">@b.Value</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="dm-field">
                     <span class="dm-label">تصنيف الرجوع</span>
                     <div class="dm-box">
                         <MudIcon Icon="@Icons.Material.Outlined.Category" Class="dm-field-icon" />
@@ -99,22 +133,11 @@ else
         </section>
 
         <section class="dm-stats">
-            <article class="dm-stat">
-                <span>عيوب تصنيع</span>
-                <strong>@DefectQty.ToString("0.###")</strong>
-            </article>
-            <article class="dm-stat warn">
-                <span>تلف مناولة</span>
-                <strong>@HandlingQty.ToString("0.###")</strong>
-            </article>
-            <article class="dm-stat good">
-                <span>جاهز لإعادة التسليم</span>
-                <strong>@ReadyCount</strong>
-            </article>
-            <article class="dm-stat bad">
-                <span>تعذّر إصلاحه</span>
-                <strong>@BlockedCount</strong>
-            </article>
+            <article class="dm-stat"><span>في الحلقة</span><strong>@LoopCount</strong></article>
+            <article class="dm-stat warn"><span>على الشركة بانتظار حسم الجزاء</span><strong>@PendingPenaltyCount</strong></article>
+            <article class="dm-stat warn"><span>على العميل بانتظار موافقة السعر</span><strong>@PendingQuoteCount</strong></article>
+            <article class="dm-stat good"><span>جاهز للتسليم</span><strong>@ReadyCount</strong></article>
+            <article class="dm-stat bad"><span>تعذّر إصلاحه</span><strong>@BlockedCount</strong></article>
         </section>
 
         <div class="dm-panel dm-table-wrap">
@@ -140,7 +163,7 @@ else
                         <MudTh>الفاتورة</MudTh>
                         <MudTh>المنتج</MudTh>
                         <MudTh>الكمية</MudTh>
-                        <MudTh>التصنيف</MudTh>
+                        <MudTh>المصدر / المتحمّل</MudTh>
                         <MudTh>الحالة</MudTh>
                         <MudTh>العمر</MudTh>
                         @if (_canSeeSalesAmounts)
@@ -181,7 +204,16 @@ else
                             </div>
                         </MudTd>
                         <MudTd DataLabel="الكمية"><strong>@context.Quantity.ToString("0.###")</strong></MudTd>
-                        <MudTd DataLabel="التصنيف"><span class="@ClassBadge(context.ReasonClass)">@context.ReasonClassName</span></MudTd>
+                        <MudTd DataLabel="المصدر / المتحمّل">
+                            <div class="dm-name">
+                                <span class="dm-badge info">@context.SourceName@(context.ComplaintId.HasValue ? $" #{context.ComplaintId}" : "")</span>
+                                <span>@(context.CostBearerName ?? context.ReasonClassName)</span>
+                                @if (context.DueDate.HasValue)
+                                {
+                                    <span>الموعد: @context.DueDate.Value.ToString("yyyy/MM/dd")</span>
+                                }
+                            </div>
+                        </MudTd>
                         <MudTd DataLabel="الحالة">
                             <div class="dm-name">
                                 <span class="@StatusBadge(context.Status)">@context.StatusName</span>
@@ -207,6 +239,9 @@ else
                         }
                         <MudTd DataLabel="إجراء">
                             <div class="dm-actions">
+                                <button type="button" class="dm-act" title="تفاصيل أمر الصيانة" @onclick="() => OpenOrderAsync(context)">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Visibility" />
+                                </button>
                                 @if (_canCreateTask)
                                 {
                                     <button type="button" class="dm-act" title="تكليف جديد" @onclick="() => OpenCreateTaskAsync(context)">
@@ -246,10 +281,7 @@ else
                                         }
                                     </MudMenu>
                                 }
-                                @if (!_canCreateTask && !HasActions(context))
-                                {
-                                    <span class="dm-dash">—</span>
-                                }
+
                             </div>
                         </MudTd>
                     </RowTemplate>
@@ -274,6 +306,9 @@ else
     .dm-header-actions { gap: 0.75rem; flex-wrap: wrap; }
     .dm-gold { height: 48px; border: 0; border-radius: 12px; padding: 0 1.1rem; background: var(--gold, #D4AF37); color: var(--mud-palette-drawer-background, #0A1628); font-weight: 800; cursor: pointer; }
     .dm-gold:disabled { opacity: 0.55; cursor: not-allowed; }
+    .dm-gold, .dm-ghost { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .dm-ghost { height: 48px; border-radius: 12px; padding: 0 1rem; background: transparent; border: 1px solid var(--gold-border, rgba(212,175,55,0.45)); color: var(--gold, #D4AF37); font-weight: 800; cursor: pointer; }
+    .dm-ghost:disabled { opacity: 0.55; cursor: not-allowed; }
     .dm-header-stats { display: flex; gap: 0.55rem; }
     .dm-header-stats div { min-width: 76px; height: 58px; border-radius: 14px; background: rgba(255,255,255,0.06); border: 1px solid var(--gold-border, rgba(212,175,55,0.35)); display: flex; flex-direction: column; align-items: center; justify-content: center; }
     .dm-header-stats span { color: var(--mud-palette-drawer-text, #CBD5E1); font-size: 0.68rem; font-weight: 700; }
@@ -281,7 +316,7 @@ else
     .dm-panel { background: var(--mud-palette-surface, #fff); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 16px; }
     .dm-panel { padding: 1rem; margin-bottom: 1rem; }
     .dm-table-wrap { padding: 0; overflow: hidden; }
-    .dm-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr 0.9fr; gap: 0.85rem; align-items: end; }
+    .dm-grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr 1fr 0.9fr; gap: 0.85rem; align-items: end; }
     .dm-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary, #64748B); font-size: 0.75rem; font-weight: 800; }
     .dm-box, .dm-choice { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background, #F4F6F9); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; }
     .dm-box:focus-within { background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212, 175, 55, 0.18)); }
@@ -289,7 +324,7 @@ else
     .dm-choice { padding: 4px; gap: 4px; }
     .dm-choice button { flex: 1; height: 100%; border: 0; background: transparent; color: var(--mud-palette-text-secondary, #64748B); border-radius: 9px; font-weight: 800; cursor: pointer; }
     .dm-choice button.on { background: var(--gold, #D4AF37); color: var(--mud-palette-drawer-background, #0A1628); }
-    .dm-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+    .dm-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
     .dm-stat { background: var(--mud-palette-surface, #fff); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-inline-start: 4px solid var(--gold, #D4AF37); border-radius: 16px; padding: 0.85rem 1rem; }
     .dm-stat.warn { border-inline-start-color: var(--mud-palette-warning, #F59E0B); }
     .dm-stat.good { border-inline-start-color: var(--mud-palette-success, #10B981); }
@@ -330,6 +365,9 @@ else
 
     private string? _statusFilter;
     private string? _classFilter;
+    private string? _sourceFilter;
+    private string? _bearerFilter;
+    private bool _canCreateOrder;
     private string _search = "";
     private bool _includeTerminal;
 
@@ -351,12 +389,18 @@ else
     private decimal HandlingQty => _items.Where(i => i.IsInLoop && i.ReasonClass == DeliveryDispositions.HandlingDamage).Sum(i => i.Quantity);
     private int ReadyCount => _items.Count(i => i.Status == DeliveryMaintenanceStatuses.ReadyForRedelivery);
     private int BlockedCount => _items.Count(i => i.Status == DeliveryMaintenanceStatuses.Unrepairable);
+    private int PendingPenaltyCount => _items.Count(i => i.IsInLoop
+        && i.CostBearer == MaintenanceVocab.BearerCompany && i.PenaltyDecision == null);
+    private int PendingQuoteCount => _items.Count(i => i.IsInLoop
+        && i.CostBearer == MaintenanceVocab.BearerClient
+        && i.QuoteStatus == MaintenanceVocab.QuotePending);
 
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthProvider.GetAuthenticationStateAsync();
         var user = state.User;
         _canView = DeliveryPermissions.CanViewMaintenance(user);
+        _canCreateOrder = DeliveryPermissions.CanCreateMaintenanceOrder(user);
         _canCreateTask = GeneralTaskPermissions.CanCreate(user);
         _canTransition = DeliveryPermissions.CanTransitionMaintenance(user);
         _canReplace = DeliveryPermissions.CanCloseMaintenanceByReplacement(user);
@@ -382,6 +426,10 @@ else
                 _statusFilter, _classFilter,
                 string.IsNullOrWhiteSpace(_search) ? null : _search,
                 _includeTerminal);
+            if (!string.IsNullOrWhiteSpace(_sourceFilter))
+                _items = _items.Where(i => i.Source == _sourceFilter).ToList();
+            if (!string.IsNullOrWhiteSpace(_bearerFilter))
+                _items = _items.Where(i => i.CostBearer == _bearerFilter).ToList();
         }
         catch (Exception ex)
         {
@@ -425,6 +473,40 @@ else
     }
 
     private string ScopeClass(bool closed) => _includeTerminal == closed ? "on" : "";
+
+    private async Task OnSourceFilterChanged(string? value)
+    {
+        _sourceFilter = value;
+        await LoadAsync();
+    }
+
+    private async Task OnBearerFilterChanged(string? value)
+    {
+        _bearerFilter = value;
+        await LoadAsync();
+    }
+
+    private async Task OpenCreateOrderAsync()
+    {
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<MaintenanceCreateDialog>("أمر صيانة جديد", options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+            await LoadAsync();
+    }
+
+    private async Task OpenOrderAsync(DeliveryMaintenanceItemDto item)
+    {
+        var parameters = new DialogParameters<MaintenanceOrderDialog>
+        {
+            { x => x.Item, item }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<MaintenanceOrderDialog>("أمر صيانة", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+            await LoadAsync();
+    }
 
     private async Task OpenCreateTaskAsync(DeliveryMaintenanceItemDto item)
     {

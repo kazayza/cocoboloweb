@@ -1,0 +1,388 @@
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using MudBlazor
+@using Microsoft.AspNetCore.Components.Authorization
+
+@inject IDeliveryMaintenanceService MaintenanceService
+@inject ISnackbar Snackbar
+@inject AuthenticationStateProvider AuthProvider
+
+<MudDialog>
+    <TitleContent>
+        <div class="mo-title">
+            <MudIcon Icon="@Icons.Material.Outlined.Build" />
+            <div>
+                <strong>أمر صيانة #@Item.MaintenanceId</strong>
+                <span>@Item.SourceName — @Item.StatusName@(Item.CostBearerName != null ? $" — {Item.CostBearerName}" : "")</span>
+            </div>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="mo" dir="rtl">
+            <section class="mo-summary">
+                <div><span>العميل</span><strong>@(Item.PartyName ?? "—")</strong></div>
+                <div><span>المنتج</span><strong>@(string.IsNullOrWhiteSpace(Item.ProductName) ? "—" : Item.ProductName)</strong></div>
+                <div><span>الفاتورة</span><strong>@(Item.TransactionRef ?? $"#{Item.TransactionId}")</strong></div>
+                <div><span>الموعد</span><strong>@(Item.DueDate?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                <div class="mo-wide"><span>العيب</span><strong>@Item.IssueDescription</strong></div>
+            </section>
+
+            @if (_canSetBearer && !Item.IsTerminal)
+            {
+                <section class="mo-card">
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.AccountBalanceWallet" /> متحمّل التكلفة</h4>
+                    <div class="mo-grid">
+                        <div class="mo-field">
+                            <span class="mo-label">التكلفة على</span>
+                            <div class="mo-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.Payments" Class="mo-ficon" />
+                                <MudSelect T="string" @bind-Value="_bearer" Placeholder="اختر المتحمّل"
+                                           Variant="Variant.Text" Margin="Margin.Dense" Class="mo-bare"
+                                           AnchorOrigin="Origin.BottomCenter">
+                                    <MudSelectItem T="string" Value="@MaintenanceVocab.BearerCompany">على الشركة — مستند داخلي</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@MaintenanceVocab.BearerClient">على العميل — عرض سعر وفاتورة</MudSelectItem>
+                                </MudSelect>
+                            </div>
+                        </div>
+                        <div class="mo-field">
+                            <span class="mo-label">المتسبب (لأمر على الشركة)</span>
+                            <div class="mo-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.Person" Class="mo-ficon" />
+                                <MudSelect T="int?" @bind-Value="_responsibleId" Placeholder="اختر المتسبب"
+                                           Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Class="mo-bare"
+                                           AnchorOrigin="Origin.BottomCenter">
+                                    @foreach (var emp in _employees)
+                                    {
+                                        <MudSelectItem T="int?" Value="@((int?)emp.EmployeeId)">@emp.FullName</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                        </div>
+                    </div>
+                    <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="SaveBearerAsync">
+                        <MudIcon Icon="@Icons.Material.Outlined.Save" /> حفظ المتحمّل
+                    </button>
+                </section>
+            }
+
+            @if (_canSeeCost)
+            {
+                <section class="mo-card">
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" /> بنود التكلفة — الإجمالي @Item.CostLinesTotal.ToString("N2") ج.م</h4>
+                    @if (Item.CostLines.Count == 0)
+                    {
+                        <p class="mo-muted">لا بنود تكلفة بعد. مثال: خامات 300، مصنعية 500، نقل 400.</p>
+                    }
+                    else
+                    {
+                        <table class="mo-table">
+                            <thead><tr><th>النوع</th><th>البيان</th><th>المبلغ</th><th></th></tr></thead>
+                            <tbody>
+                                @foreach (var line in Item.CostLines)
+                                {
+                                    <tr>
+                                        <td>@line.LineTypeName</td>
+                                        <td>@(line.Description ?? "—")</td>
+                                        <td>@line.Amount.ToString("N2")</td>
+                                        <td>
+                                            @if (!Item.IsTerminal)
+                                            {
+                                                <button type="button" class="mo-icon-btn" title="حذف البند" disabled="@_busy"
+                                                        @onclick="() => DeleteLineAsync(line.Id)">
+                                                    <MudIcon Icon="@Icons.Material.Outlined.Delete" />
+                                                </button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                    @if (!Item.IsTerminal)
+                    {
+                        <div class="mo-grid3">
+                            <div class="mo-field">
+                                <span class="mo-label">نوع البند</span>
+                                <div class="mo-box">
+                                    <MudSelect T="string" @bind-Value="_lineType" Variant="Variant.Text" Margin="Margin.Dense"
+                                               Class="mo-bare" AnchorOrigin="Origin.BottomCenter">
+                                        @foreach (var t in MaintenanceVocab.CostLineTypes)
+                                        {
+                                            <MudSelectItem T="string" Value="@t.Key">@t.Value</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                            <div class="mo-field">
+                                <span class="mo-label">البيان</span>
+                                <div class="mo-box">
+                                    <MudTextField T="string" @bind-Value="_lineDesc" Variant="Variant.Text"
+                                                  Margin="Margin.Dense" Class="mo-bare" MaxLength="300" />
+                                </div>
+                            </div>
+                            <div class="mo-field">
+                                <span class="mo-label">المبلغ ج.م</span>
+                                <div class="mo-box">
+                                    <MudNumericField T="decimal" @bind-Value="_lineAmount" Variant="Variant.Text"
+                                                     Margin="Margin.Dense" Class="mo-bare" Min="0m" Step="50m" />
+                                </div>
+                            </div>
+                        </div>
+                        <button type="button" class="mo-btn" disabled="@_busy" @onclick="AddLineAsync">
+                            <MudIcon Icon="@Icons.Material.Outlined.Add" /> إضافة بند
+                        </button>
+                    }
+                </section>
+            }
+
+            @if (Item.CostBearer == MaintenanceVocab.BearerClient)
+            {
+                <section class="mo-card">
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.RequestQuote" /> عرض السعر وفاتورة الصيانة</h4>
+                    <p class="mo-muted">
+                        الحالة: @(Item.QuoteStatusName ?? "لا عرض سعر بعد")
+                        @if (Item.QuoteAmount.HasValue && _canSeeAmounts)
+                        {
+                            <text> — @Item.QuoteAmount.Value.ToString("N2") ج.م</text>
+                        }
+                        @if (Item.MaintenanceInvoiceRef != null)
+                        {
+                            <text> — فاتورة الصيانة @Item.MaintenanceInvoiceRef</text>
+                        }
+                        @if (Item.MaintenanceInvoiceRemaining.HasValue)
+                        {
+                            <text> — المتبقي @Item.MaintenanceInvoiceRemaining.Value.ToString("N2") ج.م</text>
+                        }
+                    </p>
+                    @if (!Item.IsTerminal && Item.QuoteStatus != MaintenanceVocab.QuoteApproved)
+                    {
+                        @if (_canQuote)
+                        {
+                            <div class="mo-grid">
+                                <div class="mo-field">
+                                    <span class="mo-label">مبلغ عرض السعر ج.م</span>
+                                    <div class="mo-box">
+                                        <MudNumericField T="decimal" @bind-Value="_quoteAmount" Variant="Variant.Text"
+                                                         Margin="Margin.Dense" Class="mo-bare" Min="0m" Step="50m" />
+                                    </div>
+                                </div>
+                            </div>
+                            <button type="button" class="mo-btn" disabled="@_busy" @onclick="SaveQuoteAsync">
+                                <MudIcon Icon="@Icons.Material.Outlined.Send" /> إرسال عرض السعر
+                            </button>
+                        }
+                        @if (_canRecordQuote && Item.QuoteStatus == MaintenanceVocab.QuotePending)
+                        {
+                            <div class="mo-row">
+                                <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="() => DecideQuoteAsync(true)">
+                                    <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" /> وافق العميل
+                                </button>
+                                <button type="button" class="mo-btn danger" disabled="@_busy" @onclick="() => DecideQuoteAsync(false)">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Cancel" /> رفض العميل
+                                </button>
+                            </div>
+                        }
+                    }
+                </section>
+            }
+
+            @if (Item.CostBearer == MaintenanceVocab.BearerCompany)
+            {
+                <section class="mo-card">
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.Gavel" /> جزاء المتسبب</h4>
+                    <p class="mo-muted">
+                        المتسبب: @(Item.ResponsibleEmployeeName ?? "لم يُحدد")
+                        — الحسم: @(Item.PenaltyDecisionName ?? "بانتظار مدير الموارد البشرية أو مدير الإنتاج")
+                        @if (!string.IsNullOrWhiteSpace(Item.PenaltyWaiveReason))
+                        {
+                            <text> — @Item.PenaltyWaiveReason</text>
+                        }
+                    </p>
+                    @if (_canDecidePenalty && Item.PenaltyDecision == null && !Item.IsTerminal)
+                    {
+                        <div class="mo-grid">
+                            <div class="mo-field">
+                                <span class="mo-label">مبلغ الجزاء ج.م</span>
+                                <div class="mo-box">
+                                    <MudNumericField T="decimal" @bind-Value="_penaltyAmount" Variant="Variant.Text"
+                                                     Margin="Margin.Dense" Class="mo-bare" Min="0m" Step="50m" />
+                                </div>
+                            </div>
+                            <div class="mo-field">
+                                <span class="mo-label">سبب الجزاء أو الإعفاء</span>
+                                <div class="mo-box">
+                                    <MudTextField T="string" @bind-Value="_penaltyReason" Variant="Variant.Text"
+                                                  Margin="Margin.Dense" Class="mo-bare" MaxLength="500" />
+                                </div>
+                            </div>
+                        </div>
+                        <div class="mo-row">
+                            <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="() => DecidePenaltyAsync(false)">
+                                <MudIcon Icon="@Icons.Material.Outlined.Gavel" /> توقيع جزاء
+                            </button>
+                            <button type="button" class="mo-btn" disabled="@_busy" @onclick="() => DecidePenaltyAsync(true)">
+                                <MudIcon Icon="@Icons.Material.Outlined.VerifiedUser" /> إعفاء بسبب مكتوب
+                            </button>
+                        </div>
+                    }
+                </section>
+            }
+
+            @if (!Item.IsTerminal && Item.Source != MaintenanceVocab.SourceDeliveryReturn
+                 && Item.Status == DeliveryMaintenanceStatuses.ReadyForRedelivery && _canTransition)
+            {
+                <section class="mo-card">
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.LocalShipping" /> تسليم العميل وإغلاق الأمر</h4>
+                    @if (Item.CostBearer == MaintenanceVocab.BearerClient
+                         && Item.MaintenanceInvoiceRemaining is > 0 && _canOverridePayment)
+                    {
+                        <MudCheckBox T="bool" @bind-Value="_paymentOverride"
+                                     Label="موافقة مدير الحسابات على التسليم رغم المتبقي" Color="Color.Primary" />
+                    }
+                    <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="CloseOrderAsync">
+                        <MudIcon Icon="@Icons.Material.Outlined.TaskAlt" /> سُلّم للعميل — إغلاق
+                    </button>
+                </section>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <button type="button" class="mo-btn" @onclick="Close">إغلاق</button>
+    </DialogActions>
+</MudDialog>
+
+<style>
+    .mo-title { display: flex; align-items: center; gap: 0.7rem; color: var(--mud-palette-text-primary, #1E293B); }
+    .mo-title .mud-icon-root { color: var(--gold, #D4AF37); font-size: 1.6rem; }
+    .mo-title strong, .mo-title span { display: block; }
+    .mo-title span { color: var(--mud-palette-text-secondary, #64748B); font-size: 0.8rem; font-weight: 700; }
+    .mo { display: flex; flex-direction: column; gap: 0.9rem; min-width: min(720px, 86vw); color: var(--mud-palette-text-primary, #1E293B); }
+    .mo-summary { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 0.7rem; }
+    .mo-summary div { background: var(--mud-palette-background, #F4F6F9); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: 0.65rem 0.8rem; }
+    .mo-summary .mo-wide { grid-column: 1 / -1; }
+    .mo-summary span { display: block; color: var(--mud-palette-text-secondary, #64748B); font-size: 0.72rem; font-weight: 800; }
+    .mo-card { background: var(--mud-palette-surface, #fff); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 16px; padding: 0.9rem 1rem; }
+    .mo-card h4 { margin: 0 0 0.7rem; display: flex; align-items: center; gap: 0.45rem; font-size: 0.95rem; }
+    .mo-card h4 .mud-icon-root { color: var(--gold, #D4AF37); }
+    .mo-muted { color: var(--mud-palette-text-secondary, #64748B); line-height: 1.7; margin: 0 0 0.6rem; }
+    .mo-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.8rem; margin-bottom: 0.7rem; }
+    .mo-grid3 { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 0.8rem; margin: 0.7rem 0; }
+    .mo-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary, #64748B); font-size: 0.75rem; font-weight: 800; }
+    .mo-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background, #F4F6F9); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; }
+    .mo-box:focus-within { background: var(--mud-palette-surface, #fff); border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,0.18)); }
+    .mo-ficon { color: var(--gold, #D4AF37); font-size: 1.15rem; }
+    ::deep .mo-bare { flex: 1; min-width: 0; }
+    ::deep .mo-bare .mud-input-control { margin: 0; }
+    ::deep .mo-bare .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .mo-bare .mud-input-underline:before, ::deep .mo-bare .mud-input-underline:after { display: none; }
+    .mo-table { width: 100%; border-collapse: collapse; }
+    .mo-table th { text-align: start; color: var(--mud-palette-text-secondary, #64748B); font-size: 0.75rem; padding: 0.4rem; border-bottom: 1px solid var(--mud-palette-divider, #E2E8F0); }
+    .mo-table td { padding: 0.45rem 0.4rem; border-bottom: 1px solid var(--mud-palette-divider, #E2E8F0); }
+    .mo-row { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.6rem; }
+    .mo-btn { height: 44px; display: inline-flex; align-items: center; gap: 0.4rem; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: 0 1rem; background: var(--mud-palette-background, #F4F6F9); color: var(--mud-palette-text-primary, #1E293B); font-weight: 800; cursor: pointer; }
+    .mo-btn.gold { background: var(--gold, #D4AF37); border-color: var(--gold, #D4AF37); color: var(--mud-palette-drawer-background, #0A1628); }
+    .mo-btn.danger { color: var(--mud-palette-error, #B91C1C); }
+    .mo-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .mo-btn .mud-icon-root { font-size: 1.1rem; }
+    .mo-icon-btn { width: 36px; height: 36px; border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 10px; background: transparent; color: var(--mud-palette-error, #B91C1C); display: grid; place-items: center; cursor: pointer; }
+    @@media (max-width: 700px) { .mo-grid, .mo-grid3, .mo-summary { grid-template-columns: 1fr; } }
+</style>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = null!;
+    [Parameter] public DeliveryMaintenanceItemDto Item { get; set; } = new();
+
+    private bool _busy;
+    private bool _changed;
+    private string _userName = "";
+    private bool _canSetBearer, _canSeeCost, _canSeeAmounts, _canQuote, _canRecordQuote,
+                 _canDecidePenalty, _canTransition, _canOverridePayment;
+    private List<(int EmployeeId, string FullName)> _employees = new();
+
+    private string? _bearer;
+    private int? _responsibleId;
+    private string _lineType = MaintenanceVocab.LineMaterials;
+    private string? _lineDesc;
+    private decimal _lineAmount;
+    private decimal _quoteAmount;
+    private decimal _penaltyAmount;
+    private string? _penaltyReason;
+    private bool _paymentOverride;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthProvider.GetAuthenticationStateAsync();
+        var user = state.User;
+        _userName = user.Identity?.Name ?? "";
+        _canSetBearer = DeliveryPermissions.CanSetMaintenanceBearer(user);
+        _canSeeCost = DeliveryPermissions.CanSeeRepairCost(user);
+        _canSeeAmounts = DeliveryPermissions.CanSeeSalesAmounts(user);
+        _canQuote = DeliveryPermissions.CanQuoteMaintenance(user);
+        _canRecordQuote = DeliveryPermissions.CanRecordQuoteDecision(user);
+        _canDecidePenalty = DeliveryPermissions.CanDecideMaintenancePenalty(user);
+        _canTransition = DeliveryPermissions.CanTransitionMaintenance(user);
+        _canOverridePayment = DeliveryPermissions.CanOverrideMaintenancePayment(user);
+        _bearer = Item.CostBearer;
+        _responsibleId = Item.ResponsibleEmployeeId;
+        _quoteAmount = Item.QuoteAmount ?? Item.CostLinesTotal;
+        _penaltyAmount = Item.CostLinesTotal;
+        if (_canSetBearer)
+            _employees = await MaintenanceService.GetEmployeeOptionsAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        var fresh = await MaintenanceService.GetOrderAsync(Item.MaintenanceId);
+        if (fresh != null)
+        {
+            Item = fresh;
+            _bearer = Item.CostBearer;
+            _responsibleId = Item.ResponsibleEmployeeId;
+        }
+    }
+
+    private async Task RunAsync(Func<Task<(bool Success, string Message)>> action)
+    {
+        _busy = true;
+        try
+        {
+            var (ok, message) = await action();
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Error);
+            if (ok)
+            {
+                _changed = true;
+                await RefreshAsync();
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private Task SaveBearerAsync() => RunAsync(() =>
+        MaintenanceService.SetCostBearerAsync(Item.MaintenanceId, _bearer ?? "", _responsibleId, _userName));
+
+    private Task AddLineAsync() => RunAsync(async () =>
+    {
+        var result = await MaintenanceService.AddCostLineAsync(
+            Item.MaintenanceId, _lineType, _lineDesc, _lineAmount, _userName);
+        if (result.Success) { _lineDesc = null; _lineAmount = 0; }
+        return result;
+    });
+
+    private Task DeleteLineAsync(int id) => RunAsync(() =>
+        MaintenanceService.DeleteCostLineAsync(id, _userName));
+
+    private Task SaveQuoteAsync() => RunAsync(() =>
+        MaintenanceService.SetQuoteAsync(Item.MaintenanceId, _quoteAmount, _userName));
+
+    private Task DecideQuoteAsync(bool approved) => RunAsync(() =>
+        MaintenanceService.DecideQuoteAsync(Item.MaintenanceId, approved, _userName));
+
+    private Task DecidePenaltyAsync(bool waive) => RunAsync(() =>
+        MaintenanceService.DecidePenaltyAsync(Item.MaintenanceId, waive,
+            waive ? null : _penaltyAmount, _penaltyReason, _userName));
+
+    private Task CloseOrderAsync() => RunAsync(() =>
+        MaintenanceService.CloseOrderAsync(Item.MaintenanceId, _paymentOverride, null, _userName));
+
+    private void Close() => MudDialog.Close(DialogResult.Ok(_changed));
+}

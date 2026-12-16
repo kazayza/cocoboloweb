@@ -292,9 +292,51 @@ public partial class FinancialReportsService : IFinancialReportsService
 
         // ⭐ (قرار المستخدم — الخيار أ) + تكلفة أصناف المعرض المباعة (بلا مرآة)
         //    = الكمية × سعر الشراء بالباقة/البديل — نفس منطق ComputeSalesCostByTransactionAsync حرفيًا
-        var showroomCogs = await ComputeShowroomItemsCostAsync(saleIds);
+        // فواتير الصيانة تُستبعد من تكلفة المعرض (بندها منتج أصلي) وتكلفتها بنودها الفعلية أدناه.
+        var maintenanceInvoiceIds = await _db.Transactions.AsNoTracking()
+            .Where(t => saleIds.Contains(t.TransactionId)
+                        && t.ReferenceType != null
+                        && t.ReferenceType.StartsWith("MaintenanceOf:"))
+            .Select(t => t.TransactionId)
+            .ToListAsync();
+        var showroomSaleIds = saleIds.Except(maintenanceInvoiceIds).ToList();
+        var showroomCogs = await ComputeShowroomItemsCostAsync(showroomSaleIds);
 
-        return mirrorCogs + showroomCogs;
+        // ⭐ نظام الصيانة 2026-12-16: تكلفة الصيانة على الشركة تُحمَّل على
+        // فاتورة البيع الأصلية، وتكلفة صيانة العميل على فاتورة الصيانة —
+        // بنود التكلفة الفعلية (خامات/مصنعية/نقل). الجزاء المخصوم يظهر
+        // أثره في مصروف الرواتب الصافي، فلا خصم مزدوج هنا.
+        var maintenanceCogs = 0m;
+        try
+        {
+            maintenanceCogs = await (
+                from l in _db.MaintenanceCostLines.AsNoTracking()
+                join m in _db.DeliveryMaintenanceItems.AsNoTracking()
+                    on l.MaintenanceId equals m.MaintenanceId
+                where !m.IsVoided
+                      && m.Status != DeliveryMaintenanceStatuses.Cancelled
+                      && ((m.CostBearer == MaintenanceVocab.BearerCompany
+                           && saleIds.Contains(m.TransactionId))
+                          || (m.CostBearer == MaintenanceVocab.BearerClient
+                              && m.MaintenanceInvoiceId != null
+                              && saleIds.Contains(m.MaintenanceInvoiceId.Value)))
+                select (decimal?)l.Amount).SumAsync() ?? 0m;
+        }
+        catch (Exception ex) when (IsMissingMaintenanceStorage(ex))
+        {
+            maintenanceCogs = 0m;
+        }
+
+        return mirrorCogs + showroomCogs + maintenanceCogs;
+    }
+
+
+    private static bool IsMissingMaintenanceStorage(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+            if (e is Microsoft.Data.SqlClient.SqlException sql && (sql.Number == 208 || sql.Number == 207))
+                return true;
+        return false;
     }
 
     // ⭐ (12-ح7) تكلفة أصناف المعرض — إصلاحان جوهريان:

@@ -18,6 +18,8 @@ public static class DeliveryPermissions
     private const string RoleDeliveryOfficer = "DeliveryOfficer";   // مسئول التسليمات
     private const string RoleProductionManager = "ProductionManager";
     private const string RoleFactoryManager    = "FactoryManager";
+    private const string RoleHrManager         = "HrManager";
+    private const string RoleAccountant        = "Account";
 
     // ─── الصلاحيات (Claims) ─────────────────────────────────
     public const string PermView     = "frmInvoiceDeliveryStatus:View";
@@ -118,6 +120,8 @@ public static class DeliveryPermissions
          || user.IsInRole(RoleProductionManager)
          || user.IsInRole(RoleFactoryManager)
          || user.IsInRole(RoleDeliveryOfficer)
+         || user.IsInRole(RoleHrManager)
+         || user.IsInRole(RoleSales)
          || user.HasClaim("Permission", PermMaintenanceView));
 
     /// <summary>انتقالات حالات الصيانة (بدء/جاهزية/تعذّر): مصنع/إنتاج/مدير أو Claim التعديل.</summary>
@@ -150,6 +154,52 @@ public static class DeliveryPermissions
         || user.IsInRole(RoleAccountManager)
         || user.IsInRole(RoleProductionManager)
         || user.IsInRole(RoleFactoryManager);
+
+
+    // ════════════════════════════════════════════════════════
+    //   نظام الصيانة 2026-12-16 — أوامر من شكوى/مباشر وتكلفة وجزاء
+    // ════════════════════════════════════════════════════════
+
+    /// <summary>إنشاء أمر صيانة من شكوى أو مباشر: إدارة/حسابات/إنتاج/مصنع/مبيعات/تسليمات.</summary>
+    public static bool CanCreateMaintenanceOrder(ClaimsPrincipal user) =>
+        user.Identity?.IsAuthenticated == true &&
+        (user.IsInRole(RoleAdmin)
+         || user.IsInRole(RoleAccountManager)
+         || user.IsInRole(RoleProductionManager)
+         || user.IsInRole(RoleFactoryManager)
+         || user.IsInRole(RoleDeliveryOfficer)
+         || user.IsInRole(RoleSales)
+         || user.HasClaim("Permission", PermMaintenanceEdit));
+
+    /// <summary>تحديد متحمّل التكلفة والمتسبب: إدارة/حسابات/إنتاج/مصنع.</summary>
+    public static bool CanSetMaintenanceBearer(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole(RoleAccountManager)
+        || user.IsInRole(RoleProductionManager)
+        || user.IsInRole(RoleFactoryManager);
+
+    /// <summary>بنود التكلفة: أصحاب رؤية التكلفة الداخلية فقط.</summary>
+    public static bool CanEditMaintenanceCost(ClaimsPrincipal user) => CanSeeRepairCost(user);
+
+    /// <summary>عرض سعر العميل وإصدار فاتورة الصيانة: الحسابات.</summary>
+    public static bool CanQuoteMaintenance(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole(RoleAccountManager)
+        || user.IsInRole(RoleAccountant);
+
+    /// <summary>تسجيل موافقة/رفض العميل على عرض السعر: مبيعات/حسابات/إدارة.</summary>
+    public static bool CanRecordQuoteDecision(ClaimsPrincipal user) =>
+        CanQuoteMaintenance(user) || user.IsInRole(RoleSales);
+
+    /// <summary>حسم جزاء الصيانة على الشركة: مدير الموارد البشرية أو مدير الإنتاج (قرار المالك) + المدير.</summary>
+    public static bool CanDecideMaintenancePenalty(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole(RoleHrManager)
+        || user.IsInRole(RoleProductionManager);
+
+    /// <summary>تجاوز شرط سداد فاتورة الصيانة عند التسليم: المدير ومدير الحسابات.</summary>
+    public static bool CanOverrideMaintenancePayment(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin) || user.IsInRole(RoleAccountManager);
 
     // ════════════════════════════════════════════════════════
     //   فواتير البيع والشراء — بوابتان منفصلتان، والمبالغ غير الرابط

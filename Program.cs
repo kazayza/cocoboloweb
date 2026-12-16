@@ -198,6 +198,7 @@ builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageSer
 builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
 builder.Services.AddHostedService<CrmFollowUpReminderService>(); // ⏰ تذكير متابعات CRM (Leads + فرص) المستحقة/المتأخرة + تصعيد لمدير المبيعات بعد ٣ أيام
+builder.Services.AddHostedService<MaintenanceDeadlineReminderService>(); // ⏰ صيانة: تذكير قبل الموعد بيومين + تصعيد عند التجاوز
 builder.Services.AddSingleton<NotificationPushQueue>();
 builder.Services.AddHostedService<NotificationPushWorker>(); // 📲 إرسال إشعارات الهاتف في الخلفية بدل مسار طلب المستخدم
 builder.Services.AddScoped<ZakiUsageReportService>();

@@ -44,6 +44,7 @@ public static class DeliveryProjection
         // المُسوّى: سجلات مُغلقة بردّ نهائي/رصيد (غير ملغاة)
         var settledRows = await db.DeliveryMaintenanceItems.AsNoTracking()
             .Where(m => m.TransactionId == txId && !m.IsVoided
+                     && m.Source == DTOs.MaintenanceVocab.SourceDeliveryReturn
                      && m.Status == DTOs.DeliveryMaintenanceStatuses.ClosedByCredit)
             .GroupBy(m => m.TransactionId)
             .Select(g => g.Sum(m => m.Quantity))
@@ -71,6 +72,7 @@ public static class DeliveryProjection
                 // اكتمال بالتسوية دون حدث مُكمل: DeliveredAt = تاريخ قرار التسوية
                 var settleDate = await db.DeliveryMaintenanceItems.AsNoTracking()
                     .Where(m => m.TransactionId == txId && !m.IsVoided
+                             && m.Source == DTOs.MaintenanceVocab.SourceDeliveryReturn
                              && m.Status == DTOs.DeliveryMaintenanceStatuses.ClosedByCredit
                              && m.ClosedAt != null)
                     .Select(m => (DateTime?)m.ClosedAt)
