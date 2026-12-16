@@ -1,0 +1,210 @@
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Components.Forms
+@using MudBlazor
+
+@inject IProductionStageImageService StageImageService
+@inject ISnackbar Snackbar
+
+@* إرفاق صورة المرحلة في كل مرحلة: خانة لكل مكوّن أو قطعة داخل
+   المنتج، والرفع لمسؤول المرحلة نفسه. *@
+
+<div class="stg-imgs" dir="rtl">
+    <div class="stg-imgs-head">
+        <MudIcon Icon="@Icons.Material.Filled.PhotoCamera" Size="Size.Small" Class="stg-imgs-icon" />
+        <strong>@Title</strong>
+        <span class="stg-imgs-count">@_pieces.Sum(p => p.Images.Count) صورة</span>
+        @if (!_ready)
+        {
+            <span class="stg-imgs-hint">صور المرحلة غير مفعّلة بعد.</span>
+        }
+        else if (!CanUpload)
+        {
+            <span class="stg-imgs-hint">الرفع لمسؤول المرحلة نفسه.</span>
+        }
+    </div>
+
+    @if (_ready)
+    {
+        @foreach (var piece in _pieces)
+        {
+            <div class="stg-piece">
+                <div class="stg-piece-head">
+                    <span class="stg-piece-name">@piece.Label</span>
+                    @if (piece.ComponentId.HasValue && piece.Quantity > 1)
+                    {
+                        <span class="stg-piece-qty">الكمية @piece.Quantity</span>
+                    }
+                    @if (piece.Images.Count == 0)
+                    {
+                        <span class="stg-piece-missing">لا صور بعد</span>
+                    }
+                    @if (CanUpload)
+                    {
+                        <label class="stg-upload">
+                            <MudIcon Icon="@Icons.Material.Filled.AddAPhoto" Size="Size.Small" />
+                            <span>إرفاق صورة</span>
+                            <InputFile OnChange="@(e => UploadAsync(piece, e))" accept=".jpg,.jpeg,.png,.webp" multiple class="stg-file" />
+                        </label>
+                    }
+                </div>
+                @if (piece.Images.Count > 0)
+                {
+                    <div class="stg-thumbs">
+                        @foreach (var image in piece.Images)
+                        {
+                            <figure class="stg-thumb">
+                                <button type="button" class="stg-thumb-btn" title="تكبير الصورة"
+                                        @onclick="@(() => _preview = (piece, image))">
+                                    <img src="@($"/api/stage-images/{image.ImageId}")"
+                                         alt="@($"{piece.Label} — {image.OriginalFileName}")" loading="lazy" />
+                                </button>
+                                <figcaption>
+                                    <span>@image.UploadedBy · @image.UploadedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                                    @if (CanUpload)
+                                    {
+                                        @if (_deleteId == image.ImageId)
+                                        {
+                                            <button type="button" class="stg-del-confirm"
+                                                    @onclick="@(() => DeleteAsync(image))">تأكيد الحذف</button>
+                                            <button type="button" class="stg-del-cancel"
+                                                    @onclick="@(() => _deleteId = null)">إلغاء</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="stg-del" title="حذف الصورة"
+                                                    @onclick="@(() => _deleteId = image.ImageId)">
+                                                <MudIcon Icon="@Icons.Material.Filled.Delete" Size="Size.Small" />
+                                            </button>
+                                        }
+                                    }
+                                </figcaption>
+                            </figure>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    }
+</div>
+
+@if (_preview != null)
+{
+    <div class="stg-preview" @onclick="@(() => _preview = null)">
+        <figure @onclick:stopPropagation="true">
+            <img src="@($"/api/stage-images/{_preview.Value.Image.ImageId}")"
+                 alt="@_preview.Value.Piece.Label" />
+            <figcaption>
+                <span>@_preview.Value.Piece.Label · @_preview.Value.Image.UploadedBy · @_preview.Value.Image.UploadedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="stg-preview-btn"
+                           StartIcon="@Icons.Material.Filled.Download"
+                           Href="@($"/api/stage-images/{_preview.Value.Image.ImageId}?download=1")"
+                           Target="_blank">تنزيل</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" Class="stg-preview-btn"
+                           OnClick="@(() => _preview = null)">إغلاق</MudButton>
+            </figcaption>
+        </figure>
+    </div>
+}
+
+<style>
+    .stg-imgs { margin-top: 10px; padding: 12px; border: 1px solid var(--gold-border); border-radius: 12px; background: var(--mud-palette-surface); }
+    .stg-imgs-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--mud-palette-text-primary); font-size: 14px; }
+    .stg-imgs-icon { color: var(--gold); }
+    .stg-imgs-count { color: var(--mud-palette-text-secondary); font-size: 12px; }
+    .stg-imgs-hint { color: var(--mud-palette-text-secondary); font-size: 12px; }
+    .stg-piece { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--mud-palette-divider); }
+    .stg-piece-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .stg-piece-name { font-weight: 700; font-size: 13px; color: var(--mud-palette-text-primary); }
+    .stg-piece-qty { font-size: 12px; color: var(--mud-palette-text-secondary); }
+    .stg-piece-missing { font-size: 12px; color: var(--mud-palette-warning); }
+    .stg-upload { margin-inline-start: auto; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 14px; border: 1px solid var(--gold-border); border-radius: 12px; color: var(--gold-dark, var(--gold)); background: var(--gold-subtle); cursor: pointer; font-size: 13px; font-weight: 700; }
+    .stg-upload:hover { background: var(--gold-subtle-hover); }
+    .stg-file { display: none; }
+    .stg-thumbs { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+    .stg-thumb { margin: 0; width: 132px; }
+    .stg-thumb-btn { display: block; width: 132px; height: 99px; padding: 0; border: 1px solid var(--mud-palette-divider); border-radius: 12px; overflow: hidden; background: var(--mud-palette-background); cursor: zoom-in; }
+    .stg-thumb-btn img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .stg-thumb figcaption { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; color: var(--mud-palette-text-secondary); }
+    .stg-del { border: 0; background: transparent; color: var(--mud-palette-error); cursor: pointer; padding: 2px; }
+    .stg-del-confirm { border: 0; background: transparent; color: var(--mud-palette-error); cursor: pointer; font-size: 12px; font-weight: 700; padding: 2px; }
+    .stg-del-cancel { border: 0; background: transparent; color: var(--mud-palette-text-secondary); cursor: pointer; font-size: 12px; padding: 2px; }
+    .stg-preview { position: fixed; inset: 0; z-index: 1400; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.72); padding: 16px; }
+    .stg-preview figure { margin: 0; max-width: min(920px, 96vw); background: var(--mud-palette-surface); border-radius: 12px; padding: 12px; }
+    .stg-preview img { max-width: 100%; max-height: 76vh; display: block; margin: 0 auto; border-radius: 8px; }
+    .stg-preview figcaption { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: var(--mud-palette-text-primary); }
+    .stg-preview-btn { margin-inline-start: auto; }
+</style>
+
+@code {
+    [Parameter] public int StageId { get; set; }
+    [Parameter] public int OrderId { get; set; }
+    [Parameter] public string Kind { get; set; } = "";
+    [Parameter] public bool CanUpload { get; set; }
+    [Parameter] public string UserName { get; set; } = "";
+
+    private List<StageImagePieceDto> _pieces = new();
+    private bool _ready;
+    private bool _busy;
+    private int? _deleteId;
+    private (StageImagePieceDto Piece, StageImageDto Image)? _preview;
+
+    private string Title => Kind switch
+    {
+        ProductionStageImageService.FinalKind => "إرفاق صورة المرحلة — المنتج النهائي",
+        ProductionStageImageService.CarpentryKind => "إرفاق صورة المرحلة — النجارة",
+        _ => "إرفاق صورة المرحلة"
+    };
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _ready = await StageImageService.TableReadyAsync();
+        _pieces = _ready
+            ? await StageImageService.GetPiecesAsync(StageId, OrderId, Kind)
+            : new();
+    }
+
+    private async Task UploadAsync(StageImagePieceDto piece, InputFileChangeEventArgs e)
+    {
+        if (_busy || !CanUpload) return;
+        _busy = true;
+        try
+        {
+            foreach (var file in e.GetMultipleFiles(20))
+            {
+                using var stream = file.OpenReadStream(ProductionStageImageService.MaxFileSize);
+                using var memory = new MemoryStream();
+                await stream.CopyToAsync(memory);
+                var result = await StageImageService.UploadAsync(
+                    StageId, Kind, piece.ProductId, piece.ProductName,
+                    piece.ComponentId, piece.ComponentName,
+                    file.Name, memory.ToArray(), UserName);
+                Snackbar.Add(result.Message,
+                    result.Success ? Severity.Success : Severity.Warning);
+                if (!result.Success) break;
+            }
+            _pieces = await StageImageService.GetPiecesAsync(StageId, OrderId, Kind);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message)
+                ? "تعذر إرفاق الصورة." : ex.Message, Severity.Error);
+        }
+        finally { _busy = false; }
+    }
+
+    private async Task DeleteAsync(StageImageDto image)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            var result = await StageImageService.DeleteAsync(image.ImageId);
+            Snackbar.Add(result.Message,
+                result.Success ? Severity.Success : Severity.Warning);
+            _deleteId = null;
+            _pieces = await StageImageService.GetPiecesAsync(StageId, OrderId, Kind);
+        }
+        finally { _busy = false; }
+    }
+}

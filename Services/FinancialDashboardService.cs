@@ -804,6 +804,23 @@ public class FinancialDashboardService : IFinancialDashboardService
         r.SupplierPayables = await supplierQuery
             .SumAsync(t => (decimal?)(t.GrandTotal - t.PaidAmount)) ?? 0;
 
+        // مستحقات موردي خامات المصنع — فواتير مستلَمة مرحّلة على فرع المصنع،
+        // ولا تدخل الرقم إلا لمن يرى فواتير شراء الخامات.
+        if (MaterialGates.CanViewPurchaseInvoices(_http.HttpContext?.User))
+        {
+            var materialsQuery = _db.MaterialPurchaseInvoices.AsNoTracking()
+                .Where(i => i.IsReceived
+                            && i.Status != "Cancelled"
+                            && i.AccountingPostedAt != null
+                            && i.GrandTotal > i.PaidAmount);
+            if (scope.IsScoped)
+                materialsQuery = materialsQuery
+                    .Where(i => i.AccountingBranchId == scope.BranchId.Value);
+            r.MaterialsSupplierPayables = await materialsQuery
+                .SumAsync(i => (decimal?)(i.GrandTotal - i.PaidAmount)) ?? 0;
+            r.SupplierPayables += r.MaterialsSupplierPayables;
+        }
+
         // الذمم الشخصية — القروض تُنسب عبر فرع الخزينة؛ الإفتتاحيات بيانات تاريخية للشخص
         var personalAccounts = await _db.PersonalAccounts.AsNoTracking().ToListAsync();
         decimal credit = 0, debit = 0;

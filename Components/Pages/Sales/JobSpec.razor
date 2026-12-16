@@ -281,7 +281,7 @@ else
                 @if (!_reviewReady)
                 {
                     <div class="js-rv-body">
-                        <p class="js-hint">شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة حتى تُحفظ المراجعة على مستوى الفاتورة. الجوب أوردر نفسه لا يتوقف.</p>
+                        <p class="js-hint">شغّل سكربت Database/JobOrderReviewMultiInvoiceFix.sql مرة واحدة حتى تعمل مراجعة كل فاتورة على حدة للعميل متعدد الفواتير. الجوب أوردر نفسه لا يتوقف.</p>
                     </div>
                 }
                 else if (_reviewExpanded)
@@ -450,6 +450,26 @@ else
                 <div class="js-list-head">
                     <h2>المنتجات @VisibleCards.Count()</h2>
                 </div>
+                @if (_showInvoiceLinks && InvoiceOptions.Count > 0)
+                {
+                    @* Owner 2026-12-16: choosing an invoice shows ALL its products, alone,
+                       in this right-hand list. *@
+                    <label class="js-invoice-pick">
+                        <span>الفاتورة</span>
+                        <select value="@_selectedInvoiceId" @onchange="OnInvoicePicked">
+                            <option value="0">كل المنتجات (@_cards.Count)</option>
+                            @foreach (var inv in InvoiceOptions)
+                            {
+                                <option value="@inv.TransactionId">@inv.Number · @inv.InvoiceDate.ToString("yyyy/MM/dd") · @inv.Count منتج</option>
+                            }
+                            <option value="-1">بدون فاتورة (@UnlinkedCount)</option>
+                        </select>
+                    </label>
+                    @if (_selectedInvoiceId != 0)
+                    {
+                        <p class="js-invoice-now">المعروض الآن: @VisibleCards.Count() منتجًا@(SelectedInvoiceNumber is { } num ? " من فاتورة " + num : " بدون فاتورة")</p>
+                    }
+                }
                 <div class="js-search-wrap">
                     <MudIcon Icon="@Icons.Material.Filled.Search" />
                     <input class="js-search" @bind="_listQuery" @bind:event="oninput" placeholder="ابحث باسم المنتج" />
@@ -1352,6 +1372,11 @@ else
     .js-work { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: .7rem; align-items: start; }
     .js-list, .js-sheet { background: #fff; border: 1px solid #E2E8F0; border-radius: 16px; min-width: 0; }
     .js-list { padding: .85rem; }
+    .js-invoice-pick { display: grid; gap: .3rem; margin-top: .6rem; }
+    .js-invoice-pick span { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary, #64748b); }
+    .js-invoice-pick select { width: 100%; font: inherit; font-weight: 700; color: inherit; background: var(--mud-palette-surface, #fff); border: 1px solid var(--mud-palette-divider, #E2E8F0); border-radius: 12px; padding: .55rem .7rem; outline: none; }
+    .js-invoice-pick select:focus { border-color: var(--gold, #D4AF37); box-shadow: 0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
+    .js-invoice-now { margin: .45rem 0 0; font-size: .8rem; font-weight: 800; color: #8a6a12; }
     .js-sheet { padding: 0; overflow: hidden; }
     .js-sheet > .js-wait { margin: 1rem; }
     .js-list-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
@@ -1561,6 +1586,7 @@ else
     private string _listQuery = "";
     private int _pickedProductId;
     private string _invoiceFilter = "all";
+    private int _selectedInvoiceId; // 0 = all products, -1 = without invoice, else the invoice
     private bool _phoneCopied;
     private bool _printing;
 
@@ -1821,6 +1847,17 @@ else
             if (serial == _loadSerial)
                 _loading = false;
         }
+        catch (Exception)
+        {
+            // أي خطأ تحميل لا يقتل الدائرة: رسالة واضحة وإمكان إعادة المحاولة.
+            if (serial == _loadSerial)
+            {
+                _loading = false;
+                _seenParty = -1;
+                _seenProduct = -1;
+                Snackbar.Add("تعذر تحميل ملف العميل. حدّث الصفحة وحاول مرة أخرى.", Severity.Error);
+            }
+        }
         finally
         {
             _loadLock.Release();
@@ -1853,7 +1890,19 @@ else
 
         if (!customerRoute)
         {
-            var product = await Db.Products.AsNoTracking().FirstOrDefaultAsync(p => p.ProductId == ProductId);
+            var product = await Db.Products.AsNoTracking()
+                .Where(p => p.ProductId == ProductId)
+                .Select(p => new Product
+                {
+                    ProductId = p.ProductId, ProductName = p.ProductName, ProductDescription = p.ProductDescription,
+                    ManufacturingDescription = p.ManufacturingDescription, Customer = p.Customer,
+                    PurchasePrice = p.PurchasePrice, SuggestedSalePrice = p.SuggestedSalePrice,
+                    CreatedBy = p.CreatedBy, CreatedAt = p.CreatedAt,
+                    PurchasePriceElite = p.PurchasePriceElite, PurchasePriceCClass = p.PurchasePriceCClass,
+                    SuggestedSalePriceElite = p.SuggestedSalePriceElite, SuggestedSalePriceCClass = p.SuggestedSalePriceCClass,
+                    Period = p.Period, PricingStatusId = p.PricingStatusId
+                })
+                .FirstOrDefaultAsync();
             if (product == null)
             {
                 _missing = true;
@@ -1883,10 +1932,21 @@ else
         _partyPhone = party.Phone;
         await LoadSalesOwnerAsync();
         await LoadSharedAsync();
+        // إسقاط خفيف: بلا عمود Pdffile الثنائي، حتى لا تثقل الدائرة مع كثرة منتجات العميل وفواتيره.
         var products = await Db.Products.AsNoTracking()
             .Where(p => p.Customer == PartyId)
             .OrderByDescending(p => p.CreatedAt)
             .ThenByDescending(p => p.ProductId)
+            .Select(p => new Product
+            {
+                ProductId = p.ProductId, ProductName = p.ProductName, ProductDescription = p.ProductDescription,
+                ManufacturingDescription = p.ManufacturingDescription, Customer = p.Customer,
+                PurchasePrice = p.PurchasePrice, SuggestedSalePrice = p.SuggestedSalePrice,
+                CreatedBy = p.CreatedBy, CreatedAt = p.CreatedAt,
+                PurchasePriceElite = p.PurchasePriceElite, PurchasePriceCClass = p.PurchasePriceCClass,
+                SuggestedSalePriceElite = p.SuggestedSalePriceElite, SuggestedSalePriceCClass = p.SuggestedSalePriceCClass,
+                Period = p.Period, PricingStatusId = p.PricingStatusId
+            })
             .ToListAsync();
         _cards.AddRange(await BuildCardsAsync(products));
         await AttachInvoicesAsync();
@@ -1914,11 +1974,17 @@ else
         if (products.Count == 0) return cards;
         var productIds = products.Select(p => p.ProductId).ToList();
 
+        // إسقاط خفيف: بلا عمود ImageProduct الثنائي؛ الصورة تُعرض برابطها.
         var allImages = await Db.ProductImages.AsNoTracking()
             .Where(i => productIds.Contains(i.ProductId))
             .OrderBy(i => i.ProductId)
             .ThenByDescending(i => i.IsPrimary)
             .ThenBy(i => i.ProductImagesId)
+            .Select(i => new ProductImage
+            {
+                ProductImagesId = i.ProductImagesId, ProductId = i.ProductId,
+                ImagePath = i.ImagePath, IsPrimary = i.IsPrimary
+            })
             .ToListAsync();
         var imagesByProduct = allImages.GroupBy(i => i.ProductId)
             .ToDictionary(g => g.Key, g => g.ToList());
@@ -3463,6 +3529,41 @@ else
     {
         _priceFilter = "all";
         _invoiceFilter = "all";
+        _selectedInvoiceId = 0;
+    }
+
+    private sealed class InvoiceOption
+    {
+        public int TransactionId;
+        public string Number = "";
+        public DateTime InvoiceDate;
+        public int Count;
+    }
+
+    /// <summary>Every invoice on this client's products, newest first, with its product count.</summary>
+    private List<InvoiceOption> InvoiceOptions => _cards
+        .SelectMany(c => c.Invoices.Select(i => (Card: c, Inv: i)))
+        .GroupBy(x => x.Inv.TransactionId)
+        .Select(g => new InvoiceOption
+        {
+            TransactionId = g.Key,
+            Number = g.First().Inv.Number,
+            InvoiceDate = g.First().Inv.InvoiceDate,
+            Count = g.Select(x => x.Card.ProductId).Distinct().Count()
+        })
+        .OrderByDescending(o => o.InvoiceDate)
+        .ToList();
+
+    private string? SelectedInvoiceNumber =>
+        InvoiceOptions.FirstOrDefault(o => o.TransactionId == _selectedInvoiceId)?.Number;
+
+    private void OnInvoicePicked(ChangeEventArgs e)
+    {
+        _selectedInvoiceId = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        // Choosing an invoice means: all of its products, alone — no other filter hides any.
+        _priceFilter = "all";
+        _invoiceFilter = "all";
+        _listQuery = "";
     }
 
     private void SetPriceFilter(string value)
@@ -3475,7 +3576,14 @@ else
         _invoiceFilter = _invoiceFilter == value ? "all" : value;
     }
 
-    private IEnumerable<ProductCard> VisibleCards => _cards.Where(c => PriceFilterMatches(c) && InvoiceFilterMatches(c));
+    private IEnumerable<ProductCard> VisibleCards => _cards.Where(c => PriceFilterMatches(c) && InvoiceFilterMatches(c) && SelectedInvoiceMatches(c));
+
+    private bool SelectedInvoiceMatches(ProductCard card) => _selectedInvoiceId switch
+    {
+        0 => true,
+        -1 => card.Invoices.Count == 0,
+        var id => card.Invoices.Any(i => i.TransactionId == id)
+    };
 
     private bool PriceFilterMatches(ProductCard card) => _priceFilter switch
     {

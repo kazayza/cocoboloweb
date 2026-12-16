@@ -1,0 +1,263 @@
+@page "/admin/stage-management"
+@attribute [Authorize]
+@using COCOBOLOERPNEW.DTOs
+@using Microsoft.AspNetCore.Authorization
+@using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.EntityFrameworkCore
+
+@inject ProductionStageScheduleService Schedule
+@inject IDbContextFactory<db24804Context> DbFactory
+@inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
+
+<PageTitle>إدارة المراحل</PageTitle>
+
+@if (!_isAdmin)
+{
+    <div class="sm-denied">
+        <MudIcon Icon="@Icons.Material.Filled.Lock" Class="sm-denied-icon" />
+        <MudText Typo="Typo.h6">إدارة المراحل لصاحب النظام فقط.</MudText>
+    </div>
+}
+else
+{
+    @* الهيدر بنمط هيدر خطط الإنتاج نفسه (fpp-head): داكن، بلاطة أيقونة،
+       عنوان ووصف، وزر شبحي في الطرف المقابل — بلا مسار تنقل داخلي مكرر *@
+    <header class="sm-head" dir="rtl">
+        <div class="sm-head-top">
+            <div class="sm-head-id">
+                <span class="sm-head-mark"><MudIcon Icon="@Icons.Material.Filled.AccountTree" /></span>
+                <div>
+                    <div class="sm-head-title-line">
+                        <h1>إدارة المراحل</h1>
+                        <MudTooltip Text="تنزل المرحلة بإعداداتها عند الضغط على «المراحل» في خطة الإنتاج، ويبقى كل إعداد قابلًا للتغيير في الخطة نفسها."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="sm-head-info" /></MudTooltip>
+                    </div>
+                    <p>إعدادات المراحل العشر الثابتة: الحد الأقصى والترتيب والمسؤول الافتراضي ومسؤول الجودة الافتراضي.</p>
+                </div>
+            </div>
+            <div class="sm-head-actions">
+                <MudButton Variant="Variant.Outlined" Class="sm-head-ghost" Href="/factory/production-plans">كل الخطط</MudButton>
+            </div>
+        </div>
+    </header>
+    <div class="sm-page fpp-names-dialog" dir="rtl">
+        <div class="sm-content">
+
+        @if (_loading)
+        {
+            <div class="sm-loading"><MudProgressCircular Indeterminate="true" /></div>
+        }
+        else if (!_ready)
+        {
+            <MudAlert Severity="Severity.Warning">إعدادات المراحل غير مفعّلة بعد.</MudAlert>
+        }
+        else
+        {
+            <div class="fpp-names-grid">
+                @foreach (var (row, index) in _rows.Select((r, i) => (r, i)))
+                {
+                    <section class="fpp-stage-card">
+                        <header class="fpp-stage-card-head">
+                            <span class="fpp-stage-num">@(index + 1)</span>
+                            <strong class="fpp-stage-name">@row.Name</strong>
+                            @if (string.Equals(row.Name, "نجارة", StringComparison.Ordinal))
+                            {
+                                <span class="fpp-stage-chip">المرحلة الرئيسية</span>
+                            }
+                        </header>
+                        <div class="fpp-names-fields">
+                            <div class="sm-field">
+                                <span class="fpp-field-label">الحد الأقصى للمرحلة (يوم)</span>
+                                <div class="fpp-field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Schedule" Class="fpp-field-icon" />
+                                    <MudNumericField T="int?" Value="@row.StandardDays" ValueChanged="@((int? v) => SaveAsync(row, v, Schedule.SaveStageNameStandardDaysAsync, (r, x) => r.StandardDays = x))" Placeholder="بالأيام" Variant="Variant.Text" Margin="Margin.Dense" Min="0" HideSpinButtons="true" Class="bare-field" title="الحد الأقصى لا يظهر في شاشة الخطة؛ تنزل المدة فارغة ويكتبها مسؤول المرحلة، وإن تجاوزت الحد وصل تنبيه إلى الأدمن دون منع" />
+                                </div>
+                            </div>
+                            <div class="sm-field">
+                                <span class="fpp-field-label">الترتيب</span>
+                                <div class="fpp-field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.FormatListNumbered" Class="fpp-field-icon" />
+                                    <MudNumericField T="int?" Value="@row.SortOrder" ValueChanged="@((int? v) => SaveAsync(row, v, Schedule.SaveStageNameSortOrderAsync, (r, x) => r.SortOrder = x))" Placeholder="رقم الترتيب" Variant="Variant.Text" Margin="Margin.Dense" Min="0" HideSpinButtons="true" Class="bare-field" title="ترتيب نزول المرحلة عند الضغط على زر «المراحل»" />
+                                </div>
+                            </div>
+                            <div class="sm-field fpp-field-wide">
+                                <span class="fpp-field-label">المسؤول الافتراضي</span>
+                                <div class="fpp-field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Person" Class="fpp-field-icon" />
+                                    <MudSelect T="int?" Value="@row.DefaultResponsibleEmployeeId" ValueChanged="@((int? v) => SaveAsync(row, v, Schedule.SaveStageNameDefaultResponsibleAsync, (r, x) => r.DefaultResponsibleEmployeeId = x))" Placeholder="اختر المسؤول الافتراضي" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" title="تنزل المرحلة مسندة إليه، ويُغيَّر في كل خطة">
+                                        <MudSelectItem T="int?" Value="@((int?)null)">بلا مسؤول افتراضي</MudSelectItem>
+                                        @foreach (var person in _staff)
+                                        {
+                                            <MudSelectItem T="int?" Value="@((int?)person.EmployeeId)">@person.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                            <div class="sm-field fpp-field-wide">
+                                <span class="fpp-field-label">مسؤول الجودة الافتراضي</span>
+                                <div class="fpp-field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.FactCheck" Class="fpp-field-icon" />
+                                    <MudSelect T="int?" Value="@row.DefaultQualityEmployeeId" ValueChanged="@((int? v) => SaveAsync(row, v, Schedule.SaveStageNameDefaultQualityAsync, (r, x) => r.DefaultQualityEmployeeId = x))" Placeholder="اختر مسؤول الجودة الافتراضي" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" title="تنزل المرحلة بمسؤول جودتها، ويُغيَّر في كل خطة">
+                                        <MudSelectItem T="int?" Value="@((int?)null)">بلا مسؤول جودة افتراضي</MudSelectItem>
+                                        @foreach (var person in _staff)
+                                        {
+                                            <MudSelectItem T="int?" Value="@((int?)person.EmployeeId)">@person.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+                }
+            </div>
+            <p class="fpp-names-note">المراحل عشر ثابتة لا تُضاف ولا تُحذف ولا تُعاد تسميتها. الحد الأقصى للمرحلة لا يظهر في شاشة الخطة؛ تنزل مدة المرحلة فارغة ويكتبها مسؤولها بنفسه (أو مدير الإنتاج بالنيابة)، وإن تجاوزت الحد وصل تنبيه إلى الأدمن دون منع. تعديل هذه الإعدادات لصاحب النظام فقط.</p>
+        }
+        </div>
+        <div class="sm-actions">
+            <MudButton Variant="Variant.Outlined" Class="fpp-names-close" Href="/factory/production-plans">إغلاق</MudButton>
+        </div>
+    </div>
+}
+
+<style>
+    /* إدارة المراحل — التصميم الأصلي للحوار كما كان، منقولًا إلى شاشة مستقلة:
+       الشكل 1 وقواعد التصميم، متغيرات الثيم فقط، عنوان فوق الصندوق، صندوق 48 بزوايا 12 */
+    /* هيدر الشاشة: نمط هيدر خطط الإنتاج (fpp-head) حرفيًا — خلفية الدرج،
+       حد سفلي ذهبي 3px، بلاطة أيقونة 44، عنوان 22/800، وصف 13، زر شبحي */
+    .sm-head{background:var(--mud-palette-drawer-background);color:var(--mud-palette-drawer-text);border-radius:16px;padding:16px 20px;margin:0 0 12px;border-bottom:3px solid var(--gold);font-family:'Tajawal',Tahoma,sans-serif}
+    .sm-head *{box-sizing:border-box}
+    .sm-head .mud-button-root{font-family:'Tajawal',Tahoma,sans-serif!important;min-height:40px;border-radius:12px;font-size:13px;font-weight:700;text-transform:none;padding:0 14px}
+    .sm-head-top{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;flex-wrap:wrap}
+    .sm-head-id{display:flex;align-items:flex-start;gap:12px;min-width:0}
+    .sm-head-mark{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;flex:0 0 auto;background:color-mix(in srgb,var(--gold) 14%,transparent);border:1px solid var(--gold-border);color:var(--gold)}
+    .sm-head-title-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+    .sm-head h1{margin:0;font-size:22px;line-height:1.3;font-weight:800}
+    .sm-head-info{color:var(--gold);font-size:18px!important;vertical-align:-3px}
+    .sm-head p{margin:4px 0 0;font-size:13px;color:color-mix(in srgb,var(--mud-palette-drawer-text) 72%,transparent)}
+    .sm-head-actions{display:flex;gap:8px;flex:0 0 auto;flex-wrap:wrap}
+    .sm-head-ghost{border:1px solid var(--gold-border)!important;color:var(--gold)!important;background:transparent!important}
+    .sm-page{background:var(--mud-palette-surface);color:var(--mud-palette-text-primary);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-xl);overflow:hidden;font-family:'Tajawal',sans-serif}
+    .sm-page .mud-typography,.sm-page .mud-button-root,.sm-page .mud-input,.sm-page .fpp-names-subtitle,.sm-page .fpp-stage-name,.sm-page .fpp-field-label,.sm-page .fpp-names-note{font-family:'Tajawal',sans-serif!important}
+    .sm-content{padding:1rem 1.25rem;background:var(--mud-palette-background)}
+    .sm-actions{border-top:1px solid var(--mud-palette-divider);padding:.75rem 1.25rem;display:flex;justify-content:flex-start}
+    .fpp-names-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:.85rem}
+    .fpp-stage-card{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-lg);overflow:hidden;padding:0 1rem 1rem}
+    .fpp-stage-card::before{content:"";display:block;height:3px;margin:0 -1rem .85rem;background:var(--gold)}
+    .fpp-stage-card-head{display:flex;align-items:center;gap:.55rem;min-width:0;margin-bottom:.85rem}
+    .fpp-stage-num{width:28px;height:28px;flex:0 0 auto;display:grid;place-items:center;border-radius:50%;font-size:.8rem;font-weight:800;background:var(--gold-subtle);color:var(--gold-dark);border:1px solid var(--gold-border)}
+    .fpp-stage-name{font-size:.98rem;font-weight:800;color:var(--mud-palette-text-primary)}
+    .fpp-stage-chip{margin-inline-start:auto;font-size:.72rem;font-weight:800;white-space:nowrap;background:var(--gold-subtle);color:var(--gold-dark);border:1px solid var(--gold-border);border-radius:999px;padding:.18rem .6rem}
+    .fpp-names-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.85rem}
+    .fpp-names-dialog .fpp-field-wide{grid-column:1/-1}
+    .fpp-names-dialog .fpp-field-label{display:block;margin:0 .15rem .4rem;font-size:.75rem;font-weight:800;letter-spacing:.02em;color:var(--mud-palette-text-secondary)}
+    .fpp-names-dialog .fpp-field-box{height:48px;display:flex;align-items:center;gap:.35rem;padding:0 .75rem;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:12px;transition:border-color .15s,box-shadow .15s,background .15s}
+    .fpp-names-dialog .fpp-field-box:focus-within{background:var(--mud-palette-surface);border-color:var(--gold);box-shadow:0 0 0 3px var(--gold-subtle)}
+    .fpp-names-dialog .fpp-field-box:focus-within:has(.mud-input-error){border-color:var(--mud-palette-error);box-shadow:0 0 0 3px color-mix(in srgb,var(--mud-palette-error) 18%,transparent)}
+    .fpp-names-dialog .fpp-field-icon{color:var(--gold);font-size:1.15rem;flex:0 0 auto}
+    .fpp-names-dialog .bare-field{flex:1;min-width:0}
+    .fpp-names-dialog .bare-field .mud-input-control{margin:0}
+    .fpp-names-dialog .bare-field .mud-input-slot{padding:0;min-height:46px}
+    .fpp-names-dialog .bare-field .mud-input{color:var(--mud-palette-text-primary);font-weight:600}
+    .fpp-names-dialog .bare-field .mud-input-underline:before,.fpp-names-dialog .bare-field .mud-input-underline:after{display:none}
+    .fpp-names-note{margin:1rem 0 0;padding:.7rem .9rem;font-size:.82rem;line-height:1.7;color:var(--mud-palette-text-secondary);background:var(--gold-subtle);border-inline-start:3px solid var(--gold);border-radius:var(--radius-md)}
+    .fpp-names-dialog .fpp-names-close.mud-button-root{min-height:42px;border-radius:12px;font-weight:800;border-color:var(--gold-border);color:var(--gold-dark)}
+    .fpp-names-dialog .fpp-names-close.mud-button-root:hover{background:var(--gold-subtle-hover);border-color:var(--gold)}
+    .sm-loading{display:flex;justify-content:center;padding:48px}
+    .sm-denied{display:flex;flex-direction:column;align-items:center;justify-content:center;height:60vh;gap:12px;color:var(--mud-palette-text-secondary)}
+    .sm-denied-icon{font-size:4rem!important;color:var(--mud-palette-error);opacity:.5}
+    @@media (max-width:560px){.fpp-names-fields{grid-template-columns:minmax(0,1fr)}.sm-content{padding:.85rem}.sm-head{padding:14px}.sm-head h1{font-size:19px}}
+</style>
+
+@code {
+    private bool _isAdmin;
+    private bool _loading = true;
+    private bool _ready;
+    private bool _saving;
+    private List<StageNameRow> _rows = new();
+    private List<StaffOption> _staff = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        _isAdmin = auth.User.IsInRole(SystemRoles.Admin);
+        if (!_isAdmin) { _loading = false; return; }
+        try
+        {
+            _ready = await Schedule.StageNamesReadyAsync();
+            if (_ready)
+            {
+                _rows = await Schedule.StageNamesAsync();
+                await LoadStaffAsync();
+            }
+        }
+        catch { _ready = false; }
+        finally { _loading = false; }
+    }
+
+    // نفس قائمة إسناد الخطة: موظفو فرع المصنع (كود 3) بحسابات نشطة،
+    // ومدير الإنتاج ومسؤول الإنتاج من أي فرع — حتى يصح الافتراضي عند نزول
+    // المرحلة في الخطة.
+    private async Task LoadStaffAsync()
+    {
+        await using var db = await DbFactory.CreateDbContextAsync();
+        var branches = await db.Branches.AsNoTracking()
+            .Where(b => b.IsActive)
+            .Select(b => new { b.BranchId, b.BranchCode, b.BranchNameAr })
+            .ToListAsync();
+        var factory = branches.FirstOrDefault(b =>
+            string.Equals((b.BranchCode ?? "").Trim(), "3", StringComparison.OrdinalIgnoreCase))
+            ?? branches.FirstOrDefault(b => (b.BranchNameAr ?? "").Contains("مصنع"));
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.EmployeeId != null)
+            .Select(u => new { u.EmployeeId, u.Role })
+            .ToListAsync();
+        var ids = users.Select(u => u.EmployeeId!.Value).Distinct().ToList();
+        var employees = await db.Employees.AsNoTracking()
+            .Where(e => ids.Contains(e.EmployeeId)
+                && (e.Status == EmployeeStatuses.Active || e.Status == EmployeeStatuses.OnLeave))
+            .Select(e => new { e.EmployeeId, e.FullName, e.Department, e.BranchId })
+            .ToListAsync();
+        var byId = employees.ToDictionary(e => e.EmployeeId);
+        _staff = users
+            .Where(u => byId.ContainsKey(u.EmployeeId!.Value))
+            .Where(u => (factory != null && byId[u.EmployeeId!.Value].BranchId == factory.BranchId)
+                || string.Equals(u.Role, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(u.Role, SystemRoles.ProductionOfficer, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(u => u.EmployeeId!.Value)
+            .Select(g => byId[g.Key])
+            .Select(e => new StaffOption
+            {
+                EmployeeId = e.EmployeeId,
+                Label = e.FullName + (string.IsNullOrWhiteSpace(e.Department) ? "" : " — " + e.Department)
+            })
+            .OrderBy(s => s.Label)
+            .ToList();
+    }
+
+    private async Task SaveAsync(StageNameRow row, int? value,
+        Func<int, int?, Task<(bool Ok, string Message)>> save,
+        Action<StageNameRow, int?> apply)
+    {
+        if (!_isAdmin || _saving) return;
+        _saving = true;
+        try
+        {
+            var result = await save(row.Id, value);
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                apply(row, value);
+                _rows = await Schedule.StageNamesAsync();
+            }
+        }
+        finally { _saving = false; }
+    }
+
+    private sealed class StaffOption
+    {
+        public int EmployeeId { get; set; }
+        public string Label { get; set; } = "";
+    }
+}

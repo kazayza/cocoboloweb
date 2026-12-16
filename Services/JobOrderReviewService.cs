@@ -43,7 +43,8 @@ public class JobOrderReviewService
         if (!await TablesReadyAsync(db))
             return new JobOrderReviewView();
 
-        await EnsureStateAsync(db, partyId, invoiceId);
+        if (!await EnsureStateAsync(db, partyId, invoiceId))
+            return new JobOrderReviewView();
         var state = await ReadStateAsync(db, partyId, invoiceId);
         var actor = await ActorAsync(db, username, partyId);
         var entries = await ReadEntriesAsync(db, partyId, invoiceId);
@@ -93,7 +94,8 @@ public class JobOrderReviewService
         if (!await TablesReadyAsync(db))
             return (false, "شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
 
-        await EnsureStateAsync(db, partyId, invoiceId);
+        if (!await EnsureStateAsync(db, partyId, invoiceId))
+            return (false, "شغّل سكربت Database/JobOrderReviewMultiInvoiceFix.sql مرة واحدة حتى تعمل مراجعة كل فاتورة على حدة.");
         var state = await ReadStateAsync(db, partyId, invoiceId);
         var actor = await ActorAsync(db, username, partyId);
         var by = string.IsNullOrWhiteSpace(username) ? "System" : username.Trim();
@@ -720,7 +722,7 @@ SELECT {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", p
             ?? branches.FirstOrDefault(b => (b.BranchNameAr ?? "").Contains("مصنع"))?.BranchId;
     }
 
-    private async Task EnsureStateAsync(db24804Context db, int partyId, int invoiceId)
+    private async Task<bool> EnsureStateAsync(db24804Context db, int partyId, int invoiceId)
     {
         // تبنّي آمن للصفوف القديمة على مستوى العميل: فقط إن كان للعميل فاتورة بيع واحدة،
         // فلا التباس. مع تعدد الفواتير تبقى الصفوف القديمة محفوظة غير معروضة، وتبدأ كل فاتورة مراجعتها.
@@ -728,7 +730,7 @@ SELECT {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", p
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.JobOrderReviewStates WHERE PartyId = @party AND TransactionId = @invoice) THEN 1 ELSE 0 END",
             ("@party", partyId), ("@invoice", invoiceId));
         if (scoped == 1)
-            return;
+            return true;
         var legacy = await ScalarAsync<int>(db,
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.JobOrderReviewStates WHERE PartyId = @party AND TransactionId IS NULL) THEN 1 ELSE 0 END",
             ("@party", partyId));
@@ -746,13 +748,27 @@ SELECT {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", p
                 await ExecAsync(db,
                     "UPDATE dbo.JobOrderReviews SET TransactionId = @invoice WHERE PartyId = @party AND TransactionId IS NULL",
                     ("@party", partyId), ("@invoice", invoiceId));
-                return;
+                return true;
             }
         }
-        await ExecAsync(db, @"
+        try
+        {
+            await ExecAsync(db, @"
 IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderReviewStates WHERE PartyId = @party AND TransactionId = @invoice)
     INSERT INTO dbo.JobOrderReviewStates (PartyId, TransactionId) VALUES (@party, @invoice)",
-            ("@party", partyId), ("@invoice", invoiceId));
+                ("@party", partyId), ("@invoice", invoiceId));
+            return true;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException sql && (sql.Number == 2601 || sql.Number == 2627))
+        {
+            // الجدول القديم كان بحالة واحدة لكل عميل (قيد فريد على PartyId وحده):
+            // مع فاتورة ثانية يرفض الإدخال. لا نسقط الصفحة؛ نتحقق أن حالة هذه
+            // الفاتورة ظهرت بسباق متزامن، وإلا فالسكربت الإصلاحي مطلوب.
+            var now = await ScalarAsync<int>(db,
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.JobOrderReviewStates WHERE PartyId = @party AND TransactionId = @invoice) THEN 1 ELSE 0 END",
+                ("@party", partyId), ("@invoice", invoiceId));
+            return now == 1;
+        }
     }
 
     private static async Task<string> InvoiceNumberAsync(db24804Context db, int invoiceId)

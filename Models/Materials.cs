@@ -166,6 +166,15 @@ public class MaterialPurchaseInvoice
     public string? EditBy { get; set; }
 
     public DateTime? EditAt { get; set; }
+
+    // الترحيل المحاسبي: يحدث عند الاستلام مرة واحدة، على فرع مخزن الخامات
+    // (فرع المصنع). الختم يمنع الترحيل مرتين، وقائمة المركز المالي تقرأه.
+    public int? AccountingBranchId { get; set; }
+
+    public DateTime? AccountingPostedAt { get; set; }
+
+    [MaxLength(100)]
+    public string? AccountingPostedBy { get; set; }
 }
 
 [Table("MaterialPurchaseInvoiceLines")]
@@ -208,4 +217,113 @@ public static class MaterialReferenceTypes
     public const string TransferIn = "MaterialTransferIn";
     public const string CountAdjustmentIn = "MaterialCountAdjustmentIn";
     public const string CountAdjustmentOut = "MaterialCountAdjustmentOut";
+}
+
+/// <summary>مرفق فاتورة شراء خامات (صورة فاتورة المورّد أو ملفها).</summary>
+[Table("MaterialPurchaseInvoiceAttachments")]
+public class MaterialPurchaseInvoiceAttachment
+{
+    [Key]
+    public int AttachmentId { get; set; }
+
+    public int InvoiceId { get; set; }
+
+    /// <summary>اسم الملف المحفوظ على القرص (معرّف فريد، خارج مجلد الويب).</summary>
+    [MaxLength(200)]
+    public string FileName { get; set; } = "";
+
+    [MaxLength(300)]
+    public string OriginalFileName { get; set; } = "";
+
+    public long FileSize { get; set; }
+
+    [MaxLength(100)]
+    public string MimeType { get; set; } = "";
+
+    [MaxLength(100)]
+    public string UploadedBy { get; set; } = "";
+
+    public DateTime UploadedAt { get; set; }
+}
+
+/// <summary>طلب صرف خامة: صاحب المرحلة يطلب، وأمين مخزن الخامات يسلّم فيُخصم الرصيد.</summary>
+[Table("MaterialIssueRequests")]
+public class MaterialIssueRequest
+{
+    [Key]
+    public int IssueRequestId { get; set; }
+
+    public int StageId { get; set; }
+
+    /// <summary>صف الخامة المتوقعة في الخطة المرتبط بهذا الطلب (إن وُجد).</summary>
+    public int? ExpectedRequestId { get; set; }
+
+    public int MaterialId { get; set; }
+
+    public int WarehouseId { get; set; }
+
+    [MaxLength(200)]
+    public string MaterialName { get; set; } = "";
+
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal Quantity { get; set; }
+
+    [MaxLength(50)]
+    public string? Unit { get; set; }
+
+    /// <summary>Pending / Delivered / Rejected / Cancelled</summary>
+    [MaxLength(20)]
+    public string Status { get; set; } = MaterialIssueRequestStatuses.Pending;
+
+    [MaxLength(500)]
+    public string? Note { get; set; }
+
+    public int? RequestedByUserId { get; set; }
+
+    [MaxLength(100)]
+    public string RequestedBy { get; set; } = "";
+
+    public DateTime RequestedAt { get; set; }
+
+    [MaxLength(100)]
+    public string? DecidedBy { get; set; }
+
+    public DateTime? DecidedAt { get; set; }
+
+    [MaxLength(500)]
+    public string? DecisionNote { get; set; }
+
+    /// <summary>سجل الصرف الناتج عند التسليم.</summary>
+    public int? IssueId { get; set; }
+}
+
+public static class MaterialIssueRequestStatuses
+{
+    public const string Pending = "Pending";
+    public const string Delivered = "Delivered";
+    public const string Rejected = "Rejected";
+    public const string Cancelled = "Cancelled";
+}
+
+/// <summary>مرتجع فائض خامة مصروفة إلى مخزن الخامات.</summary>
+[Table("MaterialIssueReturns")]
+public class MaterialIssueReturn
+{
+    [Key]
+    public int ReturnId { get; set; }
+
+    public int IssueId { get; set; }
+
+    [Column(TypeName = "decimal(18,3)")]
+    public decimal Quantity { get; set; }
+
+    public int WarehouseId { get; set; }
+
+    [MaxLength(500)]
+    public string? Note { get; set; }
+
+    [MaxLength(100)]
+    public string ReturnedBy { get; set; } = "";
+
+    public DateTime ReturnedAt { get; set; }
 }

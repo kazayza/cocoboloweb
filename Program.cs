@@ -180,6 +180,7 @@ builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه 
 builder.Services.AddScoped<ExecutionSampleService>();
 builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
+builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
 builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
 builder.Services.AddSingleton<NotificationPushQueue>();
@@ -244,6 +245,8 @@ builder.Services.AddScoped<IWarehouseService, WarehouseService>();
 builder.Services.AddScoped<IStockService, StockService>();
 builder.Services.AddScoped<IMaterialService, MaterialService>(); // 🧱 وحدة الخامات — المرحلة الأولى
 builder.Services.AddScoped<IMaterialPurchaseService, MaterialPurchaseService>(); // 🧾 فواتير شراء الخامات واستلامها
+builder.Services.AddScoped<IMaterialPurchaseAttachmentService, MaterialPurchaseAttachmentService>(); // 📎 مرفقات فواتير شراء الخامات
+builder.Services.AddScoped<IMaterialIssueService, MaterialIssueService>(); // 📦 صرف خامات المراحل ومرتجعاتها
 builder.Services.AddScoped<GlobalSearchService>();
 builder.Services.AddScoped<ICrmDashboardService, CrmDashboardService>();
 builder.Services.AddScoped<IMarketingDashboardService, MarketingDashboardService>();
@@ -287,6 +290,30 @@ app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
+
+// ============================================================
+// 📎 مرفق فاتورة شراء خامات — معاينة وتنزيل ببوابة رؤية الفاتورة نفسها
+//    الملف خارج مجلد الويب، فلا فتح برابط مباشر؛ الخدمة تفحص الدور،
+//    والمعرض يرجع له «غير موجود» كما لو لم يكن المرفق أصلًا.
+// ============================================================
+app.MapGet("/api/material-purchase-attachments/{attachmentId:int}", async (
+    int attachmentId,
+    HttpContext http,
+    IMaterialPurchaseAttachmentService attachments) =>
+{
+    var file = await attachments.GetAttachmentFileAsync(attachmentId);
+    if (file == null)
+        return Results.NotFound();
+
+    var download = http.Request.Query.TryGetValue("download", out var flag)
+                   && flag.ToString() == "1";
+    http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    http.Response.Headers["Cache-Control"] = "private, no-store";
+    http.Response.Headers["Content-Disposition"] =
+        $"{(download ? "attachment" : "inline")}; filename*=UTF-8''{Uri.EscapeDataString(file.Value.FileName)}";
+    return Results.File(file.Value.Content, file.Value.MimeType);
+}).RequireAuthorization(AppAuthorization.InternalUserPolicy);
+
 // ============================================================
 // 🏢 Company Info API
 // ============================================================
@@ -964,6 +991,29 @@ app.MapPost("/api/public/quotations/{token}/respond", async (
             : "تم تسجيل ردك. شكراً لاهتمامك."
     });
 });
+// ============================================================
+// 📷 صورة مرحلة (نجارة/منتج نهائي) — معاينة وتنزيل ببوابة رؤية
+//    طاقم الخطة والأدوار المُشعَرة؛ الملف خارج مجلد الويب فلا فتح
+//    برابط مباشر، والخدمة تفحص الدور أو تعيين المرحلة.
+// ============================================================
+app.MapGet("/api/stage-images/{imageId:int}", async (
+    int imageId,
+    HttpContext http,
+    IProductionStageImageService stageImages) =>
+{
+    var file = await stageImages.GetImageFileAsync(imageId);
+    if (file == null)
+        return Results.NotFound();
+
+    var download = http.Request.Query.TryGetValue("download", out var flag)
+                   && flag.ToString() == "1";
+    http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    http.Response.Headers["Cache-Control"] = "private, no-store";
+    http.Response.Headers["Content-Disposition"] =
+        $"{(download ? "attachment" : "inline")}; filename*=UTF-8''{Uri.EscapeDataString(file.Value.FileName)}";
+    return Results.File(file.Value.Content, file.Value.MimeType);
+}).RequireAuthorization(AppAuthorization.InternalUserPolicy);
+
 app.MapQuotationExports();
 app.MapLeadImportEndpoints();
 app.Run();

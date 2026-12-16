@@ -181,6 +181,14 @@ public class ZakiFinancialStatementsService
             new[] { "الالتزامات: دفعات عملاء مقدمة", Money(dto.CustomerAdvances) }
         };
 
+        // بنود خامات المصنع لا تظهر إلا لمن يرى فواتير شراء الخامات
+        // (الخدمة تصفّرها لغيرهم، والسطر نفسه لا يُرسم).
+        if (dto.MaterialsIncluded)
+        {
+            rows.Insert(3, new[] { "الأصول: مخزون خامات المصنع", Money(dto.MaterialsInventoryValue) });
+            rows.Add(new[] { "الالتزامات: مستحقات موردي الخامات", Money(dto.MaterialsSupplierPayables) });
+        }
+
         if (showPayroll)
             rows.Add(new[] { "الالتزامات: رواتب غير مدفوعة", Money(dto.PayrollOutstanding) });
 

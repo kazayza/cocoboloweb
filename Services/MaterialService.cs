@@ -57,6 +57,15 @@ public static class MaterialGates
     public static bool CanSeeStockValue(ClaimsPrincipal? user)
         => In(user, SystemRoles.Admin, SystemRoles.AccountManager, SystemRoles.Account);
 
+    /// <summary>تسليم صرف الخامات وارتجاعها: أمين مخزن الخامات والمصنع والأدمن (كميات فقط).</summary>
+    public static bool CanDeliverMaterials(ClaimsPrincipal? user) => CanReceive(user);
+
+    /// <summary>تقرير صرف الخامات وقائمة طلباته: مجموعة رؤية الأرصدة نفسها، بلا أسعار.</summary>
+    public static bool CanViewIssueReport(ClaimsPrincipal? user) => CanViewStock(user);
+
+    /// <summary>حذف مرفق فاتورة شراء الخامات: الأدمن فقط.</summary>
+    public static bool CanDeletePurchaseAttachment(ClaimsPrincipal? user) => IsAdmin(user);
+
     public const string DeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على الخامات.";
 }
 

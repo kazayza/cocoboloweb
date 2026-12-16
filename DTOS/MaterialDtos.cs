@@ -100,6 +100,10 @@ public class MaterialPurchaseInvoiceListDto
     public bool IsReceived { get; set; }
     public DateTime? ReceivedAt { get; set; }
     public int LinesCount { get; set; }
+    /// <summary>عدد مرفقات فاتورة المورّد — مؤشر «مرفق» في القائمة.</summary>
+    public int AttachmentsCount { get; set; }
+    /// <summary>رُحّلت محاسبيًا عند الاستلام على فرع المصنع.</summary>
+    public bool IsAccountingPosted { get; set; }
 }
 
 public class MaterialPurchaseInvoiceDto
@@ -124,7 +128,25 @@ public class MaterialPurchaseInvoiceDto
     public string? Notes { get; set; }
     public string? CreatedBy { get; set; }
     public DateTime CreatedAt { get; set; }
+    public int? AccountingBranchId { get; set; }
+    public string? AccountingBranchName { get; set; }
+    public DateTime? AccountingPostedAt { get; set; }
+    public string? AccountingPostedBy { get; set; }
     public List<MaterialPurchaseLineDto> Lines { get; set; } = new();
+}
+
+/// <summary>مرفق فاتورة شراء خامات — بيانات العرض فقط، بلا مسار قرص.</summary>
+public class MaterialPurchaseAttachmentDto
+{
+    public int AttachmentId { get; set; }
+    public int InvoiceId { get; set; }
+    public string OriginalFileName { get; set; } = "";
+    public long FileSize { get; set; }
+    public string MimeType { get; set; } = "";
+    public string UploadedBy { get; set; } = "";
+    public DateTime UploadedAt { get; set; }
+    public bool IsImage => MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase);
+    public bool IsPdf => string.Equals(MimeType, "application/pdf", StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>فاتورة بانتظار الاستلام — كميات فقط، بلا أي سعر ولا إجمالي.</summary>
@@ -138,4 +160,128 @@ public class MaterialReceiptDto
     public DateTime InvoiceDate { get; set; }
     public int LinesCount { get; set; }
     public List<MaterialReceiptLineDto> Lines { get; set; } = new();
+}
+
+// ============================================================
+// صرف الخامات: طلب صاحب المرحلة ← تسليم أمين المخزن ← مرتجع
+// كميات فقط في كل هذه النماذج — لا أسعار إطلاقًا.
+// ============================================================
+
+public class MaterialIssueRequestDto
+{
+    public int IssueRequestId { get; set; }
+    public int StageId { get; set; }
+    public string? StageName { get; set; }
+    public int? ExpectedRequestId { get; set; }
+    public int MaterialId { get; set; }
+    public string? MaterialCode { get; set; }
+    public string MaterialName { get; set; } = "";
+    public int WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+    public decimal Quantity { get; set; }
+    public string? Unit { get; set; }
+    public string Status { get; set; } = "Pending";
+    public string? Note { get; set; }
+    public string RequestedBy { get; set; } = "";
+    public DateTime RequestedAt { get; set; }
+    public string? DecidedBy { get; set; }
+    public DateTime? DecidedAt { get; set; }
+    public string? DecisionNote { get; set; }
+    public int? IssueId { get; set; }
+    /// <summary>أمر التنفيذ والعميل — لعرض الطلب في قائمة أمين المخزن.</summary>
+    public int? ExecutionOrderId { get; set; }
+    public string? CustomerName { get; set; }
+    public string? InvoiceNumber { get; set; }
+    /// <summary>الرصيد المتاح من الخامة في مخزن الطلب وقت العرض.</summary>
+    public decimal AvailableQuantity { get; set; }
+}
+
+/// <summary>خامة متوقعة في خطة مرحلة — خيار ربط عند طلب الصرف.</summary>
+public class MaterialExpectedOptionDto
+{
+    public int ExpectedRequestId { get; set; }
+    public string MaterialName { get; set; } = "";
+    public int? MaterialId { get; set; }
+    public string? MaterialCode { get; set; }
+    public decimal ExpectedQuantity { get; set; }
+    public string? Unit { get; set; }
+    public int? StageId { get; set; }
+    public string? StageName { get; set; }
+    /// <summary>المصروف الصافي حتى الآن (المصروف − المرتجع).</summary>
+    public decimal IssuedNetQuantity { get; set; }
+    public decimal RemainingQuantity => ExpectedQuantity - IssuedNetQuantity;
+}
+
+public class MaterialStockOptionDto
+{
+    public int MaterialId { get; set; }
+    public int WarehouseId { get; set; }
+    public decimal Quantity { get; set; }
+}
+
+/// <summary>خيارات نموذج طلب الصرف لمرحلة: المتوقع والكتالوج والمخازن والأرصدة.</summary>
+public class MaterialIssueOptionsDto
+{
+    public List<MaterialExpectedOptionDto> Expected { get; set; } = new();
+    public List<MaterialDto> Materials { get; set; } = new();
+    public List<MaterialWarehouseDto> Warehouses { get; set; } = new();
+    public List<MaterialStockOptionDto> Stock { get; set; } = new();
+}
+
+/// <summary>صف تقرير صرف الخامات: متوقع ومصروف ومتبقٍّ ومرتجع لكل أمر ومرحلة.</summary>
+public class MaterialIssueReportRowDto
+{
+    public int ExpectedRequestId { get; set; }
+    public int? ExecutionOrderId { get; set; }
+    public string? CustomerName { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public int? StageId { get; set; }
+    public string? StageName { get; set; }
+    public string MaterialName { get; set; } = "";
+    public int? MaterialId { get; set; }
+    public string? MaterialCode { get; set; }
+    public string? CatalogMaterialName { get; set; }
+    public decimal ExpectedQuantity { get; set; }
+    public string? Unit { get; set; }
+    public string? OwnerName { get; set; }
+    public decimal IssuedQuantity { get; set; }
+    public decimal ReturnedQuantity { get; set; }
+    public decimal IssuedNetQuantity => IssuedQuantity - ReturnedQuantity;
+    public decimal RemainingQuantity => ExpectedQuantity - IssuedNetQuantity;
+    public int PendingRequestsCount { get; set; }
+}
+
+/// <summary>سجل صرف مسلَّم قابل للارتجاع.</summary>
+public class MaterialDeliveredIssueDto
+{
+    public int IssueId { get; set; }
+    public int StageId { get; set; }
+    public string? StageName { get; set; }
+    public string MaterialName { get; set; } = "";
+    public int? MaterialId { get; set; }
+    public int? WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+    public decimal Quantity { get; set; }
+    public string? Unit { get; set; }
+    public decimal ReturnedQuantity { get; set; }
+    public decimal ReturnableQuantity => Quantity - ReturnedQuantity;
+    public string IssuedBy { get; set; } = "";
+    public DateTime IssuedAt { get; set; }
+    public string? CustomerName { get; set; }
+    public string? InvoiceNumber { get; set; }
+}
+
+/// <summary>صرف سابق غير مرتبط بخامة متوقعة (السجل الحر قبل هذا البرنامج).</summary>
+public class MaterialLegacyIssueDto
+{
+    public int IssueId { get; set; }
+    public int StageId { get; set; }
+    public string? StageName { get; set; }
+    public string MaterialName { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public string? Unit { get; set; }
+    public string IssuedBy { get; set; } = "";
+    public DateTime IssuedAt { get; set; }
+    public string? CustomerName { get; set; }
+    public string? InvoiceNumber { get; set; }
 }

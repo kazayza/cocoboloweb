@@ -1,0 +1,474 @@
+@page "/factory/material-issues"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialIssueService IssueService
+@inject IMaterialService MaterialService
+@inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
+
+<PageTitle>صرف خامات المراحل وتقريرها</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="mat-state mat-loading">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <p>جاري تحميل صرف الخامات...</p>
+    </div>
+}
+else if (!_canView)
+{
+    <div class="mat-state mat-loading">
+        <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+        <h3>غير مصرح بالوصول</h3>
+        <p>غير مسموح لك بعرض هذه الشاشة.</p>
+    </div>
+}
+else
+{
+    <div dir="rtl" class="mat-page">
+        <header class="mat-header">
+            <div class="mat-header-left">
+                <div class="mat-icon"><MudIcon Icon="@Icons.Material.Outlined.Outbox" /></div>
+                <div>
+                    <h1>صرف خامات المراحل</h1>
+                    <p>صاحب المرحلة يطلب، وأمين مخزن الخامات يسلّم فيُخصم الرصيد، والفائض يُرتجع إلى المخزن</p>
+                </div>
+            </div>
+            <div class="mat-header-actions">
+                <div class="mat-stats">
+                    <div><span>طلبات معلّقة</span><strong>@_requests.Count(r => r.Status == "Pending")</strong></div>
+                    <div><span>خامات متوقعة</span><strong>@_report.Count</strong></div>
+                    <div><span>بلا ربط</span><strong>@_report.Count(r => !r.MaterialId.HasValue)</strong></div>
+                </div>
+                <MudButton Variant="Variant.Outlined" Class="mat-btn-ghost" StartIcon="@Icons.Material.Filled.Refresh"
+                           OnClick="LoadAsync">تحديث</MudButton>
+            </div>
+        </header>
+
+        <section class="mat-panel mat-filter">
+            <div class="mat-filter-grid">
+                <div class="mat-field">
+                    <span class="mat-field-label">بحث في التقرير</span>
+                    <div class="mat-field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Search" Class="mat-field-icon" />
+                        <MudTextField T="string" @bind-Value="_search" Immediate="true" Variant="Variant.Text"
+                                      Placeholder="عميل أو خامة أو مرحلة أو رقم فاتورة" Class="bare-field" />
+                    </div>
+                </div>
+                <div class="mat-field">
+                    <span class="mat-field-label">حالة الطلبات</span>
+                    <div class="mat-status-chips">
+                        <button type="button" class="@(_statusFilter == null ? "on" : "")" @onclick="@(() => _statusFilter = null)">الكل</button>
+                        <button type="button" class="@(_statusFilter == "Pending" ? "on" : "")" @onclick="@(() => _statusFilter = "Pending")">معلّقة</button>
+                        <button type="button" class="@(_statusFilter == "Delivered" ? "on good" : "")" @onclick="@(() => _statusFilter = "Delivered")">مسلَّمة</button>
+                        <button type="button" class="@(_statusFilter == "Rejected" ? "on bad" : "")" @onclick="@(() => _statusFilter = "Rejected")">مرفوضة</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <section class="mat-section">
+            <div class="mat-section-header">
+                <span>طلبات الصرف</span>
+                <span class="mat-section-note">التسليم يخصم من مخزن الخامات فورًا، ولا يُسلَّم الطلب مرتين</span>
+            </div>
+            @if (FilteredRequests.Count == 0)
+            {
+                <div class="mat-state mat-state-sm">
+                    <MudIcon Icon="@Icons.Material.Outlined.Outbox" />
+                    <p>لا توجد طلبات صرف مطابقة.</p>
+                </div>
+            }
+            else
+            {
+                <div class="mat-table-wrap">
+                    <table class="mat-html-table">
+                        <thead>
+                            <tr>
+                                <th>الطلب</th><th>العميل / الفاتورة</th><th>المرحلة</th><th>الخامة</th>
+                                <th>الكمية</th><th>المخزن</th><th>الرصيد المتاح</th><th>طالب الصرف</th>
+                                <th>الحالة</th><th>إجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var req in FilteredRequests)
+                            {
+                                <tr>
+                                    <td><strong>#@req.IssueRequestId</strong><br /><span class="mat-sub">@req.RequestedAt.ToString("yyyy/MM/dd HH:mm")</span></td>
+                                    <td>@(req.CustomerName ?? "—")<br /><span class="mat-sub">@(req.InvoiceNumber ?? "")</span></td>
+                                    <td>@(req.StageName ?? "—")</td>
+                                    <td><strong>@req.MaterialName</strong>@if (!string.IsNullOrWhiteSpace(req.MaterialCode)) { <span class="mat-code">@req.MaterialCode</span> }
+                                        @if (!string.IsNullOrWhiteSpace(req.Note)) { <br /><span class="mat-sub">@req.Note</span> }</td>
+                                    <td class="num">@req.Quantity.ToString("0.###") @req.Unit</td>
+                                    <td>@(req.WarehouseName ?? "—")</td>
+                                    <td class="num @(req.Status == "Pending" && req.AvailableQuantity < req.Quantity ? "mat-low" : "")">@req.AvailableQuantity.ToString("0.###") @req.Unit</td>
+                                    <td>@req.RequestedBy</td>
+                                    <td>
+                                        @switch (req.Status)
+                                        {
+                                            case "Pending":
+                                                <span class="mat-badge warn">بانتظار التسليم</span>
+                                                break;
+                                            case "Delivered":
+                                                <span class="mat-badge good">سُلّم@(req.DecidedBy != null ? " — " + req.DecidedBy : "")</span>
+                                                break;
+                                            case "Rejected":
+                                                <span class="mat-badge bad">مرفوض@(string.IsNullOrWhiteSpace(req.DecisionNote) ? "" : " — " + req.DecisionNote)</span>
+                                                break;
+                                            default:
+                                                <span class="mat-badge">ملغي</span>
+                                                break;
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (_canDeliver && req.Status == "Pending")
+                                        {
+                                            <span class="mat-row-actions">
+                                                <MudButton Size="Size.Small" Variant="Variant.Filled" Class="mat-deliver-btn"
+                                                           Disabled="_busy" OnClick="@(() => DeliverAsync(req))">تسليم وخصم</MudButton>
+                                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                                           Disabled="_busy" OnClick="@(() => RejectAsync(req))">رفض</MudButton>
+                                            </span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+
+        <section class="mat-section">
+            <div class="mat-section-header">
+                <span>تقرير المتوقع والمصروف والمتبقي</span>
+                <span class="mat-section-note">لكل أمر تنفيذ ومرحلة — المتبقي = المتوقع − (المصروف − المرتجع)</span>
+            </div>
+            @if (FilteredReport.Count == 0)
+            {
+                <div class="mat-state mat-state-sm">
+                    <MudIcon Icon="@Icons.Material.Outlined.Assessment" />
+                    <p>لا توجد خامات متوقعة مطابقة في خطط الإنتاج.</p>
+                </div>
+            }
+            else
+            {
+                <div class="mat-table-wrap">
+                    <table class="mat-html-table">
+                        <thead>
+                            <tr>
+                                <th>العميل / الفاتورة</th><th>المرحلة</th><th>الخامة المتوقعة</th>
+                                <th>المتوقع</th><th>المصروف</th><th>المرتجع</th><th>المتبقي</th>
+                                <th>صاحب الطلب</th><th>ربط الكتالوج</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in FilteredReport)
+                            {
+                                <tr>
+                                    <td>@(row.CustomerName ?? "—")<br /><span class="mat-sub">@(row.InvoiceNumber ?? "")</span></td>
+                                    <td>@(row.StageName ?? "غير محددة")</td>
+                                    <td><strong>@row.MaterialName</strong>
+                                        @if (row.PendingRequestsCount > 0)
+                                        {
+                                            <span class="mat-badge warn">@row.PendingRequestsCount طلب معلّق</span>
+                                        }
+                                    </td>
+                                    <td class="num">@row.ExpectedQuantity.ToString("0.###") @row.Unit</td>
+                                    <td class="num">@row.IssuedQuantity.ToString("0.###")</td>
+                                    <td class="num">@row.ReturnedQuantity.ToString("0.###")</td>
+                                    <td class="num"><strong class="@(row.RemainingQuantity < 0 ? "mat-low" : "")">@row.RemainingQuantity.ToString("0.###")</strong></td>
+                                    <td>@(row.OwnerName ?? "—")</td>
+                                    <td>
+                                        @if (row.MaterialId.HasValue)
+                                        {
+                                            <span class="mat-code">@row.MaterialCode</span>
+                                            <span>@row.CatalogMaterialName</span>
+                                        }
+                                        else if (_canMap)
+                                        {
+                                            <span class="mat-map">
+                                                <div class="mat-field-box mat-map-box">
+                                                    <MudSelect T="int" Value="@MapValue(row.ExpectedRequestId)"
+                                                               ValueChanged="@(v => _mapChoice[row.ExpectedRequestId] = v)"
+                                                               Variant="Variant.Text" Dense="true" Class="bare-field"
+                                                               Placeholder="اختر خامة الكتالوج">
+                                                        @foreach (var m in _materials)
+                                                        {
+                                                            <MudSelectItem T="int" Value="@m.MaterialId">@m.Code — @m.Name</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </div>
+                                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="mat-btn-outline"
+                                                           Disabled="@(_busy || MapValue(row.ExpectedRequestId) <= 0)"
+                                                           OnClick="@(() => MapAsync(row))">ربط</MudButton>
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="mat-badge warn">بلا ربط</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+
+        <section class="mat-section">
+            <div class="mat-section-header">
+                <span>الصرف المسلَّم والمرتجع</span>
+                <span class="mat-section-note">المرتجع يعود إلى مخزن الخامات الذي صُرف منه</span>
+            </div>
+            @if (_delivered.Count == 0)
+            {
+                <div class="mat-state mat-state-sm">
+                    <MudIcon Icon="@Icons.Material.Outlined.Inventory2" />
+                    <p>لا يوجد صرف مسلَّم بعد.</p>
+                </div>
+            }
+            else
+            {
+                <div class="mat-table-wrap">
+                    <table class="mat-html-table">
+                        <thead>
+                            <tr>
+                                <th>العميل / الفاتورة</th><th>المرحلة</th><th>الخامة</th><th>المخزن</th>
+                                <th>المصروف</th><th>المرتجع</th><th>قابل للارتجاع</th><th>سلّمه</th><th>إجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var issue in _delivered)
+                            {
+                                <tr>
+                                    <td>@(issue.CustomerName ?? "—")<br /><span class="mat-sub">@(issue.InvoiceNumber ?? "")</span></td>
+                                    <td>@(issue.StageName ?? "—")</td>
+                                    <td><strong>@issue.MaterialName</strong></td>
+                                    <td>@(issue.WarehouseName ?? "—")</td>
+                                    <td class="num">@issue.Quantity.ToString("0.###") @issue.Unit</td>
+                                    <td class="num">@issue.ReturnedQuantity.ToString("0.###")</td>
+                                    <td class="num">@issue.ReturnableQuantity.ToString("0.###")</td>
+                                    <td>@issue.IssuedBy<br /><span class="mat-sub">@issue.IssuedAt.ToString("yyyy/MM/dd HH:mm")</span></td>
+                                    <td>
+                                        @if (_canDeliver && issue.ReturnableQuantity > 0)
+                                        {
+                                            <span class="mat-return">
+                                                <div class="mat-field-box mat-return-box">
+                                                    <MudNumericField T="decimal" Value="@ReturnValue(issue.IssueId)"
+                                                                     ValueChanged="@(v => _returnQty[issue.IssueId] = v)"
+                                                                     Variant="Variant.Text" Dense="true" Min="0" Class="bare-field"
+                                                                     Placeholder="كمية المرتجع" />
+                                                </div>
+                                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="mat-btn-outline"
+                                                           Disabled="@(_busy || ReturnValue(issue.IssueId) <= 0)"
+                                                           OnClick="@(() => ReturnAsync(issue))">ارتجاع</MudButton>
+                                            </span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (_legacy.Count > 0)
+            {
+                <div class="mat-legacy">
+                    <h3>صرف سابق غير مرتبط بخامة متوقعة</h3>
+                    <p>سجلات الصرف الحر قبل هذا البرنامج — تُعرض للاطّلاع ولا تدخل حساب المتبقي ولا تُرتجع إلى الرصيد.</p>
+                    <div class="mat-table-wrap">
+                        <table class="mat-html-table">
+                            <thead><tr><th>العميل / الفاتورة</th><th>المرحلة</th><th>الخامة</th><th>الكمية</th><th>سجّله</th></tr></thead>
+                            <tbody>
+                                @foreach (var issue in _legacy)
+                                {
+                                    <tr>
+                                        <td>@(issue.CustomerName ?? "—")<br /><span class="mat-sub">@(issue.InvoiceNumber ?? "")</span></td>
+                                        <td>@(issue.StageName ?? "—")</td>
+                                        <td>@issue.MaterialName</td>
+                                        <td class="num">@issue.Quantity.ToString("0.###") @issue.Unit</td>
+                                        <td>@issue.IssuedBy<br /><span class="mat-sub">@issue.IssuedAt.ToString("yyyy/MM/dd HH:mm")</span></td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+        </section>
+    </div>
+}
+
+<style>
+    .mat-page { padding: 1.5rem 1.75rem 2.5rem; color: var(--mud-palette-text-primary); }
+    .mat-header { background: var(--mud-palette-drawer-background); border-bottom: 3px solid var(--gold); border-radius: var(--radius-lg); padding: 1.3rem 1.5rem; margin-bottom: 1.1rem; box-shadow: var(--shadow-lg); display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap; }
+    .mat-header-left { display: flex; align-items: center; gap: 1rem; min-width: 0; }
+    .mat-icon { width: 58px; height: 58px; flex: none; border-radius: var(--radius-lg); display: grid; place-items: center; color: var(--gold); background: var(--gold-subtle); border: 1px solid var(--gold-border); }
+    .mat-icon .mud-icon-root { font-size: 1.8rem; }
+    .mat-header h1 { margin: 0; color: var(--mud-palette-drawer-text); font-size: 1.5rem; font-weight: 800; }
+    .mat-header p { margin: 0.3rem 0 0; color: var(--mud-palette-drawer-text); opacity: 0.75; line-height: 1.7; max-width: 46rem; }
+    .mat-header-actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+    .mat-stats { display: flex; gap: 0.55rem; flex-wrap: wrap; }
+    .mat-stats div { min-width: 76px; height: 58px; border-radius: var(--radius-lg); background: var(--gold-subtle); border: 1px solid var(--gold-border); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 0.5rem; }
+    .mat-stats span { color: var(--mud-palette-drawer-text); opacity: 0.8; font-size: 0.68rem; font-weight: 700; }
+    .mat-stats strong { color: var(--gold); font-size: 1.15rem; line-height: 1.15; }
+    .mat-btn-ghost { background: transparent !important; color: var(--mud-palette-drawer-text) !important; border: 1px solid var(--gold-border) !important; border-radius: 12px !important; padding: 0.65rem 1.25rem !important; text-transform: none !important; font-weight: 600 !important; min-height: 42px; }
+    .mat-btn-outline { background: transparent !important; color: var(--mud-palette-text-primary) !important; border: 1px solid var(--mud-palette-divider) !important; border-radius: 12px !important; text-transform: none !important; font-weight: 700 !important; }
+    .mat-deliver-btn { background: var(--mud-palette-success) !important; color: #fff !important; border-radius: 12px !important; text-transform: none !important; font-weight: 800 !important; }
+    .mat-panel, .mat-section { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); box-shadow: var(--shadow-sm); }
+    .mat-filter { padding: 1rem; margin-bottom: 1rem; }
+    .mat-section { padding: 1.25rem; margin-bottom: 1rem; }
+    .mat-section-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-weight: 800; font-size: 1.05rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--mud-palette-divider); margin-bottom: 1rem; }
+    .mat-section-note { color: var(--mud-palette-text-secondary); font-size: 0.8rem; font-weight: 600; }
+    .mat-filter-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.85rem; align-items: end; }
+    .mat-field-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary); font-size: 0.75rem; font-weight: 800; }
+    .mat-field-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; transition: var(--transition); }
+    .mat-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .mat-field-icon { color: var(--gold); font-size: 1.15rem; flex: none; }
+    .mat-status-chips { height: 48px; display: flex; padding: 4px; gap: 4px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; }
+    .mat-status-chips button { flex: 1; border: 0; background: transparent; color: var(--mud-palette-text-secondary); border-radius: 9px; font-weight: 800; cursor: pointer; font-family: inherit; }
+    .mat-status-chips button.on { background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); }
+    .mat-status-chips button.on.good { background: var(--mud-palette-success); color: #fff; }
+    .mat-status-chips button.on.bad { background: var(--mud-palette-error); color: #fff; }
+    .mat-table-wrap { overflow-x: auto; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); }
+    .mat-html-table { width: 100%; border-collapse: collapse; min-width: 860px; }
+    .mat-html-table th { color: var(--mud-palette-text-secondary); font-weight: 800; font-size: 0.72rem; text-align: right; background: var(--mud-palette-background-grey); border-bottom: 2px solid var(--mud-palette-divider); padding: 0.6rem 0.7rem; white-space: nowrap; }
+    .mat-html-table td { padding: 0.6rem 0.7rem; border-bottom: 1px solid var(--mud-palette-divider); vertical-align: middle; }
+    .mat-html-table tbody tr:hover { background: var(--gold-subtle); }
+    .mat-html-table .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mat-sub { color: var(--mud-palette-text-secondary); font-size: 0.78rem; }
+    .mat-code { background: var(--gold-subtle); border: 1px solid var(--gold-border); border-radius: 999px; padding: 0.05rem 0.5rem; font-size: 0.72rem; font-weight: 800; margin-inline-start: 0.35rem; }
+    .mat-badge { display: inline-block; border-radius: 999px; padding: 0.12rem 0.6rem; font-size: 0.75rem; font-weight: 800; background: var(--mud-palette-background-grey); color: var(--mud-palette-text-secondary); }
+    .mat-badge.good { background: var(--mud-palette-success); color: #fff; }
+    .mat-badge.warn { background: var(--mud-palette-warning); color: #fff; }
+    .mat-badge.bad { background: var(--mud-palette-error); color: #fff; }
+    .mat-low { color: var(--mud-palette-error); font-weight: 800; }
+    .mat-row-actions, .mat-map, .mat-return { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+    .mat-map-box, .mat-return-box { height: 42px; min-width: 170px; }
+    .mat-return-box { min-width: 120px; }
+    .mat-legacy { margin-top: 1.25rem; }
+    .mat-legacy h3 { margin: 0 0 0.3rem; font-size: 0.98rem; font-weight: 800; }
+    .mat-legacy p { margin: 0 0 0.7rem; color: var(--mud-palette-text-secondary); font-size: 0.82rem; }
+    .mat-state { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; text-align: center; color: var(--mud-palette-text-secondary); padding: 1.5rem; }
+    .mat-state-sm { min-height: 150px; }
+    .mat-state h3 { margin: 0; color: var(--mud-palette-text-primary); }
+    .mat-state p { margin: 0; }
+    .mat-state .mud-icon-root { font-size: 2.4rem; color: var(--gold); }
+    .mat-loading { min-height: 50vh; }
+    ::deep .bare-field { flex: 1; }
+    ::deep .bare-field .mud-input-control { margin: 0; }
+    ::deep .bare-field .mud-input-slot { padding: 0; min-height: 40px; }
+    ::deep .bare-field .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
+    ::deep .bare-field .mud-input-underline:before, ::deep .bare-field .mud-input-underline:after { display: none; }
+    @@media (max-width: 900px) { .mat-filter-grid { grid-template-columns: 1fr; } }
+    @@media (max-width: 700px) { .mat-page { padding: 1rem; } }
+</style>
+
+@code {
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canDeliver;
+    private bool _canMap;
+    private bool _busy;
+    private string _userName = "system";
+    private string _search = "";
+    private string? _statusFilter = "Pending";
+
+    private List<MaterialIssueRequestDto> _requests = new();
+    private List<MaterialIssueReportRowDto> _report = new();
+    private List<MaterialDeliveredIssueDto> _delivered = new();
+    private List<MaterialLegacyIssueDto> _legacy = new();
+    private List<MaterialDto> _materials = new();
+    private readonly Dictionary<int, int> _mapChoice = new();
+    private readonly Dictionary<int, decimal> _returnQty = new();
+
+    private List<MaterialIssueRequestDto> FilteredRequests => _requests
+        .Where(r => _statusFilter == null || r.Status == _statusFilter)
+        .Where(r => Matches(r.CustomerName, r.MaterialName, r.StageName, r.InvoiceNumber))
+        .ToList();
+
+    private List<MaterialIssueReportRowDto> FilteredReport => _report
+        .Where(r => Matches(r.CustomerName, r.MaterialName, r.StageName, r.InvoiceNumber, r.CatalogMaterialName))
+        .ToList();
+
+    private bool Matches(params string?[] values)
+        => string.IsNullOrWhiteSpace(_search)
+           || values.Any(v => v != null && v.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canView = MaterialGates.CanViewIssueReport(user);
+        _canDeliver = MaterialGates.CanDeliverMaterials(user);
+        _canMap = MaterialGates.CanManageCatalog(user);
+        if (_canView)
+            await LoadAsync();
+        _isLoading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        _requests = await IssueService.GetRequestsAsync();
+        _report = await IssueService.GetReportAsync();
+        _delivered = await IssueService.GetDeliveredIssuesAsync();
+        _legacy = await IssueService.GetLegacyIssuesAsync();
+        if (_canMap)
+            _materials = await MaterialService.GetActiveMaterialsAsync();
+    }
+
+    private int MapValue(int expectedId) => _mapChoice.GetValueOrDefault(expectedId);
+    private decimal ReturnValue(int issueId) => _returnQty.GetValueOrDefault(issueId);
+
+    private async Task DeliverAsync(MaterialIssueRequestDto req)
+    {
+        _busy = true;
+        var result = await IssueService.DeliverRequestAsync(req.IssueRequestId, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+
+    private async Task RejectAsync(MaterialIssueRequestDto req)
+    {
+        _busy = true;
+        var result = await IssueService.RejectRequestAsync(req.IssueRequestId, null, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+
+    private async Task ReturnAsync(MaterialDeliveredIssueDto issue)
+    {
+        _busy = true;
+        var result = await IssueService.ReturnIssueAsync(
+            issue.IssueId, ReturnValue(issue.IssueId), null, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success)
+        {
+            _returnQty.Remove(issue.IssueId);
+            await LoadAsync();
+        }
+    }
+
+    private async Task MapAsync(MaterialIssueReportRowDto row)
+    {
+        _busy = true;
+        var result = await IssueService.MapExpectedMaterialAsync(
+            row.ExpectedRequestId, MapValue(row.ExpectedRequestId), _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) await LoadAsync();
+    }
+}

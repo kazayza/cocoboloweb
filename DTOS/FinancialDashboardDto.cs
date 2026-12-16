@@ -232,7 +232,8 @@ public class ExpenseCategoryDto
 public class ReceivablesSummaryDto
 {
     public decimal CustomerReceivables { get; set; }   // مستحقات على العملاء
-    public decimal SupplierPayables { get; set; }      // مستحقات للموردين
+    public decimal SupplierPayables { get; set; }      // مستحقات للموردين (شاملة موردي الخامات لمن يراها)
+    public decimal MaterialsSupplierPayables { get; set; } // منها: مستحقات موردي خامات المصنع
     public decimal PersonalAccountsCredit { get; set; } // عليكم (دائن)
     public decimal PersonalAccountsDebit { get; set; }  // لكم (مدين)
     public decimal NetReceivables => CustomerReceivables - SupplierPayables - PersonalAccountsCredit + PersonalAccountsDebit;

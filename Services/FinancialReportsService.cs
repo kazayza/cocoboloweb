@@ -1387,7 +1387,53 @@ public partial class FinancialReportsService : IFinancialReportsService
             prepaidQ = prepaidQ.Where(e => e.BranchId == scope.BranchId.Value);
         dto.PrepaidExpensesAsset = await prepaidQ.SumAsync(e => (decimal?)e.Amount) ?? 0m;
 
+        // ───── 3ب) مخزون خامات المصنع ومستحقات مورديها — ترحيل فواتير شراء
+        //     الخامات المستلَمة على فرع مخزن الخامات (فرع المصنع). لا تظهر
+        //     إلا لمن يرى فواتير شراء الخامات (المصنع ومدير الحسابات
+        //     والمحاسب والأدمن)؛ لغيرهم صفر فلا تتسرب في أي تقرير أو زكي.
+        dto.MaterialsIncluded = MaterialGates.CanViewPurchaseInvoices(_http.HttpContext?.User);
+        if (dto.MaterialsIncluded)
+        {
+            var designatedIds = await _db.MaterialWarehouses.AsNoTracking()
+                .Select(w => w.WarehouseId)
+                .ToListAsync();
+            var materialWarehouses = await _db.Warehouses.AsNoTracking()
+                .Where(w => designatedIds.Contains(w.WarehouseId)
+                            && (!scope.IsScoped || w.BranchId == scope.BranchId.Value))
+                .Select(w => w.WarehouseId)
+                .ToListAsync();
+            if (materialWarehouses.Count > 0)
+            {
+                var balances = await _db.MaterialStockLevels.AsNoTracking()
+                    .Where(l => materialWarehouses.Contains(l.WarehouseId) && l.Quantity != 0)
+                    .Select(l => new { l.MaterialId, l.Quantity })
+                    .ToListAsync();
+                var prices = await MaterialPriceLookup.GetLastPurchasePricesAsync(
+                    _db, balances.Select(b => b.MaterialId));
+                dto.MaterialsInventoryValue = balances.Sum(b =>
+                    prices.TryGetValue(b.MaterialId, out var price) ? b.Quantity * price : 0m);
+                dto.MaterialsInventoryItemsCount = balances
+                    .Where(b => b.Quantity > 0).Select(b => b.MaterialId).Distinct().Count();
+            }
+
+            var materialsPayableQuery = _db.MaterialPurchaseInvoices.AsNoTracking()
+                .Where(i => i.IsReceived
+                            && i.Status != "Cancelled"
+                            && i.AccountingPostedAt != null
+                            && i.GrandTotal > i.PaidAmount);
+            if (scope.IsScoped)
+                materialsPayableQuery = materialsPayableQuery
+                    .Where(i => i.AccountingBranchId == scope.BranchId.Value);
+            var materialsPayable = await materialsPayableQuery
+                .GroupBy(_ => 1)
+                .Select(g => new { Sum = g.Sum(i => (decimal?)(i.GrandTotal - i.PaidAmount)) ?? 0m, Count = g.Count() })
+                .FirstOrDefaultAsync();
+            dto.MaterialsSupplierPayables = materialsPayable?.Sum ?? 0m;
+            dto.MaterialsPayableCount = materialsPayable?.Count ?? 0;
+        }
+
         dto.TotalAssets = dto.CashBalance + dto.AccountsReceivable + dto.InventoryValue
+                        + dto.MaterialsInventoryValue
                         + dto.EmployeeLoansOutstanding + dto.PrepaidExpensesAsset;
 
         // ───── 5) الالتزامات: رواتب غير مدفوعة (عدا المرفوض) + متبقي مشتريات بنفس إسناد الفرع
@@ -1431,7 +1477,8 @@ public partial class FinancialReportsService : IFinancialReportsService
                         && e.BranchId == scope.BranchId.Value)));
         dto.CustomerAdvances = await advancesQ.SumAsync(c => (decimal?)(c.ChargeAmount ?? 0m)) ?? 0m;
 
-        dto.TotalLiabilities = dto.PayrollOutstanding + dto.SupplierPayables + dto.CustomerAdvances;
+        dto.TotalLiabilities = dto.PayrollOutstanding + dto.SupplierPayables
+                             + dto.MaterialsSupplierPayables + dto.CustomerAdvances;
 
         // ───── 6) حقوق الملكية: رأس مال افتتاحي + أرباح محتجزة (صافي ربح قائمة الدخل التراكمي)
         var capital = await GetOpeningCapitalAsync(branchId);

@@ -56,22 +56,52 @@ else
             <div class="jos-tb-actions">
                 <button type="button" class="jos-btn gold" @onclick="PrintNow">طباعة</button>
                 <button type="button" class="jos-btn" @onclick="SavePdf">حفظ PDF</button>
+                <button type="button" class="jos-btn" @onclick="SaveEpub">حفظ كتاب إلكتروني EPUB</button>
+                <button type="button" class="jos-btn" @onclick="() => _classicRail = !_classicRail">@(_classicRail ? "عرض الكتاب" : "القائمة الكاملة")</button>
                 <button type="button" class="jos-btn" @onclick="EditSelection">تعديل الاختيار</button>
             </div>
         </div>
 
         <div class="jos-body">
             <aside class="jos-rail no-print">
-                @for (var i = 0; i < _model.Pages.Count; i++)
+                @* Ebook style (owner 2026-12-16): one button for the index, one per product,
+                   one for approval; pages turn inside the group with السابق/التالي below.
+                   The previous full per-page rail stays one click away («القائمة الكاملة»)
+                   so the old view can be restored exactly as it was. *@
+                @if (_classicRail)
                 {
-                    var index = i;
-                    <button type="button" class="jos-rail-btn @(_current == index ? "on" : "")" @onclick="() => SelectPage(index)">
-                        <b>@(index + 1)</b>
-                        <span>@PageLabel(_model.Pages[index])</span>
-                    </button>
+                    @for (var i = 0; i < _model.Pages.Count; i++)
+                    {
+                        var index = i;
+                        <button type="button" class="jos-rail-btn @(_current == index ? "on" : "")" @onclick="() => SelectPage(index)">
+                            <b>@(index + 1)</b>
+                            <span>@PageLabel(_model.Pages[index])</span>
+                        </button>
+                    }
+                }
+                else
+                {
+                    @foreach (var group in Groups)
+                    {
+                        var g = group;
+                        <button type="button" class="jos-rail-btn jos-group-btn @(CurrentGroup == g ? "on" : "")" @onclick="() => SelectPage(g.Start)">
+                            <span class="jos-group-title">@g.Title</span>
+                            <span class="jos-group-count">@g.Count صفحة</span>
+                        </button>
+                    }
                 }
             </aside>
 
+            <div class="jos-stage-col">
+                @if (!_classicRail && CurrentGroup is { } cg)
+                {
+                    <div class="jos-ebook-bar no-print">
+                        <button type="button" class="jos-btn" disabled="@(_current <= cg.Start)" @onclick="() => SelectPage(_current - 1)">السابق</button>
+                        <span class="jos-ebook-count">@cg.Title · صفحة @(_current - cg.Start + 1) من @cg.Count</span>
+                        <span class="jos-ebook-total">من الورقة @(_current + 1) / @_model.Pages.Count</span>
+                        <button type="button" class="jos-btn" disabled="@(_current >= cg.Start + cg.Count - 1)" @onclick="() => SelectPage(_current + 1)">التالي</button>
+                    </div>
+                }
             <div class="jos-stage">
                 <div class="jos-zoom">
                     @if (_pageModel != null)
@@ -79,6 +109,7 @@ else
                         <JobOrderSheet Model="_pageModel" />
                     }
                 </div>
+            </div>
             </div>
         </div>
 
@@ -151,6 +182,14 @@ else
     .jos-rail-btn { display: flex; align-items: center; gap: .55rem; text-align: start; background: #fff; border: 1px solid #E4E9F2; border-radius: 10px; padding: .45rem .6rem; cursor: pointer; font-family: inherit; font-size: .78rem; color: #0A1628; }
     .jos-rail-btn b { width: 22px; height: 22px; flex: none; border-radius: 50%; background: #0A1628; color: #D4AF37; display: flex; align-items: center; justify-content: center; font-size: .72rem; }
     .jos-rail-btn.on { border-color: #D4AF37; box-shadow: inset -3px 0 0 #D4AF37; }
+    .jos-group-btn { justify-content: space-between; }
+    .jos-group-title { font-weight: 800; }
+    .jos-group-count { color: #6B7A90; font-size: .72rem; white-space: nowrap; }
+    .jos-stage-col { display: flex; flex-direction: column; gap: .7rem; min-width: 0; }
+    .jos-ebook-bar { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; background: #fff; border: 1px solid #E5D9BE; border-radius: 12px; padding: .5rem .8rem; }
+    .jos-ebook-count { font-weight: 900; color: #0A1628; }
+    .jos-ebook-total { color: #6B7A90; font-size: .8rem; }
+    .jos-ebook-bar .jos-btn:disabled { opacity: .45; cursor: not-allowed; }
     .jos-stage { background: #E4DCCB; border-radius: 14px; padding: 1.2rem; display: flex; justify-content: center; overflow: auto; }
     .jos-zoom { zoom: .82; box-shadow: 0 18px 40px rgba(10,22,40,.18); }
     .jos-empty { display: grid; gap: 1rem; justify-items: center; padding: 3rem 1rem; }
@@ -193,6 +232,7 @@ else
     private int _resolvedPartyId;
     private bool _printPending;
     private bool _pdfBusy;
+    private bool _classicRail;
     private string _sheetCss = "";
     private List<int> _currentProductIds = new();
     private bool _editOpen;
@@ -361,6 +401,54 @@ else
         _ => "صفحة"
     };
 
+    private sealed class PageGroup
+    {
+        public string Title = "";
+        public int Start;
+        public int Count;
+    }
+
+    /// <summary>Ebook chapters: the index pages together, then each product's pages, then approval.</summary>
+    private List<PageGroup> Groups
+    {
+        get
+        {
+            var groups = new List<PageGroup>();
+            if (_model == null) return groups;
+            for (var i = 0; i < _model.Pages.Count;)
+            {
+                var page = _model.Pages[i];
+                var start = i;
+                if (page.Kind == SheetPageKind.Index)
+                {
+                    while (i < _model.Pages.Count && _model.Pages[i].Kind == SheetPageKind.Index) i++;
+                    groups.Add(new PageGroup { Title = "الفهرس", Start = start, Count = i - start });
+                }
+                else if (page.Kind == SheetPageKind.Approval)
+                {
+                    while (i < _model.Pages.Count && _model.Pages[i].Kind == SheetPageKind.Approval) i++;
+                    groups.Add(new PageGroup { Title = "الاعتماد", Start = start, Count = i - start });
+                }
+                else
+                {
+                    var no = page.ProductNo;
+                    while (i < _model.Pages.Count && _model.Pages[i].ProductNo == no
+                           && _model.Pages[i].Kind != SheetPageKind.Index
+                           && _model.Pages[i].Kind != SheetPageKind.Approval) i++;
+                    var spec = _model.Pages.Skip(start).Take(i - start)
+                        .FirstOrDefault(x => x.Kind == SheetPageKind.Spec);
+                    var name = spec != null && !string.IsNullOrWhiteSpace(spec.ProductTitle)
+                        ? spec.ProductTitle : PageLabel(page);
+                    groups.Add(new PageGroup { Title = (no > 0 ? no + ". " : "") + name, Start = start, Count = i - start });
+                }
+            }
+            return groups;
+        }
+    }
+
+    private PageGroup? CurrentGroup =>
+        Groups.FirstOrDefault(g => _current >= g.Start && _current < g.Start + g.Count);
+
     /// <summary>PDF file name: customer name - delivery date, slashes as hyphens; invoice number when the customer is empty.</summary>
     private string PrintFileName()
     {
@@ -379,6 +467,28 @@ else
     private Task PrintNow() => DownloadPdfAsync();
 
     private Task SavePdf() => DownloadPdfAsync();
+
+    /// <summary>EPUB e-book beside the PDF (owner 2026-12-16); same model, same images.</summary>
+    private async Task SaveEpub()
+    {
+        if (_model == null || _model.Pages.Count == 0 || _pdfBusy) return;
+        _pdfBusy = true;
+        try
+        {
+            var productImages = await LoadSheetProductImagesAsync(_model);
+            var bytes = JobOrderSheetEpubBuilder.Create(_model, productImages);
+            await JS.InvokeVoidAsync("downloadFile", PrintFileName() + ".epub", "application/epub+zip", Convert.ToBase64String(bytes));
+            Snackbar.Add("تم تنزيل أمر التشغيل ككتاب إلكتروني EPUB.", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء الكتاب الإلكتروني." : ex.Message, Severity.Error);
+        }
+        finally
+        {
+            _pdfBusy = false;
+        }
+    }
 
     /// <summary>The PDF is built on the server from the same model the screen shows, then downloaded - no printer dialog.</summary>
     private async Task DownloadPdfAsync()
@@ -426,11 +536,23 @@ else
         {
             Scan(page.HeroUrl);
             Scan(page.DrawingUrl);
+            foreach (var slot in page.Slots) Scan(slot.Url);
+            foreach (var section in page.DrawingSections) Scan(section.ImageUrl);
+            foreach (var line in page.Sizes) Scan(line.ImageUrl);
+            foreach (var line in page.Materials) Scan(line.ImageUrl);
+            foreach (var line in page.Notes) Scan(line.ImageUrl);
+            foreach (var row in page.Rows)
+            {
+                Scan(row.ImageUrl);
+                foreach (var url in row.KindImages) Scan(url);
+            }
             foreach (var block in page.Blocks)
             {
                 Scan(block.ImageUrl);
                 Scan(block.PiecePhotoUrl);
                 foreach (var line in block.Lines) Scan(line.ImageUrl);
+                foreach (var group in block.Groups)
+                    foreach (var url in group.Images) Scan(url);
             }
         }
 

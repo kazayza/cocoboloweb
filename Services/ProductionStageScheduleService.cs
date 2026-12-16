@@ -1,6 +1,7 @@
 using System.Data;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
@@ -13,16 +14,26 @@ public class ProductionStageScheduleService
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IEmployeePenaltyService _penalties;
     private readonly NotificationService _notify;
+    private readonly IProductionStageImageService _stageImages;
+    private readonly IHttpContextAccessor _http;
 
     public ProductionStageScheduleService(
         IDbContextFactory<db24804Context> dbFactory,
         IEmployeePenaltyService penalties,
-        NotificationService notify)
+        NotificationService notify,
+        IProductionStageImageService stageImages,
+        IHttpContextAccessor http)
     {
         _dbFactory = dbFactory;
         _penalties = penalties;
         _notify = notify;
+        _stageImages = stageImages;
+        _http = http;
     }
+
+    // إعدادات كتالوج المراحل لصاحب النظام فقط — بوابة الخدمة نفسها،
+    // لا الواجهة وحدها.
+    private bool IsAdmin => _http.HttpContext?.User?.IsInRole(SystemRoles.Admin) == true;
 
     public async Task<bool> ReadyAsync()
     {
@@ -54,6 +65,57 @@ public class ProductionStageScheduleService
         return (true, "تم حفظ مدة النوع.");
     }
 
+    public static string SubStageName(string typeCode) =>
+        typeCode == BedroomDining ? "نوم وسفرة" : typeCode == Salon ? "صالونات وأنتريهات" : typeCode;
+
+    public async Task<List<ProductionCarpentrySubStage>> SubStagesAsync(int stageId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionCarpentrySubStages")) return new();
+        return await db.ProductionCarpentrySubStages.AsNoTracking()
+            .Where(s => s.StageId == stageId).ToListAsync();
+    }
+
+    // حفظ تواريخ فرعية نجارة: أي تتابع أو تداخل أو فرعية واحدة جائز،
+    // والشرط الصلب الوحيد ألا تتجاوز الفرعية نافذة النجارة الأساسية.
+    public async Task<(bool Ok, string Message)> SaveSubStageAsync(
+        int stageId, string typeCode, DateTime? start, DateTime? end, string username)
+    {
+        if (typeCode is not (BedroomDining or Salon)) return (false, "فرعية النجارة غير معروفة.");
+        var name = SubStageName(typeCode);
+        if (start.HasValue != end.HasValue)
+            return (false, $"فرعية «{name}»: حدّد تاريخي البداية والنهاية معًا، أو اتركهما فارغين.");
+        if (start.HasValue && end!.Value.Date < start.Value.Date)
+            return (false, $"فرعية «{name}»: تاريخ النهاية قبل تاريخ البداية.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionCarpentrySubStages"))
+            return (false, "شغّل سكربت CarpentrySubStages.sql مرة واحدة أولًا.");
+        var stage = await db.ProductionStages.AsNoTracking().FirstOrDefaultAsync(s => s.StageId == stageId);
+        if (stage == null) return (false, "مرحلة النجارة غير موجودة.");
+        if (start.HasValue)
+        {
+            if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue)
+                return (false, "حدّد تاريخي بداية ونهاية مرحلة النجارة الأساسية أولًا، ثم تواريخ فرعيتها.");
+            if (start.Value.Date < stage.PlannedStart.Value.Date || end!.Value.Date > stage.PlannedEnd.Value.Date)
+                return (false, $"فرعية «{name}» خارج مدة النجارة الأساسية: النجارة من {stage.PlannedStart.Value:yyyy/MM/dd} إلى {stage.PlannedEnd.Value:yyyy/MM/dd} ({stage.DurationDays} يوم)، والفرعية يجب أن تقع داخلها بالكامل.");
+        }
+        var row = await db.ProductionCarpentrySubStages
+            .FirstOrDefaultAsync(s => s.StageId == stageId && s.TypeCode == typeCode);
+        if (row == null)
+        {
+            row = new ProductionCarpentrySubStage { StageId = stageId, TypeCode = typeCode };
+            db.ProductionCarpentrySubStages.Add(row);
+        }
+        row.PlannedStart = start?.Date;
+        row.PlannedEnd = end?.Date;
+        row.UpdatedBy = username;
+        row.UpdatedAt = DateTime.Now;
+        await db.SaveChangesAsync();
+        return (true, start.HasValue
+            ? $"حُفظت فرعية «{name}» من {start.Value:yyyy/MM/dd} إلى {end!.Value:yyyy/MM/dd} داخل مدة النجارة."
+            : $"أُلغيت تواريخ فرعية «{name}».");
+    }
+
     public async Task<bool> StageNamesReadyAsync()
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -67,6 +129,7 @@ public class ProductionStageScheduleService
         var extended = await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays")
             && await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder");
         var responsibleReady = await ColumnReadyAsync(db, "ProductionStageNames", "DefaultResponsibleEmployeeId");
+        var qualityReady = await ColumnReadyAsync(db, "ProductionStageNames", "DefaultQualityEmployeeId");
         var rows = new List<StageNameRow>();
         var connection = db.Database.GetDbConnection();
         var opened = connection.State != ConnectionState.Open;
@@ -78,6 +141,7 @@ public class ProductionStageScheduleService
                 "SELECT Id, Name, "
                 + (extended ? "StandardDays, SortOrder" : "CAST(NULL AS INT), CAST(NULL AS INT)")
                 + ", " + (responsibleReady ? "DefaultResponsibleEmployeeId" : "CAST(NULL AS INT)")
+                + ", " + (qualityReady ? "DefaultQualityEmployeeId" : "CAST(NULL AS INT)")
                 + " FROM dbo.ProductionStageNames ORDER BY "
                 + (extended ? "CASE WHEN SortOrder IS NULL THEN 1 ELSE 0 END, SortOrder, Name" : "Name");
             await using var reader = await cmd.ExecuteReaderAsync();
@@ -91,6 +155,8 @@ public class ProductionStageScheduleService
                 }
                 if (responsibleReady)
                     row.DefaultResponsibleEmployeeId = reader.IsDBNull(4) ? null : reader.GetInt32(4);
+                if (qualityReady)
+                    row.DefaultQualityEmployeeId = reader.IsDBNull(5) ? null : reader.GetInt32(5);
                 rows.Add(row);
             }
         }
@@ -103,6 +169,7 @@ public class ProductionStageScheduleService
 
     public async Task<(bool Ok, string Message)> SaveStageNameStandardDaysAsync(int id, int? days)
     {
+        if (!IsAdmin) return (false, "إدارة المراحل لصاحب النظام فقط.");
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (days is < 0) return (false, "الحد الأقصى للمرحلة لا يكون سالبًا.");
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -116,6 +183,7 @@ public class ProductionStageScheduleService
 
     public async Task<(bool Ok, string Message)> SaveStageNameSortOrderAsync(int id, int? sortOrder)
     {
+        if (!IsAdmin) return (false, "إدارة المراحل لصاحب النظام فقط.");
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (sortOrder is < 0) return (false, "ترتيب المرحلة لا يكون سالبًا.");
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -129,6 +197,7 @@ public class ProductionStageScheduleService
 
     public async Task<(bool Ok, string Message)> SaveStageNameDefaultResponsibleAsync(int id, int? employeeId)
     {
+        if (!IsAdmin) return (false, "إدارة المراحل لصاحب النظام فقط.");
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (employeeId is <= 0) employeeId = null;
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -138,6 +207,20 @@ public class ProductionStageScheduleService
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET DefaultResponsibleEmployeeId = @employee WHERE Id = @id",
             ("@employee", (object?)employeeId ?? DBNull.Value), ("@id", id));
         return (true, employeeId.HasValue ? "تم حفظ المسؤول الافتراضي." : "أُزيل المسؤول الافتراضي؛ تُضاف المرحلة غير مسندة.");
+    }
+
+    public async Task<(bool Ok, string Message)> SaveStageNameDefaultQualityAsync(int id, int? employeeId)
+    {
+        if (!IsAdmin) return (false, "إدارة المراحل لصاحب النظام فقط.");
+        if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
+        if (employeeId is <= 0) employeeId = null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await ColumnReadyAsync(db, "ProductionStageNames", "DefaultQualityEmployeeId"))
+            return (false, "شغّل سكربت ProductionStageImages.sql أولًا.");
+        await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET DefaultQualityEmployeeId = @employee WHERE Id = @id",
+            ("@employee", (object?)employeeId ?? DBNull.Value), ("@id", id));
+        return (true, employeeId.HasValue ? "تم حفظ مسؤول الجودة الافتراضي." : "أُزيل مسؤول الجودة الافتراضي؛ تُضاف المرحلة بلا مسؤول جودة.");
     }
 
     public async Task<(bool Ok, string Message)> AddStageNameAsync(string? name)
@@ -727,7 +810,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                     FactoryApprovedAt = stage.FactoryApprovedAt,
                     ExecutionApprovedBy = stage.ExecutionApprovedBy,
                     ExecutionApprovedAt = stage.ExecutionApprovedAt,
-                    PartyId = party.PartyId
+                    PartyId = party.PartyId,
+                    TransactionId = invoice.TransactionId
                 }).ToListAsync();
         }
         catch (Exception ex) when (ex.ToString().Contains("Invalid column", StringComparison.OrdinalIgnoreCase))
@@ -743,6 +827,25 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
             .ThenBy(row => row.OrderId)
             .ToList();
+        // البيان لكل أمر: منتجات فاتورة البيع بالكمية فقط — لا أسعار ولا خامات.
+        var txIds = allRaw.Select(row => row.TransactionId).Distinct().ToList();
+        if (txIds.Count > 0)
+        {
+            var lines = await (
+                from detail in db.TransactionDetails.AsNoTracking()
+                join product in db.Products.AsNoTracking() on detail.ProductId equals product.ProductId
+                where txIds.Contains(detail.TransactionId)
+                orderby detail.DetailId
+                select new { detail.TransactionId, product.ProductName, detail.Quantity }).ToListAsync();
+            var summaries = lines.GroupBy(line => line.TransactionId).ToDictionary(
+                group => group.Key,
+                group => string.Join(" + ", group.Select(line =>
+                    line.Quantity == 1 ? line.ProductName
+                    : $"{line.Quantity:0.##} {line.ProductName}")));
+            foreach (var row in allRaw)
+                if (summaries.TryGetValue(row.TransactionId, out var summary))
+                    row.ProductsSummary = summary;
+        }
         if (snapshot.ReturnsReady && (snapshot.Rows.Count > 0 || snapshot.AllRows.Count > 0))
         {
             var ids = snapshot.Rows.Select(row => row.StageId)
@@ -758,6 +861,25 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             foreach (var row in snapshot.AllRows)
                 row.LastReturnReason = reasons.FirstOrDefault(item => item.StageId == row.StageId)?.Reason;
         }
+        if (await TableReadyAsync(db, "ProductionCarpentrySubStages"))
+        {
+            var carpIds = allRaw.Where(r => r.StageName.Contains("نجارة")).Select(r => r.StageId).Distinct().ToList();
+            if (carpIds.Count > 0)
+            {
+                var subs = await db.ProductionCarpentrySubStages.AsNoTracking()
+                    .Where(s => carpIds.Contains(s.StageId) && s.PlannedStart != null && s.PlannedEnd != null)
+                    .ToListAsync();
+                foreach (var row in allRaw)
+                    row.SubStages = subs.Where(s => s.StageId == row.StageId)
+                        .Select(s => new CarpentrySubStageBar
+                        {
+                            TypeCode = s.TypeCode,
+                            Name = SubStageName(s.TypeCode),
+                            Start = s.PlannedStart!.Value,
+                            End = s.PlannedEnd!.Value
+                        }).OrderBy(s => s.Start).ToList();
+            }
+        }
         return snapshot;
     }
 
@@ -772,6 +894,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.QualityBy = username;
         stage.QualityAt = DateTime.Now;
         await db.SaveChangesAsync();
+        await _stageImages.NotifyIfCompleteAsync(stageId, username);
         await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", stage.StageId);
         await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", stage.StageId);
         return (true, "تم اعتماد الجودة. اعتماد مدير المصنع ضغطة مستقلة.");
@@ -789,6 +912,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.QualityBy = username;
         stage.QualityAt = DateTime.Now;
         await db.SaveChangesAsync();
+        await _stageImages.NotifyIfCompleteAsync(stageId, username);
         return (true, "تم الاعتماد بدل الجودة. اعتماد مدير المصنع لسه ضغطة مستقلة.");
     }
 
@@ -813,6 +937,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             stage.FactoryApprovedAt = DateTime.Now;
         }
         await db.SaveChangesAsync();
+        await _stageImages.NotifyIfCompleteAsync(stageId, username);
         return (true, production ? "تم اعتماد مدير الإنتاج." : "تم اعتماد مدير المصنع.");
     }
 
@@ -826,6 +951,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.ExecutionApprovedBy = username;
         stage.ExecutionApprovedAt = DateTime.Now;
         await db.SaveChangesAsync();
+        await _stageImages.NotifyIfCompleteAsync(stageId, username);
         return (true, "تم اعتماد مهندس التنفيذ.");
     }
 
@@ -1037,7 +1163,11 @@ public sealed class StageFollowRow
     public string? ExecutionApprovedBy { get; set; }
     public DateTime? ExecutionApprovedAt { get; set; }
     public int PartyId { get; set; }
+    public int TransactionId { get; set; }
+    // البيان: ملخص منتجات فاتورة البيع (الاسم والكمية فقط، بلا أسعار)
+    public string ProductsSummary { get; set; } = "";
     public string? LastReturnReason { get; set; }
+    public List<CarpentrySubStageBar> SubStages { get; set; } = new();
     public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
     public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null || ExecutionApprovedAt == null);
     // تعريفات موحدة مع شاشة الخطة: المتأخرة بادئة تجاوزت نهايتها ولم تنتهِ،
@@ -1049,6 +1179,14 @@ public sealed class StageFollowRow
     public bool NeedsFollow => IsLate || WaitingQuality || WaitingManagers;
 }
 
+public sealed class CarpentrySubStageBar
+{
+    public string TypeCode { get; set; } = "";
+    public string Name { get; set; } = "";
+    public DateTime Start { get; set; }
+    public DateTime End { get; set; }
+}
+
 public sealed class StageNameRow
 {
     public int Id { get; set; }
@@ -1056,6 +1194,7 @@ public sealed class StageNameRow
     public int? StandardDays { get; set; }
     public int? SortOrder { get; set; }
     public int? DefaultResponsibleEmployeeId { get; set; }
+    public int? DefaultQualityEmployeeId { get; set; }
 }
 
 public sealed class CarpentryOverlap

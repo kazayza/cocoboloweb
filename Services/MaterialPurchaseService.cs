@@ -105,7 +105,9 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                           Status = i.Status,
                           IsReceived = i.IsReceived,
                           ReceivedAt = i.ReceivedAt,
-                          LinesCount = _db.MaterialPurchaseInvoiceLines.Count(l => l.InvoiceId == i.InvoiceId)
+                          LinesCount = _db.MaterialPurchaseInvoiceLines.Count(l => l.InvoiceId == i.InvoiceId),
+                          AttachmentsCount = _db.MaterialPurchaseInvoiceAttachments.Count(a => a.InvoiceId == i.InvoiceId),
+                          IsAccountingPosted = i.AccountingPostedAt != null
                       }).ToListAsync();
     }
 
@@ -138,10 +140,19 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                              ReceivedNotes = i.ReceivedNotes,
                              Notes = i.Notes,
                              CreatedBy = i.CreatedBy,
-                             CreatedAt = i.CreatedAt
+                             CreatedAt = i.CreatedAt,
+                             AccountingBranchId = i.AccountingBranchId,
+                             AccountingPostedAt = i.AccountingPostedAt,
+                             AccountingPostedBy = i.AccountingPostedBy
                          }).FirstOrDefaultAsync();
 
         if (dto == null) return null;
+
+        if (dto.AccountingBranchId.HasValue)
+            dto.AccountingBranchName = await _db.Branches.AsNoTracking()
+                .Where(b => b.BranchId == dto.AccountingBranchId.Value)
+                .Select(b => b.BranchNameAr)
+                .FirstOrDefaultAsync();
 
         dto.Lines = await (from l in _db.MaterialPurchaseInvoiceLines.AsNoTracking()
                            join m in _db.Materials.AsNoTracking() on l.MaterialId equals m.MaterialId
@@ -458,6 +469,21 @@ public class MaterialPurchaseService : IMaterialPurchaseService
             invoice.IsReceived = true;
             invoice.ReceivedAt = now;
             invoice.ReceivedBy = currentUserName;
+
+            // الترحيل المحاسبي عند الاستلام مرة واحدة: أصل مخزون الخامات
+            // (الأرصدة التي دخلت أعلاه) ومستحقات المورّد، وكلاهما على فرع
+            // مخزن الخامات (فرع المصنع) في قائمة المركز المالي. لا صف في
+            // Transactions حتى لا تظهر الفاتورة في أي سطح بيعي، والختم
+            // يمنع الترحيل مرتين لو أُعيد الاستلام أو شُغّل السكربت.
+            if (invoice.AccountingPostedAt == null)
+            {
+                invoice.AccountingBranchId = await _db.Warehouses.AsNoTracking()
+                    .Where(w => w.WarehouseId == invoice.WarehouseId)
+                    .Select(w => w.BranchId)
+                    .FirstOrDefaultAsync();
+                invoice.AccountingPostedAt = now;
+                invoice.AccountingPostedBy = currentUserName;
+            }
             invoice.ReceivedNotes = string.IsNullOrWhiteSpace(notes)
                 ? "تم الاستلام وإدخال الخامات إلى المخزن"
                 : notes.Trim();

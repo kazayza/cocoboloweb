@@ -94,6 +94,9 @@ public class ProductionMaterialIssue
     // تجهيز المرحلة الثانية: الخامة المرمّزة المصروفة ومخزن الصرف (اختياريان).
     public int? MaterialId { get; set; }
     public int? WarehouseId { get; set; }
+    // ربط الصرف بصف الخامة المتوقعة وبطلب الصرف الذي سلّمه أمين المخزن.
+    public int? ExpectedRequestId { get; set; }
+    public int? IssueRequestId { get; set; }
     [MaxLength(200)]
     public string MaterialName { get; set; } = "";
     [Column(TypeName = "decimal(18,3)")]
@@ -246,6 +249,23 @@ public class ProductionCarpentryLine
     public int DurationDays { get; set; }
     public DateTime? PlannedStart { get; set; }
     public DateTime? PlannedEnd { get; set; }
+}
+
+// فرعيتا النجارة (نوم وسفرة / صالونات وأنتريهات): لكل فرعية بداية ونهاية
+// داخل نافذة مرحلة النجارة الأساسية حتمًا — الشرط يُفرض في الخدمة عند الحفظ.
+[Table("ProductionCarpentrySubStages")]
+public class ProductionCarpentrySubStage
+{
+    [Key]
+    public int SubStageId { get; set; }
+    public int StageId { get; set; }
+    [MaxLength(30)]
+    public string TypeCode { get; set; } = "";
+    public DateTime? PlannedStart { get; set; }
+    public DateTime? PlannedEnd { get; set; }
+    [MaxLength(100)]
+    public string? UpdatedBy { get; set; }
+    public DateTime? UpdatedAt { get; set; }
 }
 
 [Table("ProductionCarpentryLineComponents")]

@@ -16,6 +16,7 @@ public partial class db24804Context
     public virtual DbSet<ProductionPlanSampleBatch> ProductionPlanSampleBatches { get; set; }
     public virtual DbSet<ProductionCarpentryType> ProductionCarpentryTypes { get; set; }
     public virtual DbSet<ProductionCarpentryLine> ProductionCarpentryLines { get; set; }
+    public virtual DbSet<ProductionCarpentrySubStage> ProductionCarpentrySubStages { get; set; }
     public virtual DbSet<ProductionCarpentryLineComponent> ProductionCarpentryLineComponents { get; set; }
     public virtual DbSet<ProductionStageReturn> ProductionStageReturns { get; set; }
 }

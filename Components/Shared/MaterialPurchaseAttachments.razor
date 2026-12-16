@@ -1,0 +1,212 @@
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using MudBlazor
+
+@inject IMaterialPurchaseAttachmentService AttachmentService
+@inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
+
+@* مرفقات فاتورة شراء الخامات (صورة فاتورة المورّد) — بوابتها بوابة عرض
+   الفاتورة نفسها، والحذف للأدمن فقط، والفتح من نقطة التنزيل المحروسة. *@
+
+<section class="mat-att-section mt-4">
+    <div class="mat-att-header">
+        <span>
+            <MudIcon Icon="@Icons.Material.Outlined.AttachFile" Size="Size.Small" />
+            مرفقات فاتورة المورّد
+            @if (_attachments.Count > 0)
+            {
+                <span class="mat-att-count">@_attachments.Count</span>
+            }
+        </span>
+        <label class="mat-att-upload">
+            <MudIcon Icon="@Icons.Material.Filled.UploadFile" Size="Size.Small" />
+            رفع مرفق
+            <InputFile OnChange="OnFilesSelected" multiple accept=".jpg,.jpeg,.png,.webp,.pdf" class="mat-att-input" />
+        </label>
+    </div>
+    <p class="mat-att-help">صورة JPG أو PNG أو WebP أو ملف PDF، بحد أقصى 10 ميجابايت للمرفق الواحد. المرفقات لا يراها إلا من يرى فاتورة شراء الخامات.</p>
+
+    @if (_loading)
+    {
+        <p class="mat-att-empty">جاري تحميل المرفقات...</p>
+    }
+    else if (_attachments.Count == 0)
+    {
+        <div class="mat-att-empty-box">
+            <MudIcon Icon="@Icons.Material.Outlined.AttachFile" />
+            <p>لا توجد مرفقات على هذه الفاتورة بعد.</p>
+        </div>
+    }
+    else
+    {
+        <div class="mat-att-grid">
+            @foreach (var att in _attachments)
+            {
+                <article class="mat-att-card">
+                    <button type="button" class="mat-att-thumb" @onclick="@(() => _preview = att)" title="معاينة المرفق">
+                        @if (att.IsImage)
+                        {
+                            <img src="@($"/api/material-purchase-attachments/{att.AttachmentId}")" alt="@att.OriginalFileName" loading="lazy" />
+                        }
+                        else
+                        {
+                            <span class="mat-att-pdf">
+                                <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" />
+                                <span>PDF</span>
+                            </span>
+                        }
+                    </button>
+                    <div class="mat-att-meta">
+                        <strong title="@att.OriginalFileName">@att.OriginalFileName</strong>
+                        <span>@FormatSize(att.FileSize) · رفعها @att.UploadedBy</span>
+                        <span>@att.UploadedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                    </div>
+                    <div class="mat-att-actions">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="mat-att-btn"
+                                   StartIcon="@Icons.Material.Filled.Visibility"
+                                   OnClick="@(() => _preview = att)">معاينة</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="mat-att-btn"
+                                   StartIcon="@Icons.Material.Filled.Download"
+                                   Href="@($"/api/material-purchase-attachments/{att.AttachmentId}?download=1")"
+                                   Target="_blank">تنزيل</MudButton>
+                        @if (_isAdmin)
+                        {
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small"
+                                           Title="حذف المرفق (للأدمن فقط)"
+                                           OnClick="@(() => DeleteAsync(att))" />
+                        }
+                    </div>
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@if (_preview != null)
+{
+    <div class="mat-att-ovl" @onclick="@(() => _preview = null)">
+        <section class="mat-att-dialog" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+            <header>
+                <strong>@_preview.OriginalFileName</strong>
+                <span>رفعها @_preview.UploadedBy · @_preview.UploadedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" aria-label="إغلاق"
+                               OnClick="@(() => _preview = null)" />
+            </header>
+            <div class="mat-att-preview">
+                @if (_preview.IsImage)
+                {
+                    <img src="@($"/api/material-purchase-attachments/{_preview.AttachmentId}")" alt="@_preview.OriginalFileName" />
+                }
+                else if (_preview.IsPdf)
+                {
+                    <iframe src="@($"/api/material-purchase-attachments/{_preview.AttachmentId}")" title="@_preview.OriginalFileName"></iframe>
+                }
+            </div>
+            <footer>
+                <MudButton Variant="Variant.Outlined" Class="mat-att-btn"
+                           StartIcon="@Icons.Material.Filled.Download"
+                           Href="@($"/api/material-purchase-attachments/{_preview.AttachmentId}?download=1")"
+                           Target="_blank">تنزيل المرفق</MudButton>
+            </footer>
+        </section>
+    </div>
+}
+
+<style>
+    .mat-att-section { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); padding: 1.25rem; box-shadow: var(--shadow-sm); }
+    .mat-att-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-weight: 800; font-size: 1.05rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--mud-palette-divider); }
+    .mat-att-header > span { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .mat-att-header .mud-icon-root { color: var(--gold); }
+    .mat-att-count { background: var(--gold-subtle); border: 1px solid var(--gold-border); color: var(--mud-palette-text-primary); border-radius: 999px; padding: 0.05rem 0.55rem; font-size: 0.75rem; }
+    .mat-att-upload { position: relative; display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: 0.5rem 1rem; font-weight: 700; color: var(--mud-palette-text-primary); background: var(--mud-palette-background); transition: var(--transition); }
+    .mat-att-upload:hover { border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .mat-att-upload .mud-icon-root { color: var(--gold); }
+    ::deep .mat-att-input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+    .mat-att-help { color: var(--mud-palette-text-secondary); font-size: 0.8rem; margin: 0.7rem 0 0; }
+    .mat-att-empty { color: var(--mud-palette-text-secondary); }
+    .mat-att-empty-box { min-height: 140px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.4rem; color: var(--mud-palette-text-secondary); text-align: center; }
+    .mat-att-empty-box .mud-icon-root { font-size: 2rem; color: var(--gold); opacity: 0.7; }
+    .mat-att-empty-box p { margin: 0; }
+    .mat-att-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.85rem; margin-top: 1rem; }
+    .mat-att-card { border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); background: var(--mud-palette-background); overflow: hidden; display: flex; flex-direction: column; }
+    .mat-att-thumb { border: 0; padding: 0; cursor: pointer; background: var(--mud-palette-surface); height: 150px; display: grid; place-items: center; overflow: hidden; }
+    .mat-att-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .mat-att-pdf { display: flex; flex-direction: column; align-items: center; gap: 0.25rem; color: var(--mud-palette-error); font-weight: 800; }
+    .mat-att-pdf .mud-icon-root { font-size: 2.6rem; }
+    .mat-att-meta { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.65rem 0.8rem 0; min-width: 0; }
+    .mat-att-meta strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mat-att-meta span { color: var(--mud-palette-text-secondary); font-size: 0.78rem; }
+    .mat-att-actions { display: flex; align-items: center; gap: 0.4rem; padding: 0.65rem 0.8rem 0.8rem; margin-top: auto; }
+    .mat-att-btn { border-radius: 12px !important; text-transform: none !important; font-weight: 700 !important; }
+    .mat-att-ovl { position: fixed; inset: 0; z-index: 1400; background: rgba(0, 0, 0, 0.55); display: grid; place-items: center; padding: 1rem; }
+    .mat-att-dialog { background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); width: min(880px, 96vw); max-height: 92vh; display: flex; flex-direction: column; overflow: hidden; }
+    .mat-att-dialog header { display: flex; align-items: center; gap: 0.75rem; padding: 0.85rem 1rem; border-bottom: 1px solid var(--mud-palette-divider); }
+    .mat-att-dialog header strong { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mat-att-dialog header span { color: var(--mud-palette-text-secondary); font-size: 0.8rem; }
+    .mat-att-preview { overflow: auto; display: grid; place-items: center; background: var(--mud-palette-background); min-height: 320px; }
+    .mat-att-preview img { max-width: 100%; max-height: 70vh; object-fit: contain; }
+    .mat-att-preview iframe { width: 100%; height: 70vh; border: 0; }
+    .mat-att-dialog footer { display: flex; justify-content: flex-end; padding: 0.8rem 1rem; border-top: 1px solid var(--mud-palette-divider); }
+</style>
+
+@code {
+    [Parameter] public int InvoiceId { get; set; }
+
+    private bool _loading = true;
+    private bool _isAdmin;
+    private string _userName = "system";
+    private List<MaterialPurchaseAttachmentDto> _attachments = new();
+    private MaterialPurchaseAttachmentDto? _preview;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _isAdmin = MaterialGates.IsAdmin(user);
+        await LoadAsync();
+        _loading = false;
+    }
+
+    private async Task LoadAsync()
+        => _attachments = await AttachmentService.GetAttachmentsAsync(InvoiceId);
+
+    private async Task OnFilesSelected(InputFileChangeEventArgs e)
+    {
+        foreach (var file in e.GetMultipleFiles(20))
+        {
+            try
+            {
+                using var stream = file.OpenReadStream(MaterialPurchaseAttachmentService.MaxFileSize);
+                using var memory = new MemoryStream();
+                await stream.CopyToAsync(memory);
+                var result = await AttachmentService.UploadAttachmentAsync(
+                    InvoiceId, file.Name, memory.ToArray(), _userName);
+                Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add($"تعذر رفع «{file.Name}»: {ex.Message}", Severity.Warning);
+            }
+        }
+        await LoadAsync();
+    }
+
+    private async Task DeleteAsync(MaterialPurchaseAttachmentDto att)
+    {
+        var result = await AttachmentService.DeleteAttachmentAsync(att.AttachmentId);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success)
+        {
+            if (_preview?.AttachmentId == att.AttachmentId) _preview = null;
+            await LoadAsync();
+        }
+    }
+
+    private static string FormatSize(long bytes)
+        => bytes >= 1024 * 1024
+            ? $"{bytes / 1024d / 1024d:0.##} ميجابايت"
+            : $"{Math.Max(1, bytes / 1024)} كيلوبايت";
+}

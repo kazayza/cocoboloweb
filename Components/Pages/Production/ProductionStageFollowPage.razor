@@ -11,6 +11,8 @@
 @inject ISnackbar Snackbar
 @inject ProductionStageScheduleService Schedule
 @inject JobOrderReviewService Reviews
+@inject IJSRuntime JS
+@inject IWebHostEnvironment Env
 
 <PageTitle>متابعة المراحل</PageTitle>
 
@@ -58,6 +60,65 @@ else
         }
 
         <div class="sf-tools">
+            <div class="sf-field">
+                <label for="sf-stage-only">المرحلة فقط — خطة القسم</label>
+                <div class="sf-box sf-box-stage">
+                    <select id="sf-stage-only" @bind="_stageOnly">
+                        <option value="">كل المراحل (لوحة الانتباه)</option>
+                        @foreach (var stageName in StageNames())
+                        {
+                            <option value="@stageName">@stageName</option>
+                        }
+                    </select>
+                </div>
+            </div>
+            @if (_stageOnly.Length > 0)
+            {
+                <div class="sf-field">
+                    <label for="sf-period">الفترة</label>
+                    <div class="sf-box">
+                        <select id="sf-period" value="@_period" @onchange="OnPeriodShortcut">
+                            <option value="two">الشهر الحالي والتالي</option>
+                            <option value="one">هذا الشهر</option>
+                            <option value="next">الشهر القادم</option>
+                            <option value="three">ثلاثة أشهر</option>
+                            <option value="span">حسب مواعيد المرحلة</option>
+                            <option value="custom">فترة محددة</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="sf-field">
+                    <label for="sf-from">من تاريخ</label>
+                    <div class="sf-box"><input id="sf-from" type="date" value="@_from.ToString("yyyy-MM-dd")" @onchange="OnFromChanged" /></div>
+                </div>
+                <div class="sf-field">
+                    <label for="sf-to">إلى تاريخ</label>
+                    <div class="sf-box"><input id="sf-to" type="date" value="@_to.ToString("yyyy-MM-dd")" @onchange="OnToChanged" /></div>
+                </div>
+                <div class="sf-field">
+                    <label for="sf-dept-sort">ترتيب خطة القسم</label>
+                    <div class="sf-box">
+                        <select id="sf-dept-sort" @bind="_deptSort">
+                            <option value="start">الأقرب بداية أولًا</option>
+                            <option value="late">الأكثر تأخرًا أولًا</option>
+                            <option value="end">الأقرب نهاية أولًا</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="sf-field">
+                    <label for="sf-dept-status">الحالة</label>
+                    <div class="sf-box">
+                        <select id="sf-dept-status" @bind="_deptStatus">
+                            <option value="all">الكل</option>
+                            <option value="running">جارية</option>
+                            <option value="late">متأخرة</option>
+                            <option value="upcoming">قادمة</option>
+                            <option value="waiting">بانتظار الاعتماد</option>
+                            <option value="done">معتمدة</option>
+                        </select>
+                    </div>
+                </div>
+            }
             <div class="sf-field sf-search">
                 <label for="sf-search">البحث بالعميل أو رقم الأمر</label>
                 <div class="sf-box">
@@ -75,6 +136,8 @@ else
                     </select>
                 </div>
             </div>
+            @if (_stageOnly.Length == 0)
+            {
             <div class="sf-pills">
                 <button type="button" class="@FilterClass("all")" @onclick='() => _filter = "all"'>الكل <i>@_rows.Count</i></button>
                 <button type="button" class="@FilterClass("late")" @onclick='() => _filter = "late"'>متأخرة <i>@Count("late")</i></button>
@@ -83,9 +146,121 @@ else
                 <button type="button" class="@FilterClass("running")" @onclick='() => _filter = "running"'>جارية <i>@Count("running")</i></button>
                 <button type="button" class="@FilterClass("everything")" @onclick='() => _filter = "everything"'>كل المراحل <i>@_allRows.Count</i></button>
             </div>
+            }
         </div>
 
-        @if (!Groups().Any())
+
+        @if (_stageOnly.Length > 0)
+        {
+            var (from, to) = Period();
+            var deptRows = DeptRows(_stageOnly);
+            var months = MonthSpans(from, to);
+            <section class="dp-card">
+                <div class="dp-head">
+                    <div>
+                        <h2>خطة قسم @_stageOnly</h2>
+                        <p>@deptRows.Count أمر شغل · من @from.ToString("yyyy/MM/dd") إلى @to.ToString("yyyy/MM/dd") — اضغط أي صف لفتح خطة العميل</p>
+                    </div>
+                    <div class="dp-actions no-print">
+                        <button type="button" class="dp-btn primary" disabled="@_exporting" @onclick="() => ExportExcel(false)">تصدير Excel</button>
+                        <button type="button" class="dp-btn" disabled="@_exporting" @onclick="() => ExportExcel(true)">Excel كل الأقسام</button>
+                        <button type="button" class="dp-btn" disabled="@_exporting" @onclick="ExportPdf">تصدير PDF</button>
+                        <button type="button" class="dp-btn" @onclick="PrintDept">طباعة</button>
+                    </div>
+                </div>
+                <div class="dp-kpis no-print">
+                    <span><b>@deptRows.Count</b> أوامر بالقسم</span>
+                    <span><b>@deptRows.Count(r => StateOf(r) == "running")</b> جارية</span>
+                    <span class="bad"><b>@deptRows.Count(r => StateOf(r) == "late")</b> متأخرة</span>
+                    <span><b>@deptRows.Count(r => StateOf(r) == "upcoming")</b> قادمة</span>
+                </div>
+                @{ var overload = OverloadDays(deptRows, from, to); }
+                @if (overload.Count > 0)
+                {
+                    <div class="dp-overload no-print">تنبيه تزاحم: @overload.Count يومًا يتجاوز فيها عمل القسم 3 أوامر متزامنة (أقصاها @overload.Max(o => o.Count) أوامر في @overload.OrderByDescending(o => o.Count).First().Date.ToString("yyyy/MM/dd")). راجع الطاقة قبل اعتماد مواعيد جديدة.</div>
+                }
+                <div class="dp-scroll">
+                    <table class="dp-table">
+                        <thead>
+                            <tr>
+                                <th rowspan="2" class="dp-customer">اسم العميل</th>
+                                <th rowspan="2" class="dp-order">أمر الشغل</th>
+                                <th rowspan="2" class="dp-summary">البيان</th>
+                                @foreach (var month in months)
+                                {
+                                    <th colspan="@month.Span" class="dp-month">@month.Label</th>
+                                }
+                            </tr>
+                            <tr>
+                                @for (var i = 0; i < (to - from).Days + 1; i++)
+                                {
+                                    var date = from.AddDays(i);
+                                    <th class="dp-day @(date == DateTime.Today ? "today" : "")">@date.Day</th>
+                                }
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in deptRows)
+                            {
+                                var state = StateOf(row);
+                                <tr class="dp-row" @onclick="() => OpenPlan(row.OrderId)">
+                                    <td class="dp-customer"><strong>@row.CustomerName</strong><small>مسؤول المرحلة: @(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</small></td>
+                                    <td class="dp-order">@row.OrderId</td>
+                                    <td class="dp-summary">@row.ProductsSummary<small class="dp-dates">@DurationText(row)</small>@foreach (var sub in row.SubStages) { <small class="dp-dates">↳ فرعية @sub.Name: @sub.Start.ToString("yyyy/MM/dd") ← @sub.End.ToString("yyyy/MM/dd")</small> }</td>
+                                    @if (!row.PlannedStart.HasValue || !row.PlannedEnd.HasValue)
+                                    {
+                                        <td colspan="@((to - from).Days + 1)" class="dp-none">المواعيد غير محددة</td>
+                                    }
+                                    else
+                                    {
+                                        var startIdx = Math.Max(0, (row.PlannedStart.Value.Date - from).Days);
+                                        var endIdx = Math.Min((to - from).Days, (row.PlannedEnd.Value.Date - from).Days);
+                                        if (endIdx < 0 || startIdx > (to - from).Days)
+                                        {
+                                            <td colspan="@((to - from).Days + 1)" class="dp-none">خارج الفترة</td>
+                                        }
+                                        else
+                                        {
+                                            @for (var i = 0; i < startIdx; i++)
+                                            {
+                                                <td class="@(from.AddDays(i) == DateTime.Today ? "dp-today" : "")"></td>
+                                            }
+                                            <td colspan="@(endIdx - startIdx + 1)" class="dp-bar-cell">
+                                                <span class="dp-bar @state">@StateLabel(state)</span>
+                                                @foreach (var sub in row.SubStages)
+                                                {
+                                                    var spanDays = Math.Max(1, (row.PlannedEnd!.Value.Date - row.PlannedStart!.Value.Date).Days + 1);
+                                                    var subRight = Math.Clamp((sub.Start.Date - row.PlannedStart.Value.Date).Days * 100.0 / spanDays, 0, 100);
+                                                    var subWidth = Math.Clamp(((sub.End.Date - sub.Start.Date).Days + 1) * 100.0 / spanDays, 2, 100 - subRight);
+                                                    <span class="dp-subbar @(sub.TypeCode == ProductionStageScheduleService.Salon ? "salon" : "")" style="margin-inline-start:@(subRight.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%;width:@(subWidth.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture))%" title="فرعية @sub.Name: @sub.Start.ToString("yyyy/MM/dd") ← @sub.End.ToString("yyyy/MM/dd")">@sub.Name</span>
+                                                }
+                                            </td>
+                                            @for (var i = endIdx + 1; i <= (to - from).Days; i++)
+                                            {
+                                                <td class="@(from.AddDays(i) == DateTime.Today ? "dp-today" : "")"></td>
+                                            }
+                                        }
+                                    }
+                                </tr>
+                            }
+                            @if (deptRows.Count == 0)
+                            {
+                                <tr><td colspan="@(3 + (to - from).Days + 1)" class="dp-none">لا أوامر في هذا القسم بهذه التصفية.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="dp-legend">
+                    <span><i class="dp-dot running"></i>جارية</span>
+                    <span><i class="dp-dot upcoming"></i>قادمة</span>
+                    <span><i class="dp-dot late"></i>متأخرة</span>
+                    <span><i class="dp-dot waiting"></i>بانتظار الاعتماد</span>
+                    <span><i class="dp-dot done"></i>معتمدة</span>
+                    <span>العمود الذهبي = اليوم @DateTime.Today.Day</span>
+                </div>
+            </section>
+        }
+        else if (!Groups().Any())
         {
             <div class="sf-empty">
                 <span class="sf-empty-icon"><MudIcon Icon="@Icons.Material.Filled.Check" /></span>
@@ -346,6 +521,61 @@ else
         .sf-row { grid-template-columns: minmax(8rem, 1fr) minmax(6rem, .8fr) minmax(10rem, 1.2fr) auto; }
         .sf-row > :nth-child(3), .sf-row-head > :nth-child(3) { display: none; }
     }
+
+    .sf-box-stage { border-color: var(--gold-border); background: var(--gold-subtle); }
+    .sf-box-stage select { font-weight: 800; }
+    .dp-card { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: 16px; padding: 1rem; box-shadow: 0 10px 24px rgba(10,22,40,.05); }
+    .dp-head { display: flex; justify-content: space-between; gap: .8rem; flex-wrap: wrap; align-items: center; }
+    .dp-head h2 { margin: 0; font-size: 1.25rem; font-weight: 800; color: var(--gold-dark); }
+    .dp-head p { margin: .25rem 0 0; color: var(--mud-palette-text-secondary); }
+    .dp-actions { display: flex; gap: .45rem; flex-wrap: wrap; }
+    .dp-btn { border-radius: 12px; min-height: 42px; padding: .35rem 1rem; cursor: pointer; font: inherit; font-weight: 800; background: transparent; color: var(--mud-palette-text-primary); border: 1px solid var(--gold-border); }
+    .dp-btn.primary { background: linear-gradient(135deg, var(--gold), var(--gold-dark)); color: var(--mud-palette-drawer-background); border-color: transparent; }
+    .dp-btn:disabled { opacity: .55; cursor: default; }
+    .dp-kpis { display: flex; gap: .55rem; flex-wrap: wrap; margin: .8rem 0; }
+    .dp-kpis span { border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: .4rem .8rem; color: var(--mud-palette-text-secondary); background: var(--mud-palette-background); }
+    .dp-kpis b { font-size: 1.15rem; color: var(--mud-palette-text-primary); margin-inline-end: .3rem; }
+    .dp-kpis .bad b { color: var(--mud-palette-error); }
+    .dp-scroll { overflow-x: auto; border: 1px solid var(--mud-palette-divider); border-radius: 12px; }
+    .dp-table { border-collapse: collapse; width: 100%; min-width: 1100px; font-size: .82rem; }
+    .dp-table th, .dp-table td { border-bottom: 1px solid var(--mud-palette-divider); padding: .35rem .3rem; vertical-align: middle; }
+    .dp-table thead th { background: var(--gold-subtle); color: var(--mud-palette-text-secondary); font-weight: 800; text-align: center; }
+    .dp-table th.dp-month { background: var(--mud-palette-drawer-background); color: var(--gold-light); font-size: .9rem; padding: .45rem; }
+    .dp-table th.dp-day { min-width: 1.55rem; font-size: .72rem; }
+    .dp-table th.dp-day.today { background: var(--gold); color: var(--mud-palette-drawer-background); }
+    .dp-table td.dp-today { background: var(--gold-subtle); }
+    .dp-customer { min-width: 10rem; text-align: right !important; }
+    .dp-customer small { display: block; color: var(--mud-palette-text-secondary); }
+    .dp-order { min-width: 4.5rem; text-align: center; font-weight: 800; }
+    .dp-summary { min-width: 14rem; line-height: 1.5; }
+    .dp-row { cursor: pointer; }
+    .dp-row:hover td { background: var(--gold-subtle); }
+    .dp-bar-cell { padding-inline: .15rem !important; }
+    .dp-bar { display: block; text-align: center; border-radius: 999px; padding: .28rem .4rem; font-weight: 800; font-size: .72rem; color: var(--mud-palette-surface); white-space: nowrap; overflow: hidden; }
+    .dp-bar.running, .dp-dot.running { background: var(--mud-palette-info, #2563eb); }
+    .dp-bar.late, .dp-dot.late { background: var(--mud-palette-error); }
+    .dp-bar.upcoming, .dp-dot.upcoming { background: var(--mud-palette-text-secondary); }
+    .dp-bar.waiting, .dp-dot.waiting { background: var(--mud-palette-warning); }
+    .dp-bar.done, .dp-dot.done { background: var(--mud-palette-success); }
+    .dp-subbar { display: block; margin-top: .18rem; text-align: center; border-radius: 999px; padding: .1rem .3rem; font-weight: 800; font-size: .64rem; white-space: nowrap; overflow: hidden; background: repeating-linear-gradient(45deg,#D4AF37,#D4AF37 6px,#B8932A 6px,#B8932A 12px); color: #0A1628; }
+    .dp-subbar.salon { background: repeating-linear-gradient(45deg,#7C5CBF,#7C5CBF 6px,#5E4396 6px,#5E4396 12px); color: #fff; }
+    .dp-none { text-align: center; color: var(--mud-palette-text-secondary); padding: .7rem !important; }
+    .dp-dates{display:block;color:var(--mud-palette-text-secondary);margin-top:.2rem;font-weight:700}.dp-overload{border:1px solid var(--mud-palette-warning);background:color-mix(in srgb,var(--mud-palette-warning) 12%,var(--mud-palette-surface));border-radius:12px;padding:.6rem .9rem;margin-bottom:.8rem;font-weight:700;line-height:1.7}.dp-legend { display: flex; gap: 1rem; flex-wrap: wrap; margin-top: .7rem; color: var(--mud-palette-text-secondary); font-weight: 700; }
+    .dp-dot { display: inline-block; width: .65rem; height: .65rem; border-radius: 50%; margin-inline-end: .3rem; }
+    @@media print {
+        @@page { size: A4 landscape; margin: 8mm; }
+        body * { visibility: hidden !important; }
+        .dp-card, .dp-card * { visibility: visible !important; }
+        .dp-card { position: absolute; inset: 0 auto auto 0; width: 100%; border: 0; box-shadow: none; padding: 0; background: #fff; }
+        .dp-card .no-print, .dp-card .no-print * { display: none !important; visibility: hidden !important; }
+        .dp-scroll { overflow: visible; border: 1px solid #E5DCC3; }
+        .dp-table { min-width: 0; width: 100%; font-size: .58rem; }
+        .dp-table thead { display: table-header-group; }
+        .dp-table tr { page-break-inside: avoid; }
+        .dp-summary { min-width: 7rem; }
+        .dp-customer { min-width: 5.5rem; }
+        .dp-bar, .dp-table th.dp-month, .dp-table th.dp-day.today { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
     @@media (max-width: 760px) {
         .sf-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .sf-row { grid-template-columns: 1fr auto; }
@@ -369,6 +599,13 @@ else
     private string _filter = "all";
     private string _search = "";
     private string _sort = "late";
+    private string _stageOnly = "";
+    private string _period = "two";
+    private string _deptStatus = "all";
+    private string _deptSort = "start";
+    private DateTime _from = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private DateTime _to = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).AddMonths(2).AddDays(-1);
+    private bool _exporting;
     private int? _returnStageId;
     private string _returnReason = "";
     private List<StageFollowRow> _rows = new();
@@ -554,6 +791,186 @@ else
     private bool CanReject(StageFollowRow row) =>
         _returnsReady && ((row.WaitingQuality && (row.QualityUserId == _userId || _factoryManager))
             || (row.WaitingManagers && (_factoryManager || _productionManager)));
+
+
+    // ===== خطة القسم: مرحلة واحدة عبر كل العملاء =====
+    private List<string> StageNames() => _allRows
+        .GroupBy(row => row.StageName)
+        .OrderBy(group => group.Min(row => row.SortOrder))
+        .Select(group => group.Key)
+        .ToList();
+
+    private static string StateOf(StageFollowRow row) =>
+        row.IsLate ? "late"
+        : row.IsRunning ? "running"
+        : row.Status == "Done" && row.QualityStatus == "Approved"
+            && row.ProductionApprovedAt.HasValue && row.FactoryApprovedAt.HasValue && row.ExecutionApprovedAt.HasValue ? "done"
+        : row.Status == "Done" ? "waiting"
+        : "upcoming";
+
+    private static string StateLabel(string state) => state switch
+    {
+        "late" => "متأخرة",
+        "running" => "جارية",
+        "waiting" => "بانتظار الاعتماد",
+        "done" => "معتمدة",
+        _ => "قادمة"
+    };
+
+    private List<StageFollowRow> DeptRows(string stage)
+    {
+        var term = _search.Trim();
+        return _allRows
+            .Where(row => row.StageName == stage)
+            .Where(row => _deptStatus == "all" || StateOf(row) == _deptStatus)
+            .Where(row => term.Length == 0
+                || row.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || row.Number.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || row.OrderId.ToString().Contains(term))
+            .Where(row => !row.PlannedStart.HasValue || !row.PlannedEnd.HasValue
+                || (row.PlannedStart.Value.Date <= _to.Date && row.PlannedEnd.Value.Date >= _from.Date))
+            .OrderBy(row => _deptSort == "late" ? -row.LateDays : 0)
+            .ThenBy(row => _deptSort == "end" ? row.PlannedEnd ?? DateTime.MaxValue : row.PlannedStart ?? DateTime.MaxValue)
+            .ThenBy(row => row.OrderId)
+            .ToList();
+    }
+
+    private (DateTime From, DateTime To) Period()
+    {
+        var from = _from.Date; var to = _to.Date;
+        if (to < from) (from, to) = (to, from);
+        if ((to - from).Days > 183) to = from.AddDays(183);
+        return (from, to);
+    }
+
+    private void OnPeriodShortcut(ChangeEventArgs e)
+    {
+        _period = e.Value?.ToString() ?? "two";
+        var first = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+        (_from, _to) = _period switch
+        {
+            "one" => (first, first.AddMonths(1).AddDays(-1)),
+            "next" => (first.AddMonths(1), first.AddMonths(2).AddDays(-1)),
+            "three" => (first, first.AddMonths(3).AddDays(-1)),
+            "span" => StageSpan(first),
+            "custom" => (_from, _to),
+            _ => (first, first.AddMonths(2).AddDays(-1))
+        };
+    }
+
+    private void OnFromChanged(ChangeEventArgs e)
+    { if (DateTime.TryParse(e.Value?.ToString(), out var d)) { _from = d.Date; _period = "custom"; if (_to < _from) _to = _from; } }
+
+    private void OnToChanged(ChangeEventArgs e)
+    { if (DateTime.TryParse(e.Value?.ToString(), out var d)) { _to = d.Date; _period = "custom"; if (_to < _from) _from = _to; } }
+
+    private static string DurationText(StageFollowRow row) =>
+        row.PlannedStart.HasValue && row.PlannedEnd.HasValue
+            ? $"المدة {(row.PlannedEnd.Value.Date - row.PlannedStart.Value.Date).Days + 1} يوم · من {row.PlannedStart.Value:yyyy/MM/dd} إلى {row.PlannedEnd.Value:yyyy/MM/dd}"
+            : "المدة والمواعيد غير محددة";
+
+    private static List<(DateTime Date, int Count)> OverloadDays(List<StageFollowRow> rows, DateTime from, DateTime to)
+    {
+        var result = new List<(DateTime, int)>();
+        for (var d = from.Date; d <= to.Date; d = d.AddDays(1))
+        {
+            var count = rows.Count(r => r.PlannedStart.HasValue && r.PlannedEnd.HasValue
+                && r.PlannedStart.Value.Date <= d && r.PlannedEnd.Value.Date >= d
+                && StateOf(r) != "done");
+            if (count > 3) result.Add((d, count));
+        }
+        return result;
+    }
+
+    private (DateTime From, DateTime To) StageSpan(DateTime fallback)
+    {
+        var dated = DeptRows(_stageOnly)
+            .Where(row => row.PlannedStart.HasValue && row.PlannedEnd.HasValue).ToList();
+        if (dated.Count == 0) return (fallback, fallback.AddMonths(2).AddDays(-1));
+        var from = dated.Min(row => row.PlannedStart!.Value.Date);
+        var to = dated.Max(row => row.PlannedEnd!.Value.Date);
+        if ((to - from).Days > 91) to = from.AddDays(91);
+        return (from, to);
+    }
+
+    private static List<(string Label, int Span)> MonthSpans(DateTime from, DateTime to)
+    {
+        var spans = new List<(string, int)>();
+        var cursor = from;
+        while (cursor <= to)
+        {
+            var monthEnd = new DateTime(cursor.Year, cursor.Month, DateTime.DaysInMonth(cursor.Year, cursor.Month));
+            if (monthEnd > to) monthEnd = to;
+            spans.Add((DepartmentStagePlanExport.MonthLabel(cursor), (monthEnd - cursor).Days + 1));
+            cursor = monthEnd.AddDays(1);
+        }
+        return spans;
+    }
+
+    private DepartmentPlanSheet ToPlan(string stage) => new()
+    {
+        StageName = stage,
+        Rows = DeptRows(stage).Select(row => new DepartmentPlanRow
+        {
+            CustomerName = row.CustomerName,
+            OrderId = row.OrderId,
+            Summary = row.ProductsSummary,
+            Responsible = row.WorkerName,
+            Start = row.PlannedStart,
+            End = row.PlannedEnd,
+            State = StateOf(row),
+            SubStages = row.SubStages.Select(s => new DepartmentSubBar
+            {
+                Name = s.Name,
+                Salon = s.TypeCode == ProductionStageScheduleService.Salon,
+                Start = s.Start,
+                End = s.End
+            }).ToList()
+        }).ToList()
+    };
+
+    private async Task ExportExcel(bool allDepartments)
+    {
+        if (_exporting) return;
+        _exporting = true;
+        try
+        {
+            var (from, to) = Period();
+            var sheets = allDepartments
+                ? StageNames().Select(ToPlan).ToList()
+                : new List<DepartmentPlanSheet> { ToPlan(_stageOnly) };
+            var bytes = DepartmentStagePlanExport.Excel(sheets, from, to);
+            var name = allDepartments ? "خطط-الأقسام.xlsx" : $"خطة-قسم-{_stageOnly}.xlsx";
+            await JS.InvokeVoidAsync("downloadFile", name,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Convert.ToBase64String(bytes));
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تصدير Excel. حاول مرة أخرى.", Severity.Error);
+        }
+        finally { _exporting = false; }
+    }
+
+    private async Task ExportPdf()
+    {
+        if (_exporting) return;
+        _exporting = true;
+        try
+        {
+            var (from, to) = Period();
+            var bytes = DepartmentStagePlanExport.Pdf(Env.WebRootPath, ToPlan(_stageOnly), from, to);
+            await JS.InvokeVoidAsync("downloadFile", $"خطة-قسم-{_stageOnly}.pdf",
+                "application/pdf", Convert.ToBase64String(bytes));
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تصدير PDF. حاول مرة أخرى.", Severity.Error);
+        }
+        finally { _exporting = false; }
+    }
+
+    private async Task PrintDept() => await JS.InvokeVoidAsync("window.print");
 
     private void OpenPlan(int orderId) => Navigation.NavigateTo($"/factory/production-plans/{orderId}");
 

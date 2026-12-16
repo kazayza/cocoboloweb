@@ -20,6 +20,10 @@ public class BalanceSheetDto
     public int ReceivableInvoicesCount { get; set; }
     public decimal InventoryValue { get; set; }              // المخزون: الأرصدة × تكلفة باقة المنتج نفسه
     public int InventoryItemsCount { get; set; }
+    public decimal MaterialsInventoryValue { get; set; }     // مخزون خامات المصنع: أرصدة مخازن الخامات × آخر سعر شراء
+    public int MaterialsInventoryItemsCount { get; set; }
+    /// <summary>بنود الخامات داخلة في الأرقام — فقط لمن يرى فواتير شراء الخامات.</summary>
+    public bool MaterialsIncluded { get; set; }
     public decimal EmployeeLoansOutstanding { get; set; }    // سلف/قروض موظفين قائمة (أصل)
     public int ActiveLoansCount { get; set; }
     public decimal PrepaidExpensesAsset { get; set; }      // مصروفات مدفوعة مقدمًا: الأشهر المستقبلية للمصروف المقدم (أصل)
@@ -31,6 +35,8 @@ public class BalanceSheetDto
     public int PayrollPendingCount { get; set; }
     public decimal SupplierPayables { get; set; }            // دائنون: متبقي فواتير الشراء (GrandTotal - Paid)
     public int PayablePurchasesCount { get; set; }
+    public decimal MaterialsSupplierPayables { get; set; }   // مستحقات موردي الخامات: متبقي فواتير شراء خامات مستلَمة مرحّلة على فرع المصنع
+    public int MaterialsPayableCount { get; set; }
     public decimal CustomerAdvances { get; set; }          // دفعات عملاء مقدمة مقبوضة لم تُطبق على فواتير (التزام)
 
     public decimal TotalLiabilities { get; set; }

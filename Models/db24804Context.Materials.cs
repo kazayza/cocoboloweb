@@ -10,4 +10,7 @@ public partial class db24804Context
     public virtual DbSet<MaterialStockMovement> MaterialStockMovements { get; set; }
     public virtual DbSet<MaterialPurchaseInvoice> MaterialPurchaseInvoices { get; set; }
     public virtual DbSet<MaterialPurchaseInvoiceLine> MaterialPurchaseInvoiceLines { get; set; }
+    public virtual DbSet<MaterialPurchaseInvoiceAttachment> MaterialPurchaseInvoiceAttachments { get; set; }
+    public virtual DbSet<MaterialIssueRequest> MaterialIssueRequests { get; set; }
+    public virtual DbSet<MaterialIssueReturn> MaterialIssueReturns { get; set; }
 }
