@@ -28,6 +28,7 @@ public class ZakiDailyDigestService : BackgroundService
     private const string StatusReturned = "مرتجع";
 
     private readonly IDbContextFactory<db24804Context> _dbFactory;
+    private readonly NotificationPushQueue _pushQueue;
     private readonly AssistantOptions _opt;
     private readonly ILogger<ZakiDailyDigestService> _logger;
     private readonly ZakiDigestPreferences _prefs;
@@ -36,12 +37,14 @@ public class ZakiDailyDigestService : BackgroundService
 
     public ZakiDailyDigestService(
         IDbContextFactory<db24804Context> dbFactory,
+        NotificationPushQueue pushQueue,
         IOptions<AssistantOptions> options,
         ZakiDigestPreferences prefs,
         IConfiguration config,
         ILogger<ZakiDailyDigestService> logger)
     {
         _dbFactory = dbFactory;
+        _pushQueue = pushQueue;
         _opt = options.Value;
         _prefs = prefs;
         _logger = logger;
@@ -130,7 +133,7 @@ public class ZakiDailyDigestService : BackgroundService
         if (lines.Count == 0)
             return false;
 
-        db.Notifications.Add(new Notification
+        var notification = new Notification
         {
             Title = DigestTitle,
             Message = string.Join("\n", lines) + "\n\nالتفاصيل في شاشات الفواتير والتسليم والموافقات.",
@@ -139,9 +142,20 @@ public class ZakiDailyDigestService : BackgroundService
             CreatedAt = DateTime.Now,
             IsRead = false,
             ReminderEnabled = false
-        });
+        };
+        db.Notifications.Add(notification);
 
         await db.SaveChangesAsync(ct);
+
+        // دفع الهاتف بعد الحفظ — كان الملخص الصباحي صامتًا على الهواتف
+        _pushQueue.Enqueue(new NotificationPushJob
+        {
+            Title = notification.Title,
+            Message = notification.Message,
+            RecipientUser = u.Username,
+            CreatedBy = DigestCreator,
+            NotificationId = notification.NotificationId > 0 ? notification.NotificationId : null
+        });
         return true;
     }
 

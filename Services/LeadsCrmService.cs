@@ -1,4 +1,5 @@
 using COCOBOLOERPNEW.DTOs;
+using COCOBOLOERPNEW.Helpers;
 using COCOBOLOERPNEW.Models;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,22 +27,47 @@ public class LeadsCrmService : ILeadsCrmService
     _httpContext = httpContext;
 }
 
+    // 🔐 CRM Security: بوابات صلاحية + ملكية داخل الخدمة (لا في الأزرار فقط).
+    private System.Security.Claims.ClaimsPrincipal? CurrentUser => _httpContext?.HttpContext?.User;
+    private bool Allowed(Func<System.Security.Claims.ClaimsPrincipal, bool> rule)
+        => CrmSecurity.Allowed(CurrentUser, rule);
+    private async Task<bool> OwnsLeadAsync(LeadsCrm lead)
+    {
+        var user = CurrentUser;
+        if (CrmSecurity.IsTrustedInternal(user)) return true;
+        if (CrmSecurity.IsLeadManager(user!)) return true;
+        var myEmp = await B2bViewScope.ResolveEmployeeIdAsync(_db, user);
+        return CrmSecurity.OwnsRecord(user!, lead.AssignedEmployeeId, lead.CreatedBy, myEmp);
+    }
+
 
     // ═══════════════════════════════════════════════════════════
     //  عرض كل الـ Leads مع فلترة وصفحات (مُحسّن — بدون N+1)
     // ═══════════════════════════════════════════════════════════
     public async Task<PagedResult<LeadsCrmListDto>> GetLeadsAsync(LeadsCrmFilterDto filter)
     {
+        if (!Allowed(CrmSecurity.CanViewLeads))
+            return new PagedResult<LeadsCrmListDto> { Items = new(), TotalCount = 0, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
+
         var query = _db.LeadsCRMs.AsNoTracking().AsQueryable();
+
+        // 🔐 نطاق تاريخ الاطلاع (CrmAccessFrom) — لم يكن مطبقًا على قائمة الليدز.
+        var crmAccessFrom = _httpContext.GetCrmAccessFrom();
+        if (crmAccessFrom.HasValue)
+            query = query.Where(l => l.CreatedAt >= crmAccessFrom.Value);
 
         // فلترة
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var term = filter.SearchText.Trim();
+            // بحث برقم هاتف بأي صيغة (+20/0020/مسافات) يطابق الصيغة المُطبَّعة المخزنة
+            var phoneTerm = PhoneNormalizer.NormalizeEgyptianLocal(term);
             query = query.Where(l =>
                 l.FullName.Contains(term) ||
                 l.Phone.Contains(term) ||
+                (phoneTerm.Length >= 7 && l.Phone.Contains(phoneTerm)) ||
                 (l.Phone2 != null && l.Phone2.Contains(term)) ||
+                (phoneTerm.Length >= 7 && l.Phone2 != null && l.Phone2.Contains(phoneTerm)) ||
                 (l.Email != null && l.Email.Contains(term)) ||
                 (l.CampaignName != null && l.CampaignName.Contains(term)) ||
                 (l.City != null && l.City.Contains(term)));
@@ -192,9 +218,15 @@ public class LeadsCrmService : ILeadsCrmService
     // ═══════════════════════════════════════════════════════════
     public async Task<LeadsCrmDetailDto?> GetLeadByIdAsync(int leadId)
     {
+        if (!Allowed(CrmSecurity.CanViewLeads)) return null;
+
         var lead = await _db.LeadsCRMs.AsNoTracking()
             .FirstOrDefaultAsync(l => l.LeadId == leadId);
         if (lead == null) return null;
+
+        // 🔐 نطاق تاريخ الاطلاع على السجل المنفرد أيضًا.
+        var crmAccessFrom = _httpContext.GetCrmAccessFrom();
+        if (crmAccessFrom.HasValue && lead.CreatedAt < crmAccessFrom.Value) return null;
 
         string? assignedName = null;
         if (lead.AssignedEmployeeId.HasValue)
@@ -281,6 +313,7 @@ public class LeadsCrmService : ILeadsCrmService
     }
     public async Task<List<string>> GetDistinctProjectsAsync()
 {
+    if (!Allowed(CrmSecurity.CanViewLeads)) return new List<string>();
     return await _db.LeadsCRMs
         .Where(l => !string.IsNullOrEmpty(l.ProjectType))
         .Select(l => l.ProjectType!)
@@ -295,6 +328,7 @@ public class LeadsCrmService : ILeadsCrmService
 // ═══════════════════════════════════════════════════════════
 public async Task<List<LeadInteractionDto>> GetLeadInteractionsAsync(int leadId)
 {
+    if (!Allowed(CrmSecurity.CanViewLeads)) return new List<LeadInteractionDto>();
     var interactions = await _db.LeadInteractions
         .AsNoTracking()
         .Where(i => i.LeadId == leadId)
@@ -364,9 +398,15 @@ public async Task<List<LeadInteractionDto>> GetLeadInteractionsAsync(int leadId)
 public async Task<(bool Success, string Message)> AddLeadInteractionAsync(
     LeadInteractionCreateDto dto, string userName)
 {
+    if (!Allowed(CrmSecurity.CanViewLeads))
+        return (false, CrmSecurity.DeniedMessage);
+
     var lead = await _db.LeadsCRMs.FindAsync(dto.LeadId);
     if (lead == null)
         return (false, "Lead غير موجود");
+
+    if (!await OwnsLeadAsync(lead))
+        return (false, CrmSecurity.NotOwnedMessage);
 
     var now = DateTime.Now;
     var oldStatus = lead.LeadStatus;
@@ -378,6 +418,11 @@ public async Task<(bool Success, string Message)> AddLeadInteractionAsync(
     var newStatus = string.IsNullOrWhiteSpace(dto.NewLeadStatus)
         ? null
         : dto.NewLeadStatus.Trim();
+
+    // حارس الحالة (CRM 3): «محول» لا تُضبط يدويًا، والمحوَّل لا يرجع جديد/مرفوض
+    var statusError = LeadStatuses.ValidateManualChange(lead.IsConverted, lead.LeadStatus, newStatus);
+    if (statusError != null)
+        return (false, statusError);
 
     var userEmpId = await _db.Users.AsNoTracking()
         .Where(u => u.Username == userName && u.EmployeeId != null)
@@ -440,10 +485,6 @@ public async Task<(bool Success, string Message)> AddLeadInteractionAsync(
             if (!string.IsNullOrWhiteSpace(dto.RejectedReason))
                 lead.RejectedReason = dto.RejectedReason.Trim();
         }
-        else if (newStatus == "محول")
-        {
-            lead.LastContactDate = now;
-        }
     }
     else
     {
@@ -474,13 +515,28 @@ public async Task<(bool Success, string Message)> AddLeadInteractionAsync(
     public async Task<(bool Success, string Message)> UpdateLeadAsync(
     LeadsCrmUpdateDto dto, string userName)
 {
+    if (!Allowed(CrmSecurity.CanEditLeads))
+        return (false, CrmSecurity.DeniedMessage);
+
     var lead = await _db.LeadsCRMs.FindAsync(dto.LeadId);
     if (lead == null) return (false, "Lead غير موجود");
+
+    if (!await OwnsLeadAsync(lead))
+        return (false, CrmSecurity.NotOwnedMessage);
 
     var now = DateTime.Now;
 
     var oldStatus = lead.LeadStatus;
     var oldAssignedEmployeeId = lead.AssignedEmployeeId;
+
+    // حارس الحالة والإسناد (CRM 3) — قبل أي تعديل
+    var requestedStatus = string.IsNullOrWhiteSpace(dto.LeadStatus) ? null : dto.LeadStatus.Trim();
+    var statusError = LeadStatuses.ValidateManualChange(
+        lead.IsConverted, lead.LeadStatus, requestedStatus,
+        assignmentChanging: oldAssignedEmployeeId != dto.AssignedEmployeeId);
+    if (statusError != null)
+        return (false, statusError);
+    dto.LeadStatus = requestedStatus;
 
     var hasContactAction = false;
 
@@ -707,8 +763,14 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
     public async Task<(bool Success, string Message, int PartyId, int OpportunityId)>
         ConvertLeadToClientAsync(LeadConvertDto dto, string userName)
     {
+        if (!Allowed(CrmSecurity.CanEditLeads))
+            return (false, CrmSecurity.DeniedMessage, 0, 0);
+
         var lead = await _db.LeadsCRMs.FindAsync(dto.LeadId);
         if (lead == null) return (false, "Lead غير موجود", 0, 0);
+
+        if (!await OwnsLeadAsync(lead))
+            return (false, CrmSecurity.NotOwnedMessage, 0, 0);
 
         if (lead.IsConverted)
             return (false, "الـ Lead ده اتحول لعميل قبل كده", 0, 0);
@@ -725,8 +787,9 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
         if (string.IsNullOrWhiteSpace(lead.FullName) || string.IsNullOrWhiteSpace(lead.Phone))
             return (false, "بيانات الـ Lead ناقصة (الاسم أو الموبايل)", 0, 0);
 
-        var candidatePhones = new[] { lead.Phone?.Trim(), lead.Phone2?.Trim() }
-            .Where(p => !string.IsNullOrWhiteSpace(p))
+        // مطابقة العميل الموجود بكل صيغ الرقم التاريخية (+20/0020/0)
+        var candidatePhones = PhoneNormalizer.EgyptianVariants(lead.Phone)
+            .Concat(PhoneNormalizer.EgyptianVariants(lead.Phone2))
             .Distinct()
             .ToList();
 
@@ -802,8 +865,8 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
             var party = existingParty ?? new Party
             {
                 PartyName = lead.FullName.Trim(),
-                Phone = lead.Phone.Trim(),
-                Phone2 = lead.Phone2?.Trim(),
+                Phone = PhoneNormalizer.NormalizeEgyptianLocal(lead.Phone),
+                Phone2 = string.IsNullOrWhiteSpace(lead.Phone2) ? null : PhoneNormalizer.NormalizeEgyptianLocal(lead.Phone2),
                 Address = lead.Address?.Trim(),
                 PartyType = 1,
                 IsActive = true,
@@ -944,6 +1007,7 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
     // ═══════════════════════════════════════════════════════════
     public async Task<LeadsCrmStatsDto> GetStatsAsync(LeadsCrmFilterDto? filter = null)
 {
+    if (!Allowed(CrmSecurity.CanViewLeads)) return new LeadsCrmStatsDto();
     var today = DateTime.Today;
     var weekStart = today.AddDays(-(int)today.DayOfWeek);
     var monthStart = new DateTime(today.Year, today.Month, 1);
@@ -951,6 +1015,9 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
 
     // بناء الاستعلام مع الفلتر
     var query = _db.LeadsCRMs.AsNoTracking().AsQueryable();
+    var statsAccessFrom = _httpContext.GetCrmAccessFrom();
+    if (statsAccessFrom.HasValue)
+        query = query.Where(l => l.CreatedAt >= statsAccessFrom.Value);
 
     if (filter != null)
     {
@@ -1050,6 +1117,8 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
 public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFilterDto filter)
 {
     var result = new LeadsDashboardDataDto();
+    if (!Allowed(u => CrmSecurity.CanViewLeads(u) || LeadsCrmPermissions.CanViewDashboard(u)))
+        return result;
 
     try
     {
@@ -1109,13 +1178,11 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
                 .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName ?? "")
             : new Dictionary<int, string>();
 
-        const int closedDealStageId = 3;
-        var lostKeywords = new[] { "خسارة", "Lost", "غير مهتم", "Not Interested" };
-        var lostStageIds = await _db.SalesStages.AsNoTracking()
-            .Where(s => lostKeywords.Any(k => (s.StageNameAr ?? "").Contains(k) || (s.StageName ?? "").Contains(k)))
-            .Select(s => s.StageId)
-            .ToListAsync();
-        var lostIdSet = lostStageIds.ToHashSet();
+        // تعريف الفوز/الخسارة الموحّد (CrmStages) — لا كلمات ولا أرقام محلية هنا
+        const int closedDealStageId = CrmStages.WonStageId;
+        var allStages = await _db.SalesStages.AsNoTracking().ToListAsync();
+        var wonIdSet = CrmStages.WonStageIds(allStages);
+        var lostIdSet = CrmStages.LostStageIds(allStages);
 
         var trendFrom = filter.DateFrom ?? DateTime.Today.AddDays(-30);
         var trendTo = filter.DateTo ?? DateTime.Today;
@@ -1266,8 +1333,9 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
             .Distinct()
             .ToHashSet();
 
+        // فوز = مرحلة فوز بالتعريف الموحّد، أو فرصة لها فاتورة بيع/معاملة مرتبطة
         var wonDeals = allOppDetails
-            .Where(o => o.StageId == closedDealStageId || invoicedOppIds.Contains(o.OpportunityId) || o.TransactionId.HasValue)
+            .Where(o => wonIdSet.Contains(o.StageId) || invoicedOppIds.Contains(o.OpportunityId) || o.TransactionId.HasValue)
             .ToList();
 
         var marketingWonDeals = wonDeals
@@ -1312,7 +1380,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
         var closedDealExpectedValue = marketingWonDeals.Sum(o => o.ExpectedValue ?? 0m);
         var valueVariance = closedDealExpectedValue - closedDealValue;
 
-        var closeStageIds = lostIdSet.Concat(new[] { closedDealStageId }).ToHashSet();
+        var closeStageIds = lostIdSet.Concat(wonIdSet).ToHashSet();
         var closeInteractionDates = allOppIds.Any()
             ? await _db.CustomerInteractions.AsNoTracking()
                 .Where(ci => allOppIds.Contains(ci.OpportunityId)
@@ -1699,7 +1767,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
 
         var openStageOutcomeById = new Dictionary<int, string>();
         var openStagesInScope = opportunityStagesById.Values
-            .Where(s => s.StageId != closedDealStageId && !lostIdSet.Contains(s.StageId))
+            .Where(s => !wonIdSet.Contains(s.StageId) && !lostIdSet.Contains(s.StageId))
             .OrderBy(s => s.StageOrder)
             .ThenBy(s => s.StageId)
             .ToList();
@@ -2087,6 +2155,8 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
         LeadsDashboardFilterDto filter,
         string originKey)
     {
+        if (!Allowed(u => CrmSecurity.CanViewLeads(u) || LeadsCrmPermissions.CanViewDashboard(u)))
+            return new List<ShowroomVisitDetailDto>();
         if (originKey is not ("lead" or "direct"))
             return new List<ShowroomVisitDetailDto>();
 
@@ -2224,6 +2294,8 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
         LeadsDashboardFilterDto filter,
         int? sourceId)
     {
+        if (!Allowed(u => CrmSecurity.CanViewLeads(u) || LeadsCrmPermissions.CanViewDashboard(u)))
+            return new List<ShowroomVisitDetailDto>();
         var leadOriginOpportunityIds = await _db.LeadsCRMs
             .AsNoTracking()
             .Where(l => l.ConvertedOpportunityId.HasValue)
@@ -2285,6 +2357,9 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
     // ═══════════════════════════════════════════════════════════
     public async Task<(bool Success, string Message, int LeadId)> CreateLeadAsync(LeadsCrmCreateDto dto, string userName)
     {
+        if (!Allowed(CrmSecurity.CanCreateLead))
+            return (false, CrmSecurity.DeniedMessage, 0);
+
         if (string.IsNullOrWhiteSpace(dto.FullName))
             return (false, "اسم العميل مطلوب", 0);
 
@@ -2297,13 +2372,19 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
         if (!dto.NextFollowUpDate.HasValue)
             return (false, "تاريخ المتابعة مطلوب", 0);
 
-        var phone = dto.Phone.Trim();
+        // تطبيع الرقم للصيغة المحلية الموحدة 01xxxxxxxxx قبل الحفظ والمقارنة
+        var phone = PhoneNormalizer.NormalizeEgyptianLocal(dto.Phone);
+        var phone2 = string.IsNullOrWhiteSpace(dto.Phone2)
+            ? null : PhoneNormalizer.NormalizeEgyptianLocal(dto.Phone2);
+        if (phone.Length == 0)
+            return (false, "رقم الهاتف غير صالح", 0);
+        if (phone2 != null && phone2 == phone)
+            return (false, "رقم الهاتف الثاني هو نفسه الرقم الأساسي", 0);
 
-        // التحقق من التكرار بناءً على رقم الهاتف
-        var existingPhone = await _db.LeadsCRMs
-            .AnyAsync(l => l.Phone == phone);
-        if (existingPhone)
-            return (false, "رقم الهاتف موجود بالفعل في الـ Leads", 0);
+        // حارس التكرار: الرقمان معًا ضد الـ Leads والعملاء، بكل صيغ الرقم
+        var duplicateMessage = await LeadPhoneDuplicateGuard.FindDuplicateMessageAsync(_db, phone, phone2);
+        if (duplicateMessage != null)
+            return (false, duplicateMessage, 0);
 
         var source = await _db.ContactSources.AsNoTracking()
             .FirstOrDefaultAsync(s => s.SourceId == dto.SourceId.Value && s.IsActive);
@@ -2330,7 +2411,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
             {
                 FullName = dto.FullName.Trim(),
                 Phone = phone,
-                Phone2 = dto.Phone2?.Trim(),
+                Phone2 = phone2,
                 Email = dto.Email?.Trim(),
                 City = dto.City?.Trim(),
                 Area = dto.Area?.Trim(),
@@ -2434,8 +2515,14 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
     // ═══════════════════════════════════════════════════════════
     public async Task<(bool Success, string Message)> DeleteLeadAsync(int leadId, string userName)
     {
+        if (!Allowed(CrmSecurity.CanDeleteLeads))
+            return (false, CrmSecurity.DeniedMessage);
+
         var lead = await _db.LeadsCRMs.FindAsync(leadId);
         if (lead == null) return (false, "Lead غير موجود");
+
+        if (!await OwnsLeadAsync(lead))
+            return (false, CrmSecurity.NotOwnedMessage);
 
         if (lead.IsConverted)
             return (false, "لا يمكن حذف Lead تم تحويله لعميل");
@@ -2454,6 +2541,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
     // ═══════════════════════════════════════════════════════════
     public async Task<List<Employee>> GetEmployeesAsync()
     {
+        if (!Allowed(_ => true)) return new List<Employee>();
         return await _db.Employees
             .Where(e => e.Status == "نشط" || e.Status == "Active")
             .OrderBy(e => e.FullName)
@@ -2461,6 +2549,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
     }
     public async Task<List<Employee>> GetAssignableEmployeesAsync()
 {
+    if (!Allowed(_ => true)) return new List<Employee>();
     var allowedDepartments = new[]
     {
         "المبيعات",
@@ -2572,7 +2661,7 @@ public async Task<LeadsDashboardDataDto> GetDashboardDataAsync(LeadsDashboardFil
         return "مهتم";
     }
 
-    private static bool IsExitStageId(int stageId) => stageId == 4 || stageId == 5;
+    private static bool IsExitStageId(int stageId) => CrmStages.IsExitStage(stageId);
 
     private static LeadJourneyTreeNodeDto CreateLeadJourneyNode(
         string id,

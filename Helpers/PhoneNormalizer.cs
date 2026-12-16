@@ -42,9 +42,69 @@ public static class PhoneNormalizer
         var sb = new System.Text.StringBuilder();
         foreach (var c in raw)
         {
-            if (char.IsDigit(c)) sb.Append(c);
+            // أرقام عربية مشرقية (٠-٩) وفارسية (۰-۹) → أرقام لاتينية
+            if (c >= '٠' && c <= '٩') sb.Append((char)('0' + (c - '٠')));
+            else if (c >= '۰' && c <= '۹') sb.Append((char)('0' + (c - '۰')));
+            else if (c >= '0' && c <= '9') sb.Append(c);
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// الصيغة المحلية الموحّدة للتخزين والمقارنة (CRM): الرقم المصري بصيغة 01xxxxxxxxx.
+    /// يقبل: +20 / 0020 / 20 / 0 / بدون صفر، بمسافات أو شرط أو أرقام عربية، وبادئة Meta ‏(p:)‎.
+    /// رقم غير مصري أو غير مكتمل: يُرجع أرقامه فقط كما هي بعد التنظيف.
+    /// مثال: ‏+20 100-123-4567 ← 01001234567.
+    /// </summary>
+    public static string NormalizeEgyptianLocal(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var cleaned = raw.Trim();
+        if (cleaned.StartsWith("p:", StringComparison.OrdinalIgnoreCase))
+            cleaned = cleaned.Substring(2);
+
+        var digits = CleanDigits(cleaned);
+        if (digits.Length == 0) return "";
+
+        // دولي بـ 00: 0020 + 1xxxxxxxxx (أو 0020 + 01xxxxxxxxx)
+        if (digits.StartsWith("0020"))
+        {
+            var rest = digits.Substring(4);
+            if (rest.StartsWith("0")) rest = rest.Substring(1);
+            return "0" + rest;
+        }
+        // دولي بدون +: 20 + 1xxxxxxxxx (12 رقمًا) أو 20 + 01xxxxxxxxx (13 رقمًا)
+        if (digits.StartsWith("20") && digits.Length == 12)
+            return "0" + digits.Substring(2);
+        if (digits.StartsWith("20") && digits.Length == 13 && digits[2] == '0')
+            return digits.Substring(2);
+        // محلي بدون صفر: 1xxxxxxxxx
+        if (digits.Length == 10 && digits[0] == '1')
+            return "0" + digits;
+        return digits;
+    }
+
+    /// <summary>
+    /// كل الصيغ التي قد يكون الرقم مخزّنًا بها تاريخيًا، لفحص التكرار ضد بيانات قديمة
+    /// لم تُطبَّع بعد (الاستيراد القديم كان يخزّن +201xxxxxxxxx مثلًا).
+    /// </summary>
+    public static List<string> EgyptianVariants(string? raw)
+    {
+        var normalized = NormalizeEgyptianLocal(raw);
+        var variants = new HashSet<string>();
+        if (normalized.Length == 0) return variants.ToList();
+        variants.Add(normalized);
+        // موبايل مصري: 01 + 9 أرقام
+        if (normalized.Length == 11 && normalized.StartsWith("01"))
+        {
+            var withoutZero = normalized.Substring(1); // 1xxxxxxxxx
+            variants.Add(withoutZero);
+            variants.Add("20" + withoutZero);
+            variants.Add("+20" + withoutZero);
+            variants.Add("0020" + withoutZero);
+            variants.Add("+2" + normalized); // صيغة الاستيراد القديمة حرفيًا
+        }
+        return variants.ToList();
     }
 
     /// <summary>

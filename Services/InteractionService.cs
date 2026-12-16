@@ -14,9 +14,17 @@ public class InteractionService : IInteractionService
     public InteractionService(IDbContextFactory<db24804Context> dbFactory, IHttpContextAccessor http, RecoveryService recovery)
     { _dbFactory = dbFactory; _http = http; _recovery = recovery; }
 
-    public async Task<PagedResult<InteractionListDto>> GetInteractionsAsync(InteractionFilterDto filter)
+    // 🔐 CRM Security: بوابات صلاحية + ملكية داخل الخدمة.
+    private System.Security.Claims.ClaimsPrincipal? CurrentUser => _http?.HttpContext?.User;
+    private bool Allowed(Func<System.Security.Claims.ClaimsPrincipal, bool> rule)
+        => CrmSecurity.Allowed(CurrentUser, rule);
+
+    /// <summary>
+    /// الاستعلام المصفى المشترك بين القائمة والمؤشرات والتصدير — تعريف واحد لكل مرشح،
+    /// فلا يختلف رقم البطاقة عن نتيجة النقر عليها.
+    /// </summary>
+    private async Task<IQueryable<VwCustomerInteraction>> BuildFilteredQueryAsync(db24804Context db, InteractionFilterDto filter)
     {
-        await using var db = await _dbFactory.CreateDbContextAsync();
         var crmAccess = _http.GetCrmAccessFrom();
         var query = db.VwCustomerInteractions.AsNoTracking().AsQueryable();
 
@@ -57,7 +65,13 @@ public class InteractionService : IInteractionService
             query = query.Where(i => i.OpportunityId == filter.OpportunityId.Value);
         if (filter.EmployeeId.HasValue)
             query = query.Where(i => i.EmployeeId == filter.EmployeeId.Value);
-        if (filter.SourceId.HasValue)
+        // مجموعة مصادر مدمجة العرض (Facebook/فيسبوك مثلًا) تتقدم على المصدر المفرد
+        if (filter.SourceIds is { Count: > 0 })
+        {
+            var sourceIds = filter.SourceIds;
+            query = query.Where(i => i.SourceId.HasValue && sourceIds.Contains(i.SourceId.Value));
+        }
+        else if (filter.SourceId.HasValue)
             query = query.Where(i => i.SourceId == filter.SourceId.Value);
         if (filter.AdTypeId.HasValue)
             query = query.Where(i => i.AdTypeId == filter.AdTypeId.Value);
@@ -68,32 +82,75 @@ public class InteractionService : IInteractionService
         if (filter.StageAfterId.HasValue)
             query = query.Where(i => i.StageAfterId == filter.StageAfterId.Value);
         if (filter.StageChangesOnly == true)
-            query = query.Where(i => i.StageBeforeId != i.StageAfterId);
+            // تغيير مرحلة = مرحلتان معروفتان ومختلفتان (غياب «قبل» في أول تواصل ليس تغييرًا)
+            query = query.Where(i => i.StageBeforeId.HasValue && i.StageAfterId.HasValue
+                && i.StageBeforeId.Value != i.StageAfterId.Value);
         if (filter.NoFollowUpOnly == true)
             query = query.Where(i => !i.NextFollowUpDate.HasValue);
+        if (filter.FutureOnly == true)
+        {
+            var now = DateTime.Now;
+            query = query.Where(i => i.InteractionDate > now);
+        }
         if (filter.PartyId.HasValue)
             query = query.Where(i => i.PartyId == filter.PartyId.Value);
         if (filter.DateFrom.HasValue)
-            query = query.Where(i => i.InteractionDate >= filter.DateFrom.Value);
+            query = query.Where(i => i.InteractionDate >= filter.DateFrom.Value.Date);
         if (filter.DateTo.HasValue)
-            query = query.Where(i => i.InteractionDate <= filter.DateTo.Value.Date.AddDays(1).AddTicks(-1));
+            query = query.Where(i => i.InteractionDate < filter.DateTo.Value.Date.AddDays(1));
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
-            var s = filter.SearchText.Trim();
-            // بحث عربي ذكي سيتم في الذاكرة بعد الجلب الأولي لتجنب مشاكل SQL Collation
+            // بحث حر جزئي: الاسم أو الهاتف أو محتوى التواصل، مع توحيد صور الحروف العربية
+            // (أ/إ/آ→ا، ة→ه، ى→ي) والأرقام العربية، فيطابق «احمد» اسم «أحمد».
+            var term = NormalizeArabicText(filter.SearchText.Trim());
+            var digits = NormalizePhoneDigits(filter.SearchText);
+            var hasDigits = digits.Length >= 3;
             query = query.Where(i =>
-                (i.ClientName != null && i.ClientName.Contains(s)) ||
-                (i.Phone != null && i.Phone.Contains(s)) ||
-                (i.AllPhones != null && i.AllPhones.Contains(s)) ||
-                (i.Summary != null && i.Summary.Contains(s)) ||
-                (i.Notes != null && i.Notes.Contains(s)));
+                (i.ClientName != null && i.ClientName.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
+                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
+                (i.Summary != null && i.Summary.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
+                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
+                (i.Notes != null && i.Notes.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
+                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
+                (hasDigits && i.Phone != null && i.Phone.Replace(" ", "").Replace("-", "").Contains(digits)) ||
+                (hasDigits && i.AllPhones != null && i.AllPhones.Replace(" ", "").Replace("-", "").Contains(digits)));
         }
+
+        return query;
+    }
+
+    private static string NormalizeArabicText(string value) => value
+        .Replace('أ', 'ا').Replace('إ', 'ا').Replace('آ', 'ا').Replace('ٱ', 'ا')
+        .Replace('ة', 'ه').Replace('ى', 'ي').Replace('ئ', 'ي');
+
+    /// <summary>أرقام الهاتف فقط: توحيد الأرقام العربية المشرقية وحذف المسافات والفواصل.</summary>
+    private static string NormalizePhoneDigits(string value)
+    {
+        var chars = new List<char>(value.Length);
+        foreach (var c in value)
+        {
+            if (c >= '0' && c <= '9') chars.Add(c);
+            else if (c >= '٠' && c <= '٩') chars.Add((char)('0' + (c - '٠')));
+        }
+        return new string(chars.ToArray());
+    }
+
+    public async Task<PagedResult<InteractionListDto>> GetInteractionsAsync(InteractionFilterDto filter)
+    {
+        if (!Allowed(u => CrmSecurity.CanViewInteractionsLog(u)))
+            return new PagedResult<InteractionListDto> { Items = new(), TotalCount = 0, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query = await BuildFilteredQueryAsync(db, filter);
 
         var total = await query.CountAsync();
 
+        // التواصلات المؤرخة في المستقبل لا تتصدر السجل: تظهر موسومة في آخر الترتيب
+        var now = DateTime.Now;
         query = filter.SortDescending
-            ? query.OrderByDescending(i => i.InteractionDate).ThenByDescending(i => i.InteractionId)
-            : query.OrderBy(i => i.InteractionDate).ThenBy(i => i.InteractionId);
+            ? query.OrderBy(i => i.InteractionDate > now ? 1 : 0)
+                .ThenByDescending(i => i.InteractionDate).ThenByDescending(i => i.InteractionId)
+            : query.OrderBy(i => i.InteractionDate > now ? 1 : 0)
+                .ThenBy(i => i.InteractionDate).ThenBy(i => i.InteractionId);
 
         var items = await query.Skip((filter.PageNumber - 1) * filter.PageSize).Take(filter.PageSize)
             .Select(i => new InteractionListDto
@@ -104,8 +161,8 @@ public class InteractionService : IInteractionService
                 SourceId = i.SourceId, SourceName = i.SourceName, SourceIcon = i.SourceIcon,
                 StatusId = i.StatusId, StatusName = i.StatusName, StatusNameAr = i.StatusNameAr,
                 InteractionDate = i.InteractionDate, InteractionTime = i.InteractionTime,
-                Summary = i.Summary, 
-                StageBeforeId = i.StageBeforeId, StageBeforeName = i.StageBeforeName, 
+                Summary = i.Summary,
+                StageBeforeId = i.StageBeforeId, StageBeforeName = i.StageBeforeName,
                 StageBeforeNameAr = i.StageBeforeNameAr, StageBeforeColor = i.StageBeforeColor,
                 StageAfterId = i.StageAfterId, StageAfterName = i.StageAfterName,
                 StageAfterNameAr = i.StageAfterNameAr, StageAfterColor = i.StageAfterColor,
@@ -117,8 +174,40 @@ public class InteractionService : IInteractionService
         return new PagedResult<InteractionListDto> { Items = items, TotalCount = total, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
     }
 
+    /// <summary>
+    /// مؤشرات على كامل المجموعة المصفاة خادميًا، بالتعريفات نفسها للمرشحات:
+    /// اليوم [اليوم، غدًا)، الأسبوع منذ 7 أيام حتى نهاية اليوم (بلا مستقبل)،
+    /// تغيير مرحلة مرحلتان معروفتان مختلفتان، بدون متابعة لا تاريخ متابعة قادم.
+    /// </summary>
+    public async Task<InteractionStatsDto> GetInteractionStatsAsync(InteractionFilterDto filter)
+    {
+        if (!Allowed(u => CrmSecurity.CanViewInteractionsLog(u)))
+            return new InteractionStatsDto();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var query = await BuildFilteredQueryAsync(db, filter);
+
+        var today = DateTime.Today;
+        var tomorrow = today.AddDays(1);
+        var weekStart = today.AddDays(-7);
+        var now = DateTime.Now;
+
+        return new InteractionStatsDto
+        {
+            TotalInteractions = await query.CountAsync(),
+            TodayCount = await query.CountAsync(i => i.InteractionDate >= today && i.InteractionDate < tomorrow),
+            WeekCount = await query.CountAsync(i => i.InteractionDate >= weekStart && i.InteractionDate < tomorrow),
+            StageChanges = await query.CountAsync(i => i.StageBeforeId.HasValue && i.StageAfterId.HasValue
+                && i.StageBeforeId.Value != i.StageAfterId.Value),
+            NoFollowUp = await query.CountAsync(i => !i.NextFollowUpDate.HasValue),
+            UniqueClients = await query.Select(i => i.PartyId).Distinct().CountAsync(),
+            FutureCount = await query.CountAsync(i => i.InteractionDate > now)
+        };
+    }
+
     public async Task<List<InteractionListDto>> GetByOpportunityAsync(int opportunityId)
     {
+        if (!Allowed(u => CrmSecurity.CanViewOpportunities(u) || u.HasClaim("Permission", "frm_PartiesList:View")))
+            return new List<InteractionListDto>();
         await using var db = await _dbFactory.CreateDbContextAsync();
         return await db.VwCustomerInteractions.AsNoTracking()
             .Where(i => i.OpportunityId == opportunityId)
@@ -145,7 +234,8 @@ public class InteractionService : IInteractionService
         if (!isB2bParty) return true;
 
         var user = _http?.HttpContext?.User;
-        if (B2bCrmPermissions.CanManage(user)) return true;                 // المدراء/المختص
+        if (user?.Identity?.IsAuthenticated != true) return true;            // نداء داخلي
+        if (B2bCrmPermissions.CanViewAll(user)) return true;                  // المدراء
         if (B2bCrmPermissions.IsB2bSpecialist(user))                          // المختص: فرصه فقط
         {
             var emp = await B2bViewScope.ResolveEmployeeIdAsync(db, user);
@@ -156,11 +246,22 @@ public class InteractionService : IInteractionService
 
     public async Task<(bool Success, string Message)> AddQuickAsync(QuickInteractionDto dto, string userName)
     {
+        if (!Allowed(CrmSecurity.CanEditOpportunities))
+            return (false, CrmSecurity.DeniedMessage);
         await using var db = await _dbFactory.CreateDbContextAsync();
         try
         {
             var opp = await db.SalesOpportunities.FindAsync(dto.OpportunityId);
             if (opp == null) return (false, "الفرصة غير موجودة");
+
+            // 🔐 ملكية: غير المدير يسجّل على فرصه أو غير المسندة فقط.
+            var actor = CurrentUser;
+            if (!CrmSecurity.IsTrustedInternal(actor) && !CrmSecurity.IsOpportunityManager(actor!))
+            {
+                var myEmp = await B2bViewScope.ResolveEmployeeIdAsync(db, actor);
+                if (!CrmSecurity.OwnsRecord(actor!, opp.EmployeeId, opp.CreatedBy, myEmp))
+                    return (false, CrmSecurity.NotOwnedMessage);
+            }
 
             if (!await CanWriteOnB2bOpportunityAsync(db, opp))
                 return (false, "لا يمكنك تسجيل تواصل على ملف B2B — تحتاج صلاحية B2B.");
@@ -168,9 +269,14 @@ public class InteractionService : IInteractionService
             if (!dto.SourceId.HasValue)
                 return (false, "برجاء تحديد طريقة / مصدر التواصل أولاً");
 
+            // لا تواصل بتاريخ مستقبلي: التواصل حدث وقع فعلًا
+            if (dto.InteractionDate.HasValue && dto.InteractionDate.Value > DateTime.Now.AddMinutes(5))
+                return (false, "لا يمكن تسجيل تواصل بتاريخ مستقبلي — اختر تاريخًا اليوم أو قبله.");
+
             var oldStageId = opp.StageId;
             var newStageId = dto.StageAfterId ?? oldStageId;
             var now = DateTime.Now;
+            var interactionDate = dto.InteractionDate ?? now;
             OpportunityClosureApprovalRequest? approvedClosureRequest = null;
 
             if ((newStageId == 4 || newStageId == 5) && !CanDirectCloseOpportunities())
@@ -206,7 +312,7 @@ public class InteractionService : IInteractionService
                 StageAfterId = dto.StageAfterId ?? oldStageId,
                 NextFollowUpDate = dto.NextFollowUpDate,
                 Notes = dto.Notes,
-                InteractionDate = now,
+                InteractionDate = interactionDate,
                 CreatedBy = userName,
                 CreatedAt = now
             };
@@ -293,7 +399,8 @@ public class InteractionService : IInteractionService
             if (!string.IsNullOrWhiteSpace(dto.Notes))
                 opp.Guidance = dto.Notes;
 
-            opp.LastContactDate = now;
+            if (!opp.LastContactDate.HasValue || interactionDate > opp.LastContactDate.Value)
+                opp.LastContactDate = interactionDate;
             opp.LastUpdatedBy = userName;
             opp.LastUpdatedAt = now;
 
@@ -305,7 +412,8 @@ public class InteractionService : IInteractionService
 
             // Update party
             var party = await db.Parties.FindAsync(dto.PartyId);
-            if (party != null) party.LastContactDate = now;
+            if (party != null && (!party.LastContactDate.HasValue || interactionDate > party.LastContactDate.Value))
+                party.LastContactDate = interactionDate;
 
             await db.SaveChangesAsync();
 

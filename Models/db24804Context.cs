@@ -444,6 +444,9 @@ public virtual DbSet<AttendanceManual>  AttendanceManuals  { get; set; }
             entity.Property(e => e.CreatedBy).HasMaxLength(50);
             entity.Property(e => e.Escalated).HasDefaultValue(false);
             entity.Property(e => e.EscalatedDate).HasColumnType("datetime");
+            // CRM خطوة ٤: مهلة التصعيد — Database/CrmStep4ComplaintSla.sql يُشغَّل قبل نشر هذا الكود
+            entity.Property(e => e.EscalatedAt).HasColumnType("datetime");
+            entity.Property(e => e.EscalationDueAt).HasColumnType("datetime");
             entity.Property(e => e.EscalatedTo).HasMaxLength(100);
             entity.Property(e => e.EscalationReason).HasMaxLength(500);
             entity.Property(e => e.IsActive).HasDefaultValue(true);

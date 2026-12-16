@@ -56,6 +56,20 @@ builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = 429; // Too Many Requests
     
+    // 🔐 قاعدة استيراد الليدز: 120 طلبًا كل دقيقة لكل IP
+    // (سكربت Google Sheets قد يرسل دفعات متتالية؛ السقف يمنع الإغراق لا الاستخدام الطبيعي)
+    options.AddPolicy("lead-import", httpContext =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 120,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+
     // قاعدة الـ Login: 5 محاولات كل دقيقة لكل IP
     options.AddPolicy("login", httpContext =>
         RateLimitPartition.GetFixedWindowLimiter(
@@ -183,6 +197,7 @@ builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
 builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
+builder.Services.AddHostedService<CrmFollowUpReminderService>(); // ⏰ تذكير متابعات CRM (Leads + فرص) المستحقة/المتأخرة + تصعيد لمدير المبيعات بعد ٣ أيام
 builder.Services.AddSingleton<NotificationPushQueue>();
 builder.Services.AddHostedService<NotificationPushWorker>(); // 📲 إرسال إشعارات الهاتف في الخلفية بدل مسار طلب المستخدم
 builder.Services.AddScoped<ZakiUsageReportService>();

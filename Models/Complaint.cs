@@ -19,6 +19,9 @@ public partial class Complaint
     public DateTime? SolvedDate         { get; set; }
     public bool?     Escalated          { get; set; }
     public DateTime? EscalatedDate      { get; set; }
+    // ── مهلة التصعيد SLA (CRM خطوة ٤ — Database/CrmStep4ComplaintSla.sql يُشغَّل أولًا) ──
+    public DateTime? EscalatedAt        { get; set; }   // وقت التصعيد (مرآة EscalatedDate)
+    public DateTime? EscalationDueAt    { get; set; }   // آخر موعد لمعالجة التصعيد (افتراضي +يومان)
     public string?   EscalatedTo        { get; set; }
     public byte?     SatisfactionLevel  { get; set; }
     public string?   CreatedBy          { get; set; }

@@ -15,11 +15,23 @@ public class OpportunityService : IOpportunityService
     private readonly NotificationService _notify;
     private readonly RecoveryService _recovery;
 
-    private static readonly HashSet<string> WonKeywords  = new() { "تم البيع", "بيع", "Closed Deal" };
-    private static readonly HashSet<string> LostKeywords = new() { "خسارة", "Lost", "غير مهتم", "Not Interested" };
+    // تعريف الفوز/الخسارة/التأخير موحّد في CrmStages (خطوة CRM 3).
 
     public OpportunityService(db24804Context db, IHttpContextAccessor http, ILogger<OpportunityService> logger, NotificationService notify, RecoveryService recovery)
     { _db = db; _http = http; _logger = logger; _notify = notify; _recovery = recovery; }
+
+    // 🔐 CRM Security: بوابات صلاحية + ملكية داخل الخدمة (لا في الأزرار فقط).
+    private ClaimsPrincipal? CurrentUser => _http?.HttpContext?.User;
+    private bool Allowed(Func<ClaimsPrincipal, bool> rule)
+        => CrmSecurity.Allowed(CurrentUser, rule);
+    private async Task<bool> OwnsOpportunityAsync(int? employeeId, string? createdBy)
+    {
+        var user = CurrentUser;
+        if (CrmSecurity.IsTrustedInternal(user)) return true;
+        if (CrmSecurity.IsOpportunityManager(user!)) return true;
+        var myEmp = await ResolveOwnEmployeeIdAsync(user!.Identity?.Name);
+        return CrmSecurity.OwnsRecord(user, employeeId, createdBy, myEmp);
+    }
 
     // ═══════════════════════════════════════════════════════════════
     // 🏢 B2B Scope — نطاق عزل موديول B2B داخل خدمة الفرص المشتركة.
@@ -106,6 +118,8 @@ public class OpportunityService : IOpportunityService
     // ════════════════════ LIST ════════════════════
     public async Task<PagedResult<OpportunityListDto>> GetOpportunitiesAsync(OpportunityFilterDto filter)
     {
+        if (!Allowed(CrmSecurity.CanViewOpportunities))
+            return new PagedResult<OpportunityListDto> { Items = new(), TotalCount = 0, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
         var crmAccess = _http.GetCrmAccessFrom();
         var query = _db.VwSalesOpportunities.AsNoTracking().AsQueryable();
         if (crmAccess.HasValue) query = query.Where(o => o.CreatedAt >= crmAccess.Value);
@@ -129,6 +143,8 @@ public class OpportunityService : IOpportunityService
     // ════════════════════ KANBAN BOARD ════════════════════
     public async Task<KanbanBoardDto> GetKanbanBoardAsync(OpportunityFilterDto filter)
     {
+        if (!Allowed(CrmSecurity.CanViewOpportunities))
+            return new KanbanBoardDto { Columns = new() };
         var crmAccess = _http.GetCrmAccessFrom();
         var stages = await _db.SalesStages.AsNoTracking().Where(s => s.IsActive).OrderBy(s => s.StageOrder).ToListAsync();
         var query = _db.SalesOpportunities.AsNoTracking().Where(o => o.IsActive);
@@ -152,16 +168,22 @@ public class OpportunityService : IOpportunityService
         var icDict = oppIds.Any() ? (await _db.CustomerInteractions.AsNoTracking().Where(ci => oppIds.Contains(ci.OpportunityId)).GroupBy(ci => ci.OpportunityId).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).ToDictionary(x => x.Key, x => x.Count) : new();
         var tcDict = oppIds.Any() ? (await _db.CrmTasks.AsNoTracking().Where(t => t.OpportunityId != null && oppIds.Contains(t.OpportunityId.Value)).GroupBy(t => t.OpportunityId!.Value).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).ToDictionary(x => x.Key, x => x.Count) : new();
         var today = DateTime.Today;
-        return new KanbanBoardDto { Columns = stages.Select(s => { var cards = opps.Where(o => o.StageId == s.StageId).Select(o => { parties.TryGetValue(o.PartyId, out var p); emps.TryGetValue(o.EmployeeId ?? 0, out var en); srcs.TryGetValue(o.SourceId ?? 0, out var sn); return new KanbanCardDto { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = p.PartyName ?? "—", Phone = p.Phone, ExpectedValue = o.ExpectedValue, EmployeeId = o.EmployeeId, EmployeeName = en, InterestedProduct = o.InterestedProduct, SourceId = o.SourceId, SourceName = sn, NextFollowUpDate = o.NextFollowUpDate, StageId = s.StageId, InteractionsCount = icDict.TryGetValue(o.OpportunityId, out var ic) ? ic : 0, TasksCount = tcDict.TryGetValue(o.OpportunityId, out var tc) ? tc : 0, CreatedAt = o.CreatedAt, ClosedAt = o.ClosedAt, LifecycleDays = CalculateLifecycleDays(o.CreatedAt, o.ClosedAt), IsOverdue = o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today }; }).ToList(); return new KanbanColumnDto { StageId = s.StageId, StageName = s.StageName ?? "", StageNameAr = s.StageNameAr ?? s.StageName ?? "", StageColor = s.StageColor ?? "#94a3b8", StageOrder = s.StageOrder, Count = cards.Count, Value = cards.Sum(c => c.ExpectedValue ?? 0), Cards = cards }; }).ToList() };
+        return new KanbanBoardDto { Columns = stages.Select(s => { var cards = opps.Where(o => o.StageId == s.StageId).Select(o => { parties.TryGetValue(o.PartyId, out var p); emps.TryGetValue(o.EmployeeId ?? 0, out var en); srcs.TryGetValue(o.SourceId ?? 0, out var sn); return new KanbanCardDto { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = p.PartyName ?? "—", Phone = p.Phone, ExpectedValue = o.ExpectedValue, EmployeeId = o.EmployeeId, EmployeeName = en, InterestedProduct = o.InterestedProduct, SourceId = o.SourceId, SourceName = sn, NextFollowUpDate = o.NextFollowUpDate, StageId = s.StageId, InteractionsCount = icDict.TryGetValue(o.OpportunityId, out var ic) ? ic : 0, TasksCount = tcDict.TryGetValue(o.OpportunityId, out var tc) ? tc : 0, CreatedAt = o.CreatedAt, ClosedAt = o.ClosedAt, LifecycleDays = CalculateLifecycleDays(o.CreatedAt, o.ClosedAt), IsOverdue = CrmStages.IsOverdueFollowUp(o.NextFollowUpDate, today) }; }).ToList(); return new KanbanColumnDto { StageId = s.StageId, StageName = s.StageName ?? "", StageNameAr = s.StageNameAr ?? s.StageName ?? "", StageColor = s.StageColor ?? "#94a3b8", StageOrder = s.StageOrder, Count = cards.Count, Value = cards.Sum(c => c.ExpectedValue ?? 0), Cards = cards }; }).ToList() };
     }
 
     // ════════════════════ MOVE STAGE ════════════════════
     public async Task<(bool Success, string Message)> MoveStageAsync(int opportunityId, int newStageId, string userName)
 {
+    if (!Allowed(CrmSecurity.CanEditOpportunities))
+        return (false, CrmSecurity.DeniedMessage);
     try
     {
         var opp = await _db.SalesOpportunities.FindAsync(opportunityId);
         if (opp == null) return (false, "الفرصة غير موجودة");
+        if (!await CanAccessOpportunityAsync(opp.PartyId, opp.EmployeeId))
+            return (false, CrmSecurity.DeniedMessage);
+        if (!await OwnsOpportunityAsync(opp.EmployeeId, opp.CreatedBy))
+            return (false, CrmSecurity.NotOwnedMessage);
 
         if (IsExitStageId(newStageId) && !CanDirectCloseOpportunities())
             return (false, "تحويل الفرصة إلى خسارة أو غير مهتم يحتاج طلب موافقة من مدير المبيعات من داخل شاشة الفرصة.");
@@ -174,7 +196,7 @@ public class OpportunityService : IOpportunityService
         ApplyClosureState(opp, oldStageId, newStageId, userName, now);
 
         var stages = await _db.SalesStages.AsNoTracking().ToListAsync();
-        var wonIds = stages.Where(s => WonKeywords.Any(k => (s.StageNameAr ?? "").Contains(k) || (s.StageName ?? "").Contains(k))).Select(s => s.StageId).ToHashSet();
+        var wonIds = CrmStages.WonStageIds(stages);
 
         // لو المرحلة الجديدة رابحة → املأ القيمة الفعلية
         if (wonIds.Contains(newStageId) && opp.ActualValue == null)
@@ -211,6 +233,7 @@ public class OpportunityService : IOpportunityService
     // ════════════════════ GET FOR EDIT ════════════════════
     public async Task<OpportunityFormDto?> GetOpportunityForEditAsync(int opportunityId)
 {
+    if (!Allowed(CrmSecurity.CanEditOpportunities)) return null;
     var opp = await _db.SalesOpportunities.AsNoTracking().FirstOrDefaultAsync(o => o.OpportunityId == opportunityId);
     if (opp == null) return null;
 
@@ -252,6 +275,8 @@ public class OpportunityService : IOpportunityService
     // ════════════════════ GET OPPORTUNITY DETAIL ════════════════════
     public async Task<OpportunityListDto?> GetOpportunityDetailAsync(int opportunityId)
 {
+    if (!Allowed(u => CrmSecurity.CanViewOpportunities(u) || u.HasClaim("Permission", "frm_PartiesList:View")))
+        return null;
     var opp = await _db.VwSalesOpportunities
         .AsNoTracking()
         .FirstOrDefaultAsync(o => o.OpportunityId == opportunityId);
@@ -302,6 +327,7 @@ public class OpportunityService : IOpportunityService
     // ✅ الكود المعدل
 public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter)
 {
+    if (!Allowed(CrmSecurity.CanViewOpportunities)) return new OpportunityStatsDto();
     try
     {
         // ═══ 1. CRM Access Date ═══
@@ -312,20 +338,8 @@ public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter
             .Where(s => s.IsActive)
             .ToListAsync();
 
-        var wonIds = stages
-            .Where(s => WonKeywords.Any(k => 
-                (s.StageNameAr ?? "").Contains(k) || 
-                (s.StageName ?? "").Contains(k)))
-            .Select(s => s.StageId)
-            .ToHashSet();
-
-        var lostIds = stages
-            .Where(s => LostKeywords.Any(k => 
-                (s.StageNameAr ?? "").Contains(k) || 
-                (s.StageName ?? "").Contains(k)))
-            .Select(s => s.StageId)
-            .ToHashSet();
-        lostIds.ExceptWith(wonIds);
+        var wonIds = CrmStages.WonStageIds(stages);
+        var lostIds = CrmStages.LostStageIds(stages);
 
         // ═══ 2. Base Query مع كل الفلاتر ═══
         var q = _db.SalesOpportunities
@@ -361,7 +375,7 @@ public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter
                 Won = g.Count(o => wonIds.Contains(o.StageId)),
                 Lost = g.Count(o => lostIds.Contains(o.StageId)),
                 PipelineValue = g.Sum(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
-                ActualValue = g.Sum(o => wonIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
+                ActualValue = g.Sum(o => wonIds.Contains(o.StageId) ? (o.ActualValue ?? o.ExpectedValue ?? 0) : 0),
                 OverdueFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today),
                 TodayFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow)
             })
@@ -426,6 +440,22 @@ if (f.DateTo.HasValue)
     // ════════════════════ SAVE ════════════════════
     public async Task<(bool Success, string Message, int OpportunityId)> SaveOpportunityAsync(OpportunityFormDto dto, string userName)
     {
+        if (!Allowed(dto.OpportunityId > 0 ? CrmSecurity.CanEditOpportunities : CrmSecurity.CanCreateOpportunity))
+            return (false, CrmSecurity.DeniedMessage, 0);
+        if (dto.OpportunityId > 0)
+        {
+            var existing = await _db.SalesOpportunities.AsNoTracking()
+                .Where(o => o.OpportunityId == dto.OpportunityId)
+                .Select(o => new { o.EmployeeId, o.CreatedBy, o.PartyId })
+                .FirstOrDefaultAsync();
+            if (existing != null)
+            {
+                if (!await CanAccessOpportunityAsync(existing.PartyId, existing.EmployeeId))
+                    return (false, CrmSecurity.DeniedMessage, 0);
+                if (!await OwnsOpportunityAsync(existing.EmployeeId, existing.CreatedBy))
+                    return (false, CrmSecurity.NotOwnedMessage, 0);
+            }
+        }
         try
         {
             // ⛔ حماية B2B قبل أي حفظ:
@@ -544,7 +574,7 @@ if (f.DateTo.HasValue)
             ApplyClosureState(opp, isNew ? 0 : oldStageId, dto.StageId, userName, now);
 
             var stages = await _db.SalesStages.AsNoTracking().ToListAsync();
-            var wonIds = stages.Where(s => WonKeywords.Any(k => (s.StageNameAr ?? "").Contains(k) || (s.StageName ?? "").Contains(k))).Select(s => s.StageId).ToHashSet();
+            var wonIds = CrmStages.WonStageIds(stages);
             if (wonIds.Contains(opp.StageId) && opp.ActualValue == null)
             {
                 if (opp.TransactionId.HasValue)
@@ -601,10 +631,16 @@ if (f.DateTo.HasValue)
     // ════════════════════ DELETE ════════════════════
     public async Task<(bool Success, string Message)> DeleteOpportunityAsync(int opportunityId, string userName)
     {
+        if (!Allowed(CrmSecurity.CanDeleteOpportunities))
+            return (false, CrmSecurity.DeniedMessage);
         try
         {
             var opp = await _db.SalesOpportunities.FindAsync(opportunityId);
             if (opp == null) return (false, "الفرصة غير موجودة");
+            if (!await CanAccessOpportunityAsync(opp.PartyId, opp.EmployeeId))
+                return (false, CrmSecurity.DeniedMessage);
+            if (!await OwnsOpportunityAsync(opp.EmployeeId, opp.CreatedBy))
+                return (false, CrmSecurity.NotOwnedMessage);
             var hasInteractions = await _db.CustomerInteractions.AnyAsync(ci => ci.OpportunityId == opportunityId);
             if (hasInteractions) { opp.IsActive = false; opp.LastUpdatedBy = userName; opp.LastUpdatedAt = DateTime.Now; await _db.SaveChangesAsync(); return (true, "تم تعطيل الفرصة (يوجد تفاعلات)"); }
             _db.SalesOpportunities.Remove(opp); await _db.SaveChangesAsync();
@@ -630,6 +666,14 @@ if (f.DateTo.HasValue)
 
     public async Task<(bool Success, string Message, int? RequestId)> RequestClosureApprovalAsync(OpportunityClosureApprovalCreateDto dto, string userName)
     {
+        if (!Allowed(CrmSecurity.CanEditOpportunities))
+            return (false, CrmSecurity.DeniedMessage, null);
+        var closureOpp = await _db.SalesOpportunities.AsNoTracking()
+            .Where(o => o.OpportunityId == dto.OpportunityId)
+            .Select(o => new { o.EmployeeId, o.CreatedBy })
+            .FirstOrDefaultAsync();
+        if (closureOpp != null && !await OwnsOpportunityAsync(closureOpp.EmployeeId, closureOpp.CreatedBy))
+            return (false, CrmSecurity.NotOwnedMessage, null);
         var result = await CreateClosureApprovalRequestInternalAsync(
             dto.OpportunityId,
             dto.PartyId,
@@ -651,9 +695,18 @@ if (f.DateTo.HasValue)
 
     public async Task<List<OpportunityClosureApprovalRequestDto>> GetClosureApprovalRequestsAsync(string? status = null)
     {
+        if (!Allowed(CrmSecurity.CanViewOpportunities))
+            return new List<OpportunityClosureApprovalRequestDto>();
         var query = _db.OpportunityClosureApprovalRequests
             .AsNoTracking()
             .AsQueryable();
+
+        // 🔐 غير المعتمدين يرون طلباتهم فقط (كانت القائمة كاملة لأي مستدعٍ).
+        if (!CrmSecurity.IsTrustedInternal(CurrentUser) && !CrmSecurity.CanApproveClosures(CurrentUser!))
+        {
+            var myName = CurrentUser!.Identity?.Name;
+            query = query.Where(r => r.RequestedBy == myName);
+        }
 
         if (!string.IsNullOrWhiteSpace(status))
             query = query.Where(r => r.Status == status);
@@ -687,6 +740,7 @@ if (f.DateTo.HasValue)
 
     public async Task<OpportunityClosureApprovalRequestDto?> GetPendingClosureApprovalByOpportunityAsync(int opportunityId)
     {
+        if (!Allowed(CrmSecurity.CanViewOpportunities)) return null;
         if (opportunityId <= 0) return null;
 
         return await _db.OpportunityClosureApprovalRequests
@@ -727,6 +781,10 @@ if (f.DateTo.HasValue)
 
         if (request == null)
             return (false, "طلب الموافقة غير موجود أو تم التعامل معه بالفعل.");
+
+        // لا اعتماد ذاتي: مقدم الطلب لا يعتمد طلبه بنفسه (يسري على الجميع)
+        if (string.Equals(request.RequestedBy, userName, StringComparison.OrdinalIgnoreCase))
+            return (false, "لا يمكنك اعتماد طلب الإغلاق الذي قدمته بنفسك — يلزم اعتماد مستخدم آخر له صلاحية الاعتماد.");
 
         var opp = await _db.SalesOpportunities.FindAsync(request.OpportunityId);
         if (opp == null)
@@ -946,12 +1004,13 @@ if (f.DateTo.HasValue)
 
     public async Task<OpportunityWorkflowDto?> GetActiveOpportunityByPartyAsync(int partyId)
 {
+    if (!Allowed(u => CrmSecurity.CanViewOpportunities(u) || u.HasClaim("Permission", "frm_PartiesList:View")))
+        return null;
+    var lostIds = CrmStages.LostStageIds(await _db.SalesStages.AsNoTracking().ToListAsync());
     var opp = await _db.SalesOpportunities
         .AsNoTracking()
         .Where(o => o.PartyId == partyId && o.IsActive)
-        .Where(o => !LostKeywords.Any(k =>
-            (o.Stage.StageNameAr ?? "").Contains(k) ||
-            (o.Stage.StageName ?? "").Contains(k)))
+        .Where(o => !lostIds.Contains(o.StageId))
         .OrderByDescending(o => o.CreatedAt)
         .FirstOrDefaultAsync();
 
@@ -978,7 +1037,13 @@ if (f.DateTo.HasValue)
 
     public async Task<List<OpportunityLookupDto>> GetOpportunitiesByPartyAsync(int partyId)
     {
+        if (!Allowed(u => CrmSecurity.CanViewOpportunities(u) || u.HasClaim("Permission", "frm_PartiesList:View")))
+            return new();
         if (partyId <= 0) return new();
+        // 🔐 عميل B2B لا تظهر فرصه لمن هو خارج نطاق B2B.
+        if (CurrentB2bKind() == B2bScopeKind.ExcludeB2B
+            && await _db.Parties.AsNoTracking().AnyAsync(p => p.PartyId == partyId && p.IsB2B))
+            return new();
 
         return await _db.SalesOpportunities
             .AsNoTracking()
@@ -1120,6 +1185,22 @@ if (f.DateTo.HasValue)
     public async Task<(bool Success, string Message, int OpportunityId)> SaveWorkflowAsync(
         OpportunityWorkflowDto dto, string userName)
     {
+        if (!Allowed(dto.OpportunityId is > 0 ? CrmSecurity.CanEditOpportunities : CrmSecurity.CanCreateOpportunity))
+            return (false, CrmSecurity.DeniedMessage, 0);
+        if (dto.OpportunityId is > 0)
+        {
+            var existingWf = await _db.SalesOpportunities.AsNoTracking()
+                .Where(o => o.OpportunityId == dto.OpportunityId.Value)
+                .Select(o => new { o.EmployeeId, o.CreatedBy, o.PartyId })
+                .FirstOrDefaultAsync();
+            if (existingWf != null)
+            {
+                if (!await CanAccessOpportunityAsync(existingWf.PartyId, existingWf.EmployeeId))
+                    return (false, CrmSecurity.DeniedMessage, 0);
+                if (!await OwnsOpportunityAsync(existingWf.EmployeeId, existingWf.CreatedBy))
+                    return (false, CrmSecurity.NotOwnedMessage, 0);
+            }
+        }
         if (!dto.SourceId.HasValue)
             return (false, "برجاء تحديد طريقة / مصدر التواصل أولاً", 0);
 
@@ -1412,7 +1493,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
             if (IsExitStageId(stageId))
             {
                 // Lost / Not Interested → إلغاء كل المهام
-                var reasonText = stageId == 4 ? "Lost" : "Not Interested";
+                var reasonText = stageId == CrmStages.LostStageId ? "Lost" : "Not Interested";
                 var tasks = await _db.CrmTasks
                     .Where(t => t.OpportunityId == opportunityId
                              && (t.Status == "Pending" || t.Status == "In Progress"))
@@ -1450,7 +1531,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
                     });
                 }
             }
-            else if (stageId == 3)
+            else if (stageId == CrmStages.WonStageId)
             {
                 // Won → إغلاق كل المهام
                 var tasks = await _db.CrmTasks
@@ -1467,7 +1548,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
             }
 
             // ═══ إرجاع حالة الـ Lead لـ "محول" لو الفرصة رجعت من خسارة لمرحلة نشطة ═══
-            if (stageId != 4 && stageId != 5 && stageBefore != stageId)
+            if (!IsExitStageId(stageId) && stageBefore != stageId)
             {
                 var revivedLead = await _db.LeadsCRMs
                     .FirstOrDefaultAsync(l => l.ConvertedOpportunityId == opportunityId);
@@ -1814,7 +1895,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         if (!tasks.Any())
             return;
 
-        var note = stageId == 4
+        var note = stageId == CrmStages.LostStageId
             ? "تم الإغلاق بعد موافقة مدير المبيعات — خسارة"
             : "تم الإغلاق بعد موافقة مدير المبيعات — غير مهتم";
 
@@ -1835,7 +1916,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         if (linkedLead == null || linkedLead.LeadStatus != "محول")
             return;
 
-        var reasonText = stageId == 4 ? "خسارة" : "غير مهتم";
+        var reasonText = stageId == CrmStages.LostStageId ? "خسارة" : "غير مهتم";
         var oldLeadStatus = linkedLead.LeadStatus;
 
         linkedLead.LeadStatus = "مرفوض";
@@ -1870,7 +1951,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
 
     // ⭐ مصدر واحد للحقيقة — النسخة القديمة كانت مكررة هنا وفي RecoveryService
     private static bool IsExitStageId(int stageId) => CrmStages.IsExitStage(stageId);
-    private static bool IsClosedStageId(int stageId) => stageId == 3 || stageId == 4 || stageId == 5;
+    private static bool IsClosedStageId(int stageId) => CrmStages.IsClosedStage(stageId);
 
     private static int CalculateLifecycleDays(DateTime createdAt, DateTime? closedAt)
     {

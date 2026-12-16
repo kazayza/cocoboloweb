@@ -1,6 +1,8 @@
+using System.Security.Claims;
 using ClosedXML.Excel;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
@@ -12,8 +14,20 @@ public class ComplaintService : IComplaintService
     private readonly ILogger<ComplaintService>        _logger;
     private readonly NotificationService              _notify;
     private readonly IAuditService                    _audit;
+    private readonly IHttpContextAccessor             _http;
 
     private const string UploadFolder = "uploads/complaints";
+
+    // مهلة معالجة تصعيد الشكوى الافتراضية بالأيام (CRM خطوة ٤)
+    private const int EscalationSlaDays = 2;
+
+    // أدوار تُشعَر عند تصعيد شكوى (إضافة إلى الموظف المسند إليه)
+    private static readonly string[] ComplaintEscalationNotifyRoles =
+    {
+        SystemRoles.Admin,
+        SystemRoles.SalesManager,
+        SystemRoles.GeneralManager
+    };
     private static readonly string[] ComplaintCreateNotifyRoles =
     {
         SystemRoles.GeneralManager,
@@ -29,13 +43,29 @@ public class ComplaintService : IComplaintService
         IWebHostEnvironment env,
         ILogger<ComplaintService> logger,
         NotificationService notify,
-        IAuditService audit)
+        IAuditService audit,
+        IHttpContextAccessor http)
     {
         _factory = factory;
         _env     = env;
         _logger  = logger;
         _notify  = notify;
         _audit   = audit;
+        _http    = http;
+    }
+
+    // 🔐 CRM Security: نفس بوابات ComplaintPermissions التي تخفي بها الشاشات
+    // الأزرار، مفروضة الآن داخل الخدمة + ملكية لغير المدراء.
+    private ClaimsPrincipal? CurrentUser => _http?.HttpContext?.User;
+    private bool Allowed(Func<ClaimsPrincipal, bool> rule)
+        => CrmSecurity.Allowed(CurrentUser, rule);
+    private async Task<bool> OwnsComplaintAsync(db24804Context db, Complaint entity)
+    {
+        var user = CurrentUser;
+        if (CrmSecurity.IsTrustedInternal(user)) return true;
+        if (ComplaintPermissions.CanViewAll(user!)) return true;
+        var myEmp = await B2bViewScope.ResolveEmployeeIdAsync(db, user);
+        return CrmSecurity.OwnsRecord(user!, entity.AssignedTo, entity.CreatedBy, myEmp);
     }
 
     // ═══════════════════════════════════════════════════════
@@ -45,6 +75,8 @@ public class ComplaintService : IComplaintService
     public async Task<PagedComplaintsDto> GetComplaintsAsync(
         ComplaintFilterDto filter, string? currentUserName = null)
     {
+        if (!Allowed(_ => true))
+            return new PagedComplaintsDto { Items = new(), TotalCount = 0, Page = filter.Page, PageSize = filter.PageSize };
         using var db = await _factory.CreateDbContextAsync();
         var query = db.VwComplaintsLists.AsNoTracking().AsQueryable();
 
@@ -130,6 +162,7 @@ public class ComplaintService : IComplaintService
 
     public async Task<ComplaintDetailDto?> GetByIdAsync(int complaintId)
     {
+        if (!Allowed(_ => true)) return null;
         using var db = await _factory.CreateDbContextAsync();
 
         var c = await db.Complaints.AsNoTracking()
@@ -242,6 +275,8 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message, int? ComplaintId)>
         CreateAsync(ComplaintFormDto dto, string currentUserName)
     {
+        if (!Allowed(ComplaintPermissions.CanCreate))
+            return (false, CrmSecurity.DeniedMessage, null);
         if (dto.PartyId <= 0)  return (false, "العميل مطلوب", null);
         if (dto.TypeId <= 0)   return (false, "نوع الشكوى مطلوب", null);
         if (string.IsNullOrWhiteSpace(dto.Subject)) return (false, "الموضوع مطلوب", null);
@@ -314,12 +349,16 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message)>
         UpdateAsync(ComplaintFormDto dto, string currentUserName)
     {
+        if (!Allowed(ComplaintPermissions.CanEdit))
+            return (false, CrmSecurity.DeniedMessage);
         if (dto.ComplaintId is null or 0) return (false, "معرّف غير صحيح");
 
         using var db = await _factory.CreateDbContextAsync();
         var entity = await db.Complaints
             .FirstOrDefaultAsync(c => c.ComplaintId == dto.ComplaintId.Value);
         if (entity is null) return (false, "الشكوى غير موجودة");
+        if (!await OwnsComplaintAsync(db, entity))
+            return (false, CrmSecurity.NotOwnedMessage);
 
         if (ComplaintStatus.IsClosed(entity.Status))
             return (false, "لا يمكن تعديل شكوى مغلقة");
@@ -380,9 +419,13 @@ public class ComplaintService : IComplaintService
 
     public async Task<(bool Success, string Message)> DeleteAsync(int complaintId)
     {
+        if (!Allowed(ComplaintPermissions.CanDelete))
+            return (false, CrmSecurity.DeniedMessage);
         using var db = await _factory.CreateDbContextAsync();
         var entity = await db.Complaints.FirstOrDefaultAsync(c => c.ComplaintId == complaintId);
         if (entity is null) return (false, "الشكوى غير موجودة");
+        if (!await OwnsComplaintAsync(db, entity))
+            return (false, CrmSecurity.NotOwnedMessage);
 
         try
         {
@@ -409,14 +452,22 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message)>
         ChangeStatusAsync(ChangeStatusDto dto, string currentUserName)
     {
+        if (!Allowed(ComplaintPermissions.CanChangeStatus))
+            return (false, CrmSecurity.DeniedMessage);
         if (dto.NewStatus is < 1 or > 6) return (false, "حالة غير صالحة");
 
         using var db = await _factory.CreateDbContextAsync();
         var entity = await db.Complaints
             .FirstOrDefaultAsync(c => c.ComplaintId == dto.ComplaintId);
         if (entity is null) return (false, "الشكوى غير موجودة");
+        if (!await OwnsComplaintAsync(db, entity))
+            return (false, CrmSecurity.NotOwnedMessage);
 
         if (entity.Status == dto.NewStatus) return (true, "الحالة لم تتغير");
+
+        // التصعيد له مساره الخاص (سبب + مهلة SLA + إشعارات) — لا يُضبط كحالة مباشرة
+        if (dto.NewStatus == ComplaintStatus.Escalated)
+            return (false, "تصعيد الشكوى يتم من إجراء «تصعيد» وليس بتغيير الحالة مباشرة");
 
         if (dto.NewStatus == ComplaintStatus.Resolved
             && string.IsNullOrWhiteSpace(dto.Solution))
@@ -446,6 +497,14 @@ public class ComplaintService : IComplaintService
                 entity.SolvedDate = null;
             }
 
+            // عودة الشكوى إلى «قيد الحل» تُنهي التصعيد: تُرفع العلامة وتُلغى مهلته
+            // (يبقى EscalatedAt/EscalatedDate تاريخًا لآخر تصعيد)
+            if (dto.NewStatus == ComplaintStatus.InProgress && entity.Escalated == true)
+            {
+                entity.Escalated       = false;
+                entity.EscalationDueAt = null;
+            }
+
             await db.SaveChangesAsync();
 
             await _audit.LogAsync<object>("Complaints", "ChangeStatus", entity.ComplaintId.ToString(), oldData,
@@ -469,6 +528,8 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message)>
         AssignAsync(AssignComplaintDto dto, string currentUserName)
     {
+        if (!Allowed(ComplaintPermissions.CanAssign))
+            return (false, CrmSecurity.DeniedMessage);
         using var db = await _factory.CreateDbContextAsync();
         var entity = await db.Complaints
             .FirstOrDefaultAsync(c => c.ComplaintId == dto.ComplaintId);
@@ -514,6 +575,8 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message)>
         EscalateAsync(EscalateComplaintDto dto, int currentUserId, string currentUserName)
     {
+        if (!Allowed(ComplaintPermissions.CanEscalate))
+            return (false, CrmSecurity.DeniedMessage);
         if (string.IsNullOrWhiteSpace(dto.EscalatedTo))
             return (false, "الجهة المُصعَّد إليها مطلوبة");
 
@@ -522,6 +585,10 @@ public class ComplaintService : IComplaintService
             .FirstOrDefaultAsync(c => c.ComplaintId == dto.ComplaintId);
         if (entity is null) return (false, "الشكوى غير موجودة");
 
+        // شكوى مغلقة (محلولة/مرفوضة) لا تُصعَّد — تُعاد فتحها أولًا إن لزم
+        if (ComplaintStatus.IsClosed(entity.Status))
+            return (false, $"لا يمكن تصعيد شكوى حالتها «{ComplaintStatus.ToText(entity.Status)}»");
+
         try
         {
             var oldData = new
@@ -529,13 +596,19 @@ public class ComplaintService : IComplaintService
                 entity.ComplaintId,
                 entity.Escalated,
                 entity.EscalatedDate,
+                entity.EscalatedAt,
+                entity.EscalationDueAt,
                 entity.EscalatedTo,
                 entity.EscalationReason,
                 entity.Status
             };
 
+            var now = DateTime.Now;
             entity.Escalated        = true;
-            entity.EscalatedDate    = DateTime.Now;
+            entity.EscalatedDate    = now;
+            entity.EscalatedAt      = now;
+            // مهلة معالجة التصعيد الافتراضية: يومان من وقت التصعيد
+            entity.EscalationDueAt  = now.AddDays(EscalationSlaDays);
             entity.EscalatedTo      = dto.EscalatedTo.Trim();
             entity.EscalationReason = dto.EscalationReason?.Trim();
             entity.EscalatedBy      = currentUserId;
@@ -549,13 +622,30 @@ public class ComplaintService : IComplaintService
                     entity.ComplaintId,
                     entity.Escalated,
                     entity.EscalatedDate,
+                    entity.EscalatedAt,
+                    entity.EscalationDueAt,
                     entity.EscalatedTo,
                     entity.EscalationReason,
                     entity.Status,
                     entity.EscalatedBy
                 }, currentUserName);
 
-            return (true, "تم تصعيد الشكوى");
+            // إشعار الإدارة والمسند إليه — فشل الإشعار لا يُفشل التصعيد نفسه
+            try
+            {
+                var clientName = await db.Parties.AsNoTracking()
+                    .Where(p => p.PartyId == entity.PartyId)
+                    .Select(p => p.PartyName)
+                    .FirstOrDefaultAsync() ?? $"عميل #{entity.PartyId}";
+
+                await NotifyComplaintEscalatedAsync(db, entity, clientName, currentUserName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Complaint escalation notification failed {Id}", entity.ComplaintId);
+            }
+
+            return (true, $"تم تصعيد الشكوى — مهلة المعالجة حتى {entity.EscalationDueAt:yyyy/MM/dd HH:mm}");
         }
         catch (Exception ex)
         {
@@ -566,6 +656,8 @@ public class ComplaintService : IComplaintService
 
     public async Task<(bool Success, string Message)> RateAsync(RateComplaintDto dto)
     {
+        if (!Allowed(ComplaintPermissions.CanChangeStatus))
+            return (false, CrmSecurity.DeniedMessage);
         if (dto.SatisfactionLevel is < 1 or > 5)
             return (false, "التقييم من 1 إلى 5");
 
@@ -596,6 +688,8 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message, int? FollowUpId)>
         AddFollowUpAsync(FollowUpFormDto dto, int currentEmployeeId)
     {
+        if (!Allowed(ComplaintPermissions.CanAddFollowUp))
+            return (false, CrmSecurity.DeniedMessage, null);
         if (dto.ComplaintId <= 0)               return (false, "معرّف الشكوى غير صحيح", null);
         if (currentEmployeeId <= 0)             return (false, "يجب أن يكون لك سجل موظف", null);
         if (string.IsNullOrWhiteSpace(dto.Notes)) return (false, "الملاحظات مطلوبة", null);
@@ -625,6 +719,8 @@ public class ComplaintService : IComplaintService
 
     public async Task<(bool Success, string Message)> DeleteFollowUpAsync(int followUpId)
     {
+        if (!Allowed(ComplaintPermissions.CanEdit))
+            return (false, CrmSecurity.DeniedMessage);
         using var db = await _factory.CreateDbContextAsync();
         var entity = await db.ComplaintFollowUps
             .FirstOrDefaultAsync(f => f.FollowUpId == followUpId);
@@ -646,6 +742,8 @@ public class ComplaintService : IComplaintService
         UploadAttachmentAsync(int complaintId, string originalFileName,
             byte[] content, string mimeType, int uploadedByUserId)
     {
+        if (!Allowed(ComplaintPermissions.CanAddFollowUp))
+            return (false, CrmSecurity.DeniedMessage, null);
         try
         {
             if (content.Length == 0) return (false, "الملف فارغ", null);
@@ -685,6 +783,8 @@ public class ComplaintService : IComplaintService
 
     public async Task<(bool Success, string Message)> DeleteAttachmentAsync(int attachmentId)
     {
+        if (!Allowed(ComplaintPermissions.CanEdit))
+            return (false, CrmSecurity.DeniedMessage);
         using var db = await _factory.CreateDbContextAsync();
         var att = await db.ComplaintAttachments
             .FirstOrDefaultAsync(a => a.AttachmentId == attachmentId);
@@ -702,6 +802,7 @@ public class ComplaintService : IComplaintService
     public async Task<(byte[] Content, string MimeType, string FileName)?>
         GetAttachmentAsync(int attachmentId)
     {
+        if (!Allowed(_ => true)) return null;
         using var db = await _factory.CreateDbContextAsync();
         var att = await db.ComplaintAttachments.AsNoTracking()
             .FirstOrDefaultAsync(a => a.AttachmentId == attachmentId);
@@ -721,6 +822,7 @@ public class ComplaintService : IComplaintService
     public async Task<ComplaintsDashboardDto> GetDashboardAsync(
         DateTime? from = null, DateTime? to = null)
     {
+        if (!Allowed(_ => true)) return new ComplaintsDashboardDto();
         using var db = await _factory.CreateDbContextAsync();
         var view = db.VwComplaintsLists.AsNoTracking().AsQueryable();
 
@@ -874,6 +976,8 @@ public class ComplaintService : IComplaintService
     public async Task<(bool Success, string Message, int? TypeId)>
         SaveTypeAsync(ComplaintTypeDto dto)
     {
+        if (!Allowed(ComplaintPermissions.CanManageTypes))
+            return (false, CrmSecurity.DeniedMessage, null);
         if (string.IsNullOrWhiteSpace(dto.TypeName))
             return (false, "اسم النوع مطلوب", null);
 
@@ -901,6 +1005,8 @@ public class ComplaintService : IComplaintService
 
     public async Task<(bool Success, string Message)> DeleteTypeAsync(int typeId)
     {
+        if (!Allowed(ComplaintPermissions.CanManageTypes))
+            return (false, CrmSecurity.DeniedMessage);
         using var db = await _factory.CreateDbContextAsync();
         var hasComplaints = await db.Complaints.AnyAsync(c => c.TypeId == typeId);
         if (hasComplaints) return (false, "لا يمكن حذف نوع مرتبط بشكاوى");
@@ -935,6 +1041,62 @@ public class ComplaintService : IComplaintService
         }
     }
 
+    // 🚨 إشعار تصعيد شكوى: أدوار الإدارة + الموظف المسند إليه (بلا تكرار إن كان منهم)
+    private async Task NotifyComplaintEscalatedAsync(db24804Context db, Complaint complaint, string clientName, string actor)
+    {
+        var title = "🚨 تم تصعيد شكوى";
+        var message =
+            $"صعّد {actor} شكوى العميل {clientName} إلى: {complaint.EscalatedTo}.\n" +
+            $"الموضوع: {complaint.Subject}\n" +
+            $"الأولوية: {ComplaintPriority.ToText(complaint.Priority)}\n" +
+            (string.IsNullOrWhiteSpace(complaint.EscalationReason)
+                ? string.Empty
+                : $"سبب التصعيد: {complaint.EscalationReason}\n") +
+            $"مهلة المعالجة حتى: {complaint.EscalationDueAt:yyyy/MM/dd HH:mm}\n" +
+            $"رقم الشكوى: #{complaint.ComplaintId}";
+
+        foreach (var role in ComplaintEscalationNotifyRoles.Distinct())
+        {
+            await _notify.NotifyRoleAsync(
+                title: title,
+                message: message,
+                role: role,
+                createdBy: actor,
+                formName: "complaints",
+                relatedTable: "Complaints",
+                relatedId: complaint.ComplaintId);
+        }
+
+        if (!complaint.AssignedTo.HasValue)
+            return;
+
+        var user = await db.Users.AsNoTracking()
+            .Where(u => u.EmployeeId == complaint.AssignedTo.Value && u.IsActive == true)
+            .Select(u => new { u.Username, u.Role })
+            .FirstOrDefaultAsync();
+
+        if (user == null || string.IsNullOrWhiteSpace(user.Username))
+        {
+            _logger.LogWarning("Complaint {ComplaintId} escalated; assigned Employee {EmployeeId} has no active user linked.", complaint.ComplaintId, complaint.AssignedTo.Value);
+            return;
+        }
+
+        // وصلته نسخة الدور بالفعل إن كان من أدوار الإدارة أو هو من صعّدها
+        if (ComplaintEscalationNotifyRoles.Any(r =>
+                string.Equals(r, user.Role, StringComparison.OrdinalIgnoreCase))
+            || string.Equals(user.Username, actor, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        await _notify.AddAsync(
+            title: title,
+            message: message,
+            recipientUser: user.Username,
+            createdBy: actor,
+            formName: "complaints",
+            relatedTable: "Complaints",
+            relatedId: complaint.ComplaintId);
+    }
+
     private async Task NotifyComplaintAssignedToEmployeeAsync(db24804Context db, Complaint complaint, string clientName, string actor, string prefix)
     {
         if (!complaint.AssignedTo.HasValue)
@@ -965,6 +1127,8 @@ public class ComplaintService : IComplaintService
 
     public async Task<byte[]> ExportToExcelAsync(ComplaintFilterDto filter)
     {
+        if (!Allowed(ComplaintPermissions.CanExport))
+            return Array.Empty<byte>();
         filter.Page = 1;
         filter.PageSize = int.MaxValue;
         var result = await GetComplaintsAsync(filter);

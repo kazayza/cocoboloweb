@@ -15,8 +15,7 @@ public class CrmDashboardService : ICrmDashboardService
     private readonly IHttpContextAccessor _http;
     private readonly ILogger<CrmDashboardService> _logger;
 
-    private static readonly HashSet<string> WonKeywords  = new() { "تم البيع", "بيع", "Closed Deal" };
-    private static readonly HashSet<string> LostKeywords = new() { "خسارة", "Lost", "غير مهتم", "Not Interested" };
+    // تعريف الفوز/الخسارة/التأخير موحّد في CrmStages (خطوة CRM 3).
 
     public CrmDashboardService(IDbContextFactory<db24804Context> dbFactory, IHttpContextAccessor http, ILogger<CrmDashboardService> logger) => (_dbFactory, _http, _logger) = (dbFactory, http, logger);
 
@@ -35,9 +34,8 @@ public class CrmDashboardService : ICrmDashboardService
             var stages = await db.SalesStages.AsNoTracking()
                 .Where(s => s.IsActive).ToListAsync();
 
-            var wonIds  = stages.Where(IsWon).Select(s => s.StageId).ToHashSet();
-            var lostIds = stages.Where(IsLost).Select(s => s.StageId).ToHashSet();
-            lostIds.ExceptWith(wonIds);
+            var wonIds  = CrmStages.WonStageIds(stages);
+            var lostIds = CrmStages.LostStageIds(stages);
 
             // ⭐ استعلامات متتالية — آمنة
             var (total, open, won, lost, pipe, wonV) = await LoadKpis(db, wonIds, lostIds, hasRange, dateFrom, dateTo, crmAccess);
@@ -71,12 +69,6 @@ public class CrmDashboardService : ICrmDashboardService
     }
 
     // ════════════════════ HELPERS ════════════════════
-    private static bool IsWon(SalesStage s) =>
-        WonKeywords.Any(k => (s.StageNameAr ?? "").Contains(k) || (s.StageName ?? "").Contains(k));
-
-    private static bool IsLost(SalesStage s) =>
-        LostKeywords.Any(k => (s.StageNameAr ?? "").Contains(k) || (s.StageName ?? "").Contains(k));
-
     private static IQueryable<SalesOpportunity> ApplyDateFilter(
         IQueryable<SalesOpportunity> q, bool hasRange, DateTime? from, DateTime? to)
         => hasRange ? q.Where(o => o.CreatedAt >= from && o.CreatedAt <= to) : q;
@@ -93,7 +85,10 @@ public class CrmDashboardService : ICrmDashboardService
         // الأرقام النهائية محسوبة من التجميعات بنفس الشروط حرفيًا.
         var perStage = await q
             .GroupBy(o => o.StageId)
-            .Select(g => new { StageId = g.Key, Count = g.Count(), Value = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
+            .Select(g => new { StageId = g.Key, Count = g.Count(),
+                Value = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0,
+                // قيمة الفوز فعلية (ActualValue) لا متوقعة؛ المتوقعة بديل عند غياب الفعلية فقط
+                WonValue = g.Sum(o => (decimal?)(o.ActualValue ?? o.ExpectedValue ?? 0)) ?? 0 })
             .ToListAsync();
         if (!perStage.Any()) return (0, 0, 0, 0, 0, 0);
 
@@ -102,7 +97,7 @@ public class CrmDashboardService : ICrmDashboardService
         var lost  = perStage.Where(x => lostIds.Contains(x.StageId)).Sum(x => x.Count);
         var open  = total - won - lost;
         var pipe  = perStage.Where(x => !wonIds.Contains(x.StageId) && !lostIds.Contains(x.StageId)).Sum(x => x.Value);
-        var wonV  = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.Value);
+        var wonV  = perStage.Where(x => wonIds.Contains(x.StageId)).Sum(x => x.WonValue);
         return (total, open, won, lost, pipe, wonV);
     }
 
@@ -194,7 +189,7 @@ public class CrmDashboardService : ICrmDashboardService
         // الفرص — أرقام كل موظف محسوبة من التجميعات بنفس الشروط حرفيًا.
         var perEmpStage = await q
             .GroupBy(o => new { o.EmployeeId, o.StageId })
-            .Select(g => new { g.Key.EmployeeId, g.Key.StageId, Count = g.Count(), Expected = g.Sum(o => (decimal?)(o.ExpectedValue ?? 0)) ?? 0 })
+            .Select(g => new { g.Key.EmployeeId, g.Key.StageId, Count = g.Count(), Expected = g.Sum(o => (decimal?)(o.ActualValue ?? o.ExpectedValue ?? 0)) ?? 0 })
             .ToListAsync();
         if (!perEmpStage.Any()) return new();
 
@@ -275,7 +270,7 @@ public class CrmDashboardService : ICrmDashboardService
             StageNameAr  = o.StageAr,
             StageColor   = string.IsNullOrWhiteSpace(o.StageCol) ? "#94a3b8" : o.StageCol,
             EmployeeName = o.EmpName,
-            IsOverdue    = (o.FollowUp ?? today) < today
+            IsOverdue    = CrmStages.IsOverdueFollowUp(o.FollowUp, today)
         }).ToList();
     }
 

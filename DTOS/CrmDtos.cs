@@ -120,6 +120,8 @@ public class QuickInteractionDto
     public int? LostReasonId { get; set; }        // ← جديد
     public string? LostNotes { get; set; }        // ← جديد
     public DateTime? NextFollowUpDate { get; set; }
+    /// <summary>تاريخ التواصل الفعلي (اختياري — الافتراضي الآن). يُرفض أي تاريخ مستقبلي في الخدمة.</summary>
+    public DateTime? InteractionDate { get; set; }
     public string? Notes { get; set; }
     public int? TaskTypeId { get; set; }
     public string? Priority { get; set; } = "Medium";
@@ -285,6 +287,8 @@ public class InteractionFilterDto
     public int? OpportunityId { get; set; }
     public int? EmployeeId { get; set; }
     public int? SourceId { get; set; }
+    /// <summary>مجموعة مصادر مدمجة العرض (مثل Facebook/فيسبوك) — تُصفّى بأيٍّ منها دون حذف أي بيانات.</summary>
+    public List<int>? SourceIds { get; set; }
     public int? AdTypeId { get; set; }
     public int? StatusId { get; set; }
     public int? StageBeforeId { get; set; }
@@ -294,10 +298,32 @@ public class InteractionFilterDto
     public DateTime? DateTo { get; set; }
     public bool? StageChangesOnly { get; set; }
     public bool? NoFollowUpOnly { get; set; }
+    /// <summary>التواصلات المؤرخة في المستقبل فقط (لمراجعتها وتصحيحها).</summary>
+    public bool? FutureOnly { get; set; }
     public int PageNumber { get; set; } = 1;
     public int PageSize { get; set; } = 25;
     public string SortBy { get; set; } = "InteractionDate";
     public bool SortDescending { get; set; } = true;
+}
+
+/// <summary>
+/// مؤشرات سجل التواصلات محسوبة خادميًا على كامل المجموعة المصفاة (لا على صفحة أو عيّنة)،
+/// وبالتعريفات نفسها التي تطبقها المرشحات عند النقر على البطاقة.
+/// </summary>
+public class InteractionStatsDto
+{
+    public int TotalInteractions { get; set; }
+    /// <summary>تاريخ التواصل اليوم: [اليوم، غدًا).</summary>
+    public int TodayCount { get; set; }
+    /// <summary>منذ 7 أيام حتى نهاية اليوم — التعريف نفسه لمرشح «7 أيام» (لا يشمل المستقبل).</summary>
+    public int WeekCount { get; set; }
+    /// <summary>مرحلة قبل ومرحلة بعد معروفتان ومختلفتان.</summary>
+    public int StageChanges { get; set; }
+    /// <summary>لا يوجد تاريخ متابعة قادم.</summary>
+    public int NoFollowUp { get; set; }
+    public int UniqueClients { get; set; }
+    /// <summary>تواصلات مؤرخة بعد الآن داخل المجموعة المصفاة.</summary>
+    public int FutureCount { get; set; }
 }
 
 // ═══════════════════════════════════════════════════════════════

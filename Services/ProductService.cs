@@ -14,13 +14,15 @@ public class ProductService : IProductService
     private readonly IAuditService _auditService;
     private readonly IWebHostEnvironment _env;
     private readonly IHttpContextAccessor _http;
+    private readonly NotificationService _notify;
 
-    public ProductService(db24804Context context, IAuditService auditService, IWebHostEnvironment env, IHttpContextAccessor http)
+    public ProductService(db24804Context context, IAuditService auditService, IWebHostEnvironment env, IHttpContextAccessor http, NotificationService notify)
     {
         _context = context;
         _auditService = auditService;
         _env = env;
         _http = http;
+        _notify = notify;
     }
 
     // ⛔ F-09 (دفاع في العمق): كتابات خدمة المنتجات. لا توجد هنا دالة حفظ/حذف
@@ -456,7 +458,7 @@ public class ProductService : IProductService
         product.PricingStatusId = 3; // Priced
 
         // ✅ إشعار للبائع
-        _context.Notifications.Add(new Notification
+        var notification = new Notification
         {
             Title = "تم تسعير المنتج",
             Message = "تم إدخال التكلفة وتحديد سعر البيع.",
@@ -466,10 +468,13 @@ public class ProductService : IProductService
             CreatedBy = currentUsername,
             CreatedAt = DateTime.Now,
             FormName = "products/form"
-        });
+        };
+        _context.Notifications.Add(notification);
 
         await _context.SaveChangesAsync();
         await transaction.CommitAsync();
+        // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+        _notify.EnqueuePushFor(notification);
     }
     public async Task RequestSalePriceChangeAsync(
     int ProductId,
@@ -539,7 +544,7 @@ public class ProductService : IProductService
     product.PricingStatusId = 7; // SalePriceChangeRequested
 
     // ✅ إشعار لمدير المبيعات
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "طلب تعديل سعر",
         Message = "يوجد طلب تعديل سعر يحتاج موافقة.",
@@ -549,10 +554,13 @@ public class ProductService : IProductService
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _context.SaveChangesAsync();
     await transaction.CommitAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    await _notify.EnqueuePushForRoleAsync(notification, "SalesManager");
 } 
 public async Task ApproveSalePriceChangeAsync(
     int ProductId,
@@ -640,7 +648,7 @@ public async Task ApproveSalePriceChangeAsync(
     product.PricingStatusId = 3;
 
     // ✅ إشعار للبائع
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تمت الموافقة على تعديل السعر",
         Message = "تم اعتماد السعر الجديد للمنتج.",
@@ -650,10 +658,13 @@ public async Task ApproveSalePriceChangeAsync(
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _context.SaveChangesAsync();
     await transaction.CommitAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    _notify.EnqueuePushFor(notification);
 }
 public async Task RejectSalePriceChangeAsync(
     int ProductId,
@@ -691,7 +702,7 @@ public async Task RejectSalePriceChangeAsync(
     product.PricingStatusId = 3;
 
     // ✅ إشعار للبائع
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تم رفض تعديل السعر",
         Message = "تم رفض طلب تعديل السعر للمنتج.",
@@ -701,10 +712,13 @@ public async Task RejectSalePriceChangeAsync(
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _context.SaveChangesAsync();
     await transaction.CommitAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    _notify.EnqueuePushFor(notification);
 }
 public async Task RequestCostChangeAsync(
     int ProductId,
@@ -726,7 +740,7 @@ public async Task RequestCostChangeAsync(
     product.PricingStatusId = 8; // CostChangeRequested
 
     // ✅ إشعار للمصنع
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "طلب تعديل تكلفة",
         Message = "يوجد طلب لتعديل تكلفة المنتج.",
@@ -736,10 +750,13 @@ public async Task RequestCostChangeAsync(
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _context.SaveChangesAsync();
     await transaction.CommitAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    await _notify.EnqueuePushForRoleAsync(notification, "factory");
 }
 public async Task ApproveCostChangeAsync(
     int ProductId,
@@ -844,7 +861,7 @@ public async Task ApproveCostChangeAsync(
     product.PricingStatusId = 3;
 
     // ✅ إشعار للبائع
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تم تحديث التكلفة",
         Message = "تم تعديل التكلفة وتحديث سعر البيع.",
@@ -854,10 +871,13 @@ public async Task ApproveCostChangeAsync(
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _context.SaveChangesAsync();
     await transaction.CommitAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    _notify.EnqueuePushFor(notification);
 }
 // ============================
 // ✅ دوال مدة التصنيع وملاحظات التصنيع
@@ -891,7 +911,7 @@ public async Task RequestPeriodChangeAsync(
             ReviewNotes = newManufacturingNotes
         });
 
-        _context.Notifications.Add(new Notification
+        var notification = new Notification
         {
             Title = "طلب تعديل مدة التصنيع",
             Message = $"يوجد طلب لتعديل مدة التصنيع من {currentUsername}. السبب: {reason}",
@@ -901,7 +921,8 @@ public async Task RequestPeriodChangeAsync(
             CreatedBy = currentUsername,
             CreatedAt = DateTime.Now,
             FormName = "products/form"
-        });
+        };
+        _context.Notifications.Add(notification);
 
     // ✅ تسجيل المراجعة
     try
@@ -921,6 +942,8 @@ public async Task RequestPeriodChangeAsync(
     }
 
     await _context.SaveChangesAsync();
+        // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+        await _notify.EnqueuePushForRoleAsync(notification, "Admin");
 }
     catch (Exception ex)
     {
@@ -967,7 +990,7 @@ public async Task ApprovePeriodChangeAsync(int productId, string currentUsername
     pendingRequest.ReviewedBy = currentUsername;
     pendingRequest.ReviewedAt = DateTime.Now;
 
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تمت الموافقة على طلب تعديل مدة التصنيع",
         Message = "تم اعتماد تعديل مدة التصنيع وملاحظات التصنيع.",
@@ -977,7 +1000,8 @@ public async Task ApprovePeriodChangeAsync(int productId, string currentUsername
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     // ✅ تسجيل المراجعة
     try
@@ -997,6 +1021,8 @@ public async Task ApprovePeriodChangeAsync(int productId, string currentUsername
     }
 
     await _context.SaveChangesAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    _notify.EnqueuePushFor(notification);
 }
 
 public async Task RejectPeriodChangeAsync(
@@ -1018,7 +1044,7 @@ public async Task RejectPeriodChangeAsync(
     pendingRequest.ReviewedAt = DateTime.Now;
     pendingRequest.ReviewNotes = rejectReason;
 
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تم رفض طلب تعديل مدة التصنيع",
         Message = $"تم رفض طلب تعديل مدة التصنيع. {(string.IsNullOrWhiteSpace(rejectReason) ? "" : $"السبب: {rejectReason}")}",
@@ -1028,7 +1054,8 @@ public async Task RejectPeriodChangeAsync(
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     // ✅ تسجيل المراجعة
     try
@@ -1048,6 +1075,8 @@ public async Task RejectPeriodChangeAsync(
     }
 
     await _context.SaveChangesAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    _notify.EnqueuePushFor(notification);
 }
 
 public async Task<List<ProductFactoryAlternativeDto>> GetFactoryAlternativesAsync(int productId)
@@ -1208,9 +1237,10 @@ public async Task<(bool Success, string Message, int? AlternativeId)> SaveFactor
         await _context.SaveChangesAsync();
     }
 
+    var roleNotifications = new List<(string Role, Notification Notification)>();
     foreach (var role in new[] { "Admin", "SalesManager", "AccountManager", "Sales" })
     {
-        _context.Notifications.Add(new Notification
+        var notification = new Notification
         {
             Title = isNew ? "بديل مصنع جديد" : "تحديث بديل مصنع",
             Message = isNew
@@ -1222,9 +1252,15 @@ public async Task<(bool Success, string Message, int? AlternativeId)> SaveFactor
             CreatedBy = currentUsername,
             CreatedAt = DateTime.Now,
             FormName = "products/form"
-        });
+        };
+        _context.Notifications.Add(notification);
+        roleNotifications.Add((role, notification));
     }
     await _context.SaveChangesAsync();
+
+    // دفع الهاتف بعد الحفظ — صفوف الأدوار تبقى كما هي، والدفع يتوسع لمستخدميها
+    foreach (var (role, notification) in roleNotifications)
+        await _notify.EnqueuePushForRoleAsync(notification, role);
 
     return (true, isNew ? "تم حفظ البديل بنجاح." : "تم تحديث البديل بنجاح.", entity.AlternativeId);
 }
@@ -1281,7 +1317,7 @@ public async Task<(bool Success, string Message)> ApproveFactoryAlternativeAsync
 
     TrackAlternativeApprovalHistory(product.ProductId, oldProduct, product, currentUsername, alternative.AlternativeName);
 
-    _context.Notifications.Add(new Notification
+    var notification = new Notification
     {
         Title = "تم اعتماد بديل مصنع",
         Message = $"تم اعتماد البديل {alternative.AlternativeName} للمنتج {product.ProductName}. وأصبح جاهزًا للاستخدام وأمر التشغيل الحالي سيعكس هذا الاعتماد.",
@@ -1291,7 +1327,8 @@ public async Task<(bool Success, string Message)> ApproveFactoryAlternativeAsync
         CreatedBy = currentUsername,
         CreatedAt = DateTime.Now,
         FormName = "products/form"
-    });
+    };
+    _context.Notifications.Add(notification);
 
     await _auditService.LogAsync<object>(
         "Products",
@@ -1324,6 +1361,8 @@ public async Task<(bool Success, string Message)> ApproveFactoryAlternativeAsync
         currentUsername);
 
     await _context.SaveChangesAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    if (product.CreatedBy != null) _notify.EnqueuePushFor(notification); else await _notify.EnqueuePushForRoleAsync(notification, "Admin");
     return (true, "تم اعتماد البديل وتحديث المنتج الأساسي بنجاح.");
 }
 
@@ -1340,9 +1379,10 @@ public async Task<(bool Success, string Message)> RejectFactoryAlternativeAsync(
     alternative.ReviewedBy = currentUsername;
     alternative.ReviewedAt = DateTime.Now;
 
+    Notification? rejectionNotification = null;
     if (await _context.Products.Where(p => p.ProductId == alternative.ProductId).Select(p => p.CreatedBy).FirstOrDefaultAsync() is string creator && !string.IsNullOrWhiteSpace(creator))
     {
-        _context.Notifications.Add(new Notification
+        var notification = new Notification
         {
             Title = "تم رفض بديل مصنع",
             Message = string.IsNullOrWhiteSpace(reason)
@@ -1354,10 +1394,15 @@ public async Task<(bool Success, string Message)> RejectFactoryAlternativeAsync(
             CreatedBy = currentUsername,
             CreatedAt = DateTime.Now,
             FormName = "products/form"
-        });
+        };
+        _context.Notifications.Add(notification);
+        rejectionNotification = notification;
     }
 
     await _context.SaveChangesAsync();
+    // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف
+    if (rejectionNotification != null)
+        _notify.EnqueuePushFor(rejectionNotification);
     return (true, "تم رفض البديل.");
 }
 

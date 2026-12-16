@@ -1,32 +1,62 @@
 using COCOBOLOERPNEW.DTOs;
+using COCOBOLOERPNEW.Helpers;
 using COCOBOLOERPNEW.Models;
 using COCOBOLOERPNEW.Services;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace COCOBOLOERPNEW.Endpoints;
 
 public static class LeadImportEndpoints
 {
+    // 🔐 CRM Security: سقف حجم الدفعة الواحدة (كان غير محدود).
+    private const int MaxBatchSize = 500;
+
+    /// <summary>
+    /// 🔐 التحقق من مفتاح الاستيراد:
+    ///  - الترويسة X-Api-Key هي الطريقة المفضلة والآمنة.
+    ///  - مفتاح جسم الطلب ما زال مقبولًا مؤقتًا لتوافق سكربت Google Sheets الحالي،
+    ///    ويُفضّل إيقافه بعد تحديث السكربت لإرسال الترويسة.
+    ///  - إن حضرت الترويسة فهي وحدها الحاكمة (لا خلط بين مصدرين).
+    ///  - المقارنة ثابتة الزمن (Constant-Time) ضد هجمات التوقيت.
+    /// </summary>
+    private static bool IsApiKeyValid(HttpContext http, IConfiguration config, string? bodyApiKey)
+    {
+        var configured = config["LeadImport:ApiKey"];
+        if (string.IsNullOrEmpty(configured)) return false;
+
+        var headerKey = http.Request.Headers["X-Api-Key"].ToString();
+        var presented = !string.IsNullOrEmpty(headerKey) ? headerKey : bodyApiKey;
+        if (string.IsNullOrEmpty(presented)) return false;
+
+        var presentedBytes = Encoding.UTF8.GetBytes(presented);
+        var configuredBytes = Encoding.UTF8.GetBytes(configured);
+        return presentedBytes.Length == configuredBytes.Length
+               && CryptographicOperations.FixedTimeEquals(presentedBytes, configuredBytes);
+    }
+
     public static void MapLeadImportEndpoints(this WebApplication app)
     {
         var group = app.MapGroup("/api/leads")
-            .WithTags("Lead Import");
+            .WithTags("Lead Import")
+            .RequireRateLimiting("lead-import");
 
         // ═══════════════════════════════════════════════════════════
         // استيراد Lead واحد (Real-Time من Apps Script onEdit)
         // ═══════════════════════════════════════════════════════════
         group.MapPost("/import", async (
             LeadImportRequest request,
+            HttpContext http,
             IAuditService auditService,
             NotificationService notify,
             IConfiguration config,
             db24804Context db) =>
         {
-            // 1. التحقق من الـ API Key
-            var apiKey = config["LeadImport:ApiKey"];
-            if (string.IsNullOrEmpty(apiKey) || request.ApiKey != apiKey)
+            // 1. التحقق من الـ API Key (ترويسة X-Api-Key مفضلة، مقارنة ثابتة الزمن)
+            if (!IsApiKeyValid(http, config, request.ApiKey))
                 return Results.Json(new LeadImportResult
                 {
                     Success = false,
@@ -57,16 +87,16 @@ public static class LeadImportEndpoints
                     SheetRowNumber = request.SheetRowNumber
                 }, statusCode: 400);
 
-            // 4. التحقق من التكرار في جدول LeadsCRM
-            var existingLead = await db.LeadsCRMs
-                .AnyAsync(l => l.Phone == request.Phone);
+            // 4. حارس التكرار (CRM 3): الرقمان ضد الـ Leads والعملاء بكل صيغ الرقم
+            var duplicateMessage = await LeadPhoneDuplicateGuard
+                .FindDuplicateMessageAsync(db, request.Phone, request.Phone2);
 
-            if (existingLead)
+            if (duplicateMessage != null)
             {
                 return Results.Ok(new LeadImportResult
                 {
                     Success = true,
-                    Message = "العميل موجود بالفعل في Leads - تم تخطيه",
+                    Message = duplicateMessage + " تم تخطيه.",
                     IsDuplicate = true,
                     SheetTabName = request.SheetTabName,
                     SheetRowNumber = request.SheetRowNumber
@@ -92,7 +122,7 @@ public static class LeadImportEndpoints
             {
                 FullName = request.FullName.Trim(),
                 Phone = request.Phone.Trim(),
-                Phone2 = request.Phone2?.Trim(),
+                Phone2 = string.IsNullOrWhiteSpace(request.Phone2) ? null : request.Phone2.Trim(),
                 Email = request.Email?.Trim(),
                 City = request.City?.Trim(),
                 Area = request.Area?.Trim(),
@@ -144,18 +174,26 @@ public static class LeadImportEndpoints
         // ═══════════════════════════════════════════════════════════
         group.MapPost("/import-batch", async (
             BatchLeadImportRequest batchRequest,
+            HttpContext http,
             IAuditService auditService,
             NotificationService notify,
             IConfiguration config,
             db24804Context db) =>
         {
-            var apiKey = config["LeadImport:ApiKey"];
-            if (string.IsNullOrEmpty(apiKey) || batchRequest.ApiKey != apiKey)
+            if (!IsApiKeyValid(http, config, batchRequest.ApiKey))
                 return Results.Json(new BatchLeadImportResult
                 {
                     TotalReceived = batchRequest.Leads.Count,
                     TotalFailed = batchRequest.Leads.Count
                 }, statusCode: 401);
+
+            // 🔐 سقف الدفعة: رفض صريح بدل معالجة غير محدودة.
+            if (batchRequest.Leads.Count > MaxBatchSize)
+                return Results.Json(new BatchLeadImportResult
+                {
+                    TotalReceived = batchRequest.Leads.Count,
+                    TotalFailed = batchRequest.Leads.Count
+                }, statusCode: 413);
 
             var result = new BatchLeadImportResult
             {
@@ -184,15 +222,15 @@ public static class LeadImportEndpoints
                         continue;
                     }
 
-                    var exists = await db.LeadsCRMs
-                        .AnyAsync(l => l.Phone == req.Phone);
-                    if (exists)
+                    var duplicateMessage = await LeadPhoneDuplicateGuard
+                        .FindDuplicateMessageAsync(db, req.Phone, req.Phone2);
+                    if (duplicateMessage != null)
                     {
                         result.TotalDuplicates++;
                         result.Results.Add(new LeadImportResult
                         {
                             Success = true,
-                            Message = "مكرر - تم تخطيه",
+                            Message = duplicateMessage + " تم تخطيه.",
                             IsDuplicate = true,
                             SheetTabName = req.SheetTabName,
                             SheetRowNumber = req.SheetRowNumber
@@ -217,7 +255,7 @@ public static class LeadImportEndpoints
                     {
                         FullName = req.FullName.Trim(),
                         Phone = req.Phone.Trim(),
-                        Phone2 = req.Phone2?.Trim(),
+                        Phone2 = string.IsNullOrWhiteSpace(req.Phone2) ? null : req.Phone2.Trim(),
                         Email = req.Email?.Trim(),
                         City = req.City?.Trim(),
                         Area = req.Area?.Trim(),
@@ -257,13 +295,14 @@ public static class LeadImportEndpoints
                         SheetRowNumber = req.SheetRowNumber
                     });
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
                     result.TotalFailed++;
                     result.Results.Add(new LeadImportResult
                     {
                         Success = false,
-                        Message = $"خطأ: {ex.Message}",
+                        // 🔐 لا تُسرَّب رسالة الاستثناء الداخلية للمستدعي الخارجي.
+                        Message = "خطأ أثناء استيراد هذا السجل",
                         SheetTabName = req.SheetTabName,
                         SheetRowNumber = req.SheetRowNumber
                     });
@@ -278,14 +317,12 @@ public static class LeadImportEndpoints
         // ═══════════════════════════════════════════════════════════
         // اختبار الاتصال
         // ═══════════════════════════════════════════════════════════
-        group.MapGet("/ping", (IConfiguration config) =>
+        group.MapGet("/ping", () =>
         {
-            var apiKey = config["LeadImport:ApiKey"];
+            // 🔐 لا إفصاح عن حالة الضبط أو وجود المفتاح.
             return Results.Ok(new
             {
                 Status = "OK",
-                Service = "COCOBOLO Lead Import",
-                Configured = !string.IsNullOrEmpty(apiKey),
                 Time = DateTime.Now
             });
         });
@@ -406,17 +443,10 @@ public static class LeadImportEndpoints
     // Helper Methods
     // ═══════════════════════════════════════════════════════════
 
+    // تطبيع موحّد (CRM 3): يُخزَّن الرقم بصيغة 01xxxxxxxxx؛ الصيغ القديمة
+    // المخزنة (+201...) ما زالت تُكتشف كتكرار عبر LeadPhoneDuplicateGuard.
     private static string CleanMetaPhone(string? phone)
-    {
-        if (string.IsNullOrWhiteSpace(phone)) return "";
-        var cleaned = phone.Trim();
-        if (cleaned.StartsWith("p:", StringComparison.OrdinalIgnoreCase))
-            cleaned = cleaned.Substring(2);
-        cleaned = cleaned.Replace(" ", "").Replace("-", "");
-        if (cleaned.StartsWith("01") && cleaned.Length == 11)
-            cleaned = "+2" + cleaned;
-        return cleaned;
-    }
+        => PhoneNormalizer.NormalizeEgyptianLocal(phone);
     private static DateTime? ParseLeadDate(string? dateStr)
 {
     if (string.IsNullOrWhiteSpace(dateStr)) return null;

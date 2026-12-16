@@ -13,6 +13,9 @@ public sealed class NotificationPushJob
     public string? RelatedTable { get; init; }
     public int? RelatedId { get; init; }
     public required string CreatedBy { get; init; }
+
+    /// <summary>معرّف صف الإشعار المحفوظ — بدونه لا يستطيع التطبيق تعليمه مقروءًا عند الضغط.</summary>
+    public int? NotificationId { get; init; }
 }
 
 /// <summary>
@@ -40,6 +43,7 @@ public sealed class NotificationPushWorker : BackgroundService
     private readonly IHttpClientFactory _httpFactory;
     private readonly IConfiguration _config;
     private readonly ILogger<NotificationPushWorker> _logger;
+    private bool _missingBaseLogged;
 
     public NotificationPushWorker(
         NotificationPushQueue queue,
@@ -72,7 +76,18 @@ public sealed class NotificationPushWorker : BackgroundService
     private async Task SendAsync(NotificationPushJob job, CancellationToken stoppingToken)
     {
         var apiBase = Environment.GetEnvironmentVariable("MOBILE_API_BASE_URL");
-        if (string.IsNullOrWhiteSpace(apiBase)) return;
+        if (string.IsNullOrWhiteSpace(apiBase))
+        {
+            // لا صمت بعد اليوم: غياب متغير الجسر يعني موت كل دفعات الهاتف،
+            // ويجب أن يظهر في السجل بدل أن يُكتشف من شكوى المستخدمين.
+            if (!_missingBaseLogged)
+            {
+                _missingBaseLogged = true;
+                _logger.LogWarning(
+                    "إشعارات الهاتف معطلة: متغير MOBILE_API_BASE_URL غير مضبوط على خادم Blazor، ولن يصل أي دفع إلى الهواتف حتى يُضبط.");
+            }
+            return;
+        }
 
         using var http = _httpFactory.CreateClient();
         http.Timeout = TimeSpan.FromSeconds(8);
@@ -95,10 +110,18 @@ public sealed class NotificationPushWorker : BackgroundService
             relatedId = job.RelatedId,
             formName = job.FormName,
             createdBy = job.CreatedBy,
+            notificationId = job.NotificationId,
             // بلازور حفظ الإشعار في قاعدة البيانات بالفعل
             // فنخبر الـ Node API ألا يحفظه مرة أخرى (نفس الـ DB)
             skipSave = true
         };
-        await http.PostAsJsonAsync($"{apiBase.TrimEnd('/')}/api/notifications", payload, stoppingToken);
+        var response = await http.PostAsJsonAsync($"{apiBase.TrimEnd('/')}/api/notifications", payload, stoppingToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            // رمز الحالة فقط — لا تُسجَّل قيمة توكن الخدمة أبدًا.
+            _logger.LogWarning(
+                "رفضت واجهة الموبايل دفع إشعار إلى {Recipient} برمز الحالة {StatusCode}. تحقق من تطابق توكن الخدمة بين الخادمين.",
+                job.RecipientUser, (int)response.StatusCode);
+        }
     }
 }

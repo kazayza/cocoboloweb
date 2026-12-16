@@ -10,11 +10,13 @@ public class B2BRequestService : IB2BRequestService
 {
     private readonly IDbContextFactory<db24804Context> _factory;
     private readonly IWebHostEnvironment _env;
+    private readonly NotificationService _notify;
 
-    public B2BRequestService(IDbContextFactory<db24804Context> factory, IWebHostEnvironment env)
+    public B2BRequestService(IDbContextFactory<db24804Context> factory, IWebHostEnvironment env, NotificationService notify)
     {
         _factory = factory;
         _env = env;
+        _notify = notify;
     }
 
     public async Task<List<B2BProductLookupDto>> SearchProductsAsync(string? searchText, int take = 50)
@@ -472,7 +474,7 @@ public class B2BRequestService : IB2BRequestService
         var title = $"طلب B2B جديد — {GetRequestTypeText(request.RequestType)}";
         var message = $"العميل {partyName} أرسل {GetRequestTypeText(request.RequestType)} عبر البوابة بواسطة {portalUserName}.";
 
-        db.Notifications.Add(new Notification
+        var adminNotification = new Notification
         {
             Title = title,
             Message = message,
@@ -482,7 +484,8 @@ public class B2BRequestService : IB2BRequestService
             RelatedTable = "B2BRequests",
             RelatedId = request.RequestId,
             CreatedAt = DateTime.Now
-        });
+        };
+        db.Notifications.Add(adminNotification);
 
         var b2bUsers = await (
             from u in db.Users.AsNoTracking()
@@ -497,9 +500,10 @@ public class B2BRequestService : IB2BRequestService
         .Distinct()
         .ToListAsync();
 
+        var userNotifications = new List<Notification>();
         foreach (var recipient in b2bUsers)
         {
-            db.Notifications.Add(new Notification
+            var notification = new Notification
             {
                 Title = title,
                 Message = message,
@@ -509,10 +513,18 @@ public class B2BRequestService : IB2BRequestService
                 RelatedTable = "B2BRequests",
                 RelatedId = request.RequestId,
                 CreatedAt = DateTime.Now
-            });
+            };
+            db.Notifications.Add(notification);
+            userNotifications.Add(notification);
         }
 
         await db.SaveChangesAsync();
+
+        // دفع الهاتف بعد الحفظ — كان الإدخال المباشر صامتًا على الهواتف.
+        // صف «Admin» يبقى كما هو، والدفع يتوسع لمستخدمي الدور.
+        await _notify.EnqueuePushForRoleAsync(adminNotification, "Admin");
+        foreach (var notification in userNotifications)
+            _notify.EnqueuePushFor(notification);
     }
 
     private async Task NotifyPortalStatusChangeAsync(db24804Context db, B2BRequest request, string? notes)
