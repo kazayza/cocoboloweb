@@ -1,0 +1,668 @@
+@page "/factory/material-purchase-requests"
+@page "/factory/material-purchase-requests/new"
+@page "/factory/material-purchase-requests/{Id:int}"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialPurchaseRequestService RequestService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject IDialogService DialogService
+
+<PageTitle>طلب شراء خامات</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="pr-state"><MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" /><p>جاري التحميل...</p></div>
+}
+else if (!_canEnter)
+{
+    <div class="pr-state">
+        <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+        <h3>غير مصرح بالوصول</h3>
+        <p>طلبات شراء الخامات محجوبة عن المعرض والمبيعات — حجب من الخادم لا من الشاشة.</p>
+    </div>
+}
+else if (_listMode)
+{
+    <div dir="rtl" class="pr-page">
+        <header class="pr-hero">
+            <div class="pr-hero-main">
+                <span class="pr-eyebrow">خامات المصنع — قبل فاتورة الشراء</span>
+                <h1>طلبات شراء الخامات</h1>
+            </div>
+            @if (_canCreate)
+            {
+                <MudButton Variant="Variant.Filled" Class="pr-btn-gold" StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="GoNewAsync">طلب شراء جديد</MudButton>
+            }
+        </header>
+
+        <section class="pr-panel">
+            <div class="pr-chips">
+                @foreach (var f in _filters)
+                {
+                    <button type="button" class="pr-chip @(_statusFilter == f.Key ? "active" : "")"
+                            @onclick="@(() => SetFilterAsync(f.Key))">@f.Value</button>
+                }
+            </div>
+            <table class="pr-table">
+                <thead><tr><th>رقم الطلب</th><th>الجهة الطالبة</th><th>الطالب</th><th>التاريخ</th><th>البنود</th><th>المطلوب</th><th>المعتمد</th><th>الحالة</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var r in _requests)
+                    {
+                        <tr>
+                            <td><strong>@r.RequestNumber</strong></td>
+                            <td>@r.RequestingDepartment</td>
+                            <td>@r.RequestedBy</td>
+                            <td>@r.CreatedAt.ToString("yyyy/MM/dd")</td>
+                            <td>@r.LinesCount</td>
+                            <td>@r.RequestedTotal.ToString("N3")</td>
+                            <td>@r.ApprovedTotal.ToString("N3")</td>
+                            <td><span class="pr-pill @StatusClass(r.Status)">@StatusText(r.Status)</span></td>
+                            <td><MudIconButton Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" Title="فتح الطلب"
+                                               OnClick="@(() => GoDetailAsync(r.RequestId))" /></td>
+                        </tr>
+                    }
+                    @if (_requests.Count == 0)
+                    {
+                        <tr><td colspan="9" class="pr-empty">لا توجد طلبات شراء خامات هنا بعد.</td></tr>
+                    }
+                </tbody>
+            </table>
+        </section>
+    </div>
+}
+else
+{
+    <div dir="rtl" class="pr-page">
+        <header class="pr-hero compact">
+            <div class="pr-hero-main">
+                <span class="pr-eyebrow">خامات المصنع — قبل فاتورة الشراء</span>
+                <h1>@(string.IsNullOrWhiteSpace(_request.RequestNumber) ? "طلب شراء خامات جديد" : $"طلب شراء خامات {_request.RequestNumber}")</h1>
+                <p>@_request.RequestingDepartment • @_request.CreatedAt.ToString("yyyy/MM/dd")@(string.IsNullOrWhiteSpace(_request.Reason) ? "" : $" • {_request.Reason}")</p>
+            </div>
+            <span class="pr-pill gold">@StatusText(_request.Status)</span>
+            <div class="pr-kpis compact">
+                <div><strong>@_request.Lines.Sum(l => l.RequestedQuantity).ToString("N0")</strong><span>المطلوب إجمالًا</span></div>
+                <div><strong>@_request.Lines.Sum(l => l.ApprovedQuantity ?? 0).ToString("N0")</strong><span>المعتمد تفصيليًا</span></div>
+                <div><strong>@JobOrderCount</strong><span>جوب أوردر + مخزون عام</span></div>
+                <div><strong>@RemainingCap.ToString("N0")</strong><span>سقف فاتورة الشراء</span></div>
+            </div>
+        </header>
+
+        <div class="pr-topbar">
+            <MudButton Variant="Variant.Outlined" Class="pr-btn-outline" StartIcon="@Icons.Material.Filled.ArrowForward"
+                       OnClick="GoListAsync">عودة للقائمة</MudButton>
+            <div class="pr-topbar-actions">
+                @if (_canCancel)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Error" Class="pr-btn-outline" OnClick="CancelAsync" Disabled="_busy">إلغاء الطلب</MudButton>
+                }
+                @if (_editable)
+                {
+                    <MudButton Variant="Variant.Filled" Class="pr-btn-gold" OnClick="SaveAsync" Disabled="_busy">حفظ</MudButton>
+                }
+                @if (_canSubmit)
+                {
+                    <MudButton Variant="Variant.Filled" Class="pr-btn-gold" OnClick="SubmitAsync" Disabled="_busy">إرسال لصلاحية المصنع</MudButton>
+                }
+            </div>
+        </div>
+
+        <section class="pr-steps">
+            @foreach (var step in Steps())
+            {
+                <div class="pr-step @(step.State)">
+                    <span class="pr-step-num">@(step.State == "done" ? "✓" : step.Number.ToString())</span>
+                    <strong>@step.Title</strong>
+                    <small>@step.Text</small>
+                </div>
+            }
+        </section>
+
+        @if (_editable)
+        {
+            <section class="pr-panel pr-form">
+                <div class="pr-field"><span>الجهة الطالبة *</span><div class="pr-box"><MudTextField T="string" @bind-Value="_request.RequestingDepartment" Variant="Variant.Text" Class="bare" Placeholder="مثال: قسم النجارة" /></div></div>
+                <div class="pr-field"><span>السبب</span><div class="pr-box"><MudTextField T="string" @bind-Value="_request.Reason" Variant="Variant.Text" Class="bare" Placeholder="استكمال خامات جوب أوردرات جارية ومخزون عام" /></div></div>
+                <div class="pr-field"><span>مخزن الخامات الوجهة</span>
+                    <div class="pr-box">
+                        <MudSelect T="int?" @bind-Value="_request.WarehouseId" Variant="Variant.Text" Class="bare" Clearable="true">
+                            @foreach (var w in _options.Warehouses)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)w.WarehouseId)">@w.WarehouseName</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+            </section>
+        }
+
+        <div class="pr-grid @(_request.RequestId == 0 ? "single" : "")">
+            <section class="pr-panel">
+                <h2><span class="pr-dot"></span> بنود الطلب وتوزيعها</h2>
+                <table class="pr-table">
+                    <thead><tr><th>الخامة</th><th>المطلوب</th><th>التوزيع</th><th>المعتمد</th><th>الحالة</th>@if (_editable) { <th></th> }</tr></thead>
+                    <tbody>
+                        @foreach (var line in _request.Lines)
+                        {
+                            <tr>
+                                <td>
+                                    @if (_editable)
+                                    {
+                                        <div class="pr-box">
+                                            <MudSelect T="int" Value="line.MaterialId" ValueChanged="@(v => OnMaterialChanged(line, v))" Variant="Variant.Text" Dense="true" Class="bare">
+                                                @foreach (var m in _options.Materials)
+                                                {
+                                                    <MudSelectItem T="int" Value="@m.MaterialId">@m.Code — @m.Name</MudSelectItem>
+                                                }
+                                            </MudSelect>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <strong>@line.MaterialName</strong><br /><small class="pr-muted">@line.MaterialCode</small>
+                                    }
+                                </td>
+                                <td>
+                                    @if (_editable)
+                                    {
+                                        <div class="pr-box small"><MudNumericField T="decimal" @bind-Value="line.RequestedQuantity" Variant="Variant.Text" Dense="true" Min="0" Class="bare" /></div>
+                                        <small class="pr-muted">@line.Unit</small>
+                                    }
+                                    else
+                                    {
+                                        <strong>@line.RequestedQuantity.ToString("N3")</strong> <small>@line.Unit</small>
+                                    }
+                                </td>
+                                <td>
+                                    @foreach (var alloc in line.Allocations)
+                                    {
+                                        <div class="pr-alloc">
+                                            @if (_editable)
+                                            {
+                                                <div class="pr-box">
+                                                    <MudSelect T="int?" Value="alloc.ExecutionOrderId" ValueChanged="@(v => OnAllocJobChanged(alloc, v))" Variant="Variant.Text" Dense="true" Class="bare">
+                                                        <MudSelectItem T="int?" Value="@((int?)null)">مخزون عام</MudSelectItem>
+                                                        @foreach (var jo in _options.JobOrders)
+                                                        {
+                                                            <MudSelectItem T="int?" Value="@((int?)jo.ExecutionOrderId)">@jo.Label</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </div>
+                                                <div class="pr-box small"><MudNumericField T="decimal" @bind-Value="alloc.RequestedQuantity" Variant="Variant.Text" Dense="true" Min="0" Class="bare" /></div>
+                                                <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="حذف التوزيع"
+                                                               OnClick="@(() => RemoveAllocAsync(line, alloc))" />
+                                            }
+                                            else
+                                            {
+                                                <span class="pr-alloc-chip">@alloc.Label <b>@alloc.RequestedQuantity.ToString("N3")</b></span>
+                                                @if (alloc.ApprovedQuantity.HasValue)
+                                                {
+                                                    <span class="pr-alloc-chip approved">معتمد @alloc.ApprovedQuantity.Value.ToString("N3")</span>
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                    @if (_editable)
+                                    {
+                                        <button type="button" class="pr-link" @onclick="@(() => line.Allocations.Add(new MaterialPurchaseRequestAllocationDto()))">+ توزيع على جوب أوردر آخر</button>
+                                        @if (line.Allocations.Sum(a => a.RequestedQuantity) != line.RequestedQuantity)
+                                        {
+                                            <small class="pr-warn">التوزيع @line.Allocations.Sum(a => a.RequestedQuantity).ToString("N3") لا يساوي المطلوب</small>
+                                        }
+                                    }
+                                </td>
+                                <td><strong>@((line.ApprovedQuantity ?? 0).ToString("N3"))</strong> <small>@line.Unit</small></td>
+                                <td><span class="pr-pill @LineClass(line)">@LineText(line)</span>
+                                    @if (!string.IsNullOrWhiteSpace(line.RejectionReason)) { <br /><small class="pr-muted">@line.RejectionReason</small> }
+                                </td>
+                                @if (_editable)
+                                {
+                                    <td><MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" Title="حذف البند"
+                                                       OnClick="@(() => RemoveLineAsync(line))" /></td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (_editable)
+                {
+                    <MudButton Variant="Variant.Outlined" Class="pr-btn-outline" StartIcon="@Icons.Material.Filled.Add" OnClick="AddLine">إضافة بند</MudButton>
+                }
+            </section>
+
+            @if (_request.RequestId > 0)
+            {
+            <aside class="pr-side">
+                <section class="pr-panel">
+                    <h2><span class="pr-dot"></span> اعتماد مدير الحسابات</h2>
+                    @foreach (var line in _request.Lines)
+                    {
+                        <div class="pr-approve-line">
+                            <span>@line.MaterialName — المطلوب @line.RequestedQuantity.ToString("N3")</span>
+                            @foreach (var alloc in line.Allocations)
+                            {
+                                <div class="pr-approve-row">
+                                    <small>@alloc.Label (@alloc.RequestedQuantity.ToString("N3"))</small>
+                                    @if (_canApproveNow)
+                                    {
+                                        <div class="pr-box small">
+                                            <MudNumericField T="decimal?" @bind-Value="alloc.ApprovedQuantity" Variant="Variant.Text" Dense="true" Min="0" Class="bare" />
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <strong>@((alloc.ApprovedQuantity ?? 0).ToString("N3"))</strong>
+                                    }
+                                </div>
+                            }
+                            @if (_canApproveNow)
+                            {
+                                <div class="pr-box">
+                                    <MudTextField T="string" @bind-Value="line.RejectionReason" Variant="Variant.Text" Dense="true" Class="bare"
+                                                  Placeholder="سبب رفض البند إن كان المعتمد صفرًا" />
+                                </div>
+                            }
+                            else if ((line.ApprovedQuantity ?? 0) < line.RequestedQuantity && line.ApprovedQuantity.HasValue)
+                            {
+                                <small class="pr-warn">@((line.ApprovedQuantity ?? 0) == 0 ? $"رفض — {line.RejectionReason}" : $"أقل من المطلوب بـ{(line.RequestedQuantity - (line.ApprovedQuantity ?? 0)):N3}")</small>
+                            }
+                        </div>
+                    }
+                    @if (_canApproveNow)
+                    {
+                        <MudButton Variant="Variant.Filled" Class="pr-btn-gold wide" OnClick="ApproveAsync" Disabled="_busy">اعتماد الكميات</MudButton>
+                        <div class="pr-box mt"><MudTextField T="string" @bind-Value="_rejectReason" Variant="Variant.Text" Dense="true" Class="bare" Placeholder="سبب رفض الطلب كله" /></div>
+                        <MudButton Variant="Variant.Outlined" Class="pr-btn-outline wide" OnClick="RejectAsync" Disabled="_busy">رفض الطلب بسبب</MudButton>
+                    }
+                </section>
+
+                <section class="pr-panel">
+                    <h2><span class="pr-dot"></span> مراجعة المصنع</h2>
+                    @if (_request.FactoryReviewedAt.HasValue)
+                    {
+                        <p class="pr-check">✓ راجعها @_request.FactoryReviewedBy بتاريخ @_request.FactoryReviewedAt.Value.ToString("yyyy/MM/dd HH:mm")</p>
+                        @if (!string.IsNullOrWhiteSpace(_request.FactoryReviewNote)) { <p class="pr-muted">@_request.FactoryReviewNote</p> }
+                    }
+                    else
+                    {
+                        <p class="pr-check">بانتظار مراجعة المصنع.</p>
+                    }
+                    @if (_canReviewNow)
+                    {
+                        <div class="pr-box"><MudTextField T="string" @bind-Value="_reviewNote" Variant="Variant.Text" Dense="true" Class="bare" Placeholder="ملاحظة المراجعة أو سبب الرفض" /></div>
+                        <div class="pr-actions">
+                            <MudButton Variant="Variant.Filled" Class="pr-btn-gold" OnClick="@(() => ReviewAsync(true))" Disabled="_busy">تمرير لاعتماد مدير الحسابات</MudButton>
+                            <MudButton Variant="Variant.Outlined" Class="pr-btn-outline" OnClick="@(() => ReviewAsync(false))" Disabled="_busy">رفض بسبب</MudButton>
+                        </div>
+                    }
+                </section>
+            </aside>
+            }
+        </div>
+
+        @if (_request.RequestId > 0)
+        {
+        <div class="pr-grid bottom">
+            <section class="pr-panel navy">
+                <h2>ربط الطلب بفاتورة شراء الخامات — بعد الاعتماد فقط</h2>
+                <div class="pr-link-kpis">
+                    <div><strong>@RemainingCap.ToString("N0")</strong><span>سقف المتبقي المعتمد للفاتورة</span></div>
+                    <div><strong>@NonApproved.ToString("N0")</strong><span>غير معتمدة — خارج الشراء</span></div>
+                    <div><strong>@(string.IsNullOrWhiteSpace(_request.RequestNumber) ? "—" : _request.RequestNumber)</strong><span>رقم الطلب على الفاتورة</span></div>
+                </div>
+                @if (_canInvoice)
+                {
+                    <MudButton Variant="Variant.Filled" Class="pr-btn-gold wide"
+                               OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/new?requestId={_request.RequestId}"))">
+                        إنشاء فاتورة شراء الخامات من الطلب
+                    </MudButton>
+                }
+                @foreach (var invoiceId in _request.LinkedInvoiceIds)
+                {
+                    <button type="button" class="pr-link light" @onclick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{invoiceId}"))">فاتورة مرتبطة رقم @invoiceId</button>
+                }
+            </section>
+        </div>
+        }
+    </div>
+}
+
+
+@code {
+    [Parameter] public int Id { get; set; }
+
+    private bool _isLoading = true;
+    private bool _busy;
+    private bool _listMode;
+    private bool _canEnter;
+    private bool _canCreate;
+    private bool _canReview;
+    private bool _canApprove;
+    private bool _canWriteInvoice;
+    private string _userName = "system";
+    private string? _statusFilter;
+    private string? _reviewNote;
+    private string? _rejectReason;
+
+    private List<MaterialPurchaseRequestListDto> _requests = new();
+    private MaterialPurchaseRequestDto _request = new() { CreatedAt = DateTime.Now };
+    private MaterialPurchaseRequestOptionsDto _options = new();
+
+    private readonly List<KeyValuePair<string?, string>> _filters = new()
+    {
+        new(null, "الكل"),
+        new("Draft", "مسودة"),
+        new("PendingFactoryReview", "بانتظار مراجعة المصنع"),
+        new("PendingApproval", "بانتظار اعتماد الكميات"),
+        new("Approved", "معتمد"),
+        new("PartiallyApproved", "اعتماد جزئي"),
+        new("Rejected", "مرفوض"),
+    };
+
+    private bool _isOwner => string.Equals(_request.RequestedBy, _userName, StringComparison.OrdinalIgnoreCase);
+    private bool _editable => (_request.Status == "Draft" && _isOwner && _canCreate)
+        || (_request.Status == "PendingFactoryReview" && _canReview);
+    private bool _canSubmit => _request.RequestId > 0 && _request.Status == "Draft" && _isOwner && _canCreate;
+    private bool _canReviewNow => _request.Status == "PendingFactoryReview" && _canReview;
+    private bool _canApproveNow => _request.Status == "PendingApproval" && _canApprove;
+    private bool _canCancel => _request.RequestId > 0 && _isOwner
+        && _request.Status is "Draft" or "PendingFactoryReview" or "PendingApproval";
+    private bool _canInvoice => _canWriteInvoice && RemainingCap > 0
+        && _request.Status is "Approved" or "PartiallyApproved";
+    private int JobOrderCount => _request.Lines.SelectMany(l => l.Allocations)
+        .Where(a => a.ExecutionOrderId.HasValue).Select(a => a.ExecutionOrderId).Distinct().Count();
+    private decimal RemainingCap => _request.Lines.Sum(l => Math.Max(0, l.RemainingApproved));
+    private decimal NonApproved => _request.Lines.Sum(l => Math.Max(0, l.RequestedQuantity - (l.ApprovedQuantity ?? 0)));
+
+    private string? _loadedRoute;
+
+    // الشاشة الواحدة تخدم القائمة والجديد والتفاصيل، وBlazor يعيد استعمال
+    // المكوّن نفسه عند التنقل بينها فلا يعمل OnInitialized ثانية — لذلك
+    // التحميل هنا عند كل تغيّر مسار، وإلا لم يستجب زر «طلب شراء جديد»
+    // إلا بعد تحديث الصفحة يدويًا.
+    protected override async Task OnParametersSetAsync()
+    {
+        var route = Navigation.Uri.TrimEnd('/');
+        if (route == _loadedRoute) return;
+        _loadedRoute = route;
+        _isLoading = true;
+        StateHasChanged();
+        await LoadAsync();
+        _isLoading = false;
+    }
+
+    private async Task LoadAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userName = user.Identity?.Name ?? "system";
+        _canCreate = MaterialGates.CanCreatePurchaseRequest(user);
+        _canReview = MaterialGates.CanReviewPurchaseRequest(user);
+        _canApprove = MaterialGates.CanApprovePurchaseRequest(user);
+        _canWriteInvoice = MaterialGates.CanWritePurchaseInvoices(user);
+        _canEnter = _canCreate || MaterialGates.CanViewAllPurchaseRequests(user);
+
+        var path = Navigation.Uri.TrimEnd('/');
+        _listMode = Id == 0 && !path.EndsWith("/new", StringComparison.OrdinalIgnoreCase);
+        _statusFilter = null;
+        _reviewNote = null;
+        _rejectReason = null;
+        _requests = new();
+        _request = new MaterialPurchaseRequestDto { CreatedAt = DateTime.Now };
+        _options = new();
+
+        if (_canEnter)
+        {
+            if (_listMode)
+            {
+                _requests = await RequestService.GetRequestsAsync();
+            }
+            else
+            {
+                _options = await RequestService.GetOptionsAsync();
+                if (Id > 0)
+                {
+                    var dto = await RequestService.GetRequestAsync(Id);
+                    if (dto == null) _canEnter = false;
+                    else
+                    {
+                        _request = dto;
+                        if (_request.Status == "PendingApproval")
+                            foreach (var alloc in _request.Lines.SelectMany(l => l.Allocations))
+                                alloc.ApprovedQuantity ??= alloc.RequestedQuantity;
+                    }
+                }
+                else
+                {
+                    _request = new MaterialPurchaseRequestDto { CreatedAt = DateTime.Now, RequestedBy = _userName };
+                    AddLine();
+                }
+            }
+        }
+    }
+
+    // تنقّل فوري: تُبدَّل الشاشة في الحال قبل أي تحميل من قاعدة البيانات،
+    // فلا تبقى القائمة معروضة بلا استجابة حتى ينتهي التحميل.
+    private async Task GoNewAsync()
+    {
+        _listMode = false;
+        _isLoading = false;
+        _statusFilter = null;
+        _reviewNote = null;
+        _rejectReason = null;
+        _request = new MaterialPurchaseRequestDto { CreatedAt = DateTime.Now, RequestedBy = _userName };
+        AddLine();
+        _loadedRoute = Navigation.ToAbsoluteUri("/factory/material-purchase-requests/new").ToString().TrimEnd('/');
+        Navigation.NavigateTo("/factory/material-purchase-requests/new");
+        StateHasChanged();
+        if (_options.Materials.Count == 0)
+        {
+            _options = await RequestService.GetOptionsAsync();
+            StateHasChanged();
+        }
+    }
+
+    private async Task GoListAsync()
+    {
+        _listMode = true;
+        _isLoading = false;
+        _statusFilter = null;
+        _loadedRoute = Navigation.ToAbsoluteUri("/factory/material-purchase-requests").ToString().TrimEnd('/');
+        Navigation.NavigateTo("/factory/material-purchase-requests");
+        StateHasChanged();
+        _requests = await RequestService.GetRequestsAsync();
+        StateHasChanged();
+    }
+
+    private async Task GoDetailAsync(int requestId)
+    {
+        _isLoading = true;
+        StateHasChanged();
+        await Task.Yield();
+        Navigation.NavigateTo($"/factory/material-purchase-requests/{requestId}");
+    }
+
+    private async Task SetFilterAsync(string? status)
+    {
+        _statusFilter = status;
+        _requests = await RequestService.GetRequestsAsync(status);
+    }
+
+    private async Task RemoveAllocAsync(MaterialPurchaseRequestLineDto line, MaterialPurchaseRequestAllocationDto alloc)
+    {
+        if (alloc.RequestedQuantity > 0
+            && !await MaterialConfirm.AskAsync(DialogService, "حذف التوزيع",
+                $"حذف توزيع «{alloc.Label}» من البند؟", "نعم، احذف"))
+            return;
+        line.Allocations.Remove(alloc);
+    }
+
+    private async Task RemoveLineAsync(MaterialPurchaseRequestLineDto line)
+    {
+        if (!await MaterialConfirm.AskAsync(DialogService, "حذف البند",
+                $"حذف بند «{line.MaterialName ?? "الخامة"}» من الطلب؟", "نعم، احذف"))
+            return;
+        _request.Lines.Remove(line);
+    }
+
+    private void AddLine()
+    {
+        var line = new MaterialPurchaseRequestLineDto();
+        line.Allocations.Add(new MaterialPurchaseRequestAllocationDto());
+        _request.Lines.Add(line);
+    }
+
+    private void OnMaterialChanged(MaterialPurchaseRequestLineDto line, int materialId)
+    {
+        line.MaterialId = materialId;
+        var material = _options.Materials.FirstOrDefault(m => m.MaterialId == materialId);
+        if (material != null)
+        {
+            line.MaterialName = material.Name;
+            line.MaterialCode = material.Code;
+            line.Unit = material.Unit;
+        }
+    }
+
+    private void OnAllocJobChanged(MaterialPurchaseRequestAllocationDto alloc, int? jobOrderId)
+    {
+        alloc.ExecutionOrderId = jobOrderId;
+        var jo = _options.JobOrders.FirstOrDefault(j => j.ExecutionOrderId == jobOrderId);
+        alloc.CustomerName = jo?.CustomerName;
+        alloc.InvoiceNumber = jo?.InvoiceNumber;
+    }
+
+    private async Task SaveAsync()
+    {
+        _busy = true;
+        var result = await RequestService.SaveAsync(_request, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success && result.RequestId.HasValue)
+            Navigation.NavigateTo($"/factory/material-purchase-requests/{result.RequestId.Value}", forceLoad: true);
+    }
+
+    private async Task SubmitAsync()
+    {
+        _busy = true;
+        var result = await RequestService.SubmitAsync(_request.RequestId, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) Navigation.NavigateTo($"/factory/material-purchase-requests/{_request.RequestId}", forceLoad: true);
+    }
+
+    private async Task ReviewAsync(bool pass)
+    {
+        if (!pass && !await MaterialConfirm.AskAsync(DialogService, "رفض الطلب",
+                $"رفض طلب الشراء {_request.RequestNumber} في مراجعة المصنع؟", "نعم، ارفض"))
+            return;
+        _busy = true;
+        var result = await RequestService.FactoryReviewAsync(_request.RequestId, pass, _reviewNote, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) Navigation.NavigateTo($"/factory/material-purchase-requests/{_request.RequestId}", forceLoad: true);
+    }
+
+    private async Task ApproveAsync()
+    {
+        _busy = true;
+        var result = await RequestService.ApproveAsync(_request, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) Navigation.NavigateTo($"/factory/material-purchase-requests/{_request.RequestId}", forceLoad: true);
+    }
+
+    private async Task RejectAsync()
+    {
+        if (!await MaterialConfirm.AskAsync(DialogService, "رفض الطلب",
+                $"رفض طلب الشراء {_request.RequestNumber} كله؟", "نعم، ارفض"))
+            return;
+        _busy = true;
+        var result = await RequestService.RejectAsync(_request.RequestId, _rejectReason ?? "", _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) Navigation.NavigateTo($"/factory/material-purchase-requests/{_request.RequestId}", forceLoad: true);
+    }
+
+    private async Task CancelAsync()
+    {
+        if (!await MaterialConfirm.AskAsync(DialogService, "إلغاء الطلب",
+                $"إلغاء طلب الشراء {_request.RequestNumber}؟", "نعم، ألغِ"))
+            return;
+        _busy = true;
+        var result = await RequestService.CancelAsync(_request.RequestId, _userName);
+        _busy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success) Navigation.NavigateTo("/factory/material-purchase-requests", forceLoad: true);
+    }
+
+    private record Step(int Number, string Title, string Text, string State);
+
+    private List<Step> Steps()
+    {
+        var stage = _request.Status switch
+        {
+            "Draft" => 1,
+            "PendingFactoryReview" => 2,
+            "PendingApproval" => 3,
+            "Approved" or "PartiallyApproved" => _request.LinkedInvoiceIds.Count > 0 ? 5 : 4,
+            _ => 3
+        };
+        var defs = new[]
+        {
+            (1, "الجهة الطالبة", "بنود وكميات وسبب وتوزيع على الجوب أوردرات"),
+            (2, "مراجعة المصنع فقط", "تُرسل لصلاحية المصنع يراجع ويعدّل أو يرفض بسبب"),
+            (3, "اعتماد الكميات", "مدير الحسابات أو الأدمن بندًا بندًا — ولو أقل من المطلوب"),
+            (4, "فاتورة شراء الخامات", "تُنشأ من الطلب المعتمد ولا تتجاوز كمياته"),
+            (5, "الاستلام بالمخزن", "مخزن خامات المصنع والمتبقي من المعتمد متابع"),
+        };
+        return defs.Select(d => new Step(d.Item1, d.Item2, d.Item3,
+            d.Item1 < stage ? "done" : d.Item1 == stage ? "active" : "")).ToList();
+    }
+
+    private static string StatusText(string status) => status switch
+    {
+        "Draft" => "مسودة",
+        "PendingFactoryReview" => "بانتظار مراجعة المصنع",
+        "PendingApproval" => "بانتظار اعتماد مدير الحسابات",
+        "Approved" => "معتمد",
+        "PartiallyApproved" => "اعتماد جزئي",
+        "Rejected" => "مرفوض",
+        "Cancelled" => "ملغي",
+        _ => status
+    };
+
+    private static string StatusClass(string status) => status switch
+    {
+        "Approved" => "green",
+        "PartiallyApproved" => "amber",
+        "Rejected" or "Cancelled" => "red",
+        "PendingFactoryReview" or "PendingApproval" => "amber",
+        _ => ""
+    };
+
+    private static string LineText(MaterialPurchaseRequestLineDto line)
+    {
+        if (!line.ApprovedQuantity.HasValue) return "بانتظار الاعتماد";
+        if (line.ApprovedQuantity.Value == 0) return "مرفوض";
+        if (line.ApprovedQuantity.Value < line.RequestedQuantity) return "اعتماد جزئي";
+        return "معتمد كاملًا";
+    }
+
+    private static string LineClass(MaterialPurchaseRequestLineDto line)
+    {
+        if (!line.ApprovedQuantity.HasValue) return "amber";
+        if (line.ApprovedQuantity.Value == 0) return "red";
+        if (line.ApprovedQuantity.Value < line.RequestedQuantity) return "amber";
+        return "green";
+    }
+}

@@ -451,17 +451,20 @@ public class MaterialIssueService : IMaterialIssueService
         if (!MaterialGates.CanDeliverMaterials(CurrentUser))
             return (false, "رفض طلب صرف الخامات لأمين مخزن الخامات والمصنع والأدمن فقط.");
 
-        var request = await _db.MaterialIssueRequests
+        var request = await _db.MaterialIssueRequests.AsNoTracking()
             .FirstOrDefaultAsync(r => r.IssueRequestId == issueRequestId);
         if (request == null) return (false, "طلب الصرف غير موجود.");
         if (request.Status != MaterialIssueRequestStatuses.Pending)
             return (false, "طلب الصرف هذا حُسم من قبل.");
 
-        request.Status = MaterialIssueRequestStatuses.Rejected;
-        request.DecidedBy = currentUserName;
-        request.DecidedAt = DateTime.Now;
-        request.DecisionNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
-        await _db.SaveChangesAsync();
+        var claimed = await _db.Database.ExecuteSqlInterpolatedAsync($@"
+            UPDATE dbo.MaterialIssueRequests
+            SET Status = {MaterialIssueRequestStatuses.Rejected},
+                DecidedBy = {currentUserName}, DecidedAt = {DateTime.Now},
+                DecisionNote = {(string.IsNullOrWhiteSpace(note) ? null : note.Trim())}
+            WHERE IssueRequestId = {issueRequestId}
+              AND Status = {MaterialIssueRequestStatuses.Pending}");
+        if (claimed == 0) return (false, "طلب الصرف هذا حُسم من قبل.");
 
         var stage = await _db.ProductionStages.AsNoTracking()
             .FirstOrDefaultAsync(s => s.StageId == request.StageId);
@@ -485,10 +488,13 @@ public class MaterialIssueService : IMaterialIssueService
         if (request.Status != MaterialIssueRequestStatuses.Pending)
             return (false, "طلب الصرف هذا حُسم من قبل ولا يُلغى.");
 
-        request.Status = MaterialIssueRequestStatuses.Cancelled;
-        request.DecidedBy = currentUserName;
-        request.DecidedAt = DateTime.Now;
-        await _db.SaveChangesAsync();
+        var claimed = await _db.Database.ExecuteSqlInterpolatedAsync($@"
+            UPDATE dbo.MaterialIssueRequests
+            SET Status = {MaterialIssueRequestStatuses.Cancelled},
+                DecidedBy = {currentUserName}, DecidedAt = {DateTime.Now}
+            WHERE IssueRequestId = {issueRequestId}
+              AND Status = {MaterialIssueRequestStatuses.Pending}");
+        if (claimed == 0) return (false, "طلب الصرف هذا حُسم من قبل ولا يُلغى.");
         return (true, "تم إلغاء طلب الصرف.");
     }
 
@@ -509,9 +515,14 @@ public class MaterialIssueService : IMaterialIssueService
             return (false, "هذا الصرف سابق غير مرتبط بخامة مرمّزة ومخزن، فلا يُرتجع إلى الرصيد.");
 
         var now = DateTime.Now;
-        using var tx = await _db.Database.BeginTransactionAsync();
+        // معاملة متسلسلة مع قفل صف الصرف: ارتجاعان متزامنان لا يتجاوزان
+        // المصروف ولا يضاعفان الرصيد.
+        using var tx = await _db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
         try
         {
+            await _db.Database.ExecuteSqlInterpolatedAsync($@"
+                UPDATE dbo.ProductionMaterialIssues SET Quantity = Quantity
+                WHERE IssueId = {issueId}");
             var alreadyReturned = await _db.MaterialIssueReturns
                 .Where(r => r.IssueId == issueId)
                 .SumAsync(r => (decimal?)r.Quantity) ?? 0m;
@@ -522,26 +533,15 @@ public class MaterialIssueService : IMaterialIssueService
                 return (false, $"المرتجع الممكن من هذا الصرف {returnable:0.###} {issue.Unit} فقط.");
             }
 
-            var level = await _db.MaterialStockLevels
-                .FirstOrDefaultAsync(l => l.MaterialId == issue.MaterialId.Value
-                                          && l.WarehouseId == issue.WarehouseId.Value);
-            if (level == null)
-            {
-                _db.MaterialStockLevels.Add(new MaterialStockLevel
-                {
-                    MaterialId = issue.MaterialId.Value,
-                    WarehouseId = issue.WarehouseId.Value,
-                    Quantity = quantity,
-                    LastUpdatedAt = now,
-                    CreatedBy = currentUserName,
-                    CreatedAt = now
-                });
-            }
-            else
-            {
-                level.Quantity += quantity;
-                level.LastUpdatedAt = now;
-            }
+            await _db.Database.ExecuteSqlInterpolatedAsync($@"
+                MERGE dbo.MaterialStockLevels WITH (HOLDLOCK) AS target
+                USING (SELECT {issue.MaterialId.Value} AS MaterialId, {issue.WarehouseId.Value} AS WarehouseId) AS source
+                ON target.MaterialId = source.MaterialId AND target.WarehouseId = source.WarehouseId
+                WHEN MATCHED THEN
+                    UPDATE SET Quantity = target.Quantity + {quantity}, LastUpdatedAt = {now}
+                WHEN NOT MATCHED THEN
+                    INSERT (MaterialId, WarehouseId, Quantity, LastUpdatedAt, CreatedBy, CreatedAt)
+                    VALUES ({issue.MaterialId.Value}, {issue.WarehouseId.Value}, {quantity}, {now}, {currentUserName}, {now});");
 
             _db.MaterialIssueReturns.Add(new MaterialIssueReturn
             {

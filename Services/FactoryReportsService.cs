@@ -27,7 +27,7 @@ public class FactoryReportsService
         => u?.Identity?.IsAuthenticated == true && roles.Any(u.IsInRole);
 
     /// <summary>تقارير تشغيلية (حالة ومواعيد وتأخير — بلا مبالغ).</summary>
-    public static bool CanOperational(ClaimsPrincipal? u) => In(u,
+    public static bool CanOperational(ClaimsPrincipal? u) => ScreenPermissions.Has(u, ScreenPermissions.FactoryReportsView) || In(u,
         SystemRoles.Admin, SystemRoles.GeneralManager, SystemRoles.AccountManager,
         SystemRoles.ProductionManager, SystemRoles.FactoryManager,
         SystemRoles.ProductionOfficer, MaterialGates.FactoryRole,
@@ -522,7 +522,9 @@ public class FactoryReportsService
         var scoped = stages
             .Where(s => InPeriod(s.ActualEnd ?? s.PlannedEnd, f)
                         || (s.PlannedStart.HasValue && s.PlannedEnd.HasValue
-                            && s.PlannedStart.Value.Date <= f.To.Date && s.PlannedEnd.Value.Date >= f.From.Date))
+                            && s.PlannedStart.Value.Date <= f.To.Date && s.PlannedEnd.Value.Date >= f.From.Date)
+                        // بانتظار الاعتماد قائمة حالية: تظهر دائمًا مهما كانت الفترة
+                        || (f.Status == "بانتظار الاعتماد" && s.Status == "Done" && s.QualityStatus != "Approved"))
             .Where(s => Match(s.StageName, f.Dept) && Match(s.WorkerName, f.Responsible))
             .Where(s => string.IsNullOrWhiteSpace(f.Status)
                         || StageStatusName(s) == f.Status
@@ -648,7 +650,9 @@ public class FactoryReportsService
             var current = ss.FirstOrDefault(s => !StageDone(s));
             var delay = (today - o.Due.Date).Days;
             var status = delay > 0 ? "متأخر" : o.Due.Date <= today.AddDays(7) ? "يستحق خلال أسبوع" : "في الموعد";
-            if (!InPeriod(o.Due, f) && status != "متأخر") continue;
+            // المتأخر يظهر دائمًا، والمستحق خلال أسبوع عند طلبه صراحة (مؤشر اللوحة)
+            if (!InPeriod(o.Due, f) && status != "متأخر"
+                && !(status == "يستحق خلال أسبوع" && f.Status == "يستحق خلال أسبوع")) continue;
             if (!Match(current?.StageName, f.Dept) || !Match(current?.WorkerName, f.Responsible)) continue;
             if (!string.IsNullOrWhiteSpace(f.Status) && status != f.Status) continue;
             var client = clientOf(o.Id);
@@ -683,7 +687,8 @@ public class FactoryReportsService
         var lateRows = report.Rows.Where(r => r.Cells[8] == "متأخر").ToList();
         report.StatLines = new()
         {
-            new() { Label = "أقدم خطة متأخرة", Value = late > 0 ? $"{oldest} يومًا" : "—", Tone = "red" },
+            new() { Label = "أقدم خطة متأخرة", Value = late > 0 ? $"{oldest} يومًا" : "—",
+                Tone = late > 0 ? "red" : "" },
             new() { Label = "متوسط التأخير", Value = lateRows.Count > 0
                 ? $"{lateRows.Average(r => int.Parse(r.Cells[4])):0} أيام" : "—" }
         };
@@ -884,14 +889,15 @@ public class FactoryReportsService
             report.Indicator = $"{items.Count} أوامر في الفترة — {open} مفتوحة (التكلفة محجوبة)";
         }
         report.MiniKind = "stats";
+        var awaitingPenalty = items.Count(m => m.CostBearer == MaintenanceVocab.BearerCompany
+            && m.PenaltyDecision == null && !m.PenaltyId.HasValue);
         report.StatLines = new()
         {
             new() { Label = "أوامر على الشركة هذا الشهر",
                 Value = items.Count(m => m.CostBearer == MaintenanceVocab.BearerCompany).ToString() },
             canPenalty
-                ? new() { Label = "بانتظار حسم جزاء", Tone = "red",
-                    Value = items.Count(m => m.CostBearer == MaintenanceVocab.BearerCompany
-                        && m.PenaltyDecision == null && !m.PenaltyId.HasValue).ToString() }
+                ? new() { Label = "بانتظار حسم جزاء", Tone = awaitingPenalty > 0 ? "red" : "",
+                    Value = awaitingPenalty.ToString() }
                 : new() { Label = "أوامر مفتوحة",
                     Value = items.Count(m => DeliveryMaintenanceStatuses.IsInLoop(m.Status)).ToString() }
         };

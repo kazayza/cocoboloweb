@@ -305,6 +305,7 @@ public class B2bCrmService
                                  o.OpportunityId,
                                  o.EmployeeId,
                                  o.ExpectedValue,
+                                 o.StageId,
                                  o.NextFollowUpDate,
                                  o.IsActive,
                                  o.CreatedAt,
@@ -333,8 +334,8 @@ public class B2bCrmService
             ExpectedValue = x.ExpectedValue,
             EmployeeId = x.EmployeeId,
             EmployeeName = x.EmployeeId.HasValue && empNames.TryGetValue(x.EmployeeId.Value, out var n) ? n : null,
-            NextFollowUpDate = x.NextFollowUpDate,
-            IsOverdue = x.NextFollowUpDate.HasValue && x.NextFollowUpDate.Value.Date < today,
+            NextFollowUpDate = CrmStages.IsClosedStage(x.StageId) ? null : x.NextFollowUpDate,
+            IsOverdue = !CrmStages.IsClosedStage(x.StageId) && x.NextFollowUpDate.HasValue && x.NextFollowUpDate.Value.Date < today,
             IsActive = x.IsActive,
             CreatedAt = x.CreatedAt,
             ClosedAt = x.ClosedAt

@@ -6,6 +6,10 @@ public interface IMaterialPurchaseService
 {
     Task<List<PartyLookupDto>> SearchSuppliersAsync(string? search, int max = 30);
 
+    // إضافة مورد سريع (الأدمن والمصنع فقط — بوابة كتابة الفاتورة نفسها)
+    Task<(bool Success, string Message, PartyLookupDto? Supplier)> CreateQuickSupplierAsync(
+        QuickMaterialSupplierDto dto, string currentUserName);
+
     // آخر سعر شراء للخامة — تلميح قراءة فقط، وبوابته بوابة عرض الفواتير
     Task<decimal?> GetLastPurchasePriceAsync(int materialId);
 

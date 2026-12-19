@@ -1,0 +1,234 @@
+@page "/factory/materials-dashboard"
+
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+
+@attribute [Authorize]
+
+@inject IMaterialService MaterialService
+@inject IMaterialPurchaseService PurchaseService
+@inject IMaterialPurchaseRequestService RequestService
+@inject IMaterialIssueService IssueService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+
+<PageTitle>لوحة خامات المصنع</PageTitle>
+
+@if (_isLoading)
+{
+    <div class="mat-state mat-loading">
+        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Large" />
+        <p>جاري التحميل...</p>
+    </div>
+}
+else if (!_canView)
+{
+    <div class="mat-state mat-loading">
+        <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+        <h3>غير مصرح بالوصول</h3>
+        <p>غير مسموح لك بعرض هذه الشاشة.</p>
+    </div>
+}
+else
+{
+    <div dir="rtl" class="mat-page">
+        <header class="mat-header">
+            <div class="mat-header-left">
+                <div class="mat-icon"><MudIcon Icon="@Icons.Material.Outlined.Dashboard" /></div>
+                <div>
+                    <h1>لوحة خامات المصنع</h1>
+                    <p>طلبات الشراء والاعتماد والفواتير والمخزون والصرف في نظرة واحدة</p>
+                </div>
+            </div>
+            <div class="mat-header-actions">
+                @if (_canCreateRequest)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary"
+                               StartIcon="@Icons.Material.Filled.Add"
+                               OnClick="@(() => Navigation.NavigateTo("/factory/material-purchase-requests/new"))">طلب شراء جديد</MudButton>
+                }
+                @if (_canWriteInvoice)
+                {
+                    <MudButton Variant="Variant.Outlined" Class="mat-btn-ghost"
+                               OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases/new"))">فاتورة خامات</MudButton>
+                }
+            </div>
+        </header>
+
+        <div class="mat-kpis">
+            @if (_stockValue.HasValue)
+            {
+                <div class="mat-kpi hero">
+                    <span>قيمة مخزون الخامات</span>
+                    <strong>@_stockValue.Value.ToString("N0") ج.م</strong>
+                    <small>بآخر سعر شراء</small>
+                </div>
+            }
+            <div class="mat-kpi">
+                <span>طلبات بانتظار الاعتماد</span>
+                <strong>@_pendingApproval</strong>
+                <small>@_pendingReview بانتظار مراجعة المصنع</small>
+            </div>
+            <div class="mat-kpi">
+                <span>أصناف تحت حد الطلب</span>
+                <strong>@_lowStock.Count</strong>
+                <small>في مخازن الخامات المعيّنة</small>
+            </div>
+            @if (_canSeeInvoices)
+            {
+                <div class="mat-kpi">
+                    <span>مشتريات الشهر</span>
+                    <strong>@_monthPurchases.ToString("N0") ج.م</strong>
+                    <small>@_monthInvoices فاتورة غير ملغاة</small>
+                </div>
+            }
+            <div class="mat-kpi">
+                <span>صرف للمراحل — اليوم</span>
+                <strong>@_issuesToday</strong>
+                <small>@_pendingIssues طلب صرف معلّق</small>
+            </div>
+        </div>
+
+        <div class="mat-dash-grid">
+            @if (_canSeeInvoices)
+            {
+                <section class="mat-section">
+                    <div class="mat-section-header"><span>مشتريات الخامات — آخر 6 أشهر</span></div>
+                    <div class="mat-bars">
+                        @foreach (var bar in _bars)
+                        {
+                            <div class="mat-bar @(bar.IsCurrent ? "current" : "")">
+                                <b>@((bar.Total / 1000m).ToString("N0"))</b>
+                                <i style="height:@(bar.Percent)%"></i>
+                                <span>@bar.Label</span>
+                            </div>
+                        }
+                    </div>
+                </section>
+            }
+
+            <section class="mat-section">
+                <div class="mat-section-header"><span>يحتاج متابعة الآن</span></div>
+                <div class="mat-attention">
+                    @foreach (var item in _attention)
+                    {
+                        <a href="@item.Url">@item.Text</a>
+                    }
+                    @if (_attention.Count == 0)
+                    {
+                        <p class="mat-cap-note">لا شيء عاجل الآن.</p>
+                    }
+                </div>
+            </section>
+
+            <section class="mat-section">
+                <div class="mat-section-header"><span>إجراءات سريعة</span></div>
+                <div class="mat-quick">
+                    @if (_canCreateRequest)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary"
+                                   OnClick="@(() => Navigation.NavigateTo("/factory/material-purchase-requests/new"))">طلب شراء جديد</MudButton>
+                    }
+                    @if (_canWriteInvoice)
+                    {
+                        <MudButton Variant="Variant.Outlined" Class="mat-btn-outline"
+                                   OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases/new"))">فاتورة شراء خامات</MudButton>
+                    }
+                    <MudButton Variant="Variant.Outlined" Class="mat-btn-outline"
+                               OnClick="@(() => Navigation.NavigateTo("/factory/material-issues"))">صرف خامات لمرحلة</MudButton>
+                    <MudButton Variant="Variant.Outlined" Class="mat-btn-outline"
+                               OnClick="@(() => Navigation.NavigateTo("/factory/material-stock"))">أرصدة المخزون وحركاتها</MudButton>
+                </div>
+            </section>
+        </div>
+    </div>
+}
+
+@code {
+    private bool _isLoading = true;
+    private bool _canView;
+    private bool _canCreateRequest;
+    private bool _canWriteInvoice;
+    private bool _canSeeInvoices;
+    private decimal? _stockValue;
+    private int _pendingApproval;
+    private int _pendingReview;
+    private List<MaterialStockLevelDto> _lowStock = new();
+    private decimal _monthPurchases;
+    private int _monthInvoices;
+    private int _issuesToday;
+    private int _pendingIssues;
+    private List<Bar> _bars = new();
+    private List<(string Text, string Url)> _attention = new();
+
+    private record Bar(string Label, decimal Total, int Percent, bool IsCurrent);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        // بوابات قائمة بلا توسيع: اللوحة لمن يرى الأرصدة، وكل رقم من خدمته المحروسة.
+        _canView = MaterialGates.CanViewStock(user);
+        _canCreateRequest = MaterialGates.CanCreatePurchaseRequest(user);
+        _canWriteInvoice = MaterialGates.CanWritePurchaseInvoices(user);
+        _canSeeInvoices = MaterialGates.CanViewPurchaseInvoices(user);
+
+        if (_canView)
+        {
+            _stockValue = await MaterialService.GetTotalStockValueAsync();
+
+            var requests = await RequestService.GetRequestsAsync();
+            _pendingApproval = requests.Count(r => r.Status == "PendingApproval");
+            _pendingReview = requests.Count(r => r.Status == "PendingFactoryReview");
+            foreach (var r in requests.Where(r => r.Status is "PendingApproval" or "PendingFactoryReview").Take(4))
+                _attention.Add(($"الطلب {r.RequestNumber} — {(r.Status == "PendingApproval" ? "بانتظار اعتماد الكميات" : "بانتظار مراجعة المصنع")}",
+                    $"/factory/material-purchase-requests/{r.RequestId}"));
+
+            foreach (var warehouse in await MaterialService.GetDesignatedWarehousesAsync())
+            {
+                var levels = await MaterialService.GetStockLevelsAsync(warehouse.WarehouseId);
+                _lowStock.AddRange(levels.Where(l => l.IsLow));
+            }
+            foreach (var low in _lowStock.Take(4))
+                _attention.Add(($"{low.MaterialName} — الرصيد {low.Quantity:N3} {low.Unit} تحت حد الطلب",
+                    "/factory/material-stock"));
+
+            var issues = await IssueService.GetRequestsAsync();
+            _pendingIssues = issues.Count(i => i.Status == "Pending");
+            _issuesToday = issues.Count(i => i.Status == "Delivered"
+                && i.DecidedAt.HasValue && i.DecidedAt.Value.Date == DateTime.Today);
+            if (_pendingIssues > 0)
+                _attention.Add(($"{_pendingIssues} طلب صرف بانتظار التسليم", "/factory/material-issues"));
+
+            if (_canSeeInvoices)
+            {
+                var invoices = (await PurchaseService.GetInvoicesAsync())
+                    .Where(i => i.Status != "Cancelled").ToList();
+                var now = DateTime.Today;
+                _monthPurchases = invoices
+                    .Where(i => i.InvoiceDate.Year == now.Year && i.InvoiceDate.Month == now.Month)
+                    .Sum(i => i.GrandTotal);
+                _monthInvoices = invoices
+                    .Count(i => i.InvoiceDate.Year == now.Year && i.InvoiceDate.Month == now.Month);
+                foreach (var inv in invoices.Where(i => !i.IsReceived).Take(3))
+                    _attention.Add(($"الفاتورة {inv.InvoiceNumber} بانتظار الاستلام", "/factory/material-receipts"));
+
+                var months = Enumerable.Range(0, 6)
+                    .Select(offset => new DateTime(now.Year, now.Month, 1).AddMonths(offset - 5))
+                    .ToList();
+                var totals = months.Select(m => invoices
+                    .Where(i => i.InvoiceDate.Year == m.Year && i.InvoiceDate.Month == m.Month)
+                    .Sum(i => i.GrandTotal)).ToList();
+                var max = totals.DefaultIfEmpty(0).Max();
+                _bars = months.Select((m, idx) => new Bar(
+                    m.ToString("MMMM", new System.Globalization.CultureInfo("ar-EG")),
+                    totals[idx],
+                    max > 0 ? Math.Max(4, (int)Math.Round(totals[idx] / max * 100m)) : 4,
+                    idx == months.Count - 1)).ToList();
+            }
+        }
+        _isLoading = false;
+    }
+}

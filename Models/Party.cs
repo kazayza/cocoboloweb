@@ -34,6 +34,9 @@ public partial class Party
     // 🏢 B2B: العميل «شركة/مؤسسة» يُدار في ملفات B2B — مصدر الحقيقة لعزل موديول B2B عن CRM العادي.
     public bool IsB2B { get; set; }
 
+    // مورّد خامات مصنع: مخفي عن المعرض والمبيعات في القوائم والبحث (SQL: Parties.IsMaterialsSupplier)
+    public bool IsMaterialsSupplier { get; set; }
+
     public string? CreatedBy { get; set; }
 
     public DateTime? CreatedAt { get; set; }

@@ -2416,6 +2416,9 @@ public class InvoiceService : IInvoiceService
         public async Task<List<PartyLookupDto>> SearchPartiesAsync(string? search, int max = 20)
     {
         var query = _db.Parties.AsNoTracking().Where(p => p.IsActive == true);
+        // مورّدو الخامات المميّزون لا يظهرون في بحث أطراف المبيعات.
+        if (!MaterialGates.CanSeeMaterialsSuppliers(_http.HttpContext?.User))
+            query = query.Where(p => !p.IsMaterialsSupplier);
 
         // جلب البيانات من الداتابيز أولاً
         var list = await query

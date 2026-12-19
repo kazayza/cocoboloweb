@@ -310,7 +310,7 @@ public class InteractionService : IInteractionService
                 Summary = dto.Summary,
                 StageBeforeId = dto.StageBeforeId ?? oldStageId,      // ← كان ناقص
                 StageAfterId = dto.StageAfterId ?? oldStageId,
-                NextFollowUpDate = dto.NextFollowUpDate,
+                NextFollowUpDate = CrmStages.IsClosedStage(newStageId) ? null : dto.NextFollowUpDate,
                 Notes = dto.Notes,
                 InteractionDate = interactionDate,
                 CreatedBy = userName,
@@ -384,7 +384,9 @@ public class InteractionService : IInteractionService
 
             ApplyClosureState(opp, oldStageId, newStageId, userName, now);
 
-            if (dto.NextFollowUpDate.HasValue)
+            if (CrmStages.IsClosedStage(newStageId))
+                opp.NextFollowUpDate = null;
+            else if (dto.NextFollowUpDate.HasValue)
                 opp.NextFollowUpDate = dto.NextFollowUpDate.Value;
 
             if (dto.LostReasonId.HasValue)

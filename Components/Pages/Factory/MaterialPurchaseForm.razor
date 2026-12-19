@@ -11,11 +11,13 @@
 @attribute [Authorize]
 
 @inject IMaterialPurchaseService PurchaseService
+@inject IMaterialPurchaseRequestService RequestService
 @inject IMaterialService MaterialService
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
+@inject IDialogService DialogService
 
 <PageTitle>فاتورة شراء خامات</PageTitle>
 
@@ -40,6 +42,10 @@ else if (_printMode)
         <div class="print-head">
             <h1>فاتورة شراء خامات</h1>
             <p>رقم الفاتورة: <strong>@_invoice.InvoiceNumber</strong></p>
+            @if (!string.IsNullOrWhiteSpace(_invoice.PurchaseRequestNumber))
+            {
+                <p>طلب شراء الخامات: <strong>@_invoice.PurchaseRequestNumber</strong></p>
+            }
         </div>
         <table class="print-table">
             <tbody>
@@ -85,7 +91,6 @@ else
                 <div class="mat-icon"><MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" /></div>
                 <div>
                     <h1>@(Id == 0 ? "فاتورة شراء خامات جديدة" : $"فاتورة شراء خامات {_invoice.InvoiceNumber}")</h1>
-                    <p>الرقم الداخلي يُولَّد عند أول حفظ بصيغة MAT-…</p>
                 </div>
             </div>
             <div class="mat-header-actions">
@@ -97,10 +102,64 @@ else
                 @if (Id > 0)
                 {
                     <MudButton Variant="Variant.Outlined" Class="mat-btn-ghost" StartIcon="@Icons.Material.Filled.Print"
-                               OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{Id}/print"))">طباعة</MudButton>
+                               OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{Id}/print", forceLoad: true))">طباعة</MudButton>
                 }
             </div>
         </header>
+
+        <div class="mat-topbar">
+            <MudButton Variant="Variant.Outlined" Class="mat-btn-outline" StartIcon="@Icons.Material.Filled.ArrowForward"
+                       OnClick="@(() => Navigation.NavigateTo("/factory/material-purchases"))">عودة للقائمة</MudButton>
+            <div class="mat-topbar-actions">
+                @if (Id > 0)
+                {
+                    <MudButton Variant="Variant.Outlined" Class="mat-btn-outline" StartIcon="@Icons.Material.Filled.Print"
+                               OnClick="@(() => Navigation.NavigateTo($"/factory/material-purchases/{Id}/print", forceLoad: true))">طباعة</MudButton>
+                }
+                @if (!_readOnly)
+                {
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary" OnClick="SaveAsync" Disabled="_isSaving">
+                        @if (_isSaving) { <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="me-2" /> }
+                        حفظ الفاتورة
+                    </MudButton>
+                }
+            </div>
+        </div>
+
+        @if (Id == 0 && !_readOnly)
+        {
+            <section class="mat-request-picker">
+                <h2>اختيار من طلب شراء معتمد</h2>
+                <p>اختر طلبًا معتمدًا فتُملأ البنود بالمتبقي المعتمد لكل توزيع (جوب أوردر أو مخزون عام) ولا تتجاوزه الفاتورة. أو تابع شراءً مباشرًا دون طلب.</p>
+                <div class="mat-request-row">
+                    <div class="mat-field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.AssignmentTurnedIn" Class="mat-field-icon" />
+                        <MudSelect T="int?" Value="_pickedRequestId" ValueChanged="OnPickRequestAsync" Variant="Variant.Text" Class="bare-field"
+                                   Placeholder="طلبات معتمدة بها متبقٍّ قابل للشراء" Clearable="true">
+                            @foreach (var r in _approvedRequests)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)r.RequestId)">@r.RequestNumber — @r.RequestingDepartment — المتبقي المعتمد @r.RemainingApprovedTotal.ToString("N3")@(string.IsNullOrWhiteSpace(r.WarehouseName) ? "" : $" — {r.WarehouseName}")</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                    @if (_invoice.PurchaseRequestId.HasValue)
+                    {
+                        <MudButton Variant="Variant.Outlined" Class="mat-btn-ghost" OnClick="ClearRequestLink">شراء مباشر دون طلب</MudButton>
+                    }
+                </div>
+                @if (_approvedRequests.Count == 0)
+                {
+                    <p>لا توجد طلبات معتمدة بها متبقٍّ الآن — الشراء المباشر متاح.</p>
+                }
+            </section>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_invoice.PurchaseRequestNumber))
+        {
+            <MudAlert Severity="Severity.Success" Class="mb-4" Dense="true">
+                مرتبطة بطلب الشراء المعتمد <strong>@_invoice.PurchaseRequestNumber</strong> — كل بند بسقف توزيعه المعتمد المتبقي، والمخزن مخزن الطلب.
+            </MudAlert>
+        }
 
         @if (_readOnly && Id > 0)
         {
@@ -114,12 +173,19 @@ else
                 <MudItem xs="12" md="4">
                     <div class="mat-field">
                         <span class="mat-field-label">المورّد *</span>
-                        <div class="mat-field-box">
-                            <MudIcon Icon="@Icons.Material.Outlined.LocalShipping" Class="mat-field-icon" />
-                            <MudAutocomplete T="PartyLookupDto" Value="_supplier" ValueChanged="OnSupplierChanged"
-                                             SearchFunc="SearchSuppliers" ToStringFunc="@(p => p?.PartyName)"
-                                             Variant="Variant.Text" Disabled="_readOnly" Clearable="true" Class="bare-field"
-                                             Placeholder="ابحث باسم المورّد أو هاتفه" />
+                        <div class="mat-supplier-row">
+                            <div class="mat-field-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.LocalShipping" Class="mat-field-icon" />
+                                <MudAutocomplete T="PartyLookupDto" Value="_supplier" ValueChanged="OnSupplierChanged"
+                                                 SearchFunc="SearchSuppliers" ToStringFunc="@(p => p?.PartyName)"
+                                                 Variant="Variant.Text" Disabled="_readOnly" Clearable="true" Class="bare-field"
+                                                 Placeholder="ابحث باسم المورّد أو هاتفه" />
+                            </div>
+                            @if (!_readOnly)
+                            {
+                                <MudButton Variant="Variant.Outlined" Class="mat-btn-outline mat-supplier-new" StartIcon="@Icons.Material.Filled.PersonAdd"
+                                           OnClick="@(() => _quickSupplierOpen = true)">مورد جديد</MudButton>
+                            }
                         </div>
                     </div>
                 </MudItem>
@@ -128,7 +194,7 @@ else
                         <span class="mat-field-label">مخزن الخامات الوجهة *</span>
                         <div class="mat-field-box">
                             <MudIcon Icon="@Icons.Material.Outlined.Warehouse" Class="mat-field-icon" />
-                            <MudSelect T="int" @bind-Value="_invoice.WarehouseId" Variant="Variant.Text" Disabled="_readOnly" Class="bare-field">
+                            <MudSelect T="int" @bind-Value="_invoice.WarehouseId" Variant="Variant.Text" Disabled="@(_readOnly || _requestWarehouseLocked)" Class="bare-field">
                                 @foreach (var w in _warehouses)
                                 {
                                     <MudSelectItem T="int" Value="@w.WarehouseId">@w.WarehouseName</MudSelectItem>
@@ -179,7 +245,7 @@ else
         <section class="mat-section">
             <div class="mat-section-header">
                 <span>البنود</span>
-                @if (!_readOnly)
+                @if (!_readOnly && !_invoice.PurchaseRequestId.HasValue)
                 {
                     <MudButton Variant="Variant.Outlined" Class="mat-btn-outline" StartIcon="@Icons.Material.Filled.Add" OnClick="AddLine">إضافة بند</MudButton>
                 }
@@ -188,6 +254,10 @@ else
             <MudTable Items="_invoice.Lines" Dense="true" Hover="true" Elevation="0" Breakpoint="Breakpoint.Md" Class="mat-table">
                 <HeaderContent>
                     <MudTh>الخامة</MudTh>
+                    @if (_invoice.PurchaseRequestId.HasValue)
+                    {
+                        <MudTh>التوزيع المعتمد</MudTh>
+                    }
                     <MudTh>الكمية</MudTh>
                     <MudTh>الوحدة</MudTh>
                     <MudTh>سعر الوحدة</MudTh>
@@ -220,10 +290,24 @@ else
                             }
                         }
                     </MudTd>
+                    @if (_invoice.PurchaseRequestId.HasValue)
+                    {
+                        <MudTd>
+                            <span class="mat-alloc-label">@(context.AllocationLabel ?? "بلا توزيع")</span>
+                            @if (context.AllocationRemainingCap.HasValue)
+                            {
+                                <span class="mat-cap-note">سقف التوزيع المتبقي: @context.AllocationRemainingCap.Value.ToString("N3")</span>
+                            }
+                        </MudTd>
+                    }
                     <MudTd>
                         <div class="mat-field-box">
                             <MudNumericField T="decimal" @bind-Value="context.Quantity" Variant="Variant.Text" Dense="true" Min="0" Disabled="_readOnly" Class="bare-field" />
                         </div>
+                        @if (context.AllocationRemainingCap.HasValue && context.Quantity > context.AllocationRemainingCap.Value)
+                        {
+                            <span class="mat-cap-note">تتجاوز سقف التوزيع</span>
+                        }
                     </MudTd>
                     <MudTd>
                         <div class="mat-field-box">
@@ -245,7 +329,7 @@ else
                     {
                         <MudTd>
                             <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small"
-                                           OnClick="@(() => RemoveLine(context))" Title="حذف البند" />
+                                           OnClick="@(() => RemoveLineAsync(context))" Title="حذف البند" />
                         </MudTd>
                     }
                 </RowTemplate>
@@ -281,84 +365,73 @@ else
                     بواسطة @_invoice.AccountingPostedBy — مخزون خامات ومستحقات موردين في قائمة المركز المالي.
                 </MudAlert>
             }
-            @if (!_readOnly)
-            {
-                <div class="d-flex justify-end mt-4">
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary" OnClick="SaveAsync" Disabled="_isSaving">
-                        @if (_isSaving)
-                        {
-                            <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="me-2" />
-                        }
-                        حفظ الفاتورة
-                    </MudButton>
-                </div>
-            }
         </section>
 
         @if (Id > 0)
         {
             <MaterialPurchaseAttachments InvoiceId="Id" />
         }
-        else
-        {
-            <MudAlert Severity="Severity.Info" Class="mt-4" Dense="true">
-                احفظ الفاتورة أولًا، ثم ارفع صورة فاتورة المورّد مرفقًا عليها من هنا.
-            </MudAlert>
-        }
     </div>
 }
 
-<style>
-    .mat-page { padding: 1.5rem 1.75rem 2.5rem; color: var(--mud-palette-text-primary); }
-    .mat-header { background: var(--mud-palette-drawer-background); border-bottom: 3px solid var(--gold); border-radius: var(--radius-lg); padding: 1.3rem 1.5rem; margin-bottom: 1.1rem; box-shadow: var(--shadow-lg); display: flex; justify-content: space-between; gap: 1rem; align-items: center; flex-wrap: wrap; }
-    .mat-header-left { display: flex; align-items: center; gap: 1rem; min-width: 0; }
-    .mat-icon { width: 58px; height: 58px; flex: none; border-radius: var(--radius-lg); display: grid; place-items: center; color: var(--gold); background: var(--gold-subtle); border: 1px solid var(--gold-border); }
-    .mat-icon .mud-icon-root { font-size: 1.8rem; }
-    .mat-header h1 { margin: 0; color: var(--mud-palette-drawer-text); font-size: 1.5rem; font-weight: 800; }
-    .mat-header p { margin: 0.3rem 0 0; color: var(--mud-palette-drawer-text); opacity: 0.75; line-height: 1.7; max-width: 46rem; }
-    .mat-header-actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
-    .mat-stats { display: flex; gap: 0.55rem; flex-wrap: wrap; }
-    .mat-stats div { min-width: 76px; height: 58px; border-radius: var(--radius-lg); background: var(--gold-subtle); border: 1px solid var(--gold-border); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 0 0.5rem; }
-    .mat-stats span { color: var(--mud-palette-drawer-text); opacity: 0.8; font-size: 0.68rem; font-weight: 700; }
-    .mat-stats strong { color: var(--gold); font-size: 1.15rem; line-height: 1.15; }
-    .dh-btn-primary { background: linear-gradient(135deg, var(--gold), var(--gold-dark)) !important; color: var(--mud-palette-drawer-background) !important; font-weight: 700 !important; border-radius: 12px !important; padding: 0.65rem 1.25rem !important; box-shadow: 0 8px 20px var(--gold-subtle-hover) !important; text-transform: none !important; min-height: 42px; }
-    .mat-btn-ghost { background: transparent !important; color: var(--mud-palette-drawer-text) !important; border: 1px solid var(--gold-border) !important; border-radius: 12px !important; padding: 0.65rem 1.25rem !important; text-transform: none !important; font-weight: 600 !important; min-height: 42px; }
-    .mat-btn-outline { background: transparent !important; color: var(--mud-palette-text-primary) !important; border: 1px solid var(--mud-palette-divider) !important; border-radius: 12px !important; padding: 0.5rem 1rem !important; text-transform: none !important; font-weight: 600 !important; }
-    .mat-section { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg); padding: 1.25rem; box-shadow: var(--shadow-sm); }
-    .mat-section-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-weight: 800; font-size: 1.05rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--mud-palette-divider); margin-bottom: 1rem; }
-    .mat-field-label { display: block; margin: 0 0.15rem 0.4rem; color: var(--mud-palette-text-secondary); font-size: 0.75rem; font-weight: 800; }
-    .mat-field-help { display: block; margin: 0.35rem 0.15rem 0; color: var(--mud-palette-text-secondary); font-size: 0.72rem; }
-    .mat-field-box { height: 48px; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: 12px; transition: var(--transition); }
-    .mat-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
-    .mat-field-icon { color: var(--gold); font-size: 1.15rem; flex: none; }
-    .mat-state { min-height: 240px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.55rem; text-align: center; color: var(--mud-palette-text-secondary); padding: 1.5rem; }
-    .mat-state h3 { margin: 0; color: var(--mud-palette-text-primary); }
-    .mat-state p { margin: 0; }
-    .mat-state .mud-icon-root { font-size: 2.4rem; color: var(--gold); }
-    .mat-loading { min-height: 50vh; }
-    ::deep .bare-field { flex: 1; }
-    ::deep .bare-field .mud-input-control { margin: 0; }
-    ::deep .bare-field .mud-input-slot { padding: 0; min-height: 46px; }
-    ::deep .bare-field .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
-    ::deep .bare-field .mud-input-underline:before, ::deep .bare-field .mud-input-underline:after { display: none; }
-    ::deep .mat-table th { color: var(--mud-palette-text-secondary); font-weight: 800; font-size: 0.72rem; }
-    ::deep .mat-table thead tr { background: var(--mud-palette-background-grey); border-bottom: 2px solid var(--mud-palette-divider); }
-    ::deep .mat-table tbody tr:hover { background: var(--gold-subtle); }
-    .print-area { padding: 2rem; color: var(--mud-palette-text-primary); }
-    .print-head { margin-bottom: 1.25rem; border-bottom: 2px solid var(--gold); padding-bottom: 0.75rem; }
-    .print-head h1 { margin: 0 0 0.35rem; font-size: 1.6rem; font-weight: 800; }
-    .print-head p { margin: 0; }
-    .print-table { width: 100%; border-collapse: collapse; margin-bottom: 1.25rem; }
-    .print-table th, .print-table td { border: 1px solid var(--mud-palette-divider); padding: 0.45rem 0.65rem; text-align: right; }
-    .print-table thead th { font-weight: 800; background: var(--mud-palette-background-grey); }
-    .print-totals p { margin: 0.25rem 0; }
-    .print-grand { font-size: 1.15rem; font-weight: 800; }
-    @@media print { @@page { size: A4; margin: 0; } body { width: 210mm; } body * { visibility: hidden; } .print-area, .print-area * { visibility: visible; } .print-area { position: absolute; inset: 0; padding: 10mm; } .print-table thead { display: table-header-group; } .print-table tr { break-inside: avoid; } }
-    @@media (max-width: 700px) { .mat-page { padding: 1rem; } }
-</style>
+@if (_quickSupplierOpen)
+{
+    <div class="qs-backdrop" @onclick="@(() => _quickSupplierOpen = false)">
+        <div class="qs-dialog" dir="rtl" @onclick:stopPropagation="true">
+            <div class="qs-head">
+                <h2>مورد خامات جديد</h2>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Title="إغلاق"
+                               OnClick="@(() => _quickSupplierOpen = false)" />
+            </div>
+            <p class="qs-note">يُنشأ بنوع «مورد» ويُختار في الفاتورة فورًا. الرصيد الافتتاحي يُحفظ على المورد بنوعه مدينًا أو دائنًا.</p>
+            <MudGrid Spacing="2">
+                <MudItem xs="12">
+                    <div class="mat-field"><span class="mat-field-label">اسم المورد *</span>
+                        <div class="mat-field-box"><MudTextField T="string" @bind-Value="_quickSupplier.PartyName" Variant="Variant.Text" Class="bare-field" /></div></div>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <div class="mat-field"><span class="mat-field-label">الهاتف</span>
+                        <div class="mat-field-box"><MudTextField T="string" @bind-Value="_quickSupplier.Phone" Variant="Variant.Text" Class="bare-field" /></div></div>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <div class="mat-field"><span class="mat-field-label">الرقم الضريبي</span>
+                        <div class="mat-field-box"><MudTextField T="string" @bind-Value="_quickSupplier.TaxNumber" Variant="Variant.Text" Class="bare-field" /></div></div>
+                </MudItem>
+                <MudItem xs="12">
+                    <div class="mat-field"><span class="mat-field-label">العنوان</span>
+                        <div class="mat-field-box"><MudTextField T="string" @bind-Value="_quickSupplier.Address" Variant="Variant.Text" Class="bare-field" /></div></div>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <div class="mat-field"><span class="mat-field-label">الرصيد الافتتاحي</span>
+                        <div class="mat-field-box"><MudNumericField T="decimal?" @bind-Value="_quickSupplier.OpeningBalance" Variant="Variant.Text" Min="0" Class="bare-field" /></div></div>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <div class="mat-field"><span class="mat-field-label">نوع الرصيد</span>
+                        <div class="mat-field-box">
+                            <MudSelect T="string" @bind-Value="_quickSupplier.BalanceType" Variant="Variant.Text" Class="bare-field">
+                                <MudSelectItem T="string" Value="@("C")">دائن — له عندنا</MudSelectItem>
+                                <MudSelectItem T="string" Value="@("D")">مدين — لنا عنده</MudSelectItem>
+                            </MudSelect>
+                        </div></div>
+                </MudItem>
+            </MudGrid>
+            <div class="d-flex justify-end gap-2 mt-4">
+                <MudButton Variant="Variant.Outlined" Class="mat-btn-outline" OnClick="@(() => _quickSupplierOpen = false)">إلغاء</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="dh-btn-primary" OnClick="CreateQuickSupplierAsync" Disabled="_quickSupplierBusy">
+                    @if (_quickSupplierBusy) { <MudProgressCircular Indeterminate="true" Size="Size.Small" Class="me-2" /> }
+                    إضافة المورد واختياره
+                </MudButton>
+            </div>
+        </div>
+    </div>
+}
+
 
 @code {
     [Parameter] public int Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "requestId")]
+    public int? RequestId { get; set; }
 
     private bool _isLoading = true;
     private bool _canView;
@@ -374,6 +447,12 @@ else
     // آخر سعر شراء لكل خامة مختارة في البنود — تلميح قراءة فقط، لا يملأ حقل السعر أبدًا.
     private readonly Dictionary<int, decimal> _lastPrices = new();
     private bool _isSaving;
+    private List<MaterialPurchaseRequestListDto> _approvedRequests = new();
+    private int? _pickedRequestId;
+    private bool _requestWarehouseLocked;
+    private bool _quickSupplierOpen;
+    private bool _quickSupplierBusy;
+    private QuickMaterialSupplierDto _quickSupplier = new() { BalanceType = "C" };
 
     private bool _readOnly => !_canWrite || (Id > 0 && (_invoice.IsReceived || _invoice.Status == "Cancelled"));
 
@@ -397,6 +476,7 @@ else
                 else
                 {
                     _invoice = dto;
+                    _requestWarehouseLocked = dto.PurchaseRequestId.HasValue;
                     _invoiceDate = dto.InvoiceDate;
                     _supplier = new PartyLookupDto { PartyId = dto.PartyId, PartyName = dto.PartyName };
                 }
@@ -405,7 +485,21 @@ else
             {
                 _invoice = new MaterialPurchaseInvoiceDto { InvoiceDate = DateTime.Today };
                 _invoiceDate = DateTime.Today;
-                _invoice.Lines.Add(new MaterialPurchaseLineDto());
+                if (_canWrite)
+                {
+                    var all = await RequestService.GetRequestsAsync();
+                    _approvedRequests = all
+                        .Where(r => (r.Status == "Approved" || r.Status == "PartiallyApproved")
+                                    && r.RemainingApprovedTotal > 0)
+                        .ToList();
+                }
+                if (RequestId.HasValue)
+                {
+                    _pickedRequestId = RequestId.Value;
+                    await ApplyRequestAsync(RequestId.Value);
+                }
+                if (_invoice.Lines.Count == 0)
+                    _invoice.Lines.Add(new MaterialPurchaseLineDto());
             }
 
             if (!_printMode)
@@ -438,9 +532,98 @@ else
         _invoice.PartyId = supplier?.PartyId ?? 0;
     }
 
+    private async Task CreateQuickSupplierAsync()
+    {
+        _quickSupplierBusy = true;
+        var result = await PurchaseService.CreateQuickSupplierAsync(_quickSupplier, _userName);
+        _quickSupplierBusy = false;
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
+        if (result.Success && result.Supplier != null)
+        {
+            OnSupplierChanged(result.Supplier);
+            _quickSupplier = new QuickMaterialSupplierDto { BalanceType = "C" };
+            _quickSupplierOpen = false;
+        }
+    }
+
+    // ملء البنود من طلب معتمد: بند لكل توزيع بالمتبقي المعتمد له،
+    // مقيدًا أيضًا بمتبقي الخامة الإجمالي، والمخزن مخزن الطلب.
+    private async Task ApplyRequestAsync(int requestId)
+    {
+        var request = await RequestService.GetRequestAsync(requestId);
+        if (request == null || (request.Status != "Approved" && request.Status != "PartiallyApproved"))
+        {
+            Snackbar.Add("هذا الطلب غير معتمد الكميات أو غير متاح.", Severity.Warning);
+            return;
+        }
+        _invoice.PurchaseRequestId = request.RequestId;
+        _invoice.PurchaseRequestNumber = request.RequestNumber;
+        if (request.WarehouseId.HasValue)
+        {
+            _invoice.WarehouseId = request.WarehouseId.Value;
+            _requestWarehouseLocked = true;
+        }
+        _invoice.Lines.Clear();
+        foreach (var line in request.Lines)
+        {
+            var lineRemaining = Math.Max(0, line.RemainingApproved);
+            foreach (var alloc in line.Allocations.Where(a => a.RemainingApproved > 0))
+            {
+                if (lineRemaining <= 0) break;
+                var qty = Math.Min(alloc.RemainingApproved, lineRemaining);
+                lineRemaining -= qty;
+                _invoice.Lines.Add(new MaterialPurchaseLineDto
+                {
+                    MaterialId = line.MaterialId,
+                    MaterialCode = line.MaterialCode,
+                    MaterialName = line.MaterialName,
+                    Quantity = qty,
+                    Unit = line.Unit,
+                    PurchaseRequestAllocationId = alloc.AllocationId,
+                    AllocationLabel = alloc.Label,
+                    AllocationRemainingCap = alloc.RemainingApproved
+                });
+                await LoadLastPriceAsync(line.MaterialId);
+            }
+        }
+        if (_invoice.Lines.Count == 0)
+            Snackbar.Add("لا متبقي معتمد قابل للشراء في هذا الطلب.", Severity.Warning);
+    }
+
+    private async Task OnPickRequestAsync(int? requestId)
+    {
+        _pickedRequestId = requestId;
+        if (requestId.HasValue)
+            await ApplyRequestAsync(requestId.Value);
+        else
+            ClearRequestLink();
+    }
+
+    private void ClearRequestLink()
+    {
+        _pickedRequestId = null;
+        _invoice.PurchaseRequestId = null;
+        _invoice.PurchaseRequestNumber = null;
+        _requestWarehouseLocked = false;
+        foreach (var line in _invoice.Lines)
+        {
+            line.PurchaseRequestAllocationId = null;
+            line.AllocationLabel = null;
+            line.AllocationRemainingCap = null;
+        }
+        if (_invoice.Lines.Count == 0) _invoice.Lines.Add(new MaterialPurchaseLineDto());
+    }
+
     private void AddLine() => _invoice.Lines.Add(new MaterialPurchaseLineDto());
 
-    private void RemoveLine(MaterialPurchaseLineDto line) => _invoice.Lines.Remove(line);
+    private async Task RemoveLineAsync(MaterialPurchaseLineDto line)
+    {
+        if ((line.MaterialId > 0 || line.Quantity > 0)
+            && !await MaterialConfirm.AskAsync(DialogService, "حذف البند",
+                $"حذف بند «{line.MaterialName ?? "الخامة"}» من الفاتورة؟", "نعم، احذف"))
+            return;
+        _invoice.Lines.Remove(line);
+    }
 
     private async Task LoadLastPriceAsync(int materialId)
     {
@@ -471,6 +654,6 @@ else
         _isSaving = false;
         Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Warning);
         if (result.Success && result.InvoiceId.HasValue)
-            Navigation.NavigateTo($"/factory/material-purchases/{result.InvoiceId.Value}");
+            Navigation.NavigateTo($"/factory/material-purchases/{result.InvoiceId.Value}", forceLoad: true);
     }
 }

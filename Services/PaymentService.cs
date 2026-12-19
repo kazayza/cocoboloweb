@@ -644,7 +644,10 @@ public async Task<IEnumerable<PartyLookupDto>> SearchPartiesAsync(string search)
     if (string.IsNullOrWhiteSpace(search)) return Enumerable.Empty<PartyLookupDto>();
 
     var s = search.Trim().ToLower();
-    return await _db.Parties.AsNoTracking()
+    var partiesQuery = _db.Parties.AsNoTracking().AsQueryable();
+    if (!MaterialGates.CanSeeMaterialsSuppliers(_http.HttpContext?.User))
+        partiesQuery = partiesQuery.Where(p => !p.IsMaterialsSupplier);
+    return await partiesQuery
         .Where(p => (p.PartyName ?? "").ToLower().Contains(s)
                  || (p.Phone ?? "").ToLower().Contains(s))
         .Select(p => new PartyLookupDto

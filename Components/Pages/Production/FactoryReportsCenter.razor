@@ -13,9 +13,10 @@
 
 <PageTitle>مركز تقارير المصنع</PageTitle>
 
-@if (_loading)
+@if (_loading && _center == null)
 {
-    <div class="frc-loading">
+    <div class="frc-loading" role="status" aria-live="polite">
+        <div class="frc-progress" aria-hidden="true"><i></i></div>
         <MudProgressCircular Color="Color.Primary" Size="Size.Large" Indeterminate="true" />
         <MudText Typo="Typo.h6" Class="mt-4">جارٍ تحميل تقارير المصنع...</MudText>
     </div>
@@ -26,7 +27,12 @@ else if (_center == null || !_center.CanEnter)
 }
 else
 {
-    <div class="frc-page" dir="rtl">
+    <div class="frc-page" dir="rtl" aria-busy="@(_reloading || _exporting)">
+        @if (_reloading || _exporting)
+        {
+            <div class="frc-progress frc-progress-sticky no-print" role="status"
+                 aria-label="@(_exporting ? "جارٍ التصدير" : "جارٍ تحديث التقارير")"><i></i></div>
+        }
         <header class="frc-header no-print">
             <div class="frc-head-top">
                 <div class="frc-head-main">
@@ -34,7 +40,7 @@ else
                     <div>
                         <div class="frc-eyebrow">التصنيع · تقارير تنفيذية</div>
                         <h1>مركز تقارير المصنع</h1>
-                        <p>لوحة مدير المصنع وسبعة تقارير جديدة — كل رقم يفتح تقريره مفلترًا، وكل تقرير بفلاتره وتصديره وطباعته.</p>
+                        <p class="frc-subtitle">لوحة مدير المصنع وسبعة تقارير جديدة — كل رقم يفتح تقريره مفلترًا، وكل تقرير بفلاتره وتصديره وطباعته.</p>
                     </div>
                 </div>
                 <div class="frc-head-actions">
@@ -45,14 +51,18 @@ else
                         <button type="button" class="@PresetOn("custom")" @onclick='() => SetPreset("custom")'>فترة مخصصة</button>
                     </div>
                     <div class="frc-head-btns">
-                        <button type="button" class="frc-ghost" @onclick="ExportExcel" disabled="@(_exporting || Selected == null)"
-                                title="تصدير التقرير المختار إلى Excel" aria-label="تصدير Excel">
+                        <button type="button" class="frc-ghost frc-excel-btn" @onclick="ExportExcel" disabled="@(_exporting || Selected == null)"
+                                title="@(Selected == null ? "اختر تقريرًا أولًا حتى يتاح التصدير" : "تصدير التقرير المختار إلى Excel")" aria-label="تصدير Excel">
                             <MudIcon Icon="@Icons.Material.Rounded.Download" Size="Size.Small" /> تصدير Excel
                         </button>
                         <button type="button" class="frc-ghost" @onclick="Print"
                                 title="طباعة التقرير الظاهر" aria-label="طباعة">
                             <MudIcon Icon="@Icons.Material.Rounded.Print" Size="Size.Small" /> طباعة
                         </button>
+                    </div>
+                    <div class="frc-period-label">
+                        الفترة المعروضة: <strong>@PeriodLabel</strong>
+                        <span dir="ltr">@(_from?.ToString("yyyy/MM/dd")) — @(_to?.ToString("yyyy/MM/dd"))</span>
                     </div>
                     @if (_preset == "custom")
                     {
@@ -68,28 +78,32 @@ else
             @if (_center.ShowDashboard)
             {
                 <div class="frc-kpis">
-                    <button type="button" class="frc-kpi" @onclick='() => OpenReport("delays", "متأخر")'>
+                    <button type="button" class="frc-kpi @(_activeKpi == "late" ? "active" : "")" aria-pressed="@(_activeKpi == "late")"
+                            @onclick='() => OpenReport("delays", "متأخر", "late")'>
                         <span class="frc-kpi-label"><i class="dot red"></i>خطط متأخرة عن التسليم</span>
                         <span class="frc-kpi-row"><strong>@_center.LatePlans</strong>
                             <span class="frc-chip red">@_center.LateKpi.Chip</span></span>
                         <span class="frc-kpi-sub">@_center.LateKpi.Sub</span>
                         @Spark(_center.LateKpi.Spark, "red")
                     </button>
-                    <button type="button" class="frc-kpi" @onclick='() => OpenReport("stages", "بانتظار الاعتماد")'>
+                    <button type="button" class="frc-kpi @(_activeKpi == "pending" ? "active" : "")" aria-pressed="@(_activeKpi == "pending")"
+                            @onclick='() => OpenReport("stages", "بانتظار الاعتماد", "pending")'>
                         <span class="frc-kpi-label"><i class="dot gold"></i>بانتظار اعتماد</span>
                         <span class="frc-kpi-row"><strong>@_center.PendingApprovals</strong>
                             <span class="frc-chip gold">@_center.PendingKpi.Chip</span></span>
                         <span class="frc-kpi-sub">@_center.PendingKpi.Sub</span>
                         @Spark(_center.PendingKpi.Spark, "gold")
                     </button>
-                    <button type="button" class="frc-kpi" @onclick='() => OpenReport("delays", "يستحق خلال أسبوع")'>
+                    <button type="button" class="frc-kpi @(_activeKpi == "deliveries" ? "active" : "")" aria-pressed="@(_activeKpi == "deliveries")"
+                            @onclick='() => OpenReport("delays", "يستحق خلال أسبوع", "deliveries")'>
                         <span class="frc-kpi-label"><i class="dot teal"></i>تسليمات هذا الأسبوع</span>
                         <span class="frc-kpi-row"><strong>@_center.DeliveriesThisWeek</strong>
                             <span class="frc-chip teal">@_center.DeliveriesKpi.Chip</span></span>
                         <span class="frc-kpi-sub">@_center.DeliveriesKpi.Sub</span>
                         @Spark(_center.DeliveriesKpi.Spark, "teal")
                     </button>
-                    <button type="button" class="frc-kpi" @onclick='() => OpenReport("samples", null)'>
+                    <button type="button" class="frc-kpi @(_activeKpi == "samples" ? "active" : "")" aria-pressed="@(_activeKpi == "samples")"
+                            @onclick='() => OpenReport("samples", null, "samples")'>
                         <span class="frc-kpi-label"><i class="dot red"></i>عينات متأخرة</span>
                         <span class="frc-kpi-row"><strong>@_center.LateSamples</strong>
                             <span class="frc-chip red">@_center.SamplesKpi.Chip</span></span>
@@ -116,7 +130,10 @@ else
                     </div>
                     @if (_center.Pulse.All(p => p.Started == 0 && p.Completed == 0))
                     {
-                        <div class="frc-panel-empty">لا مراحل بدأت أو اكتملت في آخر 14 يومًا.</div>
+                        <div class="frc-panel-empty">
+                            <MudIcon Icon="@Icons.Material.Outlined.BarChart" />
+                            <strong>لا مراحل بدأت أو اكتملت في آخر 14 يومًا.</strong>
+                        </div>
                     }
                     else
                     {
@@ -155,7 +172,10 @@ else
                     </div>
                     @if (_center.Heat.Count == 0)
                     {
-                        <div class="frc-panel-empty">لا مراحل مخططة في الأسابيع الأربعة القادمة.</div>
+                        <div class="frc-panel-empty">
+                            <MudIcon Icon="@Icons.Material.Outlined.BarChart" />
+                            <strong>لا مراحل مخططة في الأسابيع الأربعة القادمة.</strong>
+                        </div>
                     }
                     else
                     {
@@ -194,7 +214,10 @@ else
                     </div>
                     @if (_center.Gantt.Count == 0)
                     {
-                        <div class="frc-panel-empty">لا مراحل مخططة هذا الأسبوع.</div>
+                        <div class="frc-panel-empty">
+                            <MudIcon Icon="@Icons.Material.Outlined.BarChart" />
+                            <strong>لا مراحل مخططة هذا الأسبوع.</strong>
+                        </div>
                     }
                     else
                     {
@@ -247,14 +270,17 @@ else
                     </div>
                     @if (_center.Decisions.Count == 0)
                     {
-                        <div class="frc-panel-empty">لا تنبيهات عاجلة اليوم — الإنتاج في مساره.</div>
+                        <div class="frc-panel-empty">
+                            <MudIcon Icon="@Icons.Material.Outlined.BarChart" />
+                            <strong>لا تنبيهات عاجلة اليوم — الإنتاج في مساره.</strong>
+                        </div>
                     }
                     else
                     {
                         <div class="frc-decisions">
                             @foreach (var d in _center.Decisions)
                             {
-                                <button type="button" class="frc-decision" @onclick="() => OpenReport(d.ReportKey, d.Status)">
+                                <button type="button" class="frc-decision" @onclick="() => OpenReport(d.ReportKey, d.Status, null)">
                                     <span class="frc-decision-icon @d.Tone">
                                         <MudIcon Icon="@DecisionIcon(d.Tone)" Size="Size.Small" />
                                     </span>
@@ -295,7 +321,7 @@ else
                             <div class="frc-bars" dir="ltr">
                                 @foreach (var bar in report.Bars)
                                 {
-                                    <i class="@bar.Tone" style="height:@BarHeight(report, bar).ToString("0.#", CultureInfo.InvariantCulture)%"
+                                    <i class="@(bar.Value <= 0 ? "empty" : bar.Tone)" style="height:@BarHeight(report, bar).ToString("0.#", CultureInfo.InvariantCulture)%"
                                        title="@bar.Display"></i>
                                 }
                             </div>
@@ -310,7 +336,7 @@ else
                             </div>
                             @foreach (var stat in report.StatLines)
                             {
-                                <div class="frc-stat"><span>@stat.Label</span><strong class="@stat.Tone">@stat.Value</strong></div>
+                                <div class="frc-stat"><span>@stat.Label</span><strong class="@StatTone(stat)">@stat.Value</strong></div>
                             }
                         }
                         else if (report.MiniKind == "gauge")
@@ -319,12 +345,19 @@ else
                                 <div class="frc-gauge-stats">
                                     @foreach (var stat in report.StatLines)
                                     {
-                                        <div class="frc-stat"><span>@stat.Label</span><strong class="@stat.Tone">@stat.Value</strong></div>
+                                        <div class="frc-stat"><span>@stat.Label</span><strong class="@StatTone(stat)">@stat.Value</strong></div>
                                     }
                                 </div>
-                                <div class="frc-gauge" style="--p:@(report.GaugePercent ?? 0)" role="img"
-                                     aria-label="نسبة العينات في المهلة @(report.GaugePercent ?? 0)%">
-                                    <strong>@(report.GaugePercent.HasValue ? $"{report.GaugePercent}%" : "—")</strong>
+                                <div class="frc-gauge @(report.GaugePercent.HasValue ? "" : "empty")" style="--p:@(report.GaugePercent ?? 0)" role="img"
+                                     aria-label="@(report.GaugePercent.HasValue ? $"نسبة العينات في المهلة {report.GaugePercent}%" : "لا عينات محسومة بعد لحساب نسبة الالتزام بالمهلة")">
+                                    @if (report.GaugePercent.HasValue)
+                                    {
+                                        <strong>@(report.GaugePercent)%</strong>
+                                    }
+                                    else
+                                    {
+                                        <strong class="frc-gauge-none">لا عينات<br />محسومة بعد</strong>
+                                    }
                                 </div>
                             </div>
                         }
@@ -332,12 +365,15 @@ else
                         {
                             @foreach (var stat in report.StatLines)
                             {
-                                <div class="frc-stat"><span>@stat.Label</span><strong class="@stat.Tone">@stat.Value</strong></div>
+                                <div class="frc-stat"><span>@stat.Label</span><strong class="@StatTone(stat)">@stat.Value</strong></div>
                             }
                         }
                         else
                         {
-                            <div class="frc-mini-empty">لا بيانات في الفترة</div>
+                            <div class="frc-mini-empty">
+                                <MudIcon Icon="@Icons.Material.Outlined.Inbox" />
+                                <span>لا بيانات في هذه الفترة</span>
+                            </div>
                         }
                     </div>
                     <div class="frc-card-foot">
@@ -349,12 +385,18 @@ else
                 </article>
             }
             <article class="frc-card frc-card-dark">
-                <h3>كل تقرير بنفس القوة</h3>
+                <div class="frc-card-head">
+                    <h3>كل تقرير بنفس القوة</h3>
+                    <span class="frc-dark-count">@_center.Reports.Count تقارير</span>
+                </div>
                 <ul>
                     <li>فلاتر فترة وقسم ومسؤول وحالة وبحث</li>
                     <li>تصدير Excel وطباعة للنتيجة المصفاة</li>
                     <li>الضغط على أي سطر يفتح الخطة أو الأمر</li>
                 </ul>
+                <div class="frc-dark-chips" aria-hidden="true">
+                    <span>فلاتر</span><span dir="ltr">Excel</span><span>طباعة</span>
+                </div>
                 <div class="frc-card-foot">
                     <span class="frc-indicator light">الأرقام من بياناتك الحقيقية</span>
                     <span class="frc-open light">ابدأ من اللوحة ←</span>
@@ -367,10 +409,12 @@ else
             <span class="frc-perm-icon"><MudIcon Icon="@Icons.Material.Rounded.Shield" /></span>
             <div class="frc-perm-text">
                 <strong>الصلاحيات محفوظة في كل رقم</strong>
-                <span>المبالغ والتكلفة والجزاءات وخامات المصنع لأصحابها فقط، محجوبة من الخادم لا من الشاشة — والمبيعات ترى الحالة والمواعيد والتأخير دون التكلفة الداخلية أو أسعار الخامات، في الشاشة وExcel معًا.</span>
+                <span>المبالغ والتكلفة والجزاءات وخامات المصنع لأصحابها فقط، محجوبة من الخادم لا من الشاشة — والمبيعات ترى الحالة والمواعيد والتأخير دون التكلفة الداخلية أو أسعار الخامات، في الشاشة و<bdi dir="ltr">Excel</bdi> معًا.</span>
             </div>
-            <span class="frc-perm-chip">حجب خادمي</span>
-            <span class="frc-perm-chip">Excel بنفس البوابات</span>
+            <div class="frc-perm-chips">
+                <span class="frc-perm-chip">حجب خادمي</span>
+                <span class="frc-perm-chip"><bdi dir="ltr">Excel</bdi> بنفس البوابات</span>
+            </div>
         </footer>
 
         @if (Selected != null)
@@ -379,10 +423,21 @@ else
                 <div class="frc-report-head">
                     <div>
                         <h2>@Selected.Title</h2>
-                        <p>@Selected.Description — @Selected.Indicator</p>
+                        <p class="frc-report-sub">
+                            <span>@Selected.Description</span>
+                            <span class="frc-sep" aria-hidden="true">·</span>
+                            <strong>@Selected.Indicator</strong>
+                        </p>
+                        @if (PeriodNote != null)
+                        {
+                            <div class="frc-period-note no-print">
+                                <MudIcon Icon="@Icons.Material.Outlined.Info" Size="Size.Small" />
+                                <span>@PeriodNote</span>
+                            </div>
+                        }
                     </div>
                     <div class="frc-actions no-print">
-                        <button type="button" class="frc-action" @onclick="ExportExcel" disabled="@_exporting"
+                        <button type="button" class="frc-action frc-excel-btn" @onclick="ExportExcel" disabled="@_exporting"
                                 title="تصدير النتيجة المصفاة الظاهرة إلى Excel" aria-label="تصدير Excel">
                             <MudIcon Icon="@Icons.Material.Rounded.TableView" Size="Size.Small" /> Excel
                         </button>
@@ -460,7 +515,8 @@ else
                     </div>
                     <div class="frc-filter-actions">
                         <button type="button" class="frc-apply" @onclick="Reload" disabled="@_reloading">
-                            <MudIcon Icon="@Icons.Material.Rounded.FilterAlt" Size="Size.Small" /> تطبيق
+                            <MudIcon Icon="@Icons.Material.Rounded.FilterAlt" Size="Size.Small" />
+                            @(_reloading ? "جارٍ التطبيق..." : "تطبيق")
                         </button>
                         <button type="button" class="frc-clear" @onclick="ClearFilters">مسح الكل</button>
                     </div>
@@ -507,7 +563,7 @@ else
                             </tbody>
                         </table>
                     </div>
-                    <p class="frc-count">@Selected.Rows.Count سطرًا — الفترة @(_from?.ToString("yyyy/MM/dd")) إلى @(_to?.ToString("yyyy/MM/dd"))</p>
+                    <p class="frc-count">@Selected.Rows.Count سطرًا — الفترة: @PeriodLabel (@(_from?.ToString("yyyy/MM/dd")) إلى @(_to?.ToString("yyyy/MM/dd")))</p>
                 }
             </section>
         }
@@ -517,6 +573,15 @@ else
 
 <style>
     .frc-loading { display:flex; flex-direction:column; align-items:center; padding:4rem 1rem; color:#14243C; }
+    .frc-progress { width:100%; height:4px; border-radius:99px; overflow:hidden;
+        background:rgba(201,162,39,.25); }
+    .frc-progress i { display:block; height:100%; width:38%; border-radius:99px;
+        background:#C9A227; animation:frc-slide 1.1s ease-in-out infinite alternate; }
+    .frc-progress-sticky { position:sticky; top:8px; z-index:30; margin-bottom:-.9rem;
+        box-shadow:0 2px 10px rgba(20,36,60,.25); }
+    .frc-loading .frc-progress { max-width:420px; margin-bottom:2rem; }
+    @@keyframes frc-slide { from { transform:translateX(160%); } to { transform:translateX(-270%); } }
+    @@media (prefers-reduced-motion: reduce) { .frc-progress i { animation:none; width:100%; } }
     .frc-page { padding:clamp(14px,1.8vw,30px); display:flex; flex-direction:column; gap:1.4rem;
         background:#F7F0DE; color:#14243C; border-radius:18px; }
     /* ── الرأس التنفيذي ── */
@@ -524,13 +589,13 @@ else
         border-bottom:3px solid #C9A227; border-radius:var(--radius-lg,16px);
         padding:1.5rem 1.7rem 0; box-shadow:0 14px 34px rgba(10,22,40,.28); }
     .frc-head-top { display:flex; flex-wrap:wrap; gap:1.1rem; align-items:flex-start; justify-content:space-between; padding-bottom:1.1rem; }
-    .frc-head-main { display:flex; gap:1rem; align-items:flex-start; min-width:min(520px,100%); }
+    .frc-head-main { display:flex; gap:1rem; align-items:flex-start; flex:1 1 540px; min-width:min(520px,100%); }
     .frc-head-icon { width:64px; height:64px; flex:none; border:1px solid #C9A227; border-radius:14px;
         display:grid; place-items:center; color:#C9A227; }
     .frc-head-icon .mud-icon-root { font-size:1.9rem; }
     .frc-eyebrow { color:#E8C96A; font-size:.8rem; font-weight:800; letter-spacing:.02em; }
     .frc-header h1 { margin:.1rem 0 0; color:#fff; font-size:clamp(1.7rem,2.8vw,2.45rem); font-weight:800; line-height:1.25; }
-    .frc-header p { margin:.35rem 0 0; color:rgba(255,255,255,.78); font-size:.92rem; line-height:1.8; max-width:640px; }
+    .frc-header p.frc-subtitle { margin:.35rem 0 0; color:rgba(255,255,255,.9); font-size:.92rem; line-height:1.8; max-width:70ch; text-wrap:balance; }
     .frc-head-actions { display:flex; flex-direction:column; gap:.65rem; align-items:flex-end; }
     .frc-period { display:flex; gap:4px; padding:4px; border:1px solid rgba(255,255,255,.28); border-radius:999px; flex-wrap:wrap; }
     .frc-period button { min-height:38px; padding:.4rem 1.05rem; border-radius:999px; cursor:pointer;
@@ -541,7 +606,13 @@ else
         background:transparent; color:#fff; border:1px solid rgba(255,255,255,.4);
         border-radius:12px; padding:.5rem 1.05rem; font-weight:800; font-size:.92rem; }
     .frc-ghost:hover { border-color:#C9A227; color:#E8C96A; }
-    .frc-ghost:disabled { opacity:.45; cursor:default; }
+    .frc-ghost:disabled { opacity:1; cursor:not-allowed; color:rgba(255,255,255,.48);
+        border:1px dashed rgba(255,255,255,.32); background:rgba(255,255,255,.04); }
+    .frc-ghost:disabled:hover { border-color:rgba(255,255,255,.32); color:rgba(255,255,255,.48); }
+    .frc-period-label { color:rgba(255,255,255,.85); font-size:.84rem; font-weight:700;
+        display:flex; gap:.45rem; align-items:center; flex-wrap:wrap; }
+    .frc-period-label strong { color:#E8C96A; }
+    .frc-period-label span { color:rgba(255,255,255,.75); font-weight:600; }
     .frc-ghost.on { background:#C9A227; color:var(--mud-palette-drawer-background,#0A1628); border-color:#C9A227; }
     .frc-custom { display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; color:#fff; font-size:.88rem; font-weight:700; }
     .frc-custom input { height:40px; border-radius:10px; border:1px solid rgba(255,255,255,.4);
@@ -554,6 +625,10 @@ else
         border-inline-start:1px solid rgba(255,255,255,.14); }
     .frc-kpi:first-child { border-inline-start:none; }
     .frc-kpi:hover { background:rgba(255,255,255,.05); }
+    .frc-kpi.active { background:rgba(201,162,39,.12); box-shadow:inset 0 0 0 2px #C9A227; }
+    .frc-kpi:focus-visible, .frc-period button:focus-visible, .frc-ghost:focus-visible,
+    .frc-open:focus-visible, .frc-action:focus-visible, .frc-apply:focus-visible {
+        outline:2px solid #E8C96A; outline-offset:2px; }
     .frc-kpi-label { display:flex; align-items:center; gap:.45rem; font-size:.88rem; font-weight:700; color:rgba(255,255,255,.88); }
     .dot { width:9px; height:9px; border-radius:50%; flex:none; }
     .dot.red { background:#E4572E; } .dot.gold { background:#C9A227; } .dot.teal { background:#2AA198; }
@@ -566,12 +641,14 @@ else
     .frc-chip.light.red { background:#F9E2DC; color:#8C2B12; }
     .frc-chip.light.warn { background:#F6EBCB; color:#6B4E00; }
     .frc-chip.light.teal { background:#DDF0ED; color:#0C5A54; }
-    .frc-kpi-sub { color:rgba(255,255,255,.68); font-size:.84rem; line-height:1.6; min-height:1.35em; }
+    .frc-kpi-sub { color:rgba(255,255,255,.85); font-size:.84rem; line-height:1.6; min-height:1.35em; }
     .frc-spark { width:110px; height:26px; margin-top:.15rem; }
     .frc-spark polyline { fill:none; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
     .frc-spark.red polyline { stroke:#E4572E; }
     .frc-spark.gold polyline { stroke:#C9A227; }
     .frc-spark.teal polyline { stroke:#2AA198; }
+    .frc-spark.empty polyline { stroke:rgba(255,255,255,.45); stroke-width:1.8; stroke-dasharray:4 5; }
+    .frc-spark.empty line { stroke:rgba(255,255,255,.22); stroke-width:1; }
     /* ── اللوحات ── */
     .frc-grid-2 { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); gap:1.4rem; align-items:stretch; }
     .frc-grid-gantt { grid-template-columns:minmax(0,1.65fr) minmax(0,1fr); }
@@ -580,33 +657,37 @@ else
         box-shadow:0 6px 20px rgba(20,36,60,.07); }
     .frc-panel-head { display:flex; flex-wrap:wrap; gap:.7rem; align-items:flex-start; justify-content:space-between; }
     .frc-panel h2, .frc-report h2 { margin:0; color:#14243C; font-size:1.18rem; font-weight:800; }
-    .frc-panel-head p, .frc-report-head p { margin:.3rem 0 0; color:#5A6B84; font-size:.88rem; line-height:1.7; }
-    .frc-legend { display:flex; gap:1rem; font-size:.85rem; font-weight:700; color:#5A6B84; }
+    .frc-panel-head p, .frc-report-head p { margin:.3rem 0 0; color:#3F5068; font-size:.88rem; line-height:1.7; }
+    .frc-legend { display:flex; gap:1rem; font-size:.85rem; font-weight:700; color:#3F5068; }
     .frc-legend span { display:inline-flex; align-items:center; gap:.4rem; }
     .frc-legend .line { width:22px; height:3px; border-radius:2px; display:inline-block; }
-    .frc-legend .line.gold { background:#9A7420; }
+    .frc-legend .line.gold { background:#7A5A14; }
     .frc-legend .line.teal { background:#0E7C74; }
-    .frc-heat-top { color:#9A7420; font-weight:800; font-size:.88rem; white-space:nowrap; }
-    .frc-panel-empty { min-height:150px; display:grid; place-items:center; text-align:center;
-        color:#5A6B84; font-size:.92rem; padding:1rem; }
+    .frc-heat-top { color:#7A5A14; font-weight:800; font-size:.88rem; white-space:nowrap; }
+    .frc-panel-empty { min-height:132px; margin-top:.9rem; display:flex; flex-direction:column;
+        align-items:center; justify-content:center; gap:.55rem; text-align:center;
+        background:#FFFBF0; border:1.5px dashed #C9B98A; border-radius:14px;
+        color:#3F5068; font-size:.92rem; padding:1.1rem; }
+    .frc-panel-empty .mud-icon-root { font-size:1.9rem; color:#7A5A14; }
+    .frc-panel-empty strong { color:#14243C; font-weight:800; line-height:1.7; }
     .frc-chart { position:relative; margin-top:.6rem; }
     .frc-chart svg { width:100%; height:238px; display:block; }
     .frc-chart .grid { stroke:#E7DCC2; stroke-width:1; }
-    .frc-chart .axis { fill:#5A6B84; font-size:11px; font-weight:700; }
+    .frc-chart .axis { fill:#3F5068; font-size:11px; font-weight:700; }
     .frc-chart .area { fill:color-mix(in srgb, #C9A227 22%, transparent); }
     .frc-chart .series { fill:none; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
-    .frc-chart .series.gold { stroke:#9A7420; }
+    .frc-chart .series.gold { stroke:#7A5A14; }
     .frc-chart .series.teal { stroke:#0E7C74; }
     .frc-chart .peak { fill:#0A1B31; stroke:#C9A227; stroke-width:2; }
     .frc-today-badge { position:absolute; top:2px; inset-inline-end:6px; z-index:2;
         background:#0A1B31; color:#fff; border-radius:9px;
         padding:.32rem .8rem; font-size:.84rem; font-weight:800; }
     .frc-chart-labels { display:flex; justify-content:space-between; padding-inline-start:34px;
-        color:#5A6B84; font-size:.8rem; font-weight:700; }
+        color:#3F5068; font-size:.8rem; font-weight:700; }
     /* خريطة العبء */
     .frc-heat-wrap { overflow-x:auto; margin-top:.8rem; }
     .frc-heat { display:grid; grid-template-columns:78px repeat(4,minmax(56px,1fr)); gap:7px; min-width:380px; align-items:center; }
-    .frc-heat-week { text-align:center; font-size:.82rem; font-weight:800; color:#5A6B84; }
+    .frc-heat-week { text-align:center; font-size:.82rem; font-weight:800; color:#3F5068; }
     .frc-heat-dept { font-weight:800; color:#14243C; font-size:.92rem; }
     .frc-heat-cell { text-align:center; border-radius:10px; padding:.78rem .2rem; font-weight:800; font-size:.92rem; }
     .frc-heat-cell.calm { background:#DCEBDD; color:#1B4332; }
@@ -615,7 +696,7 @@ else
     .frc-heat-cell.crowded { background:#D96C4A; color:#2E0E02; }
     .frc-heat-cell.peak { background:#B3371F; color:#fff; }
     .frc-heat-scale { display:flex; align-items:center; gap:.7rem; margin-top:.8rem;
-        font-size:.8rem; font-weight:700; color:#5A6B84; }
+        font-size:.8rem; font-weight:700; color:#3F5068; }
     .frc-heat-scale i { flex:1; height:7px; border-radius:99px;
         background:linear-gradient(to left,#DCEBDD,#F3E5C0,#EFC08A,#D96C4A,#B3371F); }
     /* الخط الأسبوعي */
@@ -623,11 +704,11 @@ else
     .frc-gantt { min-width:680px; display:flex; flex-direction:column; gap:.55rem; }
     .frc-gantt-head, .frc-gantt-row { display:grid; grid-template-columns:150px minmax(0,1fr); gap:.8rem; align-items:center; }
     .frc-gantt-days { position:relative; display:grid; grid-template-columns:repeat(7,1fr);
-        text-align:center; font-size:.82rem; font-weight:800; color:#5A6B84; padding-top:1.15rem; }
+        text-align:center; font-size:.82rem; font-weight:800; color:#3F5068; padding-top:1.15rem; }
     .frc-gantt-label { background:none; border:none; cursor:pointer; text-align:start; padding:0;
         display:flex; flex-direction:column; gap:.1rem; }
     .frc-gantt-label strong { color:#14243C; font-size:.95rem; }
-    .frc-gantt-label span { color:#5A6B84; font-size:.8rem; }
+    .frc-gantt-label span { color:#3F5068; font-size:.8rem; }
     .frc-gantt-track { position:relative; display:grid; grid-template-columns:repeat(7,1fr); height:38px; }
     .frc-gantt-track .cell { background:color-mix(in srgb, #C9A227 6%, #F7F0DE);
         border:1px solid #E7DCC2; }
@@ -640,7 +721,7 @@ else
     .frc-gantt-bar { position:absolute; top:5px; height:28px; z-index:2; border:none; cursor:pointer;
         border-radius:8px; color:#fff; font-weight:800; font-size:.82rem; padding:0 .7rem;
         white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; }
-    .frc-gantt-bar.gold { background:linear-gradient(135deg,#C9A227,#9A7420); color:var(--mud-palette-drawer-background,#0A1628); }
+    .frc-gantt-bar.gold { background:linear-gradient(135deg,#C9A227,#7A5A14); color:var(--mud-palette-drawer-background,#0A1628); }
     .frc-gantt-bar.teal { background:#0E7C74; }
     .frc-gantt-bar.red { background:#B3371F; }
     .frc-gantt-bar.purple { background:#5B4A9E; }
@@ -657,41 +738,45 @@ else
     .frc-decision-icon.teal { background:#DDF0ED; color:#0C5A54; }
     .frc-decision-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:.15rem; }
     .frc-decision-text strong { color:#14243C; font-size:.98rem; }
-    .frc-decision-text span { color:#5A6B84; font-size:.86rem; line-height:1.65; }
+    .frc-decision-text span { color:#3F5068; font-size:.86rem; line-height:1.65; }
     /* ── بطاقات التقارير ── */
     .frc-section-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:1rem; margin-top:.4rem; }
     .frc-section-head h2 { margin:0; color:#14243C; font-size:1.35rem; font-weight:800; }
-    .frc-section-head span { color:#9A7420; font-weight:700; font-size:.9rem; }
+    .frc-section-head span { color:#7A5A14; font-weight:700; font-size:.9rem; }
     .frc-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1.4rem; }
     .frc-card { background:#FFFDF8; border:1px solid #E7DCC2;
         border-top:4px solid #C9A227; border-radius:18px; padding:1.25rem; min-height:252px;
         display:flex; flex-direction:column; gap:.65rem; box-shadow:0 6px 20px rgba(20,36,60,.07); }
     .frc-card.active { outline:2px solid #C9A227; outline-offset:-2px; }
-    .frc-card-head { display:flex; align-items:center; gap:.7rem; }
+    .frc-card-head { display:flex; align-items:flex-start; gap:.7rem; }
     .frc-card-icon { width:44px; height:44px; flex:none; border-radius:12px; display:grid; place-items:center;
-        background:#F3EAD2; color:#9A7420; }
+        background:#F3EAD2; color:#7A5A14; }
     .frc-card-icon.red { background:#F9E2DC; color:#8C2B12; }
     .frc-card-icon.teal { background:#DDF0ED; color:#0C5A54; }
     .frc-card-icon.purple { background:#E7E0F5; color:#452A7A; }
-    .frc-card h3 { margin:0; flex:1; color:#14243C; font-size:1.08rem; font-weight:800; line-height:1.5; }
-    .frc-card p { margin:0; color:#5A6B84; font-size:.9rem; line-height:1.75; }
+    .frc-card h3 { margin:0; flex:1; min-width:0; color:#14243C; font-size:1.08rem; font-weight:800; line-height:1.5; text-wrap:balance; }
+    .frc-card p { margin:0; color:#3F5068; font-size:.9rem; line-height:1.75; }
     .frc-restricted { color:#8C2B12; background:#F9E2DC; border-radius:999px;
         padding:.14rem .65rem; font-size:.76rem; font-weight:800; white-space:nowrap; }
     .frc-mini { background:color-mix(in srgb, #C9A227 5%, #F7F0DE);
         border:1px solid #E7DCC2; border-radius:12px; padding:.8rem .9rem;
         min-height:98px; display:flex; flex-direction:column; justify-content:center; gap:.45rem; flex:1; }
-    .frc-mini-empty { color:#5A6B84; font-size:.88rem; text-align:center; }
-    .frc-bars { display:flex; align-items:flex-end; gap:8px; height:64px; }
-    .frc-bars i { flex:1; border-radius:6px 6px 2px 2px; min-height:8px; }
+    .frc-mini-empty { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+        gap:.4rem; color:#3F5068; font-size:.9rem; font-weight:800; text-align:center;
+        border:1.5px dashed #C9B98A; border-radius:10px; padding:.8rem .5rem; background:#FFFBF0; }
+    .frc-mini-empty .mud-icon-root { font-size:1.6rem; color:#7A5A14; }
+    .frc-bars { display:flex; align-items:flex-end; gap:8px; height:64px; border-bottom:2px solid #D9CFB4; padding-bottom:2px; }
+    .frc-bars i { flex:1; border-radius:6px 6px 2px 2px; min-height:4px; }
     .frc-bars i.teal { background:#2AA198; } .frc-bars i.red { background:#C0392B; }
-    .frc-bars i.gold { background:linear-gradient(180deg,#C9A227,#9A7420); }
+    .frc-bars i.gold { background:linear-gradient(180deg,#C9A227,#7A5A14); }
     .frc-bars i.navy { background:#0A1B31; }
+    .frc-bars i.empty { background:#D9CFB4; }
     .frc-stack { display:flex; height:34px; border-radius:9px; overflow:hidden; }
     .frc-stack span { display:grid; place-items:center; color:#fff; font-size:.8rem; font-weight:800;
-        white-space:nowrap; overflow:hidden; min-width:0; padding:0 .3rem; }
-    .frc-stack span.teal { background:#0E7C74; } .frc-stack span.gold { background:#9A7420; }
+        white-space:nowrap; overflow:hidden; min-width:0; padding:0; }
+    .frc-stack span.teal { background:#0E7C74; } .frc-stack span.gold { background:#7A5A14; }
     .frc-stack span.orange { background:#9C4F0C; } .frc-stack span.red { background:#B3371F; }
-    .frc-stat { display:flex; align-items:center; justify-content:space-between; gap:.8rem;
+    .frc-stat { display:flex; align-items:center; justify-content:space-between; gap:.8rem; padding:.18rem 0;
         font-size:.9rem; color:#14243C; font-weight:700; }
     .frc-stat strong { font-size:1rem; }
     .frc-stat strong.red { color:#B3371F; }
@@ -702,43 +787,69 @@ else
     .frc-gauge strong { position:absolute; inset-inline:24px; bottom:0; height:58px;
         border-radius:110px 110px 0 0; display:grid; place-items:end center; padding-bottom:.15rem;
         background:#FFFDF8; color:#14243C; font-size:1.05rem; }
-    .frc-gauge-stats { flex:1; display:flex; flex-direction:column; gap:.45rem; }
-    .frc-card-foot { display:flex; align-items:center; justify-content:space-between; gap:.8rem; }
-    .frc-indicator { color:#9A7420; font-weight:800; font-size:.9rem; line-height:1.6; }
+    .frc-gauge-stats { flex:1; min-width:0; display:flex; flex-direction:column; gap:.45rem; }
+    .frc-gauge-stats .frc-stat + .frc-stat { border-top:1px solid #E7DCC2; }
+    .frc-gauge.empty { background:conic-gradient(from 270deg at 50% 100%, #E7DCC2 0 180deg, transparent 180deg); }
+    .frc-gauge strong.frc-gauge-none { font-size:.78rem; line-height:1.55; color:#3F5068;
+        text-align:center; place-items:center; padding-bottom:.35rem; }
+    .frc-card-foot { display:flex; align-items:flex-end; justify-content:space-between; gap:.8rem;
+        border-top:1px solid #E7DCC2; padding-top:.65rem; margin-top:auto; }
+    .frc-card-dark .frc-card-foot { border-top-color:rgba(201,162,39,.4); margin-top:0; }
+    .frc-indicator { color:#7A5A14; font-weight:800; font-size:.9rem; line-height:1.6; flex:1; min-width:0; }
     .frc-indicator.light { color:rgba(255,255,255,.85); }
-    .frc-open { margin-inline-start:auto; display:inline-flex; align-items:center; gap:.3rem; cursor:pointer;
+    .frc-open { flex:none; margin-inline-start:auto; display:inline-flex; align-items:center; gap:.3rem; cursor:pointer;
         background:none; border:none; color:#14243C; font-weight:800; font-size:.94rem; white-space:nowrap; }
     .frc-open.light { color:#fff; }
     .frc-card-dark { background:linear-gradient(160deg, color-mix(in srgb, #0A1B31 88%, #C9A227 12%), #0A1B31);
         border-color:#0A1B31; }
     .frc-card-dark h3 { color:#fff; }
-    .frc-card-dark ul { margin:0; padding-inline-start:1.1rem; color:rgba(255,255,255,.88); line-height:2.1; flex:1; }
+    .frc-card-dark ul { margin:0; padding-inline-start:1.1rem; color:rgba(255,255,255,.92);
+        line-height:1.95; display:flex; flex-direction:column; gap:.3rem; }
+    .frc-dark-count { flex:none; border:1px solid #C9A227; color:#E8C96A; border-radius:999px;
+        padding:.16rem .7rem; font-size:.8rem; font-weight:800; white-space:nowrap; }
+    .frc-dark-chips { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:auto; }
+    .frc-dark-chips span { background:rgba(255,255,255,.08); border:1px solid rgba(255,255,255,.22);
+        color:#fff; border-radius:999px; padding:.28rem .85rem; font-size:.82rem; font-weight:800; }
     /* ── التقرير المفتوح ── */
+    .frc-report { scroll-margin-top:16px; }
     .frc-report-head { display:flex; flex-wrap:wrap; gap:1rem; align-items:flex-start; justify-content:space-between; }
+    .frc-report-sub { display:flex; flex-wrap:wrap; align-items:baseline; gap:.5rem; }
+    .frc-report-sub .frc-sep { color:#7A5A14; font-weight:800; }
+    .frc-report-sub strong { color:#7A5A14; }
+    .frc-period-note { margin-top:.65rem; display:inline-flex; align-items:center; gap:.45rem;
+        background:#F6EBCB; border:1px solid #C9A227; color:#4A3800; border-radius:10px;
+        padding:.45rem .8rem; font-size:.86rem; font-weight:800; line-height:1.6; }
     .frc-actions { display:flex; gap:.6rem; }
     .frc-action, .frc-apply { min-height:42px; display:inline-flex; align-items:center; gap:.4rem; cursor:pointer;
         border-radius:12px; padding:.5rem 1rem; font-weight:800;
         background:#F7F0DE; color:#14243C;
         border:1px solid #C9A227; }
     .frc-apply { background:#C9A227; color:var(--mud-palette-drawer-background,#0A1628); border-color:#C9A227; }
-    .frc-filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:.85rem;
-        margin:1rem 0; align-items:end; }
-    .frc-field-search { grid-column:span 2; }
+    .frc-apply:disabled { background:#D8CDB2; border:1px dashed #A99B78; color:#5C5138; cursor:not-allowed; }
+    .frc-action:disabled { background:#EFE9D8; border:1px dashed #A99B78; color:#6B5F45; cursor:not-allowed; }
+    .frc-action:disabled:hover { border-color:#A99B78; color:#6B5F45; }
+    .frc-filters { display:flex; flex-wrap:wrap; gap:.85rem; margin:1rem 0; align-items:flex-end; }
+    .frc-field { flex:1 1 150px; min-width:0; }
+    .frc-field-search { flex:1.5 1 210px; }
     .frc-label { display:block; font-size:.78rem; font-weight:800; margin-bottom:.35rem;
-        color:#5A6B84; }
+        color:#3F5068; }
     .frc-box { height:48px; display:flex; align-items:center; gap:.45rem; padding:0 .7rem;
         background:#F7F0DE; border:1px solid #E7DCC2; border-radius:12px; }
     .frc-box:focus-within { background:#FFFDF8; border-color:#C9A227;
         box-shadow:0 0 0 3px #F3EAD2; }
     .frc-field-icon { color:#C9A227; flex:none; }
     ::deep .bare-field { flex:1; min-width:0; }
+    ::deep .bare-field input::placeholder { color:#54657E; opacity:1; font-weight:600; }
+    ::deep .bare-field .mud-input-slot, ::deep .bare-field input { color:#14243C; font-weight:700; }
     ::deep .bare-field .mud-input-control { margin:0; }
-    .frc-filter-actions { display:flex; align-items:center; gap:.7rem; }
+    .frc-filter-actions { display:flex; align-items:center; gap:.7rem; flex:none; margin-inline-start:auto; min-height:48px; }
     .frc-clear { background:none; border:none; cursor:pointer; font-weight:700; color:#B3371F; }
-    .frc-empty { min-height:240px; display:flex; flex-direction:column; align-items:center; justify-content:center;
-        gap:.5rem; color:#5A6B84; text-align:center; }
-    .frc-empty .mud-icon-root { font-size:3rem; opacity:.45; }
-    .frc-empty strong { color:#14243C; }
+    .frc-empty { min-height:220px; display:flex; flex-direction:column; align-items:center; justify-content:center;
+        gap:.55rem; color:#3F5068; text-align:center; background:#FFFBF0;
+        border:1.5px dashed #C9B98A; border-radius:16px; padding:1.5rem 1rem; }
+    .frc-empty .mud-icon-root { font-size:2.8rem; color:#7A5A14; }
+    .frc-empty strong { color:#14243C; font-size:1.05rem; }
+    .frc-empty span { font-weight:700; line-height:1.7; }
     .frc-table-wrap { overflow-x:auto; border:1px solid #E7DCC2; border-radius:16px; }
     .frc-table { width:100%; border-collapse:collapse; background:#FFFDF8; }
     .frc-table th { background:#0A1B31; color:#fff; text-align:start;
@@ -748,8 +859,8 @@ else
         border-bottom:1px solid #E7DCC2; font-size:.9rem; vertical-align:top; }
     .frc-table tbody tr:hover { background:#F3EAD2; }
     .frc-table tr.clickable { cursor:pointer; }
-    .frc-row-icon { color:#9A7420; }
-    .frc-count { color:#5A6B84; font-size:.85rem; margin:.7rem 0 0; }
+    .frc-row-icon { color:#7A5A14; }
+    .frc-count { color:#3F5068; font-size:.85rem; margin:.7rem 0 0; }
     /* ── شريط الصلاحيات ── */
     .frc-permissions { background:linear-gradient(160deg, color-mix(in srgb, #0A1B31 88%, #C9A227 12%), #0A1B31);
         border-radius:18px; padding:1.2rem 1.45rem;
@@ -758,11 +869,13 @@ else
         display:grid; place-items:center; color:#C9A227; }
     .frc-perm-text { flex:1; min-width:min(420px,100%); display:flex; flex-direction:column; gap:.2rem; }
     .frc-perm-text strong { color:#fff; font-size:1.02rem; }
-    .frc-perm-text span { color:rgba(255,255,255,.78); font-size:.89rem; line-height:1.75; }
+    .frc-perm-text span { color:rgba(255,255,255,.92); font-size:.89rem; line-height:1.75; text-wrap:pretty; }
+    .frc-perm-chips { display:flex; gap:.55rem; flex-wrap:wrap; flex:none; }
     .frc-perm-chip { border:1px solid #C9A227; color:#E8C96A;
         border-radius:999px; padding:.32rem .95rem; font-size:.84rem; font-weight:800; white-space:nowrap; }
     @@media (max-width:1180px) { .frc-card { padding:1rem; } .frc-card h3 { font-size:.98rem; } .frc-cards { gap:.9rem; } }
-    @@media (max-width:900px) { .frc-cards { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    @@media (max-width:900px) { .frc-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
+        .frc-field { flex:1 1 30%; } .frc-field-search { flex:1 1 45%; } }
     @@media (max-width:1100px) {
         .frc-grid-2 { grid-template-columns:minmax(0,1fr); }
         .frc-kpis { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -771,7 +884,9 @@ else
     }
     @@media (max-width:560px) {
         .frc-cards { grid-template-columns:minmax(0,1fr); }
-        .frc-field-search { grid-column:span 1; }
+        .frc-field, .frc-field-search { flex:1 1 100%; }
+        .frc-filter-actions { margin-inline-start:0; width:100%; justify-content:space-between; }
+        .frc-perm-chips { width:100%; }
         .frc-kpi strong { font-size:2rem; }
     }
     @@media print {
@@ -792,6 +907,8 @@ else
     private System.Security.Claims.ClaimsPrincipal? _user;
     private string? _selectedKey;
     private string _preset = "month";
+    private string _appliedPreset = "month";
+    private string? _activeKpi;
     private DateTime? _from = new(DateTime.Today.Year, DateTime.Today.Month, 1);
     private DateTime? _to = DateTime.Today;
     private DateTime _fromDate = new(DateTime.Today.Year, DateTime.Today.Month, 1);
@@ -820,9 +937,45 @@ else
         Dept = _dept, Responsible = _responsible, Status = _status, Search = _search
     };
 
+    private string PeriodLabel => _appliedPreset switch
+    {
+        "today" => "اليوم",
+        "week" => "هذا الأسبوع",
+        "custom" => "فترة مخصصة",
+        _ => "هذا الشهر"
+    };
+
+    // المتأخر والمستحق قريبًا وبانتظار الاعتماد قوائم حالية: تظهر دائمًا، والفترة لا تتغير صامتًا
+    private string? PeriodNote => Selected?.Key switch
+    {
+        "delays" when _status is "متأخر" or "يستحق خلال أسبوع" =>
+            "المتأخر والمستحق خلال أسبوع يظهران دائمًا، حتى لو كان موعد التسليم خارج الفترة المختارة أعلاه.",
+        "samples" =>
+            "العينات المتأخرة تظهر دائمًا، حتى لو كان موعدها خارج الفترة المختارة أعلاه.",
+        "stages" when _status == "بانتظار الاعتماد" =>
+            "المراحل بانتظار الاعتماد تظهر دائمًا، حتى لو انتهت خارج الفترة المختارة أعلاه.",
+        _ => null
+    };
+
     private async Task Reload()
     {
+        // تعديل التاريخ يدويًا في الفلاتر يجعل الفترة مخصصة، حتى لا يكذب العنوان
+        var presetFrom = _appliedPreset switch
+        {
+            "today" => DateTime.Today,
+            "week" => DateTime.Today.AddDays(-6),
+            "month" => new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1),
+            _ => (DateTime?)null
+        };
+        if (presetFrom.HasValue && (_from?.Date != presetFrom.Value || _to?.Date != DateTime.Today))
+        {
+            _appliedPreset = "custom";
+            _preset = "custom";
+            _fromDate = _from ?? _fromDate;
+            _toDate = _to ?? _toDate;
+        }
         _reloading = true;
+        StateHasChanged();
         try
         {
             _center = await Reports.GetAsync(_user, CurrentFilter());
@@ -847,6 +1000,7 @@ else
             _toDate = _to ?? _toDate;
             return;
         }
+        _appliedPreset = preset;
         _to = DateTime.Today;
         _from = preset switch
         {
@@ -859,6 +1013,7 @@ else
 
     private async Task ApplyCustom()
     {
+        _appliedPreset = "custom";
         _from = _fromDate;
         _to = _toDate;
         await Reload();
@@ -866,36 +1021,37 @@ else
 
     private async Task SelectAndScroll(string key)
     {
+        _activeKpi = null;
         _selectedKey = key;
         _dept = null; _responsible = null; _status = null; _search = null;
         await Reload();
         await ScrollToReport();
     }
 
-    private async Task OpenReport(string key, string? status)
+    private async Task OpenReport(string key, string? status, string? kpiId)
     {
         if (_center?.Reports.All(r => r.Key != key) == true) return;
+        // الفترة لا تتغير هنا أبدًا؛ المتأخر يظهر دائمًا من الخدمة، والتنبيه في رأس التقرير يوضح ذلك
+        _activeKpi = kpiId;
         _selectedKey = key;
         _dept = null; _responsible = null; _search = null;
         _status = status;
-        if (key == "delays" || key == "samples")
-        {
-            // المتأخر يظهر مهما كانت الفترة في الخدمة؛ نوسّع الفترة للوضوح
-            _preset = "custom";
-            _from = new DateTime(2020, 1, 1);
-            _to = DateTime.Today;
-            _fromDate = _from.Value; _toDate = _to.Value;
-        }
         await Reload();
         await ScrollToReport();
     }
 
     private async Task ScrollToReport()
-        => await JS.InvokeVoidAsync("eval",
-            "document.getElementById('frc-report')?.scrollIntoView({behavior:'smooth'})");
+    {
+        // ننتظر رسم قسم التقرير أولًا، وإلا بحث التمرير عن عنصر لم يُرسم بعد
+        StateHasChanged();
+        await Task.Delay(60);
+        await JS.InvokeVoidAsync("eval",
+            "document.getElementById('frc-report')?.scrollIntoView({behavior:'smooth',block:'start'})");
+    }
 
     private async Task ClearFilters()
     {
+        _activeKpi = null;
         _dept = null; _responsible = null; _status = null; _search = null;
         await Reload();
     }
@@ -934,20 +1090,35 @@ else
     private RenderFragment Spark(List<double> values, string tone) => builder =>
     {
         if (values.Count < 2) return;
-        var max = Math.Max(1, values.Max());
+        var max = values.Max();
+        var empty = max <= 0;
+        // الصفر خط هادئ متقطع في المنتصف، لا كتلة ملونة؛ والقيم تترك هامشًا علويًا
         var points = string.Join(" ", values.Select((v, i) =>
             $"{(i * 106.0 / (values.Count - 1)).ToString("0.#", CultureInfo.InvariantCulture)}," +
-            $"{(23 - v / max * 20).ToString("0.#", CultureInfo.InvariantCulture)}"));
+            $"{(empty ? 14 : 23 - v / max * 17).ToString("0.#", CultureInfo.InvariantCulture)}"));
         builder.OpenElement(0, "svg");
-        builder.AddAttribute(1, "class", $"frc-spark {tone}");
+        builder.AddAttribute(1, "class", $"frc-spark {(empty ? "empty" : tone)}");
         builder.AddAttribute(2, "viewBox", "0 0 110 26");
         builder.AddAttribute(3, "dir", "ltr");
         builder.AddAttribute(4, "aria-hidden", "true");
-        builder.OpenElement(5, "polyline");
-        builder.AddAttribute(6, "points", points);
+        if (empty)
+        {
+            builder.OpenElement(5, "line");
+            builder.AddAttribute(6, "x1", "0");
+            builder.AddAttribute(7, "x2", "106");
+            builder.AddAttribute(8, "y1", "22");
+            builder.AddAttribute(9, "y2", "22");
+            builder.CloseElement();
+        }
+        builder.OpenElement(10, "polyline");
+        builder.AddAttribute(11, "points", points);
         builder.CloseElement();
         builder.CloseElement();
     };
+
+    // لا لون خطر على صفر أو شرطة: ليست تنبيهًا
+    private static string StatTone(FactoryReportsService.MiniStat stat)
+        => stat.Value is "—" or "0" ? "" : stat.Tone;
 
     private int PulseMax => Math.Max(4,
         _center?.Pulse.Max(p => Math.Max(p.Started, p.Completed)) ?? 4);
@@ -984,8 +1155,9 @@ else
 
     private static double BarHeight(FactoryReportsService.Report report, FactoryReportsService.MiniBar bar)
     {
+        if (bar.Value <= 0) return 5; // أثر باهت على خط الأساس، لا عمود ملون
         var max = Math.Max(1, report.Bars.Max(b => b.Value));
-        return Math.Max(12, bar.Value / max * 100);
+        return Math.Max(14, bar.Value / max * 100);
     }
 
     private static string DecisionIcon(string tone) => tone switch

@@ -18,6 +18,18 @@ public class MaterialDto
     public DateTime CreatedAt { get; set; }
 }
 
+// إضافة مورد سريع من شاشة فاتورة شراء الخامات
+public class QuickMaterialSupplierDto
+{
+    public string PartyName { get; set; } = "";
+    public string? Phone { get; set; }
+    public string? Address { get; set; }
+    public string? TaxNumber { get; set; }
+    public decimal? OpeningBalance { get; set; }
+    // D مدين / C دائن — كما في نموذج الأطراف
+    public string? BalanceType { get; set; }
+}
+
 public class MaterialWarehouseDto
 {
     public int WarehouseId { get; set; }
@@ -74,6 +86,11 @@ public class MaterialPurchaseLineDto
     public decimal UnitPrice { get; set; }
     public decimal LineTotal { get; set; }
     public string? Notes { get; set; }
+    /// <summary>توزيع طلب الشراء المعتمد (جوب أوردر/مخزون عام) — فارغ في الشراء المباشر.</summary>
+    public int? PurchaseRequestAllocationId { get; set; }
+    public string? AllocationLabel { get; set; }
+    /// <summary>المتبقي من سقف هذا التوزيع قبل هذه الفاتورة — للعرض فقط، والفرض في الخدمة.</summary>
+    public decimal? AllocationRemainingCap { get; set; }
 }
 
 /// <summary>بند استلام — كميات فقط، بلا أي سعر (شاشة الاستلام).</summary>
@@ -104,6 +121,8 @@ public class MaterialPurchaseInvoiceListDto
     public int AttachmentsCount { get; set; }
     /// <summary>رُحّلت محاسبيًا عند الاستلام على فرع المصنع.</summary>
     public bool IsAccountingPosted { get; set; }
+    /// <summary>رقم طلب شراء الخامات المرتبطة به الفاتورة (إن وُجد).</summary>
+    public string? PurchaseRequestNumber { get; set; }
 }
 
 public class MaterialPurchaseInvoiceDto
@@ -132,6 +151,8 @@ public class MaterialPurchaseInvoiceDto
     public string? AccountingBranchName { get; set; }
     public DateTime? AccountingPostedAt { get; set; }
     public string? AccountingPostedBy { get; set; }
+    public int? PurchaseRequestId { get; set; }
+    public string? PurchaseRequestNumber { get; set; }
     public List<MaterialPurchaseLineDto> Lines { get; set; } = new();
 }
 
@@ -284,4 +305,94 @@ public class MaterialLegacyIssueDto
     public DateTime IssuedAt { get; set; }
     public string? CustomerName { get; set; }
     public string? InvoiceNumber { get; set; }
+}
+
+
+// ============================================================
+// طلب شراء الخامات — كميات فقط، لا أسعار في أي نموذج هنا.
+// ============================================================
+
+public class MaterialPurchaseRequestAllocationDto
+{
+    public int AllocationId { get; set; }
+    public int? ExecutionOrderId { get; set; }
+    public string? CustomerName { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public decimal RequestedQuantity { get; set; }
+    public decimal? ApprovedQuantity { get; set; }
+    public decimal InvoicedQuantity { get; set; }
+    public decimal RemainingApproved => (ApprovedQuantity ?? 0) - InvoicedQuantity;
+    public string Label => ExecutionOrderId.HasValue
+        ? $"جوب أوردر {CustomerName} (EXE-{ExecutionOrderId.Value:D5})"
+        : "مخزون عام";
+}
+
+public class MaterialPurchaseRequestLineDto
+{
+    public int RequestLineId { get; set; }
+    public int MaterialId { get; set; }
+    public string? MaterialCode { get; set; }
+    public string? MaterialName { get; set; }
+    public decimal RequestedQuantity { get; set; }
+    public decimal? ApprovedQuantity { get; set; }
+    public decimal InvoicedQuantity { get; set; }
+    public decimal RemainingApproved => (ApprovedQuantity ?? 0) - InvoicedQuantity;
+    public string Unit { get; set; } = "";
+    public string? Notes { get; set; }
+    public string? RejectionReason { get; set; }
+    public List<MaterialPurchaseRequestAllocationDto> Allocations { get; set; } = new();
+}
+
+public class MaterialPurchaseRequestDto
+{
+    public int RequestId { get; set; }
+    public string RequestNumber { get; set; } = "";
+    public string RequestingDepartment { get; set; } = "";
+    public string? Reason { get; set; }
+    public int? WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+    public string Status { get; set; } = "Draft";
+    public string RequestedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? SubmittedAt { get; set; }
+    public string? FactoryReviewedBy { get; set; }
+    public DateTime? FactoryReviewedAt { get; set; }
+    public string? FactoryReviewNote { get; set; }
+    public string? ApprovedBy { get; set; }
+    public DateTime? ApprovedAt { get; set; }
+    public string? RejectionReason { get; set; }
+    public List<MaterialPurchaseRequestLineDto> Lines { get; set; } = new();
+    public List<int> LinkedInvoiceIds { get; set; } = new();
+}
+
+public class MaterialPurchaseRequestListDto
+{
+    public int RequestId { get; set; }
+    public string RequestNumber { get; set; } = "";
+    public string RequestingDepartment { get; set; } = "";
+    public string Status { get; set; } = "";
+    public string RequestedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public int LinesCount { get; set; }
+    public decimal RequestedTotal { get; set; }
+    public decimal ApprovedTotal { get; set; }
+    public decimal RemainingApprovedTotal { get; set; }
+    public int? WarehouseId { get; set; }
+    public string? WarehouseName { get; set; }
+}
+
+/// <summary>جوب أوردر متاح لتوزيع بند الطلب عليه.</summary>
+public class MaterialJobOrderOptionDto
+{
+    public int ExecutionOrderId { get; set; }
+    public string CustomerName { get; set; } = "";
+    public string? InvoiceNumber { get; set; }
+    public string Label => $"EXE-{ExecutionOrderId:D5} — {CustomerName}" + (string.IsNullOrWhiteSpace(InvoiceNumber) ? "" : $" ({InvoiceNumber})");
+}
+
+public class MaterialPurchaseRequestOptionsDto
+{
+    public List<MaterialDto> Materials { get; set; } = new();
+    public List<MaterialWarehouseDto> Warehouses { get; set; } = new();
+    public List<MaterialJobOrderOptionDto> JobOrders { get; set; } = new();
 }

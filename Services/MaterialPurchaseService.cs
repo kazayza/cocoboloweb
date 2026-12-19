@@ -35,17 +35,73 @@ public class MaterialPurchaseService : IMaterialPurchaseService
 
     // ==================== منتقِيات مساعدة ====================
 
+    private async Task<List<int>> SupplierTypeIdsAsync()
+        => (await _db.PartyTypes.AsNoTracking().ToListAsync())
+            .Where(t => (t.PartyTypeName ?? "").Contains("مورد")
+                     || (t.PartyTypeName ?? "").Contains("Supplier", StringComparison.OrdinalIgnoreCase))
+            .Select(t => t.PartyTypeId)
+            .ToList();
+
+    /// <summary>
+    /// إضافة مورد سريع من شاشة فاتورة شراء الخامات: الاسم والهاتف والعنوان
+    /// والرقم الضريبي والرصيد الافتتاحي ونوعه. بوابته بوابة كتابة الفاتورة
+    /// نفسها (الأدمن والمصنع فقط) مفروضة هنا في الخدمة لا في الزر، ويُنشأ
+    /// بنوع «مورد» تلقائيًا فيظهر في المنتقي فورًا. تكرار الهاتف مرفوض.
+    /// </summary>
+    public async Task<(bool Success, string Message, PartyLookupDto? Supplier)> CreateQuickSupplierAsync(
+        QuickMaterialSupplierDto dto, string currentUserName)
+    {
+        if (!MaterialGates.CanWritePurchaseInvoices(CurrentUser))
+            return (false, MaterialGates.DeniedMessage, null);
+
+        var name = (dto.PartyName ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(name))
+            return (false, "اكتب اسم المورّد أولًا.", null);
+        var phone = string.IsNullOrWhiteSpace(dto.Phone) ? null : dto.Phone.Trim();
+        if (phone != null)
+        {
+            var duplicate = await _db.Parties.AsNoTracking()
+                .Where(p => p.Phone == phone || p.Phone2 == phone)
+                .Select(p => p.PartyName).FirstOrDefaultAsync();
+            if (duplicate != null)
+                return (false, $"رقم الهاتف مسجل أصلًا باسم «{duplicate}» — اختره من البحث بدل إنشاء مورد مكرر.", null);
+        }
+        if (dto.OpeningBalance.HasValue && dto.OpeningBalance.Value < 0)
+            return (false, "الرصيد الافتتاحي لا يكون سالبًا — حدّد نوعه مدينًا أو دائنًا.", null);
+
+        var supplierTypeIds = await SupplierTypeIdsAsync();
+        if (supplierTypeIds.Count == 0)
+            return (false, "لا يوجد نوع طرف «مورد» معرف في النظام — عرّفه أولًا من البيانات الأساسية.", null);
+
+        var party = new Party
+        {
+            PartyName = name,
+            PartyType = supplierTypeIds[0],
+            Phone = phone,
+            Address = string.IsNullOrWhiteSpace(dto.Address) ? null : dto.Address.Trim(),
+            TaxNumber = string.IsNullOrWhiteSpace(dto.TaxNumber) ? null : dto.TaxNumber.Trim(),
+            OpeningBalance = dto.OpeningBalance,
+            BalanceType = dto.OpeningBalance.HasValue && dto.OpeningBalance.Value != 0
+                ? (dto.BalanceType == "D" ? "D" : "C") : null,
+            IsActive = true,
+            IsMaterialsSupplier = true,
+            CreatedBy = currentUserName,
+            CreatedAt = DateTime.Now
+        };
+        _db.Parties.Add(party);
+        await _db.SaveChangesAsync();
+
+        return (true, $"أُضيف المورّد «{name}» واختير في الفاتورة.",
+            new PartyLookupDto { PartyId = party.PartyId, PartyName = party.PartyName, Phone = party.Phone });
+    }
+
     public async Task<List<PartyLookupDto>> SearchSuppliersAsync(string? search, int max = 30)
     {
         if (!MaterialGates.CanWritePurchaseInvoices(CurrentUser)) return new List<PartyLookupDto>();
 
         // البحث عن المورّدين فقط: أنواع الأطراف التي تحمل «مورد» أو "Supplier" في اسمها،
         // تُحسم وقت التشغيل من جدول الأنواع. إن لم يوجد نوع مورّد فالقائمة فارغة — لا رجوع لكل الأطراف.
-        var supplierTypeIds = (await _db.PartyTypes.AsNoTracking().ToListAsync())
-            .Where(t => (t.PartyTypeName ?? "").Contains("مورد")
-                     || (t.PartyTypeName ?? "").Contains("Supplier", StringComparison.OrdinalIgnoreCase))
-            .Select(t => t.PartyTypeId)
-            .ToList();
+        var supplierTypeIds = await SupplierTypeIdsAsync();
         if (supplierTypeIds.Count == 0) return new List<PartyLookupDto>();
 
         var list = await _db.Parties.AsNoTracking()
@@ -105,6 +161,9 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                           Status = i.Status,
                           IsReceived = i.IsReceived,
                           ReceivedAt = i.ReceivedAt,
+                          PurchaseRequestNumber = _db.MaterialPurchaseRequests
+                              .Where(r => r.RequestId == i.PurchaseRequestId)
+                              .Select(r => r.RequestNumber).FirstOrDefault(),
                           LinesCount = _db.MaterialPurchaseInvoiceLines.Count(l => l.InvoiceId == i.InvoiceId),
                           AttachmentsCount = _db.MaterialPurchaseInvoiceAttachments.Count(a => a.InvoiceId == i.InvoiceId),
                           IsAccountingPosted = i.AccountingPostedAt != null
@@ -143,7 +202,11 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                              CreatedAt = i.CreatedAt,
                              AccountingBranchId = i.AccountingBranchId,
                              AccountingPostedAt = i.AccountingPostedAt,
-                             AccountingPostedBy = i.AccountingPostedBy
+                             AccountingPostedBy = i.AccountingPostedBy,
+                             PurchaseRequestId = i.PurchaseRequestId,
+                             PurchaseRequestNumber = _db.MaterialPurchaseRequests
+                                 .Where(r => r.RequestId == i.PurchaseRequestId)
+                                 .Select(r => r.RequestNumber).FirstOrDefault()
                          }).FirstOrDefaultAsync();
 
         if (dto == null) return null;
@@ -168,8 +231,44 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                                Unit = l.Unit,
                                UnitPrice = l.UnitPrice,
                                LineTotal = l.LineTotal,
-                               Notes = l.Notes
+                               Notes = l.Notes,
+                               PurchaseRequestAllocationId = l.PurchaseRequestAllocationId
                            }).ToListAsync();
+
+        // تسمية التوزيع وسقفه المتبقي للعرض في نموذج الفاتورة.
+        var allocIds = dto.Lines.Where(l => l.PurchaseRequestAllocationId.HasValue)
+            .Select(l => l.PurchaseRequestAllocationId!.Value).Distinct().ToList();
+        if (allocIds.Count > 0)
+        {
+            var allocs = await _db.MaterialPurchaseRequestAllocations.AsNoTracking()
+                .Where(a => allocIds.Contains(a.AllocationId)).ToListAsync();
+            var orderIds = allocs.Where(a => a.ExecutionOrderId.HasValue)
+                .Select(a => a.ExecutionOrderId!.Value).Distinct().ToList();
+            var customers = await (from e in _db.ExecutionOrders.AsNoTracking()
+                                   join t in _db.Transactions.AsNoTracking() on e.TransactionId equals t.TransactionId
+                                   join pt in _db.Parties.AsNoTracking() on t.PartyId equals pt.PartyId
+                                   where orderIds.Contains(e.ExecutionOrderId)
+                                   select new { e.ExecutionOrderId, pt.PartyName })
+                .ToDictionaryAsync(x => x.ExecutionOrderId, x => x.PartyName);
+            var invoicedElsewhere = await (from i in _db.MaterialPurchaseInvoices.AsNoTracking()
+                                           join l in _db.MaterialPurchaseInvoiceLines.AsNoTracking() on i.InvoiceId equals l.InvoiceId
+                                           where i.Status != "Cancelled" && i.InvoiceId != invoiceId
+                                                 && l.PurchaseRequestAllocationId.HasValue
+                                                 && allocIds.Contains(l.PurchaseRequestAllocationId.Value)
+                                           group l by l.PurchaseRequestAllocationId!.Value into g
+                                           select new { AllocationId = g.Key, Qty = g.Sum(x => x.Quantity) })
+                .ToDictionaryAsync(x => x.AllocationId, x => x.Qty);
+            foreach (var line in dto.Lines.Where(l => l.PurchaseRequestAllocationId.HasValue))
+            {
+                var alloc = allocs.FirstOrDefault(a => a.AllocationId == line.PurchaseRequestAllocationId!.Value);
+                if (alloc == null) continue;
+                line.AllocationLabel = alloc.ExecutionOrderId.HasValue
+                    ? $"EXE-{alloc.ExecutionOrderId.Value:D5} — {customers.GetValueOrDefault(alloc.ExecutionOrderId.Value, "")}"
+                    : "مخزون عام";
+                line.AllocationRemainingCap = Math.Max(0,
+                    (alloc.ApprovedQuantity ?? 0) - invoicedElsewhere.GetValueOrDefault(alloc.AllocationId));
+            }
+        }
 
         return dto;
     }
@@ -210,8 +309,12 @@ public class MaterialPurchaseService : IMaterialPurchaseService
         if (dto.Lines == null || dto.Lines.Count == 0)
             return (false, "لا يمكن حفظ فاتورة دون بند واحد على الأقل.", null);
 
-        var partyExists = await _db.Parties.AnyAsync(p => p.PartyId == dto.PartyId && p.IsActive == true);
-        if (!partyExists) return (false, "المورّد غير موجود أو غير نشط.", null);
+        // المورّد يجب أن يكون موردًا نشطًا فعلًا — لا Party 11 (المصنع نفسه
+        // مورد المرايا) ولا طرفًا من نوع آخر، والفحص هنا في الخدمة لا في المنتقي فقط.
+        var supplierTypeIds = await SupplierTypeIdsAsync();
+        var partyExists = dto.PartyId != 11 && await _db.Parties.AnyAsync(
+            p => p.PartyId == dto.PartyId && p.IsActive == true && supplierTypeIds.Contains(p.PartyType));
+        if (!partyExists) return (false, "المورّد غير موجود أو غير نشط أو ليس من نوع مورد.", null);
 
         var warehouseDesignated = await _db.MaterialWarehouses
             .AnyAsync(w => w.WarehouseId == dto.WarehouseId);
@@ -232,6 +335,90 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                 return (false, $"كمية الخامة «{material.Name}» يجب أن تكون أكبر من صفر.", null);
             if (line.UnitPrice < 0)
                 return (false, $"سعر الخامة «{material.Name}» لا يمكن أن يكون سالبًا.", null);
+        }
+
+        // سقف طلب الشراء المعتمد: فاتورة مرتبطة بطلب لا تتجاوز المعتمد
+        // تفصيليًا لكل توزيع (جوب أوردر أو مخزون عام) ولا إجمالي الخامة،
+        // محسوبًا مع فواتير الطلب الأخرى غير الملغاة، ومخزنها مخزن الطلب.
+        if (dto.PurchaseRequestId.HasValue)
+        {
+            var request = await _db.MaterialPurchaseRequests.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.RequestId == dto.PurchaseRequestId.Value);
+            if (request == null) return (false, "طلب شراء الخامات المرتبط غير موجود.", null);
+            if (request.Status != MaterialPurchaseRequestStatuses.Approved
+                && request.Status != MaterialPurchaseRequestStatuses.PartiallyApproved)
+                return (false, $"طلب الشراء {request.RequestNumber} غير معتمد الكميات بعد، فلا تُنشأ منه فاتورة.", null);
+            if (request.WarehouseId.HasValue && dto.WarehouseId != request.WarehouseId.Value)
+            {
+                var reqWarehouse = await _db.Warehouses.AsNoTracking()
+                    .Where(w => w.WarehouseId == request.WarehouseId.Value)
+                    .Select(w => w.WarehouseName).FirstOrDefaultAsync();
+                return (false, $"مخزن الفاتورة يجب أن يكون مخزن طلب الشراء {request.RequestNumber} نفسه («{reqWarehouse}»).", null);
+            }
+
+            var requestLines = await _db.MaterialPurchaseRequestLines.AsNoTracking()
+                .Where(l => l.RequestId == request.RequestId).ToListAsync();
+            var lineById = requestLines.ToDictionary(l => l.RequestLineId);
+            var allocations = await _db.MaterialPurchaseRequestAllocations.AsNoTracking()
+                .Where(a => lineById.Keys.Contains(a.RequestLineId)).ToListAsync();
+            var allocationById = allocations.ToDictionary(a => a.AllocationId);
+
+            var approvedByMaterial = requestLines.GroupBy(l => l.MaterialId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.ApprovedQuantity ?? 0));
+            var priorLines = await (from i in _db.MaterialPurchaseInvoices.AsNoTracking()
+                                    join l in _db.MaterialPurchaseInvoiceLines.AsNoTracking() on i.InvoiceId equals l.InvoiceId
+                                    where i.PurchaseRequestId == request.RequestId
+                                          && i.Status != "Cancelled" && i.InvoiceId != dto.InvoiceId
+                                    select new { l.MaterialId, l.Quantity, l.PurchaseRequestAllocationId }).ToListAsync();
+            var alreadyByMaterial = priorLines.GroupBy(x => x.MaterialId)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+            var alreadyByAllocation = priorLines.Where(x => x.PurchaseRequestAllocationId.HasValue)
+                .GroupBy(x => x.PurchaseRequestAllocationId!.Value)
+                .ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+
+            foreach (var line in dto.Lines)
+            {
+                var name = materials[line.MaterialId].Name;
+                if (line.PurchaseRequestAllocationId.HasValue)
+                {
+                    if (!allocationById.TryGetValue(line.PurchaseRequestAllocationId.Value, out var alloc)
+                        || lineById[alloc.RequestLineId].MaterialId != line.MaterialId)
+                        return (false, $"توزيع الخامة «{name}» لا يخص طلب الشراء {request.RequestNumber}.", null);
+                }
+                else if (dto.InvoiceId == 0)
+                {
+                    // فاتورة جديدة من طلب: كل بند مربوط بتوزيعه المعتمد.
+                    // (بنود فواتير سابقة بلا توزيع تُحسم بسقف الخامة الإجمالي أدناه.)
+                    return (false, $"بند «{name}» في فاتورة مرتبطة بطلب {request.RequestNumber} يجب أن يرتبط بتوزيع معتمد (جوب أوردر أو مخزون عام) — اختره من «اختيار من طلب شراء معتمد».", null);
+                }
+            }
+
+            foreach (var group in dto.Lines.Where(l => l.PurchaseRequestAllocationId.HasValue)
+                         .GroupBy(l => l.PurchaseRequestAllocationId!.Value))
+            {
+                var alloc = allocationById[group.Key];
+                var name = materials[lineById[alloc.RequestLineId].MaterialId].Name;
+                var remaining = (alloc.ApprovedQuantity ?? 0) - alreadyByAllocation.GetValueOrDefault(group.Key);
+                var requested = group.Sum(l => l.Quantity);
+                if (requested > remaining)
+                    return (false, $"كمية «{name}» لهذا التوزيع ({requested:N3}) تتجاوز المتبقي المعتمد له من طلب {request.RequestNumber} ({Math.Max(0, remaining):N3}).", null);
+            }
+
+            foreach (var group in dto.Lines.GroupBy(l => l.MaterialId))
+            {
+                var name = materials[group.Key].Name;
+                if (!approvedByMaterial.TryGetValue(group.Key, out var approved) || approved <= 0)
+                    return (false, $"الخامة «{name}» غير معتمدة في طلب الشراء {request.RequestNumber} فلا تدخل فاتورته.", null);
+                var remaining = approved - alreadyByMaterial.GetValueOrDefault(group.Key);
+                var requested = group.Sum(l => l.Quantity);
+                if (requested > remaining)
+                    return (false, $"كمية «{name}» ({requested:N3}) تتجاوز المتبقي المعتمد من طلب {request.RequestNumber} ({Math.Max(0, remaining):N3}).", null);
+            }
+        }
+        else
+        {
+            // شراء مباشر دون طلب: مسموح، لكن بلا ربط توزيع يتيم.
+            foreach (var line in dto.Lines) line.PurchaseRequestAllocationId = null;
         }
 
         // حساب الإجماليات في الخدمة — لا تُقبل من الشاشة كما هي.
@@ -263,9 +450,11 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                 Status = "Open",
                 IsReceived = false,
                 Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim(),
+                PurchaseRequestId = dto.PurchaseRequestId,
                 CreatedBy = currentUserName,
                 CreatedAt = DateTime.Now
             };
+            using var tx = await _db.Database.BeginTransactionAsync();
             _db.MaterialPurchaseInvoices.Add(invoice);
             await _db.SaveChangesAsync();
 
@@ -279,10 +468,13 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                     Unit = line.Unit,
                     UnitPrice = line.UnitPrice,
                     LineTotal = line.LineTotal,
-                    Notes = string.IsNullOrWhiteSpace(line.Notes) ? null : line.Notes.Trim()
+                    Notes = string.IsNullOrWhiteSpace(line.Notes) ? null : line.Notes.Trim(),
+                    PurchaseRequestAllocationId = line.PurchaseRequestAllocationId
                 });
             }
+            await MarkMaterialsSupplierAsync(dto.PartyId);
             await _db.SaveChangesAsync();
+            await tx.CommitAsync();
 
             await NotifyInvoiceCreatedAsync(invoice, currentUserName);
             return (true, $"تم إنشاء فاتورة شراء الخامات {invoice.InvoiceNumber} بنجاح.", invoice.InvoiceId);
@@ -303,6 +495,7 @@ public class MaterialPurchaseService : IMaterialPurchaseService
         existing.DiscountAmount = dto.DiscountAmount;
         existing.GrandTotal = grandTotal;
         existing.Notes = string.IsNullOrWhiteSpace(dto.Notes) ? null : dto.Notes.Trim();
+        if (dto.PurchaseRequestId.HasValue) existing.PurchaseRequestId = dto.PurchaseRequestId;
         existing.EditBy = currentUserName;
         existing.EditAt = DateTime.Now;
 
@@ -320,11 +513,21 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                 Unit = line.Unit,
                 UnitPrice = line.UnitPrice,
                 LineTotal = line.LineTotal,
-                Notes = string.IsNullOrWhiteSpace(line.Notes) ? null : line.Notes.Trim()
+                Notes = string.IsNullOrWhiteSpace(line.Notes) ? null : line.Notes.Trim(),
+                PurchaseRequestAllocationId = line.PurchaseRequestAllocationId
             });
         }
+        await MarkMaterialsSupplierAsync(dto.PartyId);
         await _db.SaveChangesAsync();
         return (true, $"تم حفظ تعديلات الفاتورة {existing.InvoiceNumber} بنجاح.", existing.InvoiceId);
+    }
+
+    // من اشترينا منه خامات يصير مورّد خامات مميّزًا فيختفي عن المعرض والمبيعات.
+    private async Task MarkMaterialsSupplierAsync(int partyId)
+    {
+        if (partyId == 11) return;
+        var party = await _db.Parties.FirstOrDefaultAsync(p => p.PartyId == partyId);
+        if (party != null && !party.IsMaterialsSupplier) party.IsMaterialsSupplier = true;
     }
 
     public async Task<(bool Success, string Message)> CancelInvoiceAsync(int invoiceId, string currentUserName)
@@ -332,15 +535,18 @@ public class MaterialPurchaseService : IMaterialPurchaseService
         if (!MaterialGates.CanWritePurchaseInvoices(CurrentUser))
             return (false, MaterialGates.DeniedMessage);
 
-        var invoice = await _db.MaterialPurchaseInvoices.FirstOrDefaultAsync(i => i.InvoiceId == invoiceId);
+        var invoice = await _db.MaterialPurchaseInvoices.AsNoTracking()
+            .FirstOrDefaultAsync(i => i.InvoiceId == invoiceId);
         if (invoice == null) return (false, "الفاتورة غير موجودة.");
         if (invoice.IsReceived) return (false, "لا يمكن إلغاء فاتورة مستلَمة.");
         if (invoice.Status == "Cancelled") return (false, "هذه الفاتورة ملغاة من قبل.");
 
-        invoice.Status = "Cancelled";
-        invoice.EditBy = currentUserName;
-        invoice.EditAt = DateTime.Now;
-        await _db.SaveChangesAsync();
+        // إلغاء شرطي ذرّي: لا إلغاء لفاتورة استُلمت في اللحظة نفسها.
+        var claimed = await _db.Database.ExecuteSqlInterpolatedAsync($@"
+            UPDATE dbo.MaterialPurchaseInvoices
+            SET Status = N'Cancelled', EditBy = {currentUserName}, EditAt = {DateTime.Now}
+            WHERE InvoiceId = {invoiceId} AND IsReceived = 0 AND Status <> N'Cancelled'");
+        if (claimed == 0) return (false, "حُسمت هذه الفاتورة من قبل ولا تُلغى الآن.");
         return (true, $"تم إلغاء الفاتورة {invoice.InvoiceNumber}.");
     }
 
@@ -409,24 +615,48 @@ public class MaterialPurchaseService : IMaterialPurchaseService
         if (!MaterialGates.CanReceive(CurrentUser))
             return (false, MaterialGates.DeniedMessage);
 
-        // على نمط ReceivePurchaseInvoiceAsync: الاستلام إجراء واحد صريح،
-        // وفي عملية قاعدة بيانات واحدة (حركات + أرصدة + تعليم الفاتورة).
-        var invoice = await _db.MaterialPurchaseInvoices
+        var invoice = await _db.MaterialPurchaseInvoices.AsNoTracking()
             .FirstOrDefaultAsync(i => i.InvoiceId == invoiceId);
-
         if (invoice == null) return (false, "فاتورة شراء الخامات غير موجودة.");
         if (invoice.Status == "Cancelled") return (false, "لا يمكن استلام فاتورة ملغاة.");
         if (invoice.IsReceived) return (false, "تم استلام هذه الفاتورة بالفعل.");
 
+        var lines = await _db.MaterialPurchaseInvoiceLines.AsNoTracking()
+            .Where(l => l.InvoiceId == invoiceId).ToListAsync();
+        if (lines.Count == 0) return (false, "هذه الفاتورة بلا بنود ولا يمكن استلامها.");
+
+        var now = DateTime.Now;
+        var receivedNotes = string.IsNullOrWhiteSpace(notes)
+            ? "تم الاستلام وإدخال الخامات إلى المخزن" : notes.Trim();
+        // الترحيل المحاسبي عند الاستلام مرة واحدة على فرع مخزن الخامات
+        // (فرع المصنع) — بلا صف في Transactions حتى لا تظهر في أي سطح بيعي.
+        var branchId = invoice.AccountingBranchId ?? await _db.Warehouses.AsNoTracking()
+            .Where(w => w.WarehouseId == invoice.WarehouseId)
+            .Select(w => w.BranchId).FirstOrDefaultAsync();
+
         using var tx = await _db.Database.BeginTransactionAsync();
         try
         {
-            var lines = await _db.MaterialPurchaseInvoiceLines
-                .Where(l => l.InvoiceId == invoiceId)
-                .ToListAsync();
-            if (lines.Count == 0) return (false, "هذه الفاتورة بلا بنود ولا يمكن استلامها.");
+            // مطالبة ذرّية أولًا: فاتورة واحدة لا تُستلم مرتين ولو تزامن أمينان،
+            // فلا تتضاعف الحركات ولا الأرصدة أبدًا.
+            var claimed = invoice.AccountingPostedAt == null
+                ? await _db.Database.ExecuteSqlInterpolatedAsync($@"
+                    UPDATE dbo.MaterialPurchaseInvoices
+                    SET IsReceived = 1, ReceivedAt = {now}, ReceivedBy = {currentUserName},
+                        ReceivedNotes = {receivedNotes}, AccountingBranchId = {branchId},
+                        AccountingPostedAt = {now}, AccountingPostedBy = {currentUserName}
+                    WHERE InvoiceId = {invoiceId} AND IsReceived = 0 AND Status <> N'Cancelled'")
+                : await _db.Database.ExecuteSqlInterpolatedAsync($@"
+                    UPDATE dbo.MaterialPurchaseInvoices
+                    SET IsReceived = 1, ReceivedAt = {now}, ReceivedBy = {currentUserName},
+                        ReceivedNotes = {receivedNotes}
+                    WHERE InvoiceId = {invoiceId} AND IsReceived = 0 AND Status <> N'Cancelled'");
+            if (claimed == 0)
+            {
+                await tx.RollbackAsync();
+                return (false, "تم استلام هذه الفاتورة بالفعل أو أُلغيت.");
+            }
 
-            var now = DateTime.Now;
             foreach (var line in lines)
             {
                 _db.MaterialStockMovements.Add(new MaterialStockMovement
@@ -445,48 +675,17 @@ public class MaterialPurchaseService : IMaterialPurchaseService
                     CreatedAt = now
                 });
 
-                var level = await _db.MaterialStockLevels
-                    .FirstOrDefaultAsync(l => l.MaterialId == line.MaterialId && l.WarehouseId == invoice.WarehouseId);
-                if (level == null)
-                {
-                    _db.MaterialStockLevels.Add(new MaterialStockLevel
-                    {
-                        MaterialId = line.MaterialId,
-                        WarehouseId = invoice.WarehouseId,
-                        Quantity = line.Quantity,
-                        LastUpdatedAt = now,
-                        CreatedBy = currentUserName,
-                        CreatedAt = now
-                    });
-                }
-                else
-                {
-                    level.Quantity += line.Quantity;
-                    level.LastUpdatedAt = now;
-                }
+                // رفع الرصيد ذرّيًا (تحديث أو إنشاء) بلا سباق على الصف نفسه.
+                await _db.Database.ExecuteSqlInterpolatedAsync($@"
+                    MERGE dbo.MaterialStockLevels WITH (HOLDLOCK) AS target
+                    USING (SELECT {line.MaterialId} AS MaterialId, {invoice.WarehouseId} AS WarehouseId) AS source
+                    ON target.MaterialId = source.MaterialId AND target.WarehouseId = source.WarehouseId
+                    WHEN MATCHED THEN
+                        UPDATE SET Quantity = target.Quantity + {line.Quantity}, LastUpdatedAt = {now}
+                    WHEN NOT MATCHED THEN
+                        INSERT (MaterialId, WarehouseId, Quantity, LastUpdatedAt, CreatedBy, CreatedAt)
+                        VALUES ({line.MaterialId}, {invoice.WarehouseId}, {line.Quantity}, {now}, {currentUserName}, {now});");
             }
-
-            invoice.IsReceived = true;
-            invoice.ReceivedAt = now;
-            invoice.ReceivedBy = currentUserName;
-
-            // الترحيل المحاسبي عند الاستلام مرة واحدة: أصل مخزون الخامات
-            // (الأرصدة التي دخلت أعلاه) ومستحقات المورّد، وكلاهما على فرع
-            // مخزن الخامات (فرع المصنع) في قائمة المركز المالي. لا صف في
-            // Transactions حتى لا تظهر الفاتورة في أي سطح بيعي، والختم
-            // يمنع الترحيل مرتين لو أُعيد الاستلام أو شُغّل السكربت.
-            if (invoice.AccountingPostedAt == null)
-            {
-                invoice.AccountingBranchId = await _db.Warehouses.AsNoTracking()
-                    .Where(w => w.WarehouseId == invoice.WarehouseId)
-                    .Select(w => w.BranchId)
-                    .FirstOrDefaultAsync();
-                invoice.AccountingPostedAt = now;
-                invoice.AccountingPostedBy = currentUserName;
-            }
-            invoice.ReceivedNotes = string.IsNullOrWhiteSpace(notes)
-                ? "تم الاستلام وإدخال الخامات إلى المخزن"
-                : notes.Trim();
 
             await _db.SaveChangesAsync();
             await tx.CommitAsync();

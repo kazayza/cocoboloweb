@@ -24,6 +24,16 @@ public class PartyService
         return B2bCrmPermissions.CanView(user);
     }
 
+    // مورّدو خامات المصنع المميّزون: لا يراهم إلا من يرى فواتير شراء
+    // الخامات (الأدمن ومدير الحسابات والمحاسب والمصنع) — المعرض والمبيعات
+    // لا يرونهم في قائمة ولا بحث ولا تصدير، والحجب هنا في الخادم.
+    private bool HideMaterialsSuppliers()
+    {
+        var user = _http?.HttpContext?.User;
+        if (user?.Identity?.IsAuthenticated != true) return false;   // نداءات داخلية/خلفية
+        return !MaterialGates.CanSeeMaterialsSuppliers(user);
+    }
+
     // ============================
     // قائمة العملاء مع الفلترة والصفحات
     // ============================
@@ -37,6 +47,9 @@ public class PartyService
             .Include(p => p.Stage)
             .Include(p => p.PartyContacts)
             .AsQueryable();
+
+        if (HideMaterialsSuppliers())
+            query = query.Where(p => !p.IsMaterialsSupplier);
 
         // ============================
         // Filters
@@ -212,6 +225,7 @@ StageColor = p.Stage != null ? p.Stage.StageColor : null,
             .FirstOrDefaultAsync(p => p.PartyId == partyId);
 
         if (party == null) return null;
+        if (party.IsMaterialsSupplier && HideMaterialsSuppliers()) return null;
 
         return new PartyFormDto
         {
@@ -522,9 +536,10 @@ StageColor = p.Stage != null ? p.Stage.StageColor : null,
 
     public async Task<List<PartyListDto>> GetParentPartiesAsync()
     {
-        return await _db.Parties
-            .AsNoTracking()
-            .Where(p => p.IsActive == true)
+        var parentQuery = _db.Parties.AsNoTracking().Where(p => p.IsActive == true);
+        if (HideMaterialsSuppliers())
+            parentQuery = parentQuery.Where(p => !p.IsMaterialsSupplier);
+        return await parentQuery
             .Select(p => new PartyListDto
             {
                 PartyId = p.PartyId,
@@ -551,6 +566,8 @@ StageColor = p.Stage != null ? p.Stage.StageColor : null,
     public async Task<PartyStatsDto> GetStatsAsync(int? partyType = null)
     {
         var query = _db.Parties.AsNoTracking().AsQueryable();
+        if (HideMaterialsSuppliers())
+            query = query.Where(p => !p.IsMaterialsSupplier);
 
         if (partyType.HasValue)
             query = query.Where(p => p.PartyType == partyType.Value);

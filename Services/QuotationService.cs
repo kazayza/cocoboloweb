@@ -1751,6 +1751,11 @@ public async Task<(bool Success, string Message, int? InvoiceId)> ConvertToInvoi
                 opportunity.LastUpdatedAt = DateTime.Now;
                 opportunity.LastContactDate = DateTime.Now;
                 opportunity.NextFollowUpDate = null;
+                if (!opportunity.ClosedAt.HasValue)
+                {
+                    opportunity.ClosedAt = DateTime.Now;
+                    opportunity.ClosedBy = currentUserName;
+                }
 
                 var openTasks = await _db.CrmTasks
                     .Where(t => t.OpportunityId == opportunity.OpportunityId

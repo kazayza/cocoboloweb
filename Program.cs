@@ -262,6 +262,7 @@ builder.Services.AddScoped<IWarehouseService, WarehouseService>();
 builder.Services.AddScoped<IStockService, StockService>();
 builder.Services.AddScoped<IMaterialService, MaterialService>(); // 🧱 وحدة الخامات — المرحلة الأولى
 builder.Services.AddScoped<IMaterialPurchaseService, MaterialPurchaseService>(); // 🧾 فواتير شراء الخامات واستلامها
+builder.Services.AddScoped<IMaterialPurchaseRequestService, MaterialPurchaseRequestService>(); // 📝 طلبات شراء الخامات واعتماد كمياتها
 builder.Services.AddScoped<IMaterialPurchaseAttachmentService, MaterialPurchaseAttachmentService>(); // 📎 مرفقات فواتير شراء الخامات
 builder.Services.AddScoped<IMaterialIssueService, MaterialIssueService>(); // 📦 صرف خامات المراحل ومرتجعاتها
 builder.Services.AddScoped<GlobalSearchService>();

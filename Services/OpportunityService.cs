@@ -168,7 +168,7 @@ public class OpportunityService : IOpportunityService
         var icDict = oppIds.Any() ? (await _db.CustomerInteractions.AsNoTracking().Where(ci => oppIds.Contains(ci.OpportunityId)).GroupBy(ci => ci.OpportunityId).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).ToDictionary(x => x.Key, x => x.Count) : new();
         var tcDict = oppIds.Any() ? (await _db.CrmTasks.AsNoTracking().Where(t => t.OpportunityId != null && oppIds.Contains(t.OpportunityId.Value)).GroupBy(t => t.OpportunityId!.Value).Select(g => new { g.Key, Count = g.Count() }).ToListAsync()).ToDictionary(x => x.Key, x => x.Count) : new();
         var today = DateTime.Today;
-        return new KanbanBoardDto { Columns = stages.Select(s => { var cards = opps.Where(o => o.StageId == s.StageId).Select(o => { parties.TryGetValue(o.PartyId, out var p); emps.TryGetValue(o.EmployeeId ?? 0, out var en); srcs.TryGetValue(o.SourceId ?? 0, out var sn); return new KanbanCardDto { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = p.PartyName ?? "—", Phone = p.Phone, ExpectedValue = o.ExpectedValue, EmployeeId = o.EmployeeId, EmployeeName = en, InterestedProduct = o.InterestedProduct, SourceId = o.SourceId, SourceName = sn, NextFollowUpDate = o.NextFollowUpDate, StageId = s.StageId, InteractionsCount = icDict.TryGetValue(o.OpportunityId, out var ic) ? ic : 0, TasksCount = tcDict.TryGetValue(o.OpportunityId, out var tc) ? tc : 0, CreatedAt = o.CreatedAt, ClosedAt = o.ClosedAt, LifecycleDays = CalculateLifecycleDays(o.CreatedAt, o.ClosedAt), IsOverdue = CrmStages.IsOverdueFollowUp(o.NextFollowUpDate, today) }; }).ToList(); return new KanbanColumnDto { StageId = s.StageId, StageName = s.StageName ?? "", StageNameAr = s.StageNameAr ?? s.StageName ?? "", StageColor = s.StageColor ?? "#94a3b8", StageOrder = s.StageOrder, Count = cards.Count, Value = cards.Sum(c => c.ExpectedValue ?? 0), Cards = cards }; }).ToList() };
+        return new KanbanBoardDto { Columns = stages.Select(s => { var cards = opps.Where(o => o.StageId == s.StageId).Select(o => { parties.TryGetValue(o.PartyId, out var p); emps.TryGetValue(o.EmployeeId ?? 0, out var en); srcs.TryGetValue(o.SourceId ?? 0, out var sn); return new KanbanCardDto { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = p.PartyName ?? "—", Phone = p.Phone, ExpectedValue = o.ExpectedValue, EmployeeId = o.EmployeeId, EmployeeName = en, InterestedProduct = o.InterestedProduct, SourceId = o.SourceId, SourceName = sn, NextFollowUpDate = IsClosedStageId(o.StageId) ? null : o.NextFollowUpDate, StageId = s.StageId, InteractionsCount = icDict.TryGetValue(o.OpportunityId, out var ic) ? ic : 0, TasksCount = tcDict.TryGetValue(o.OpportunityId, out var tc) ? tc : 0, CreatedAt = o.CreatedAt, ClosedAt = o.ClosedAt, LifecycleDays = CalculateLifecycleDays(o.CreatedAt, o.ClosedAt), IsOverdue = !IsClosedStageId(o.StageId) && CrmStages.IsOverdueFollowUp(o.NextFollowUpDate, today) }; }).ToList(); return new KanbanColumnDto { StageId = s.StageId, StageName = s.StageName ?? "", StageNameAr = s.StageNameAr ?? s.StageName ?? "", StageColor = s.StageColor ?? "#94a3b8", StageOrder = s.StageOrder, Count = cards.Count, Value = cards.Sum(c => c.ExpectedValue ?? 0), Cards = cards }; }).ToList() };
     }
 
     // ════════════════════ MOVE STAGE ════════════════════
@@ -215,7 +215,8 @@ public class OpportunityService : IOpportunityService
             }
         }
 
-        opp.NextFollowUpDate = wonIds.Contains(newStageId) ? DateTime.Today.AddDays(7) : (!opp.NextFollowUpDate.HasValue || opp.NextFollowUpDate.Value < DateTime.Today ? DateTime.Today.AddDays(3) : opp.NextFollowUpDate);
+        if (IsClosedStageId(newStageId)) { opp.NextFollowUpDate = null; await CloseTasksForClosedOpportunityAsync(opportunityId, newStageId, userName, now); }
+        else if (!opp.NextFollowUpDate.HasValue || opp.NextFollowUpDate.Value < DateTime.Today) opp.NextFollowUpDate = DateTime.Today.AddDays(3);
         _db.CustomerInteractions.Add(new CustomerInteraction { OpportunityId = opportunityId, PartyId = opp.PartyId, StageBeforeId = oldStageId, StageAfterId = newStageId, Summary = $"نقل تلقائي: {(oldStage?.StageNameAr ?? "—")} → {(newStage?.StageNameAr ?? "—")}", InteractionDate = now, CreatedBy = userName, CreatedAt = now, NextFollowUpDate = opp.NextFollowUpDate });
         var party = await _db.Parties.FindAsync(opp.PartyId);
         if (party != null) party.LastContactDate = now;
@@ -376,8 +377,8 @@ public async Task<OpportunityStatsDto> GetStatsAsync(OpportunityFilterDto filter
                 Lost = g.Count(o => lostIds.Contains(o.StageId)),
                 PipelineValue = g.Sum(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) ? (o.ExpectedValue ?? 0) : 0),
                 ActualValue = g.Sum(o => wonIds.Contains(o.StageId) ? (o.ActualValue ?? o.ExpectedValue ?? 0) : 0),
-                OverdueFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today),
-                TodayFollowUp = g.Count(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow)
+                OverdueFollowUp = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today),
+                TodayFollowUp = g.Count(o => !wonIds.Contains(o.StageId) && !lostIds.Contains(o.StageId) && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow)
             })
             .FirstOrDefaultAsync();
 
@@ -429,10 +430,9 @@ if (f.DateTo.HasValue)
     q = q.Where(o => o.CreatedAt <= to);
 }
     if (f.IsOverdueFollowUp == true)
-        q = q.Where(o => o.NextFollowUpDate.HasValue && 
-                         o.NextFollowUpDate.Value < DateTime.Today);
+        q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
     if (f.HasFollowUp == true)
-        q = q.Where(o => o.NextFollowUpDate.HasValue);
+        q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue);
     
     return q;
 }
@@ -597,6 +597,9 @@ if (f.DateTo.HasValue)
                 if (party != null) party.LastContactDate = now;
             }
 
+            if (IsClosedStageId(dto.StageId))
+                await CloseTasksForClosedOpportunityAsync(opp.OpportunityId, dto.StageId, userName, now);
+
             await _db.SaveChangesAsync();
 
             if (!isNew && oldEmployeeId != dto.EmployeeId && dto.EmployeeId.HasValue)
@@ -608,7 +611,7 @@ if (f.DateTo.HasValue)
                     dto.EmployeeId.Value,
                     dto.SourceId,
                     dto.StatusId,
-                    dto.NextFollowUpDate,
+                    opp.NextFollowUpDate,
                     userName,
                     dto.ReassignmentComment);
 
@@ -922,8 +925,8 @@ if (f.DateTo.HasValue)
     var to = f.DateTo.Value.Date.AddDays(1).AddTicks(-1);
     q = q.Where(o => o.CreatedAt <= to);
 }
-        if (f.IsOverdueFollowUp == true) q = q.Where(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
-        if (f.HasFollowUp == true) q = q.Where(o => o.NextFollowUpDate.HasValue);
+        if (f.IsOverdueFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
+        if (f.HasFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue);
         if (!string.IsNullOrWhiteSpace(f.SearchText)) { var s = f.SearchText.Trim(); q = q.Where(o => (o.ClientName != null && o.ClientName.Contains(s)) || (o.Phone1 != null && o.Phone1.Contains(s)) || (o.InterestedProduct != null && o.InterestedProduct.Contains(s)) || (o.EmployeeName != null && o.EmployeeName.Contains(s))); }
         return q;
     }
@@ -947,12 +950,12 @@ if (f.DateTo.HasValue)
     var to = f.DateTo.Value.Date.AddDays(1).AddTicks(-1);
     q = q.Where(o => o.CreatedAt <= to);
 }
-        if (f.IsOverdueFollowUp == true) q = q.Where(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
-        if (f.HasFollowUp == true) q = q.Where(o => o.NextFollowUpDate.HasValue);
+        if (f.IsOverdueFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
+        if (f.HasFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue);
         return q;
     }
     private static IQueryable<VwSalesOpportunity> ApplySorting(IQueryable<VwSalesOpportunity> q, OpportunityFilterDto f) => f.SortBy switch { "ClientName" => f.SortDescending ? q.OrderByDescending(o => o.ClientName) : q.OrderBy(o => o.ClientName), "ExpectedValue" => f.SortDescending ? q.OrderByDescending(o => o.ExpectedValue ?? 0) : q.OrderBy(o => o.ExpectedValue ?? 0), "NextFollowUpDate" => f.SortDescending ? q.OrderByDescending(o => o.NextFollowUpDate ?? DateTime.MinValue) : q.OrderBy(o => o.NextFollowUpDate ?? DateTime.MinValue), _ => f.SortDescending ? q.OrderByDescending(o => o.CreatedAt) : q.OrderBy(o => o.CreatedAt) };
-    private static OpportunityListDto MapToListDto(VwSalesOpportunity o) => new() { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = o.ClientName ?? "", Phone = o.Phone1, Phone2 = o.Phone2, Address = o.Address, EmployeeId = o.EmployeeId, EmployeeName = o.EmployeeName, SourceId = o.SourceId, SourceName = o.SourceName, SourceIcon = o.SourceIcon, StageId = o.StageId, StageName = o.StageName ?? "", StageNameAr = o.StageNameAr, StageColor = o.StageColor, StageOrder = o.StageOrder ?? 0, StatusId = o.StatusId, StatusName = o.StatusName, CategoryId = o.CategoryId, CategoryName = o.CategoryName, InterestedProduct = o.InterestedProduct, ExpectedValue = o.ExpectedValue, Location = o.Location, FirstContactDate = o.FirstContactDate, NextFollowUpDate = o.NextFollowUpDate, LastContactDate = o.LastContactDate, LostReasonId = o.LostReasonId, LostReasonName = o.LostReasonName, LostNotes = o.LostNotes, Notes = o.Notes, Guidance = o.Guidance, QuotationId = o.QuotationId, TransactionId = o.TransactionId, IsActive = o.IsActive, CreatedBy = o.CreatedBy, CreatedAt = o.CreatedAt, DaysSinceFirstContact = o.DaysSinceFirstContact ?? 0, LifecycleDays = 0, FollowUpStatus = o.FollowUpStatus ?? "" };
+    private static OpportunityListDto MapToListDto(VwSalesOpportunity o) => new() { OpportunityId = o.OpportunityId, PartyId = o.PartyId, ClientName = o.ClientName ?? "", Phone = o.Phone1, Phone2 = o.Phone2, Address = o.Address, EmployeeId = o.EmployeeId, EmployeeName = o.EmployeeName, SourceId = o.SourceId, SourceName = o.SourceName, SourceIcon = o.SourceIcon, StageId = o.StageId, StageName = o.StageName ?? "", StageNameAr = o.StageNameAr, StageColor = o.StageColor, StageOrder = o.StageOrder ?? 0, StatusId = o.StatusId, StatusName = o.StatusName, CategoryId = o.CategoryId, CategoryName = o.CategoryName, InterestedProduct = o.InterestedProduct, ExpectedValue = o.ExpectedValue, Location = o.Location, FirstContactDate = o.FirstContactDate, NextFollowUpDate = IsClosedStageId(o.StageId) ? null : o.NextFollowUpDate, LastContactDate = o.LastContactDate, LostReasonId = o.LostReasonId, LostReasonName = o.LostReasonName, LostNotes = o.LostNotes, Notes = o.Notes, Guidance = o.Guidance, QuotationId = o.QuotationId, TransactionId = o.TransactionId, IsActive = o.IsActive, CreatedBy = o.CreatedBy, CreatedAt = o.CreatedAt, DaysSinceFirstContact = o.DaysSinceFirstContact ?? 0, LifecycleDays = 0, FollowUpStatus = IsClosedStageId(o.StageId) ? "" : (o.FollowUpStatus ?? "") };
     private async Task EnrichCounts(List<OpportunityListDto> items)
     {
         var oppIds = items.Select(i => i.OpportunityId).ToList(); if (!oppIds.Any()) return;
@@ -1473,7 +1476,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         Summary = dto.Summary,
         StageBeforeId = stageBefore == 0 ? (int?)null : stageBefore,
         StageAfterId = dto.StageId,
-        NextFollowUpDate = dto.NextFollowUpDate,
+        NextFollowUpDate = IsClosedStageId(dto.StageId ?? 0) ? null : dto.NextFollowUpDate,
         Notes = dto.Guidance,
         CreatedBy = userName,
         CreatedAt = now
@@ -1576,7 +1579,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
                 }
             }
 
-            if (dto.NextFollowUpDate.HasValue)
+            if (dto.NextFollowUpDate.HasValue && !IsClosedStageId(stageId))
             {
                 // مرحلة عادية + متابعة → إغلاق القديمة + إنشاء جديدة
 
@@ -1895,9 +1898,11 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         if (!tasks.Any())
             return;
 
-        var note = stageId == CrmStages.LostStageId
-            ? "تم الإغلاق بعد موافقة مدير المبيعات — خسارة"
-            : "تم الإغلاق بعد موافقة مدير المبيعات — غير مهتم";
+        var note = stageId == CrmStages.WonStageId
+            ? "تم الإغلاق تلقائياً — تم البيع بنجاح"
+            : stageId == CrmStages.LostStageId
+                ? "تم الإغلاق تلقائياً — خسارة"
+                : "تم الإغلاق تلقائياً — غير مهتم";
 
         foreach (var task in tasks)
         {
@@ -1964,10 +1969,15 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         var wasClosed = IsClosedStageId(oldStageId);
         var isClosed = IsClosedStageId(newStageId);
 
-        if (!wasClosed && isClosed)
+        if (isClosed)
         {
-            opp.ClosedAt = now;
-            opp.ClosedBy = userName;
+            // قاعدة ثابتة: الفرصة المغلقة (تم البيع/خسارة/غير مهتم) لا متابعة لها
+            opp.NextFollowUpDate = null;
+            if (!wasClosed || !opp.ClosedAt.HasValue)
+            {
+                opp.ClosedAt = now;
+                opp.ClosedBy = userName;
+            }
             return;
         }
 

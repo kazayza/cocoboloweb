@@ -169,6 +169,9 @@ public class MaterialPurchaseInvoice
 
     // الترحيل المحاسبي: يحدث عند الاستلام مرة واحدة، على فرع مخزن الخامات
     // (فرع المصنع). الختم يمنع الترحيل مرتين، وقائمة المركز المالي تقرأه.
+    /// <summary>طلب شراء الخامات المعتمد المرتبطة به الفاتورة (إن وُجد) — كمياتها لا تتجاوز المعتمد.</summary>
+    public int? PurchaseRequestId { get; set; }
+
     public int? AccountingBranchId { get; set; }
 
     public DateTime? AccountingPostedAt { get; set; }
@@ -201,6 +204,9 @@ public class MaterialPurchaseInvoiceLine
 
     [MaxLength(500)]
     public string? Notes { get; set; }
+
+    // توزيع طلب الشراء المعتمد الذي يغطي هذا البند (جوب أوردر أو مخزون عام) — فارغ في الشراء المباشر
+    public int? PurchaseRequestAllocationId { get; set; }
 }
 
 /// <summary>أنواع مرجع حركات مخزون الخامات المعتمدة والمحجوزة.</summary>
@@ -326,4 +332,66 @@ public class MaterialIssueReturn
     public string ReturnedBy { get; set; } = "";
 
     public DateTime ReturnedAt { get; set; }
+}
+
+
+/// <summary>طلب شراء خامات: جهة طالبة ← مراجعة صلاحية المصنع فقط ← اعتماد كميات مدير الحسابات/الأدمن ← فاتورة.</summary>
+[Table("MaterialPurchaseRequests")]
+public class MaterialPurchaseRequest
+{
+    [Key] public int RequestId { get; set; }
+    [MaxLength(20)] public string RequestNumber { get; set; } = "";
+    /// <summary>الجهة الطالبة (قسم/إدارة) كما كتبها الطالب.</summary>
+    [MaxLength(150)] public string RequestingDepartment { get; set; } = "";
+    [MaxLength(1000)] public string? Reason { get; set; }
+    public int? WarehouseId { get; set; }
+    /// <summary>Draft / PendingFactoryReview / PendingApproval / Approved / PartiallyApproved / Rejected / Cancelled</summary>
+    [MaxLength(30)] public string Status { get; set; } = MaterialPurchaseRequestStatuses.Draft;
+    [MaxLength(100)] public string RequestedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
+    public DateTime? SubmittedAt { get; set; }
+    [MaxLength(100)] public string? FactoryReviewedBy { get; set; }
+    public DateTime? FactoryReviewedAt { get; set; }
+    [MaxLength(1000)] public string? FactoryReviewNote { get; set; }
+    [MaxLength(100)] public string? ApprovedBy { get; set; }
+    public DateTime? ApprovedAt { get; set; }
+    [MaxLength(1000)] public string? RejectionReason { get; set; }
+    [MaxLength(100)] public string? EditBy { get; set; }
+    public DateTime? EditAt { get; set; }
+}
+
+public static class MaterialPurchaseRequestStatuses
+{
+    public const string Draft = "Draft";
+    public const string PendingFactoryReview = "PendingFactoryReview";
+    public const string PendingApproval = "PendingApproval";
+    public const string Approved = "Approved";
+    public const string PartiallyApproved = "PartiallyApproved";
+    public const string Rejected = "Rejected";
+    public const string Cancelled = "Cancelled";
+}
+
+[Table("MaterialPurchaseRequestLines")]
+public class MaterialPurchaseRequestLine
+{
+    [Key] public int RequestLineId { get; set; }
+    public int RequestId { get; set; }
+    public int MaterialId { get; set; }
+    [Column(TypeName = "decimal(18,3)")] public decimal RequestedQuantity { get; set; }
+    /// <summary>المعتمد تفصيليًا — قد يقل عن المطلوب، ولا تتجاوزه الفاتورة.</summary>
+    [Column(TypeName = "decimal(18,3)")] public decimal? ApprovedQuantity { get; set; }
+    [MaxLength(50)] public string Unit { get; set; } = "";
+    [MaxLength(500)] public string? Notes { get; set; }
+    [MaxLength(500)] public string? RejectionReason { get; set; }
+}
+
+/// <summary>توزيع بند الطلب على جوب أوردر عميل أو مخزون عام (ExecutionOrderId فارغ = مخزون عام).</summary>
+[Table("MaterialPurchaseRequestAllocations")]
+public class MaterialPurchaseRequestAllocation
+{
+    [Key] public int AllocationId { get; set; }
+    public int RequestLineId { get; set; }
+    public int? ExecutionOrderId { get; set; }
+    [Column(TypeName = "decimal(18,3)")] public decimal RequestedQuantity { get; set; }
+    [Column(TypeName = "decimal(18,3)")] public decimal? ApprovedQuantity { get; set; }
 }

@@ -255,7 +255,7 @@ public class CrmDashboardService : ICrmDashboardService
         var today = DateTime.Today; var nextWeek = today.AddDays(7);
 
         var opps = await db.VwSalesOpportunities.AsNoTracking()
-            .Where(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value <= nextWeek && o.IsActive)
+            .Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value <= nextWeek && o.IsActive)
             .OrderBy(o => o.NextFollowUpDate).Take(20)
             .Select(o => new { o.OpportunityId, o.PartyId, Client = o.ClientName, Phone = o.Phone1,
                 FollowUp = o.NextFollowUpDate, StageAr = o.StageNameAr,
@@ -302,8 +302,8 @@ public class CrmDashboardService : ICrmDashboardService
         var overdue  = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate < today && t.Status != "Completed" && t.IsActive);
         var todayT   = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= today && t.DueDate < tomorrow && t.Status != "Completed" && t.IsActive);
         var upcoming = await db.CrmTasks.AsNoTracking().CountAsync(t => t.DueDate >= tomorrow && t.Status != "Completed" && t.IsActive);
-        var fuToday  = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow && o.IsActive);
-        var fuOver   = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today && o.IsActive);
+        var fuToday  = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value >= today && o.NextFollowUpDate.Value < tomorrow && o.IsActive);
+        var fuOver   = await db.SalesOpportunities.AsNoTracking().CountAsync(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < today && o.IsActive);
         return (overdue, todayT, upcoming, fuToday, fuOver);
     }
 

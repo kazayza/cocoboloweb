@@ -14,7 +14,8 @@ namespace COCOBOLOERPNEW.Services;
 public static class JobOrderSheetAccess
 {
     public static bool HasSheetRole(ClaimsPrincipal user) =>
-        user.IsInRole(SystemRoles.Admin)
+        ScreenPermissions.Has(user, ScreenPermissions.JobOrderSheetView)
+        || user.IsInRole(SystemRoles.Admin)
         || user.IsInRole(SystemRoles.ProductionManager)
         || user.IsInRole(SystemRoles.FactoryManager)
         || user.IsInRole(SystemRoles.ProductionOfficer)

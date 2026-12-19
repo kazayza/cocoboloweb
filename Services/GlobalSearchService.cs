@@ -88,8 +88,11 @@ public class GlobalSearchService
         // البحث في: اسم العميل + تليفونه + رقمه
         if (perms.Contains("frm_PartiesList:View"))
         {
-            var customers = await db.Parties
-                .AsNoTracking()
+            var customersQuery = db.Parties.AsNoTracking().AsQueryable();
+            // مورّدو خامات المصنع المميّزون خارج البحث العام لمن لا يرى فواتير الخامات.
+            if (!MaterialGates.CanSeeMaterialsSuppliers(_http.HttpContext?.User))
+                customersQuery = customersQuery.Where(p => !p.IsMaterialsSupplier);
+            var customers = await customersQuery
                 .Where(p => p.PartyName.Contains(q) ||
                             (p.Phone  != null && p.Phone.Contains(q))  ||
                             (p.Phone2 != null && p.Phone2.Contains(q)) ||

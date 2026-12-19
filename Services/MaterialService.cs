@@ -66,6 +66,26 @@ public static class MaterialGates
     /// <summary>حذف مرفق فاتورة شراء الخامات: الأدمن فقط.</summary>
     public static bool CanDeletePurchaseAttachment(ClaimsPrincipal? user) => IsAdmin(user);
 
+    /// <summary>طلب شراء الخامات — إنشاء: الأدوار التشغيلية للمصنع والخامات حاليًا (قابل للضبط لاحقًا).</summary>
+    public static bool CanCreatePurchaseRequest(ClaimsPrincipal? user)
+        => In(user, SystemRoles.Admin, FactoryRole, SystemRoles.MaterialStorekeeper,
+               SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.ProductionOfficer);
+
+    /// <summary>مراجعة طلب الشراء: صلاحية المصنع فقط (والأدمن).</summary>
+    public static bool CanReviewPurchaseRequest(ClaimsPrincipal? user)
+        => In(user, FactoryRole, SystemRoles.Admin);
+
+    /// <summary>اعتماد كميات طلب الشراء تفصيليًا: مدير الحسابات أو الأدمن.</summary>
+    public static bool CanApprovePurchaseRequest(ClaimsPrincipal? user)
+        => In(user, SystemRoles.AccountManager, SystemRoles.Admin);
+
+    /// <summary>رؤية كل طلبات الشراء: المصنع ومدير الحسابات والأدمن؛ الطالب يرى طلبه فقط.</summary>
+    public static bool CanViewAllPurchaseRequests(ClaimsPrincipal? user)
+        => In(user, FactoryRole, SystemRoles.AccountManager, SystemRoles.Admin);
+
+    /// <summary>رؤية مورّدي الخامات المميّزين: مجموعة رؤية فواتير الشراء نفسها؛ غيرهم (المعرض والمبيعات) لا يراهم في أي قائمة أو بحث.</summary>
+    public static bool CanSeeMaterialsSuppliers(ClaimsPrincipal? user) => CanViewPurchaseInvoices(user);
+
     public const string DeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على الخامات.";
 }
 
