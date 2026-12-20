@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using MudBlazor;
 using COCOBOLOERPNEW.Models;
 using COCOBOLOERPNEW.DTOs;
+using static COCOBOLOERPNEW.Services.StringExtensions;
 
 namespace COCOBOLOERPNEW.Services;
 
@@ -41,9 +42,22 @@ public class GlobalSearchService
         if (string.IsNullOrWhiteSpace(query) || query.Trim().Length < 2)
             return new();
 
-        var q      = query.Trim();
-        var qLower = q.ToLowerInvariant();
-        var qDigits = new string(q.Where(char.IsDigit).ToArray());
+        var q       = query.Trim();
+        // بحث موحّد في كل الفئات: همزة وتاء مربوطة وتشكيل وحالة حروف،
+        // والهاتف بالأرقام فقط. النمط مهرَّب فلا تعمل % و_ كرموز بحث.
+        var qPattern = SearchLikePattern(q);
+        var qDigits  = q.PhoneDigits();
+
+        // أطراف يطابق اسمها أو هاتفها البحث، لاستخدامها في الفئات
+        // المرتبطة بعميل أو مورد دون تكرار الشرط في كل استعلام.
+        List<int>? matchingPartyIds = null;
+        async Task<List<int>> MatchingPartyIdsAsync()
+            => matchingPartyIds ??= await db.Parties.AsNoTracking()
+                .Where(NormalizedContains<Party>(x => x.PartyName, qPattern)
+                    .Or(PhoneContains<Party>(x => x.Phone, qDigits))
+                    .Or(PhoneContains<Party>(x => x.Phone2, qDigits)))
+                .Select(x => x.PartyId)
+                .ToListAsync();
         var perms  = userPermissions.ToHashSet();
         var all    = new List<SearchResult>();
 
@@ -52,23 +66,24 @@ public class GlobalSearchService
         // البحث في: اسم المنتج + رقمه + اسم العميل المرتبط به
         if (perms.Contains("frm_ProductList:View"))
         {
-            var products = await (
-                from p in db.Products.AsNoTracking()
-                join c in db.Parties.AsNoTracking()
-                    on p.Customer equals c.PartyId into pc
-                from customer in pc.DefaultIfEmpty()
-                where p.ProductName.Contains(q) ||
-                      p.ProductId.ToString() == q ||
-                      (customer != null && customer.PartyName.Contains(q))
-                orderby p.ProductId descending
-                select new
+            var partyIdsForProducts = await MatchingPartyIdsAsync();
+            var products = await db.Products.AsNoTracking()
+                .Where(NormalizedContains<Product>(x => x.ProductName, qPattern)
+                    .Or(x => x.ProductId.ToString() == q)
+                    .Or(x => x.Customer != null && partyIdsForProducts.Contains(x.Customer.Value)))
+                .OrderByDescending(x => x.ProductId)
+                .Take(maxPerCategory)
+                .Select(x => new
                 {
-                    p.ProductId,
-                    p.ProductName,
-                    p.PricingType,
-                    CustomerName = customer != null ? customer.PartyName : null
-                }
-            ).Take(maxPerCategory).ToListAsync();
+                    x.ProductId,
+                    x.ProductName,
+                    x.PricingType,
+                    CustomerName = db.Parties.AsNoTracking()
+                        .Where(c => c.PartyId == x.Customer)
+                        .Select(c => c.PartyName)
+                        .FirstOrDefault()
+                })
+                .ToListAsync();
 
             all.AddRange(products.Select(p => new SearchResult
             {
@@ -93,10 +108,10 @@ public class GlobalSearchService
             if (!MaterialGates.CanSeeMaterialsSuppliers(_http.HttpContext?.User))
                 customersQuery = customersQuery.Where(p => !p.IsMaterialsSupplier);
             var customers = await customersQuery
-                .Where(p => p.PartyName.Contains(q) ||
-                            (p.Phone  != null && p.Phone.Contains(q))  ||
-                            (p.Phone2 != null && p.Phone2.Contains(q)) ||
-                            p.PartyId.ToString() == q)
+                .Where(NormalizedContains<Party>(x => x.PartyName, qPattern)
+                    .Or(PhoneContains<Party>(x => x.Phone, qDigits))
+                    .Or(PhoneContains<Party>(x => x.Phone2, qDigits))
+                    .Or(x => x.PartyId.ToString() == q))
                 .OrderByDescending(p => p.PartyId)
                 .Take(maxPerCategory)
                 .Select(p => new { p.PartyId, p.PartyName, p.Phone })
@@ -104,7 +119,7 @@ public class GlobalSearchService
 
             all.AddRange(customers.Select(c => new SearchResult
             {
-                Title      = c.PartyName,
+                Title      = c.PartyName ?? "",
                 SubTitle   = c.Phone ?? $"#{c.PartyId}",
                 CategoryAr = "العملاء",
                 Icon       = Icons.Material.Rounded.Groups,
@@ -120,18 +135,14 @@ public class GlobalSearchService
         {
             var leads = await db.LeadsCRMs
                 .AsNoTracking()
-                .Where(l =>
-                    l.LeadId.ToString() == q ||
-                    (l.FullName != null && l.FullName.ToLower().Contains(qLower)) ||
-                    (l.CampaignName != null && l.CampaignName.ToLower().Contains(qLower)) ||
-                    (l.Platform != null && l.Platform.ToLower().Contains(qLower)) ||
-                    (l.City != null && l.City.ToLower().Contains(qLower)) ||
-                    (l.Area != null && l.Area.ToLower().Contains(qLower)) ||
-                    (!string.IsNullOrEmpty(qDigits) && (
-                        ((l.Phone ?? "").Replace("+", "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "")).Contains(qDigits) ||
-                        ((l.Phone2 ?? "").Replace("+", "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "")).Contains(qDigits)
-                    ))
-                )
+                .Where(NormalizedContains<LeadsCrm>(x => x.FullName, qPattern)
+                    .Or(NormalizedContains<LeadsCrm>(x => x.CampaignName, qPattern))
+                    .Or(NormalizedContains<LeadsCrm>(x => x.Platform, qPattern))
+                    .Or(NormalizedContains<LeadsCrm>(x => x.City, qPattern))
+                    .Or(NormalizedContains<LeadsCrm>(x => x.Area, qPattern))
+                    .Or(PhoneContains<LeadsCrm>(x => x.Phone, qDigits))
+                    .Or(PhoneContains<LeadsCrm>(x => x.Phone2, qDigits))
+                    .Or(x => x.LeadId.ToString() == q))
                 .OrderByDescending(l => l.LeadId)
                 .Take(maxPerCategory)
                 .Select(l => new
@@ -171,19 +182,15 @@ public class GlobalSearchService
         {
             var opportunities = await db.VwSalesOpportunities
                 .AsNoTracking()
-                .Where(o =>
-                    o.OpportunityId.ToString() == q ||
-                    (o.ClientName != null && o.ClientName.ToLower().Contains(qLower)) ||
-                    (o.StageName != null && o.StageName.ToLower().Contains(qLower)) ||
-                    (o.StageNameAr != null && o.StageNameAr.Contains(q)) ||
-                    (o.InterestedProduct != null && o.InterestedProduct.ToLower().Contains(qLower)) ||
-                    (o.Location != null && o.Location.ToLower().Contains(qLower)) ||
-                    (o.EmployeeName != null && o.EmployeeName.ToLower().Contains(qLower)) ||
-                    (!string.IsNullOrEmpty(qDigits) && (
-                        ((o.Phone1 ?? "").Replace("+", "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "")).Contains(qDigits) ||
-                        ((o.Phone2 ?? "").Replace("+", "").Replace(" ", "").Replace("-", "").Replace("(", "").Replace(")", "")).Contains(qDigits)
-                    ))
-                )
+                .Where(NormalizedContains<VwSalesOpportunity>(x => x.ClientName, qPattern)
+                    .Or(NormalizedContains<VwSalesOpportunity>(x => x.StageName, qPattern))
+                    .Or(NormalizedContains<VwSalesOpportunity>(x => x.StageNameAr, qPattern))
+                    .Or(NormalizedContains<VwSalesOpportunity>(x => x.InterestedProduct, qPattern))
+                    .Or(NormalizedContains<VwSalesOpportunity>(x => x.Location, qPattern))
+                    .Or(NormalizedContains<VwSalesOpportunity>(x => x.EmployeeName, qPattern))
+                    .Or(PhoneContains<VwSalesOpportunity>(x => x.Phone1, qDigits))
+                    .Or(PhoneContains<VwSalesOpportunity>(x => x.Phone2, qDigits))
+                    .Or(x => x.OpportunityId.ToString() == q))
                 .OrderByDescending(o => o.OpportunityId)
                 .Take(maxPerCategory)
                 .Select(o => new
@@ -227,35 +234,35 @@ public class GlobalSearchService
                 ? new List<string>()
                 : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(db);
 
-            var salesInvoices = await (
-                from t in db.Transactions.AsNoTracking()
-                join p in db.Parties.AsNoTracking()
-                    on t.PartyId equals p.PartyId
-                where (t.TransactionType == TransactionTypes.Sale ||
-                       t.TransactionType == TransactionTypes.SaleReturn) &&
-                      (accessFrom == null || t.TransactionDate >= accessFrom.Value) &&
-                      (t.TransactionType != TransactionTypes.Sale ||
-                       !protectedCreators.Contains(t.CreatedBy)) &&
-                      (p.PartyName.Contains(q)                               ||
-                       t.TransactionId.ToString() == q                       ||
-                       (t.ReferenceNumber != null && t.ReferenceNumber.Contains(q)) ||
-                       (p.Phone  != null && p.Phone.Contains(q))             ||
-                       (p.Phone2 != null && p.Phone2.Contains(q)))
-                orderby t.TransactionId descending
-                select new
+            var partyIdsForSales = await MatchingPartyIdsAsync();
+            var salesInvoices = await db.Transactions.AsNoTracking()
+                .Where(t => (t.TransactionType == TransactionTypes.Sale ||
+                             t.TransactionType == TransactionTypes.SaleReturn) &&
+                            (accessFrom == null || t.TransactionDate >= accessFrom.Value) &&
+                            (t.TransactionType != TransactionTypes.Sale ||
+                             !protectedCreators.Contains(t.CreatedBy)))
+                .Where(NormalizedContains<Transaction>(x => x.ReferenceNumber, qPattern)
+                    .Or(x => x.TransactionId.ToString() == q)
+                    .Or(x => partyIdsForSales.Contains(x.PartyId)))
+                .OrderByDescending(t => t.TransactionId)
+                .Take(maxPerCategory)
+                .Select(t => new
                 {
                     t.TransactionId,
                     t.TransactionDate,
                     t.GrandTotal,
                     t.TransactionType,
                     t.ReferenceNumber,
-                    PartyName = p.PartyName
-                }
-            ).Take(maxPerCategory).ToListAsync();
+                    PartyName = db.Parties.AsNoTracking()
+                        .Where(p => p.PartyId == t.PartyId)
+                        .Select(p => p.PartyName)
+                        .FirstOrDefault()
+                })
+                .ToListAsync();
 
             all.AddRange(salesInvoices.Select(i => new SearchResult
             {
-                Title      = i.PartyName,
+                Title      = i.PartyName ?? "",
                 SubTitle   = $"فاتورة #{i.TransactionId}" +
                              (i.ReferenceNumber != null ? $" | {i.ReferenceNumber}" : "") +
                              $" | {i.TransactionDate:yyyy/MM/dd} | {i.GrandTotal:N0} ج.م",
@@ -271,31 +278,31 @@ public class GlobalSearchService
         // البحث في: اسم المورد + رقم الفاتورة
         if (perms.Contains("frm_SupplierInvoices:View"))
         {
-            var purchaseInvoices = await (
-                from t in db.Transactions.AsNoTracking()
-                join p in db.Parties.AsNoTracking()
-                    on t.PartyId equals p.PartyId
-                where (t.TransactionType == TransactionTypes.Purchase ||
-                       t.TransactionType == TransactionTypes.PurchaseReturn) &&
-                      (p.PartyName.Contains(q)                               ||
-                       t.TransactionId.ToString() == q                       ||
-                       (t.ReferenceNumber != null && t.ReferenceNumber.Contains(q)) ||
-                       (p.Phone  != null && p.Phone.Contains(q))             ||
-                       (p.Phone2 != null && p.Phone2.Contains(q)))
-                orderby t.TransactionId descending
-                select new
+            var partyIdsForPurchases = await MatchingPartyIdsAsync();
+            var purchaseInvoices = await db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionType == TransactionTypes.Purchase ||
+                            t.TransactionType == TransactionTypes.PurchaseReturn)
+                .Where(NormalizedContains<Transaction>(x => x.ReferenceNumber, qPattern)
+                    .Or(x => x.TransactionId.ToString() == q)
+                    .Or(x => partyIdsForPurchases.Contains(x.PartyId)))
+                .OrderByDescending(t => t.TransactionId)
+                .Take(maxPerCategory)
+                .Select(t => new
                 {
                     t.TransactionId,
                     t.TransactionDate,
                     t.GrandTotal,
                     t.ReferenceNumber,
-                    PartyName = p.PartyName
-                }
-            ).Take(maxPerCategory).ToListAsync();
+                    PartyName = db.Parties.AsNoTracking()
+                        .Where(p => p.PartyId == t.PartyId)
+                        .Select(p => p.PartyName)
+                        .FirstOrDefault()
+                })
+                .ToListAsync();
 
             all.AddRange(purchaseInvoices.Select(i => new SearchResult
             {
-                Title      = i.PartyName,
+                Title      = i.PartyName ?? "",
                 SubTitle   = $"مشتريات #{i.TransactionId}" +
                              (i.ReferenceNumber != null ? $" | {i.ReferenceNumber}" : "") +
                              $" | {i.TransactionDate:yyyy/MM/dd} | {i.GrandTotal:N0} ج.م",
@@ -317,32 +324,32 @@ public class GlobalSearchService
                 ? new List<string>()
                 : await SalesInvoiceAccess.GetProtectedCreatorUsernamesAsync(db);
 
-            var quotations = await (
-                from q2 in db.Quotations.AsNoTracking()
-                join p in db.Parties.AsNoTracking()
-                    on q2.PartyId equals p.PartyId
-                where (quoteAccessFrom == null || q2.QuotationDate >= quoteAccessFrom.Value) &&
-                      (q2.CreatedBy == null || !protectedQuoteCreators.Contains(q2.CreatedBy)) &&
-                      (p.PartyName.Contains(q)                                    ||
-                       (q2.ReferenceNumber != null && q2.ReferenceNumber.Contains(q)) ||
-                       q2.QuotationId.ToString() == q                             ||
-                       (p.Phone  != null && p.Phone.Contains(q))                  ||
-                       (p.Phone2 != null && p.Phone2.Contains(q)))
-                orderby q2.QuotationId descending
-                select new
+            var partyIdsForQuotes = await MatchingPartyIdsAsync();
+            var quotations = await db.Quotations.AsNoTracking()
+                .Where(q2 => (quoteAccessFrom == null || q2.QuotationDate >= quoteAccessFrom.Value) &&
+                             (q2.CreatedBy == null || !protectedQuoteCreators.Contains(q2.CreatedBy)))
+                .Where(NormalizedContains<Quotation>(x => x.ReferenceNumber, qPattern)
+                    .Or(x => x.QuotationId.ToString() == q)
+                    .Or(x => partyIdsForQuotes.Contains(x.PartyId)))
+                .OrderByDescending(q2 => q2.QuotationId)
+                .Take(maxPerCategory)
+                .Select(q2 => new
                 {
                     q2.QuotationId,
                     q2.ReferenceNumber,
                     q2.QuotationDate,
                     q2.GrandTotal,
                     q2.Status,
-                    PartyName = p.PartyName
-                }
-            ).Take(maxPerCategory).ToListAsync();
+                    PartyName = db.Parties.AsNoTracking()
+                        .Where(p => p.PartyId == q2.PartyId)
+                        .Select(p => p.PartyName)
+                        .FirstOrDefault()
+                })
+                .ToListAsync();
 
             all.AddRange(quotations.Select(q2 => new SearchResult
             {
-                Title      = q2.PartyName,
+                Title      = q2.PartyName ?? "",
                 SubTitle   = $"{q2.ReferenceNumber ?? $"#{q2.QuotationId}"}" +
                              $" | {q2.QuotationDate:yyyy/MM/dd}" +
                              $" | {q2.GrandTotal:N0} ج.م" +
@@ -361,11 +368,11 @@ public class GlobalSearchService
         {
             var employees = await db.Employees
                 .AsNoTracking()
-                .Where(e => e.FullName.Contains(q)                               ||
-                            (e.MobilePhone  != null && e.MobilePhone.Contains(q))  ||
-                            (e.MobilePhone2 != null && e.MobilePhone2.Contains(q)) ||
-                            (e.NationalId   != null && e.NationalId.Contains(q))   ||
-                            e.EmployeeId.ToString() == q)
+                .Where(NormalizedContains<Employee>(x => x.FullName, qPattern)
+                    .Or(PhoneContains<Employee>(x => x.MobilePhone, qDigits))
+                    .Or(PhoneContains<Employee>(x => x.MobilePhone2, qDigits))
+                    .Or(PhoneContains<Employee>(x => x.NationalId, qDigits))
+                    .Or(x => x.EmployeeId.ToString() == q))
                 .OrderByDescending(e => e.EmployeeId)
                 .Take(maxPerCategory)
                 .Select(e => new { e.EmployeeId, e.FullName, e.JobTitle, e.MobilePhone })
@@ -389,32 +396,36 @@ public class GlobalSearchService
         // البحث في: الموضوع + اسم العميل + تليفونه + رقم الفاتورة المرتبطة
         if (perms.Contains("frm_Complaints_Main:View"))
         {
-            var complaints = await (
-                from c in db.Complaints.AsNoTracking()
-                join p in db.Parties.AsNoTracking()
-                    on c.PartyId equals p.PartyId
-                join t in db.Transactions.AsNoTracking()
-                    on c.TransactionId equals t.TransactionId into ct
-                from trans in ct.DefaultIfEmpty()
-                where c.Subject.Contains(q)                                       ||
-                      c.ComplaintId.ToString() == q                               ||
-                      p.PartyName.Contains(q)                                     ||
-                      (p.Phone  != null && p.Phone.Contains(q))                   ||
-                      (p.Phone2 != null && p.Phone2.Contains(q))                  ||
-                      (trans != null && trans.TransactionId.ToString() == q)      ||
-                      (trans != null && trans.ReferenceNumber != null &&
-                       trans.ReferenceNumber.Contains(q))
-                orderby c.ComplaintId descending
-                select new
+            var partyIdsForComplaints = await MatchingPartyIdsAsync();
+            var matchingTransactionIds = await db.Transactions.AsNoTracking()
+                .Where(NormalizedContains<Transaction>(x => x.ReferenceNumber, qPattern)
+                    .Or(x => x.TransactionId.ToString() == q))
+                .Select(x => x.TransactionId)
+                .ToListAsync();
+            var complaints = await db.Complaints.AsNoTracking()
+                .Where(NormalizedContains<Complaint>(x => x.Subject, qPattern)
+                    .Or(x => x.ComplaintId.ToString() == q)
+                    .Or(x => partyIdsForComplaints.Contains(x.PartyId))
+                    .Or(x => x.TransactionId != null &&
+                             matchingTransactionIds.Contains(x.TransactionId.Value)))
+                .OrderByDescending(c => c.ComplaintId)
+                .Take(maxPerCategory)
+                .Select(c => new
                 {
                     c.ComplaintId,
                     c.Subject,
                     c.CreatedAt,
-                    PartyName     = p.PartyName,
-                    Phone         = p.Phone,
-                    TransactionId = trans != null ? (int?)trans.TransactionId : null
-                }
-            ).Take(maxPerCategory).ToListAsync();
+                    PartyName = db.Parties.AsNoTracking()
+                        .Where(p => p.PartyId == c.PartyId)
+                        .Select(p => p.PartyName)
+                        .FirstOrDefault(),
+                    Phone = db.Parties.AsNoTracking()
+                        .Where(p => p.PartyId == c.PartyId)
+                        .Select(p => p.Phone)
+                        .FirstOrDefault(),
+                    c.TransactionId
+                })
+                .ToListAsync();
 
             all.AddRange(complaints.Select(c => new SearchResult
             {
@@ -436,9 +447,9 @@ public class GlobalSearchService
         {
             var expenses = await db.Expenses
                 .AsNoTracking()
-                .Where(e => e.ExpenseName.Contains(q)                   ||
-                            (e.Notes != null && e.Notes.Contains(q)) ||
-                            e.ExpenseId.ToString() == q)
+                .Where(NormalizedContains<Expense>(x => x.ExpenseName, qPattern)
+                    .Or(NormalizedContains<Expense>(x => x.Notes, qPattern))
+                    .Or(x => x.ExpenseId.ToString() == q))
                 .OrderByDescending(e => e.ExpenseId)
                 .Take(maxPerCategory)
                 .Select(e => new { e.ExpenseId, e.ExpenseName, e.Amount, e.ExpenseDate })

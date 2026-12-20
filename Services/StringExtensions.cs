@@ -1,5 +1,6 @@
-using System.Globalization;
+using System.Linq.Expressions;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services
 {
@@ -14,6 +15,10 @@ namespace COCOBOLOERPNEW.Services
             
             foreach (char c in input)
             {
+                // التشكيل والتطويل لا يغيّران الاسم: «أحمــد» و«أَحْمَد» هما «احمد».
+                if (c == '\u0640' || (c >= '\u064B' && c <= '\u065F') || c == '\u0670')
+                    continue;
+
                 switch (c)
                 {
                     case 'أ': case 'إ': case 'آ':
@@ -46,6 +51,132 @@ namespace COCOBOLOERPNEW.Services
             var normalizedSearch = searchTerm.NormalizeArabic();
 
             return normalizedSource.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>صيغة البحث الموحدة: توحيد عربي + حروف صغيرة.</summary>
+        public static string NormalizeForSearch(this string? input)
+            => (input ?? "").NormalizeArabic().ToLowerInvariant();
+
+        /// <summary>أرقام الهاتف فقط، مع تحويل الأرقام العربية إلى إنجليزية.</summary>
+        public static string PhoneDigits(this string? input)
+        {
+            if (string.IsNullOrEmpty(input)) return "";
+            var digits = new StringBuilder(input.Length);
+            foreach (char c in input)
+            {
+                if (c >= '0' && c <= '9') digits.Append(c);
+                else if (c >= '\u0660' && c <= '\u0669') digits.Append((char)('0' + (c - '\u0660')));
+                else if (c >= '\u06F0' && c <= '\u06F9') digits.Append((char)('0' + (c - '\u06F0')));
+            }
+            return digits.ToString();
+        }
+
+        /// <summary>
+        /// نمط LIKE آمن من نص البحث: الرموز % و_ و[ و\ تُعامل حروفًا
+        /// عادية لا رموز بحث، مع التوحيد العربي وحالة الحروف.
+        /// </summary>
+        public static string SearchLikePattern(string? term)
+        {
+            var normalized = term.NormalizeForSearch()
+                .Replace("\\", "\\\\")
+                .Replace("%", "\\%")
+                .Replace("_", "\\_")
+                .Replace("[", "\\[");
+            return $"%{normalized}%";
+        }
+
+        // نفس تحويلات NormalizeArabic لكن داخل قاعدة البيانات، حتى لا
+        // يُستبعد الصف قبل وصوله للتحقق في الذاكرة. تُبنى كتعبير واحد
+        // مشترك بدل تكرار سلسلة Replace في كل خدمة.
+        private static readonly (string From, string To)[] DbReplacements =
+        {
+            ("أ", "ا"), ("إ", "ا"), ("آ", "ا"),
+            ("ة", "ه"), ("ى", "ي"), ("ئ", "ء"), ("ؤ", "ء"),
+            ("\u0640", ""),
+            ("\u064B", ""), ("\u064C", ""), ("\u064D", ""), ("\u064E", ""),
+            ("\u064F", ""), ("\u0650", ""), ("\u0651", ""), ("\u0652", ""),
+            ("\u0653", ""), ("\u0654", ""), ("\u0655", ""), ("\u0656", ""),
+            ("\u0657", ""), ("\u0658", ""), ("\u0659", ""), ("\u065A", ""),
+            ("\u065B", ""), ("\u065C", ""), ("\u065D", ""), ("\u065E", ""),
+            ("\u065F", ""), ("\u0670", ""),
+        };
+
+        private static Expression DbNormalized(Expression source)
+        {
+            Expression expr = Expression.Coalesce(source, Expression.Constant(""));
+            var replace = typeof(string).GetMethod(
+                nameof(string.Replace), new[] { typeof(string), typeof(string) })!;
+            foreach (var (from, to) in DbReplacements)
+                expr = Expression.Call(expr, replace,
+                    Expression.Constant(from), Expression.Constant(to));
+            var toLower = typeof(string).GetMethod(
+                nameof(string.ToLower), Type.EmptyTypes)!;
+            return Expression.Call(expr, toLower);
+        }
+
+        /// <summary>
+        /// شرط بحث نصي داخل قاعدة البيانات بنفس توحيد NormalizeArabic:
+        /// «احمد» يجد «أحمد»، و«فاطمه» يجد «فاطمة»، وahmed يجد AHMED.
+        /// </summary>
+        public static Expression<Func<T, bool>> NormalizedContains<T>(
+            Expression<Func<T, string?>> selector, string likePattern)
+        {
+            var body = Expression.Call(
+                typeof(DbFunctionsExtensions), nameof(DbFunctionsExtensions.Like), null,
+                Expression.Property(null, typeof(EF), nameof(EF.Functions)),
+                DbNormalized(selector.Body),
+                Expression.Constant(likePattern),
+                Expression.Constant("\\"));
+            return Expression.Lambda<Func<T, bool>>(body, selector.Parameters);
+        }
+
+        /// <summary>شرط بحث برقم الهاتف: الأرقام فقط، بلا + أو مسافات أو شرطات.</summary>
+        public static Expression<Func<T, bool>> PhoneContains<T>(
+            Expression<Func<T, string?>> selector, string digits)
+        {
+            if (string.IsNullOrEmpty(digits))
+                return _ => false;
+
+            Expression expr = Expression.Coalesce(selector.Body, Expression.Constant(""));
+            var replace = typeof(string).GetMethod(
+                nameof(string.Replace), new[] { typeof(string), typeof(string) })!;
+            foreach (var strip in new[] { "+", " ", "-", "(", ")" })
+                expr = Expression.Call(expr, replace,
+                    Expression.Constant(strip), Expression.Constant(""));
+            for (int i = 0; i <= 9; i++)
+            {
+                expr = Expression.Call(expr, replace,
+                    Expression.Constant(((char)('\u0660' + i)).ToString()),
+                    Expression.Constant(i.ToString()));
+                expr = Expression.Call(expr, replace,
+                    Expression.Constant(((char)('\u06F0' + i)).ToString()),
+                    Expression.Constant(i.ToString()));
+            }
+            var contains = typeof(string).GetMethod(
+                nameof(string.Contains), new[] { typeof(string) })!;
+            var body = Expression.Call(expr, contains, Expression.Constant(digits));
+            return Expression.Lambda<Func<T, bool>>(body, selector.Parameters);
+        }
+
+        /// <summary>دمج شرطي بحث بـ«أو» على نفس الكيان.</summary>
+        public static Expression<Func<T, bool>> Or<T>(
+            this Expression<Func<T, bool>> left, Expression<Func<T, bool>> right)
+        {
+            var parameter = left.Parameters[0];
+            var rightBody = new ParameterReplacer(right.Parameters[0], parameter)
+                .Visit(right.Body);
+            return Expression.Lambda<Func<T, bool>>(
+                Expression.OrElse(left.Body, rightBody), parameter);
+        }
+
+        private sealed class ParameterReplacer : ExpressionVisitor
+        {
+            private readonly ParameterExpression _from;
+            private readonly ParameterExpression _to;
+            public ParameterReplacer(ParameterExpression from, ParameterExpression to)
+            { _from = from; _to = to; }
+            protected override Expression VisitParameter(ParameterExpression node)
+                => node == _from ? _to : base.VisitParameter(node);
         }
 
         public static string Truncate(this string value, int maxLength)

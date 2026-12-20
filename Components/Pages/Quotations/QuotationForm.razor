@@ -1253,14 +1253,14 @@ else
     <div class="discount-tabs">
         <button type="button" 
                 class="discount-tab @(_discountByPercentage ? "active" : "")"
-                @onclick="@(() => _discountByPercentage = true)"
+                @onclick="SwitchDiscountToPercentage"
                 disabled="@_isReadOnly">
             <MudIcon Icon="@Icons.Material.Filled.Percent" Size="Size.Small" />
             <span>بالنسبة</span>
         </button>
         <button type="button" 
                 class="discount-tab @(!_discountByPercentage ? "active" : "")"
-                @onclick="@(() => _discountByPercentage = false)"
+                @onclick="SwitchDiscountToAmount"
                 disabled="@_isReadOnly">
             <MudIcon Icon="@Icons.Material.Filled.AttachMoney" Size="Size.Small" />
             <span>بالقيمة</span>
@@ -1278,7 +1278,7 @@ else
     @if (_discountByPercentage)
     {
         <MudNumericField @key="@("pct-input")"
-                         Value="@_form.DiscountPercentage"
+                         Value="@_discountEnteredPercentage"
                          ValueChanged="@((decimal? v) => OnDiscountPercentageChanged(v))"
                          T="decimal?"
                          Variant="Variant.Outlined"
@@ -1291,17 +1291,28 @@ else
                          Adornment="Adornment.End" AdornmentText="%"
                          Class="discount-big-field" />
 
-        @if ((_form.DiscountAmount ?? 0) > 0)
+        @if ((_discountEnteredPercentage ?? 0) > 0)
         {
             <div class="discount-equivalent">
-                = <strong>@FormatMoney(_form.DiscountAmount ?? 0) ج</strong>
+                خصمك المكتوب <strong>@_discountEnteredPercentage%</strong>
+                = @FormatMoney(GetEnteredDiscountRawAmount()) ج،
+                والفعلي بعد التقريب لأقرب 100:
+                <strong>@FormatMoney(_form.DiscountAmount ?? 0) ج</strong>
+                @if ((_form.DiscountPercentage ?? 0) > 0)
+                {
+                    <span>(@_form.DiscountPercentage%)</span>
+                }
+                @if (IsDiscountCappedByPermission())
+                {
+                    <span>— ومحدود بصلاحيتك الحالية.</span>
+                }
             </div>
         }
     }
     else
     {
         <MudNumericField @key="@("amount-input")"
-                         Value="@_form.DiscountAmount"
+                         Value="@_discountEnteredAmount"
                          ValueChanged="@((decimal? v) => OnDiscountAmountChanged(v))"
                          T="decimal?"
                          Variant="Variant.Outlined"
@@ -1314,10 +1325,20 @@ else
                          Adornment="Adornment.End" AdornmentText="ج"
                          Class="discount-big-field" />
 
-        @if ((_form.DiscountPercentage ?? 0) > 0)
+        @if ((_discountEnteredAmount ?? 0) > 0)
         {
             <div class="discount-equivalent">
-                = <strong>@_form.DiscountPercentage%</strong>
+                خصمك المكتوب <strong>@FormatMoney(_discountEnteredAmount ?? 0) ج</strong>،
+                والفعلي بعد التقريب لأقرب 100:
+                <strong>@FormatMoney(_form.DiscountAmount ?? 0) ج</strong>
+                @if ((_form.DiscountPercentage ?? 0) > 0)
+                {
+                    <span>(@_form.DiscountPercentage%)</span>
+                }
+                @if (IsDiscountCappedByPermission())
+                {
+                    <span>— ومحدود بصلاحيتك الحالية.</span>
+                }
             </div>
         }
     }
@@ -3177,6 +3198,10 @@ else
     private string _shareLink = "";
     private string _whatsappCountryCode = "20";
     private bool _discountByPercentage = true;
+    // الرقم الذي كتبه المستخدم كما هو، منفصل عن الخصم الفعلي المقرّب
+    // لأقرب 100 في _form.DiscountAmount، فلا يتغير الحقل أمام عينيه.
+    private decimal? _discountEnteredPercentage;
+    private decimal? _discountEnteredAmount;
     private bool _showDiscountRequestDialog;
     private bool _isSendingDiscountRequest;
     private bool _discountRequestByPercentage = true;
@@ -3295,6 +3320,8 @@ else
                 }
 
                 _form = loaded;
+                _discountEnteredPercentage = _form.DiscountPercentage;
+                _discountEnteredAmount = _form.DiscountAmount;
                 _originalDiscountAmount = _form.DiscountAmount ?? 0m;
                 SyncPricingTypeFromItems();
                 // ⭐ قناع الأسعار لمشاهدي التكلفة المقيّدين (يُضبط من الخدمة):
@@ -4400,9 +4427,9 @@ private void RecalculateTotals()
 
     if (_discountByPercentage)
     {
-        if (_form.DiscountPercentage.HasValue && _form.DiscountPercentage.Value > 0)
+        if (_discountEnteredPercentage.HasValue && _discountEnteredPercentage.Value > 0)
         {
-            var requestedDiscount = Math.Round((_form.TotalAmount * (_form.DiscountPercentage.Value / 100m)) / 100m, 0) * 100m;
+            var requestedDiscount = Math.Round((_form.TotalAmount * (_discountEnteredPercentage.Value / 100m)) / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
             TryApplyDiscountPermission(ref requestedDiscount);
             _form.DiscountAmount = requestedDiscount;
         }
@@ -4413,8 +4440,8 @@ private void RecalculateTotals()
     }
     else
     {
-        var requestedDiscount = _form.DiscountAmount ?? 0m;
-        requestedDiscount = Math.Round(requestedDiscount / 100m, 0) * 100m;
+        var requestedDiscount = _discountEnteredAmount ?? 0m;
+        requestedDiscount = Math.Round(requestedDiscount / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
         TryApplyDiscountPermission(ref requestedDiscount);
         _form.DiscountAmount = requestedDiscount;
     }
@@ -4437,12 +4464,13 @@ private void RecalculateTotals()
 private void OnDiscountPercentageChanged(decimal? newPercentage)
 {
     _discountByPercentage = true;
-    _form.DiscountPercentage = newPercentage;
+    // يبقى الرقم المكتوب كما كتبه المستخدم؛ الفعلي المقرّب في DiscountAmount.
+    _discountEnteredPercentage = newPercentage;
 
     if (newPercentage.HasValue && newPercentage.Value > 0)
     {
         var rawAmount = _form.TotalAmount * (newPercentage.Value / 100m);
-        var requestedDiscount = Math.Round(rawAmount / 100m, 0) * 100m;
+        var requestedDiscount = Math.Round(rawAmount / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
         TryApplyDiscountPermission(ref requestedDiscount, showWarning: true);
         _form.DiscountAmount = requestedDiscount;
     }
@@ -4462,9 +4490,10 @@ private void OnDiscountPercentageChanged(decimal? newPercentage)
 private void OnDiscountAmountChanged(decimal? newAmount)
 {
     _discountByPercentage = false;
+    _discountEnteredAmount = newAmount;
 
     var requestedDiscount = newAmount.HasValue
-        ? Math.Round(newAmount.Value / 100m, 0) * 100m
+        ? Math.Round(newAmount.Value / 100m, 0, MidpointRounding.AwayFromZero) * 100m
         : 0m;
     TryApplyDiscountPermission(ref requestedDiscount, showWarning: true);
     _form.DiscountAmount = requestedDiscount;
@@ -4481,8 +4510,39 @@ private void ClearDiscount()
 {
     _form.DiscountAmount = 0;
     _form.DiscountPercentage = 0;
+    _discountEnteredPercentage = null;
+    _discountEnteredAmount = null;
     _discountByPercentage = true;  // reset
     UpdateGrandTotal();
+}
+
+/// <summary>التبديل لنمط النسبة: المكتوب يبدأ من النسبة الفعلية الحالية.</summary>
+private void SwitchDiscountToPercentage()
+{
+    if (_discountByPercentage) return;
+    _discountByPercentage = true;
+    _discountEnteredPercentage = _form.DiscountPercentage;
+}
+
+/// <summary>التبديل لنمط القيمة: المكتوب يبدأ من القيمة الفعلية الحالية.</summary>
+private void SwitchDiscountToAmount()
+{
+    if (!_discountByPercentage) return;
+    _discountByPercentage = false;
+    _discountEnteredAmount = _form.DiscountAmount;
+}
+
+/// <summary>قيمة الخصم المكتوب قبل التقريب لأقرب 100.</summary>
+private decimal GetEnteredDiscountRawAmount()
+    => _discountByPercentage
+        ? Math.Round(_form.TotalAmount * ((_discountEnteredPercentage ?? 0m) / 100m), 2)
+        : (_discountEnteredAmount ?? 0m);
+
+/// <summary>هل الفعلي أقل من المقرّب بسبب سقف الصلاحية؟</summary>
+private bool IsDiscountCappedByPermission()
+{
+    var rounded = Math.Round(GetEnteredDiscountRawAmount() / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
+    return (_form.DiscountAmount ?? 0m) < Math.Min(rounded, _form.TotalAmount);
 }
 
 /// <summary>المدة الفعلية للصنف: مدة المواصفة البديلة المختارة، وإلا مدة المنتج الأصلية (أيام التصنيع).</summary>

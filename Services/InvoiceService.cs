@@ -2,6 +2,7 @@ using COCOBOLOERPNEW.DTOs;
 using System.Text.Json;
 using COCOBOLOERPNEW.Models;
 using Microsoft.EntityFrameworkCore;
+using static COCOBOLOERPNEW.Services.StringExtensions;
 
 namespace COCOBOLOERPNEW.Services;
 
@@ -675,32 +676,34 @@ public class InvoiceService : IInvoiceService
                 // NormalizeArabic بدل تحميل جدول الأطراف كله: تُجلب الصفوف
                 // المرشحة فقط، ثم يُعاد التحقق منها بنفس ContainsArabic
                 // حرفيًا في الذاكرة فتبقى المعرفات المطابقة مطابقة تمامًا.
-                var ns = sv.NormalizeArabic().ToLowerInvariant();
+                var pattern = SearchLikePattern(sv);
+                var digits = sv.PhoneDigits();
                 var candidates = await _db.Parties
                     .AsNoTracking()
-                    .Where(p =>
-                        (p.PartyName != null && p.PartyName.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)) ||
-                        (p.Phone != null && p.Phone.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا").Replace("ة", "ه").Replace("ى", "ي").Replace("ئ", "ء").Replace("ؤ", "ء").ToLower().Contains(ns)))
-                    .Select(p => new { p.PartyId, p.PartyName, p.Phone })
+                    .Where(NormalizedContains<Party>(x => x.PartyName, pattern)
+                        .Or(PhoneContains<Party>(x => x.Phone, digits))
+                        .Or(PhoneContains<Party>(x => x.Phone2, digits)))
+                    .Select(p => new { p.PartyId, p.PartyName, p.Phone, p.Phone2 })
                     .ToListAsync();
 
                 var matchingPartyIds = candidates
                     .Where(p => (p.PartyName ?? "").ContainsArabic(sv) ||
-                                (p.Phone ?? "").ContainsArabic(sv))
+                                (digits != "" && ((p.Phone ?? "").PhoneDigits().Contains(digits) ||
+                                                  (p.Phone2 ?? "").PhoneDigits().Contains(digits))))
                     .Select(p => p.PartyId)
                     .ToList();
 
                 if (filter.TransactionType == TransactionTypes.Purchase)
                 {
-                    query = query.Where(t =>
-                        (t.ReferenceNumber != null && t.ReferenceNumber.Contains(sv)) ||
-                        matchingPartyIds.Contains(t.EmpId ?? 0));
+                    query = query.Where(
+                        NormalizedContains<Transaction>(x => x.ReferenceNumber, pattern)
+                            .Or(x => matchingPartyIds.Contains(x.EmpId ?? 0)));
                 }
                 else
                 {
-                    query = query.Where(t =>
-                        (t.ReferenceNumber != null && t.ReferenceNumber.Contains(sv)) ||
-                        matchingPartyIds.Contains(t.PartyId));
+                    query = query.Where(
+                        NormalizedContains<Transaction>(x => x.ReferenceNumber, pattern)
+                            .Or(x => matchingPartyIds.Contains(x.PartyId)));
                 }
             }
 

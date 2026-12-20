@@ -67,6 +67,26 @@ public static class AppAuthorization
         return false;
     }
 
+    // ── سعر بيع المنتج (قرار المالك 2026-12-20): قائمة سماح صريحة —
+    //    Admin وSales وSalesManager وGeneralManager والمحاسب (Account)
+    //    وAccountManager فقط، بنفس أدوار أسعار تفاصيل المنتج
+    //    (ProductForm.ShowSale) مضافًا إليها المدير العام. لا أحد غيرهم،
+    //    والحجب خادمي في ProductService قبل وصول البيانات للمتصفح.
+    public static bool CanViewProductSalePrice(ClaimsPrincipal? user)
+        => IsInternalUser(user)
+           && (user!.IsInRole(SystemRoles.Admin)
+               || user.IsInRole(SystemRoles.Sales)
+               || user.IsInRole(SystemRoles.SalesManager)
+               || user.IsInRole(SystemRoles.GeneralManager)
+               || user.IsInRole(SystemRoles.Account)
+               || user.IsInRole(SystemRoles.AccountManager));
+
+    /// <summary>دخول شاشة كل المنتجات: داخلي + (Admin أو frm_ProductList:View) — نفس شرط رابط القائمة.</summary>
+    public static bool CanViewProductList(ClaimsPrincipal? user)
+        => IsInternalUser(user)
+           && (user!.IsInRole(SystemRoles.Admin)
+               || user.HasClaim("Permission", "frm_ProductList:View"));
+
     /// <summary>داخلي + (Admin أو صلاحية Permission واحدة محددة).</summary>
     public static bool HasClaim(ClaimsPrincipal? user, string claim)
         => HasClaimOrRole(user, new[] { claim }, Array.Empty<string>());

@@ -4,6 +4,7 @@ using COCOBOLOERPNEW.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using static COCOBOLOERPNEW.Services.StringExtensions;
 
 namespace COCOBOLOERPNEW.Services;
 
@@ -476,22 +477,30 @@ if (canViewCost && quoteIds.Any())
         {
             var s = filter.SearchText.Trim();
 
+            // نفس نمط الفواتير: ترشيح داخل قاعدة البيانات بالتوحيد العربي
+            // وحالة الحروف قبل التحقق في الذاكرة، فلا يُستبعد «أحمد» عند
+            // بحث «احمد» ولا «Ahmed» عند بحث ahmed.
+            var pattern = SearchLikePattern(s);
+            var digits = s.PhoneDigits();
             var prefiltered = await db.Parties.AsNoTracking()
-                .Where(p => EF.Functions.Like(p.PartyName ?? "", $"%{s}%")
-                         || EF.Functions.Like(p.Phone ?? "", $"%{s}%"))
-                .Select(p => new { p.PartyId, p.PartyName, p.Phone })
-                .Take(500)
+                .Where(NormalizedContains<Party>(x => x.PartyName, pattern)
+                    .Or(PhoneContains<Party>(x => x.Phone, digits))
+                    .Or(PhoneContains<Party>(x => x.Phone2, digits)))
+                .Select(p => new { p.PartyId, p.PartyName, p.Phone, p.Phone2 })
                 .ToListAsync();
 
             var matchingPartyIds = prefiltered
                 .Where(p => (p.PartyName ?? "").ContainsArabic(s)
-                         || (p.Phone ?? "").ContainsArabic(s))
+                         || (digits != "" && ((p.Phone ?? "").PhoneDigits().Contains(digits)
+                                           || (p.Phone2 ?? "").PhoneDigits().Contains(digits))))
                 .Select(p => p.PartyId)
                 .ToList();
 
-            baseQuery = baseQuery.Where(q =>
-                matchingPartyIds.Contains(q.PartyId) ||
-                (q.Notes != null && q.Notes.Contains(s)));
+            baseQuery = baseQuery.Where(
+                NormalizedContains<Quotation>(x => x.Notes, pattern)
+                    .Or(NormalizedContains<Quotation>(x => x.ReferenceNumber, pattern))
+                    .Or(x => x.QuotationId.ToString() == s)
+                    .Or(x => matchingPartyIds.Contains(x.PartyId)));
         }
 
         if (filter.PartyId.HasValue)

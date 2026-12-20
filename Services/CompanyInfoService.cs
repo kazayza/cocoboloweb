@@ -2,6 +2,7 @@ using System.Security.Claims;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
@@ -11,15 +12,27 @@ public class CompanyInfoService : ICompanyInfoService
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IAuditService _audit;
     private readonly IHttpContextAccessor _httpContext;
+    private readonly AuthenticationStateProvider _authProvider;
 
-    public CompanyInfoService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit, IHttpContextAccessor httpContext)
+    public CompanyInfoService(IDbContextFactory<db24804Context> dbFactory, IAuditService audit, IHttpContextAccessor httpContext, AuthenticationStateProvider authProvider)
     {
         _dbFactory = dbFactory;
         _audit = audit;
         _httpContext = httpContext;
+        _authProvider = authProvider;
     }
 
-    private ClaimsPrincipal? CurrentUser => _httpContext.HttpContext?.User;
+    /// <summary>نفس مصدر مستخدم الصفحة: حالة المصادقة أولًا (دائرة Blazor)، وHttpContext احتياطًا.</summary>
+    private async Task<ClaimsPrincipal?> CurrentUserAsync()
+    {
+        try
+        {
+            var state = await _authProvider.GetAuthenticationStateAsync();
+            if (state.User.Identity?.IsAuthenticated == true) return state.User;
+        }
+        catch { /* خارج دائرة Blazor: نرجع إلى HttpContext */ }
+        return _httpContext.HttpContext?.User;
+    }
 
     /// <summary>
     /// F-02 (دفاع في العمق): كتابات بيانات الشركة/الفروع مسموحة فقط لمستخدم داخلي
@@ -30,9 +43,9 @@ public class CompanyInfoService : ICompanyInfoService
     /// مسارًا شرعيًا أوسع من قاعدة الكتابة.
     /// الرفض بـ UnauthorizedAccessException يلتقطه تدفق أخطاء الصفحة الحالي (Snackbar).
     /// </summary>
-    private void EnsureCompanyWrite(string action)
+    private async Task EnsureCompanyWriteAsync(string action)
     {
-        if (!AppAuthorization.CanWriteCompany(CurrentUser, action))
+        if (!AppAuthorization.CanWriteCompany(await CurrentUserAsync(), action))
             throw new UnauthorizedAccessException("غير مصرح لك بتعديل بيانات الشركة.");
     }
 
@@ -73,7 +86,7 @@ public class CompanyInfoService : ICompanyInfoService
     public async Task<CompanyInfoDto> UpdateCompanyInfoAsync(CompanyInfoUpdateDto dto)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
-        EnsureCompanyWrite("Edit");
+        await EnsureCompanyWriteAsync("Edit");
         var company = await db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == dto.CompanyId);
         if (company is null)
             throw new KeyNotFoundException("لم يتم العثور على بيانات الشركة");
@@ -142,7 +155,7 @@ public class CompanyInfoService : ICompanyInfoService
     public async Task<string> UploadLogoAsync(int companyId, string base64Image)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
-        EnsureCompanyWrite("Edit");
+        await EnsureCompanyWriteAsync("Edit");
         var company = await db.CompanyInfos.FirstOrDefaultAsync(c => c.CompanyId == companyId);
         if (company is null)
             throw new KeyNotFoundException("لم يتم العثور على بيانات الشركة");
@@ -186,7 +199,7 @@ public class CompanyInfoService : ICompanyInfoService
     public async Task<CompanyLocationDto> AddLocationAsync(CompanyLocationFormDto dto)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
-        EnsureCompanyWrite("Add");
+        await EnsureCompanyWriteAsync("Add");
         var location = new CompanyLocation
         {
             LocationName = dto.LocationName,
@@ -228,7 +241,7 @@ public class CompanyInfoService : ICompanyInfoService
     public async Task<CompanyLocationDto> UpdateLocationAsync(CompanyLocationFormDto dto)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
-        EnsureCompanyWrite("Edit");
+        await EnsureCompanyWriteAsync("Edit");
         if (!dto.LocationId.HasValue)
             throw new ArgumentException("معرف الفرع مطلوب للتعديل");
 
@@ -281,7 +294,7 @@ public class CompanyInfoService : ICompanyInfoService
     public async Task<bool> DeleteLocationAsync(int locationId)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
-        EnsureCompanyWrite("Delete");
+        await EnsureCompanyWriteAsync("Delete");
         var location = await db.CompanyLocations.FirstOrDefaultAsync(l => l.LocationId == locationId);
         if (location is null) return false;
 

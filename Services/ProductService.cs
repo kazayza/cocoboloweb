@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Components.Authorization;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 
@@ -15,14 +16,16 @@ public class ProductService : IProductService
     private readonly IWebHostEnvironment _env;
     private readonly IHttpContextAccessor _http;
     private readonly NotificationService _notify;
+    private readonly AuthenticationStateProvider _authProvider;
 
-    public ProductService(db24804Context context, IAuditService auditService, IWebHostEnvironment env, IHttpContextAccessor http, NotificationService notify)
+    public ProductService(db24804Context context, IAuditService auditService, IWebHostEnvironment env, IHttpContextAccessor http, NotificationService notify, AuthenticationStateProvider authProvider)
     {
         _context = context;
         _auditService = auditService;
         _env = env;
         _http = http;
         _notify = notify;
+        _authProvider = authProvider;
     }
 
     // ⛔ F-09 (دفاع في العمق): كتابات خدمة المنتجات. لا توجد هنا دالة حفظ/حذف
@@ -42,6 +45,22 @@ public class ProductService : IProductService
     //  - FactorySetCostAsync بلا أي مستدعٍ حالي؛ حارسها بنفس قاعدة المسار.
     // القراءات غير محروسة (قوائم المنتجات والبدائل تُقرأ من عروض الأسعار وغيرها).
     private ClaimsPrincipal? CurrentUser => _http.HttpContext?.User;
+
+    // نفس مصدر مستخدم الصفحة: حالة المصادقة أولًا (دائرة Blazor، حيث قد
+    // يكون HttpContext فارغًا أو لقطة قديمة)، وHttpContext احتياطًا.
+    private ClaimsPrincipal? _resolvedUser;
+    private async Task<ClaimsPrincipal?> CurrentUserAsync()
+    {
+        if (_resolvedUser?.Identity?.IsAuthenticated == true) return _resolvedUser;
+        try
+        {
+            var state = await _authProvider.GetAuthenticationStateAsync();
+            if (state.User.Identity?.IsAuthenticated == true)
+                return _resolvedUser = state.User;
+        }
+        catch { /* خارج دائرة Blazor: نرجع إلى HttpContext */ }
+        return _resolvedUser = CurrentUser;
+    }
 
     private void EnsureProductWorkflow()
     {
@@ -170,6 +189,19 @@ public class ProductService : IProductService
             p.FactoryPricedAt = pricedAt;
             p.ResponseTimeText = delayText;
             p.ResponseTimeClass = delayClass;
+        }
+
+        // ⛔ حجب خادمي لسعر البيع (قرار المالك 2026-12-20): الأسعار الثلاثة
+        // لا تغادر الخادم إلا لقائمة السماح الصريحة؛ غيرهم تصلهم فارغة في
+        // القائمة والبحث والتصدير وحوار التفاصيل معًا (كلها تمر من هنا).
+        if (!AppAuthorization.CanViewProductSalePrice(await CurrentUserAsync()))
+        {
+            foreach (var p in rows)
+            {
+                p.SuggestedSalePriceCClass = null;
+                p.SuggestedSalePrice = null;
+                p.SuggestedSalePriceElite = null;
+            }
         }
 
         return rows;
