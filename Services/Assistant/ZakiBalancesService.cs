@@ -90,7 +90,7 @@ public class ZakiBalancesService
         if (search.Length > 0)
         {
             var ids = await db.Parties.AsNoTracking()
-                .Where(p => p.PartyName.Contains(search))
+                .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(search)))
                 .Select(p => p.PartyId)
                 .ToListAsync(ct);
 

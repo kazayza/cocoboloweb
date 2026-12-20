@@ -157,11 +157,12 @@ public class B2bCrmService
         var s = search?.Trim();
         if (!string.IsNullOrWhiteSpace(s))
         {
-            q = q.Where(p => p.PartyName.Contains(s)
-                || (p.Phone != null && p.Phone.Contains(s))
-                || (p.Phone2 != null && p.Phone2.Contains(s))
-                || (p.Email != null && p.Email.Contains(s))
-                || (p.TaxNumber != null && p.TaxNumber.Contains(s)));
+            q = q.Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, s.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, s.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.Email, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.TaxNumber, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.TaxNumber, s.PhoneDigits())));
         }
 
         var total = await q.CountAsync();
@@ -534,8 +535,8 @@ public class B2bCrmService
         var s = search?.Trim();
         if (!string.IsNullOrWhiteSpace(s))
         {
-            q = q.Where(i => i.Party.PartyName.Contains(s)
-                || (i.Summary != null && i.Summary.Contains(s)));
+            q = q.Where(StringExtensions.NormalizedContains<CustomerInteraction>(x => x.Party.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<CustomerInteraction>(x => x.Summary, StringExtensions.SearchLikePattern(s))));
         }
         return q;
     }
@@ -649,8 +650,8 @@ public class B2bCrmService
         var s = search?.Trim();
         if (!string.IsNullOrWhiteSpace(s))
         {
-            q = q.Where(t => (t.TaskDescription != null && t.TaskDescription.Contains(s))
-                || t.Party!.PartyName.Contains(s));
+            q = q.Where(StringExtensions.NormalizedContains<CrmTask>(x => x.TaskDescription, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<CrmTask>(x => x.Party!.PartyName, StringExtensions.SearchLikePattern(s))));
         }
         if (!string.IsNullOrWhiteSpace(statusFilter) && statusFilter != "All")
         {

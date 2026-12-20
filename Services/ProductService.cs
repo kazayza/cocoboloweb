@@ -261,12 +261,11 @@ public class ProductService : IProductService
         if (!string.IsNullOrWhiteSpace(search))
         {
             search = search.Trim();
+            var searchNormalized = search.NormalizeForSearch();
 
-            query = query.Where(x =>
-                x.ProductId.ToString().Contains(search) ||
-                x.ProductName.Contains(search) ||
-                (x.CustomerName != null && x.CustomerName.Contains(search))
-            );
+            query = query.Where(StringExtensions.NormalizedContains<ProductListDto>(x => x.ProductName, StringExtensions.SearchLikePattern(search))
+                    .Or(StringExtensions.NormalizedContains<ProductListDto>(x => x.CustomerName, StringExtensions.SearchLikePattern(search)))
+                .Or(x => x.ProductId.ToString().Contains(searchNormalized)));
         }
 
         var rawProducts = await query
@@ -364,7 +363,7 @@ public class ProductService : IProductService
             result = result.Where(p =>
                 (p.ProductName != null && p.ProductName.ContainsArabic(searchText)) ||
                 (p.CustomerName != null && p.CustomerName.ContainsArabic(searchText)) ||
-                p.ProductId.ToString().Contains(searchText));
+                p.ProductId.ToString().ContainsArabic(searchText));
         }
 
         return result.ToList();

@@ -443,9 +443,9 @@ public class CustomerCareService : ICustomerCareService
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
             var s = filter.Search.Trim();
-            q = q.Where(f => (f.ClientName != null && f.ClientName.Contains(s))
-                             || (f.Phone != null && f.Phone.Contains(s))
-                             || (f.Notes != null && f.Notes.Contains(s)));
+            q = q.Where(StringExtensions.NormalizedContains<CustomerFeedback>(x => x.ClientName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<CustomerFeedback>(x => x.Phone, s.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<CustomerFeedback>(x => x.Notes, StringExtensions.SearchLikePattern(s))));
         }
 
         var mine = !CustomerCarePermissions.CanViewAll(user);

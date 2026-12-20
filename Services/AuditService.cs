@@ -154,11 +154,10 @@ public class AuditService : IAuditService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(a =>
-                (a.PrimaryKeyValue != null && a.PrimaryKeyValue.Contains(s)) ||
-                (a.OldData != null && a.OldData.Contains(s)) ||
-                (a.NewData != null && a.NewData.Contains(s)) ||
-                (a.LoginName != null && a.LoginName.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<AuditLog>(x => x.PrimaryKeyValue, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<AuditLog>(x => x.OldData, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<AuditLog>(x => x.NewData, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<AuditLog>(x => x.LoginName, StringExtensions.SearchLikePattern(s))));
         }
 
         var total = await query.CountAsync();

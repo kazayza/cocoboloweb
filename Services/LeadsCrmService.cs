@@ -62,26 +62,23 @@ public class LeadsCrmService : ILeadsCrmService
             var term = filter.SearchText.Trim();
             // بحث برقم هاتف بأي صيغة (+20/0020/مسافات) يطابق الصيغة المُطبَّعة المخزنة
             var phoneTerm = PhoneNormalizer.NormalizeEgyptianLocal(term);
-            query = query.Where(l =>
-                l.FullName.Contains(term) ||
-                l.Phone.Contains(term) ||
-                (phoneTerm.Length >= 7 && l.Phone.Contains(phoneTerm)) ||
-                (l.Phone2 != null && l.Phone2.Contains(term)) ||
-                (phoneTerm.Length >= 7 && l.Phone2 != null && l.Phone2.Contains(phoneTerm)) ||
-                (l.Email != null && l.Email.Contains(term)) ||
-                (l.CampaignName != null && l.CampaignName.Contains(term)) ||
-                (l.City != null && l.City.Contains(term)));
+            query = query.Where(StringExtensions.NormalizedContains<LeadsCrm>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.PhoneContains<LeadsCrm>(x => x.Phone, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<LeadsCrm>(x => x.Phone2, term.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<LeadsCrm>(x => x.Email, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.NormalizedContains<LeadsCrm>(x => x.CampaignName, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.NormalizedContains<LeadsCrm>(x => x.City, StringExtensions.SearchLikePattern(term)))
+                    .Or(l => phoneTerm.Length >= 7 && (l.Phone.Contains(phoneTerm) || (l.Phone2 != null && l.Phone2.Contains(phoneTerm)))));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
         {
             var term = filter.SearchTerm.Trim();
-            query = query.Where(l =>
-                l.FullName.Contains(term) ||
-                l.Phone.Contains(term) ||
-                (l.Phone2 != null && l.Phone2.Contains(term)) ||
-                (l.Email != null && l.Email.Contains(term)) ||
-                (l.City != null && l.City.Contains(term)));
+            query = query.Where(StringExtensions.NormalizedContains<LeadsCrm>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.PhoneContains<LeadsCrm>(x => x.Phone, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<LeadsCrm>(x => x.Phone2, term.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<LeadsCrm>(x => x.Email, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.NormalizedContains<LeadsCrm>(x => x.City, StringExtensions.SearchLikePattern(term))));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.LeadStatus))

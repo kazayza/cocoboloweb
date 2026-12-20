@@ -210,7 +210,7 @@ public class FactoryReportsService
 
     private static bool SearchMatch(Filter f, params string?[] values)
         => string.IsNullOrWhiteSpace(f.Search)
-           || values.Any(v => v != null && v.Contains(f.Search.Trim(), StringComparison.OrdinalIgnoreCase));
+           || values.Any(v => v != null && v.ContainsArabic(f.Search.Trim()));
 
     public async Task<Center> GetAsync(ClaimsPrincipal? user, Filter filter)
     {

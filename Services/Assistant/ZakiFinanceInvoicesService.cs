@@ -247,7 +247,7 @@ public class ZakiFinanceInvoicesService
             return Message("اكتب رقم فاتورة الشراء اللي عايز تفاصيلها.");
 
         var matches = await Base(db, scope, TransactionTypes.Purchase, includeCancelled: true)
-            .Where(t => t.ReferenceNumber != null && t.ReferenceNumber.Contains(number))
+            .Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(number)))
             .OrderByDescending(t => t.TransactionDate)
             .Take(10)
             .Select(t => new PurchaseHeader(

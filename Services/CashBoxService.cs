@@ -333,10 +333,8 @@ public class CashBoxService : ICashBoxService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(t =>
-                (t.Notes != null && t.Notes.Contains(s)) ||
-                (t.CreatedBy != null && t.CreatedBy.Contains(s))
-            );
+            query = query.Where(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.Notes, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.CreatedBy, StringExtensions.SearchLikePattern(s))));
         }
 
         return query;

@@ -181,9 +181,9 @@ public class RecoveryService
 
             // نجيب معرّفات العملاء المطابقة أولًا (استعلام واحد على العملاء بدل شرط متداخل لكل فرصة)
             var matched = await db.Parties.AsNoTracking()
-                .Where(p => (p.PartyName != null && p.PartyName.Contains(s))
-                    || (p.Phone != null && p.Phone.Contains(s))
-                    || (p.Phone2 != null && p.Phone2.Contains(s)))
+                .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, s.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, s.PhoneDigits())))
                 .Select(p => p.PartyId)
                 .ToListAsync();
 
@@ -1153,8 +1153,8 @@ public class RecoveryService
             {
                 var s = f.SearchText.Trim();
                 var phone = r.Phone ?? "";
-                if (!(r.ClientName.Contains(s, StringComparison.OrdinalIgnoreCase)
-                    || phone.Contains(s, StringComparison.OrdinalIgnoreCase)))
+                if (!(r.ClientName.ContainsArabic(s)
+                    || phone.ContainsArabic(s)))
                     return false;
             }
 

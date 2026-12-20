@@ -98,11 +98,11 @@ public class AdditionalChargeService : IAdditionalChargeService
 {
     var s = filter.SearchText.Trim();
     charges = charges.Where(x =>
-        (x.PartyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase) ||
-        (x.PartyPhone ?? "").Contains(s, StringComparison.OrdinalIgnoreCase) ||
-        (x.ChargeDescription ?? "").Contains(s, StringComparison.OrdinalIgnoreCase) ||
-        (x.TransactionRef ?? "").Contains(s, StringComparison.OrdinalIgnoreCase) ||
-        (x.AppliedToTransactionRef ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)).ToList();
+        (x.PartyName ?? "").ContainsArabic(s) ||
+        (x.PartyPhone ?? "").ContainsArabic(s) ||
+        (x.ChargeDescription ?? "").ContainsArabic(s) ||
+        (x.TransactionRef ?? "").ContainsArabic(s) ||
+        (x.AppliedToTransactionRef ?? "").ContainsArabic(s)).ToList();
 }
 
     if (!string.IsNullOrWhiteSpace(filter.ChargeType))

@@ -116,7 +116,10 @@ public class PayrollService : IPayrollService
         if (!string.IsNullOrWhiteSpace(filter.JobTitle))
         {
             var job = filter.JobTitle.Trim();
-            q = q.Where(x => x.e.JobTitle != null && x.e.JobTitle.Contains(job));
+            var jobEmployeeIds = await _db.Employees.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.JobTitle, StringExtensions.SearchLikePattern(job)))
+                .Select(e => e.EmployeeId).ToListAsync();
+            q = q.Where(x => jobEmployeeIds.Contains(x.e.EmployeeId));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.PaymentStatus))
@@ -125,10 +128,14 @@ public class PayrollService : IPayrollService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var term = filter.SearchText.Trim();
-            q = q.Where(x => x.e.FullName.Contains(term)
-                          || (x.e.Department != null && x.e.Department.Contains(term))
-                          || (x.e.JobTitle != null && x.e.JobTitle.Contains(term))
-                          || x.p.PayrollMonth.Contains(term));
+            var searchEmployeeIds = await _db.Employees.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.JobTitle, StringExtensions.SearchLikePattern(term))))
+                .Select(e => e.EmployeeId).ToListAsync();
+            var termNormalized = term.NormalizeForSearch();
+            q = q.Where(x => searchEmployeeIds.Contains(x.e.EmployeeId)
+                          || x.p.PayrollMonth.Contains(termNormalized));
         }
 
         if (filter.HasLoans.HasValue)
@@ -1292,12 +1299,20 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var term = filter.SearchText.Trim();
-            q = q.Where(x => x.e.FullName.Contains(term)
-                          || (x.e.Department != null && x.e.Department.Contains(term))
-                          || (x.p.Notes != null && x.p.Notes.Contains(term))
-                          || _db.PayrollDetails.Any(d => d.PayrollID == x.p.PayrollId
-                                                      && ((d.DetailDescription != null && d.DetailDescription.Contains(term))
-                                                          || d.DetailType.Contains(term))));
+            var searchEmployeeIds = await _db.Employees.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(term))))
+                .Select(e => e.EmployeeId).ToListAsync();
+            var searchPayrollIds = await _db.Payrolls.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Payroll>(x => x.Notes, StringExtensions.SearchLikePattern(term)))
+                .Select(p => p.PayrollId).ToListAsync();
+            var searchDetailPayrollIds = await _db.PayrollDetails.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<PayrollDetail>(x => x.DetailDescription, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<PayrollDetail>(x => x.DetailType, StringExtensions.SearchLikePattern(term))))
+                .Select(d => d.PayrollID).Distinct().ToListAsync();
+            q = q.Where(x => searchEmployeeIds.Contains(x.e.EmployeeId)
+                          || searchPayrollIds.Contains(x.p.PayrollId)
+                          || searchDetailPayrollIds.Contains(x.p.PayrollId));
         }
 
         return await q

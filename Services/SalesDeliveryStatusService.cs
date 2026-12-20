@@ -205,12 +205,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             // بحث حر: اسم العميل أو رقم الفاتورة أو هاتف العميل
             var term = partyName.Trim();
             var termId = int.TryParse(term, out var parsedId) ? parsedId : (int?)null;
-            query = query.Where(x =>
-                (x.PartyName != null && x.PartyName.Contains(term))
-                || (termId.HasValue && x.TransactionId == termId.Value)
-                || db.Parties.Any(pp => pp.PartyId == x.PartyId
-                    && ((pp.Phone != null && pp.Phone.Contains(term))
-                        || (pp.Phone2 != null && pp.Phone2.Contains(term)))));
+            var phonePartyIds = await db.Parties.AsNoTracking()
+                .Where(StringExtensions.PhoneContains<Party>(x => x.Phone, term.PhoneDigits()).Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, term.PhoneDigits())))
+                .Select(pp => pp.PartyId).ToListAsync();
+            query = query.Where(StringExtensions.NormalizedContains<VwSalesDeliveryStatus>(x => x.PartyName, StringExtensions.SearchLikePattern(term))
+                .Or(x => (termId.HasValue && x.TransactionId == termId.Value)
+                    || (x.PartyId.HasValue && phonePartyIds.Contains(x.PartyId.Value))));
         }
 
         // ⭐ فلتر الحالة لم يعد في SQL: الحالة الفعّالة تُشتق في الذاكرة من أحداث

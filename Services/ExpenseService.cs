@@ -90,14 +90,14 @@ public class ExpenseService : IExpenseService
 
             var matchingGroupIds = groupMap
                 .Where(g => (BuildGroupPathFromDict(g.Key, groupMap) ?? g.Value.Name)
-                    .Contains(s, StringComparison.OrdinalIgnoreCase))
+                    .ContainsArabic(s))
                 .Select(g => g.Key)
                 .ToHashSet();
 
-            query = query.Where(e => e.ExpenseName.Contains(s)
-                || (e.Notes != null && e.Notes.Contains(s))
-                || (e.Torecipient != null && e.Torecipient.Contains(s))
-                || matchingGroupIds.Contains(e.ExpenseGroupId));
+            query = query.Where(StringExtensions.NormalizedContains<Expense>(x => x.ExpenseName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Expense>(x => x.Notes, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Expense>(x => x.Torecipient, StringExtensions.SearchLikePattern(s)))
+                .Or(e => matchingGroupIds.Contains(e.ExpenseGroupId)));
         }
 
         if (filter.CashBoxId.HasValue)

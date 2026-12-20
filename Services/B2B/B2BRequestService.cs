@@ -27,7 +27,8 @@ public class B2BRequestService : IB2BRequestService
         if (!string.IsNullOrWhiteSpace(searchText))
         {
             var s = searchText.Trim();
-            query = query.Where(x => x.ProductName.Contains(s) || x.ProductDescription.Contains(s));
+            query = query.Where(StringExtensions.NormalizedContains<Product>(x => x.ProductName, StringExtensions.SearchLikePattern(s))
+                .Or(StringExtensions.NormalizedContains<Product>(x => x.ProductDescription, StringExtensions.SearchLikePattern(s))));
         }
 
         return await query
@@ -54,9 +55,9 @@ public class B2BRequestService : IB2BRequestService
         {
             var s = searchText.Trim();
             if (int.TryParse(s, out var quoteId))
-                query = query.Where(x => x.QuotationId == quoteId || (x.ReferenceNumber != null && x.ReferenceNumber.Contains(s)));
+                query = query.Where(StringExtensions.NormalizedContains<Quotation>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s)).Or(x => x.QuotationId == quoteId));
             else
-                query = query.Where(x => x.ReferenceNumber != null && x.ReferenceNumber.Contains(s));
+                query = query.Where(StringExtensions.NormalizedContains<Quotation>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s)));
         }
 
         return await query
@@ -90,9 +91,9 @@ public class B2BRequestService : IB2BRequestService
         {
             var s = searchText.Trim();
             if (int.TryParse(s, out var invoiceIdSearch))
-                query = query.Where(x => x.TransactionId == invoiceIdSearch || (x.ReferenceNumber != null && x.ReferenceNumber.Contains(s)));
+                query = query.Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s)).Or(x => x.TransactionId == invoiceIdSearch));
             else
-                query = query.Where(x => x.ReferenceNumber != null && x.ReferenceNumber.Contains(s));
+                query = query.Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s)));
         }
 
         return await query

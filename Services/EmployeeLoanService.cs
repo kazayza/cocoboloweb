@@ -43,10 +43,12 @@ public class EmployeeLoanService : IEmployeeLoanService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(x =>
-                x.e.FullName.Contains(s) ||
-                (x.e.Department != null && x.e.Department.Contains(s)) ||
-                (x.e.JobTitle != null && x.e.JobTitle.Contains(s)));
+            var matchingEmployeeIds = await _db.Employees.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.JobTitle, StringExtensions.SearchLikePattern(s))))
+                .Select(e => e.EmployeeId).ToListAsync();
+            query = query.Where(x => matchingEmployeeIds.Contains(x.e.EmployeeId));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.Month))
@@ -767,9 +769,8 @@ public class EmployeeLoanService : IEmployeeLoanService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim();
-            query = query.Where(e =>
-                e.FullName.Contains(s) ||
-                (e.Department != null && e.Department.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(s))));
         }
 
         return await query

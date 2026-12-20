@@ -671,7 +671,7 @@ public class ZakiSalesDocumentsService
             return Message("اكتب رقم الفاتورة اللي عايز تفاصيلها.");
 
         var matches = await Base(db, scope, TransactionTypes.Sale, includeCancelled: true)
-            .Where(t => t.ReferenceNumber != null && t.ReferenceNumber.Contains(number))
+            .Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(number)))
             .OrderByDescending(t => t.TransactionDate)
             .Take(10)
             .Select(t => new HeaderRow(
@@ -1059,7 +1059,7 @@ public class ZakiSalesDocumentsService
         db24804Context db, ZakiInvoiceScope scope, string number, CancellationToken ct)
     {
         var sales = await Base(db, scope, TransactionTypes.Sale, includeCancelled: true)
-            .Where(t => t.ReferenceNumber != null && t.ReferenceNumber.Contains(number))
+            .Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(number)))
             .OrderByDescending(t => t.TransactionDate)
             .Take(10)
             .Select(t => new InvoiceHead(
@@ -1068,7 +1068,7 @@ public class ZakiSalesDocumentsService
             .ToListAsync(ct);
 
         var purchases = await Base(db, scope, TransactionTypes.Purchase, includeCancelled: true)
-            .Where(t => t.ReferenceNumber != null && t.ReferenceNumber.Contains(number))
+            .Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(number)))
             .OrderByDescending(t => t.TransactionDate)
             .Take(10)
             .Select(t => new InvoiceHead(

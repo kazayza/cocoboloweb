@@ -53,12 +53,12 @@ namespace COCOBOLOERPNEW.Services
             if (!string.IsNullOrWhiteSpace(filter.SearchTerm))
             {
                 var term = filter.SearchTerm.Trim();
-                query = query.Where(e =>
-                    e.FullName.Contains(term) ||
-                    e.NationalId.Contains(term) ||
-                    (e.MobilePhone != null && e.MobilePhone.Contains(term)) ||
-                    (e.JobTitle != null && e.JobTitle.Contains(term)) ||
-                    (e.EmployeeId.ToString() == term));
+                query = query.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.MobilePhone, term.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.JobTitle, StringExtensions.SearchLikePattern(term)))
+                    .Or(e => e.EmployeeId.ToString() == term));
             }
 
             // فلتر القسم
@@ -643,10 +643,10 @@ namespace COCOBOLOERPNEW.Services
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
                 var term = searchTerm.Trim();
-                query = query.Where(e =>
-                    e.FullName.Contains(term) ||
-                    e.NationalId.Contains(term) ||
-                    (e.MobilePhone != null && e.MobilePhone.Contains(term)));
+                query = query.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.MobilePhone, term.PhoneDigits())));
             }
 
             return await query

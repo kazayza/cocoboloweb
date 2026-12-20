@@ -81,7 +81,7 @@ public class ZakiStockAlertsService
         if (warehouseSearch.Length > 0)
         {
             var whIds = await db.Warehouses.AsNoTracking()
-                .Where(w => w.WarehouseName.Contains(warehouseSearch))
+                .Where(StringExtensions.NormalizedContains<Warehouse>(x => x.WarehouseName, StringExtensions.SearchLikePattern(warehouseSearch)))
                 .Select(w => w.WarehouseId)
                 .ToListAsync(ct);
 

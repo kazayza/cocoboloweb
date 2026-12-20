@@ -62,10 +62,9 @@ namespace COCOBOLOERPNEW.Services
             if (!string.IsNullOrWhiteSpace(searchText))
             {
                 var s = searchText.Trim();
-                query = query.Where(n =>
-                    (n.Title != null && n.Title.Contains(s)) ||
-                    (n.Message != null && n.Message.Contains(s)) ||
-                    (n.CreatedBy != null && n.CreatedBy.Contains(s)));
+                query = query.Where(StringExtensions.NormalizedContains<Notification>(x => x.Title, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Notification>(x => x.Message, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Notification>(x => x.CreatedBy, StringExtensions.SearchLikePattern(s))));
             }
 
             return await query
@@ -89,10 +88,9 @@ namespace COCOBOLOERPNEW.Services
             if (!string.IsNullOrWhiteSpace(searchText))
             {
                 var s = searchText.Trim();
-                query = query.Where(n =>
-                    (n.Title != null && n.Title.Contains(s)) ||
-                    (n.Message != null && n.Message.Contains(s)) ||
-                    (n.CreatedBy != null && n.CreatedBy.Contains(s)));
+                query = query.Where(StringExtensions.NormalizedContains<Notification>(x => x.Title, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Notification>(x => x.Message, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Notification>(x => x.CreatedBy, StringExtensions.SearchLikePattern(s))));
             }
 
             return await query.CountAsync();

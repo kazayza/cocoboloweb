@@ -56,7 +56,7 @@ public class ZakiEmployeeActivityService
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
         var matches = await db.Employees.AsNoTracking()
-            .Where(e => e.FullName.Contains(name))
+            .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(name)))
             .OrderBy(e => e.FullName)
             .Select(e => new { e.EmployeeId, e.FullName })
             .Take(6)

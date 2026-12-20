@@ -47,15 +47,34 @@ namespace COCOBOLOERPNEW.Services
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(searchTerm))
                 return false;
 
-            var normalizedSource = source.NormalizeArabic();
-            var normalizedSearch = searchTerm.NormalizeArabic();
+            var normalizedSource = source.NormalizeForSearch();
+            var normalizedSearch = searchTerm.NormalizeForSearch();
 
-            return normalizedSource.Contains(normalizedSearch, StringComparison.OrdinalIgnoreCase);
+            if (normalizedSource.Contains(normalizedSearch, StringComparison.Ordinal))
+                return true;
+
+            // بحث برقم هاتف/رقم قومي بأي صيغة (+20، مسافات، شرطات،
+            // أرقام عربية) يطابق الأرقام المخزنة كما هي.
+            var digits = searchTerm.PhoneDigits();
+            return digits.Length >= 3
+                && !searchTerm.Any(char.IsLetter)
+                && source.PhoneDigits().Contains(digits);
         }
 
         /// <summary>صيغة البحث الموحدة: توحيد عربي + حروف صغيرة.</summary>
         public static string NormalizeForSearch(this string? input)
-            => (input ?? "").NormalizeArabic().ToLowerInvariant();
+        {
+            var normalized = (input ?? "").NormalizeArabic().ToLowerInvariant();
+            // الأرقام العربية (٠١٢) والإنجليزية (012) شيء واحد في البحث.
+            var result = new StringBuilder(normalized.Length);
+            foreach (char c in normalized)
+            {
+                if (c >= '\u0660' && c <= '\u0669') result.Append((char)('0' + (c - '\u0660')));
+                else if (c >= '\u06F0' && c <= '\u06F9') result.Append((char)('0' + (c - '\u06F0')));
+                else result.Append(c);
+            }
+            return result.ToString();
+        }
 
         /// <summary>أرقام الهاتف فقط، مع تحويل الأرقام العربية إلى إنجليزية.</summary>
         public static string PhoneDigits(this string? input)

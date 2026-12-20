@@ -87,10 +87,10 @@ public class PurchaseReceiptStatusService : IPurchaseReceiptStatusService
         if (term != null)
         {
             items = items.Where(x =>
-                x.TransactionId.ToString().Contains(term)
-                || (x.ReferenceNumber != null && x.ReferenceNumber.Contains(term))
-                || x.SupplierName.Contains(term)
-                || x.WarehouseName.Contains(term)).ToList();
+                x.TransactionId.ToString().ContainsArabic(term)
+                || (x.ReferenceNumber ?? "").ContainsArabic(term)
+                || x.SupplierName.ContainsArabic(term)
+                || x.WarehouseName.ContainsArabic(term)).ToList();
         }
 
         if (CurrentUserCannotSeeAmounts)

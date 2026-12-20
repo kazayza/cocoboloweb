@@ -82,9 +82,9 @@ public class PaymentService : IPaymentService
         .ToListAsync();
 
     var matchingPartyIds = allParties
-        .Where(p => (p.PartyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                 || (p.Phone ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                 || (p.Phone2 ?? "").Contains(s, StringComparison.OrdinalIgnoreCase))
+        .Where(p => (p.PartyName ?? "").ContainsArabic(s)
+                 || (p.Phone ?? "").ContainsArabic(s)
+                 || (p.Phone2 ?? "").ContainsArabic(s))
         .Select(p => p.PartyId)
         .ToList();
 
@@ -92,13 +92,16 @@ public class PaymentService : IPaymentService
     if (filter.TransactionType == TransactionTypes.Purchase)
     {
         empPartyIds = allParties
-            .Where(p => (p.PartyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase))
+            .Where(p => (p.PartyName ?? "").ContainsArabic(s))
             .Select(p => p.PartyId)
             .ToList();
     }
 
+    var referenceTransactionIds = await _db.Transactions.AsNoTracking()
+        .Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s)))
+        .Select(t => t.TransactionId).ToListAsync();
     query = query.Where(x =>
-        (x.t.ReferenceNumber != null && x.t.ReferenceNumber.Contains(s)) ||
+        referenceTransactionIds.Contains(x.t.TransactionId) ||
         matchingPartyIds.Contains(x.t.PartyId) ||
         (filter.TransactionType == TransactionTypes.Purchase
             && x.t.EmpId != null
@@ -546,25 +549,23 @@ var items = rawData.Select(x =>
         .ToListAsync();
 
     var matchingPartyIds = allParties
-        .Where(p => (p.PartyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                 || (p.Phone ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                 || (p.Phone2 ?? "").Contains(s, StringComparison.OrdinalIgnoreCase))
+        .Where(p => (p.PartyName ?? "").ContainsArabic(s)
+                 || (p.Phone ?? "").ContainsArabic(s)
+                 || (p.Phone2 ?? "").ContainsArabic(s))
         .Select(p => p.PartyId)
         .ToList();
 
     // ⭐ في المشتريات نبحث في EmpId كمان (العميل المرتبط)
     if (transactionType == TransactionTypes.Purchase)
     {
-        query = query.Where(t =>
-            (t.ReferenceNumber != null && t.ReferenceNumber.Contains(s)) ||
-            matchingPartyIds.Contains(t.PartyId) ||
-            (t.EmpId != null && matchingPartyIds.Contains(t.EmpId.Value)));
+        query = query.Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s))
+            .Or(t => matchingPartyIds.Contains(t.PartyId)
+            || (t.EmpId != null && matchingPartyIds.Contains(t.EmpId.Value))));
     }
     else
     {
-        query = query.Where(t =>
-            (t.ReferenceNumber != null && t.ReferenceNumber.Contains(s)) ||
-            matchingPartyIds.Contains(t.PartyId));
+        query = query.Where(StringExtensions.NormalizedContains<Transaction>(x => x.ReferenceNumber, StringExtensions.SearchLikePattern(s))
+            .Or(t => matchingPartyIds.Contains(t.PartyId)));
     }
 }
 
@@ -643,13 +644,13 @@ public async Task<IEnumerable<PartyLookupDto>> SearchPartiesAsync(string search)
 {
     if (string.IsNullOrWhiteSpace(search)) return Enumerable.Empty<PartyLookupDto>();
 
-    var s = search.Trim().ToLower();
+    var s = search.Trim();
     var partiesQuery = _db.Parties.AsNoTracking().AsQueryable();
     if (!MaterialGates.CanSeeMaterialsSuppliers(_http.HttpContext?.User))
         partiesQuery = partiesQuery.Where(p => !p.IsMaterialsSupplier);
     return await partiesQuery
-        .Where(p => (p.PartyName ?? "").ToLower().Contains(s)
-                 || (p.Phone ?? "").ToLower().Contains(s))
+        .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, s.PhoneDigits())))
         .Select(p => new PartyLookupDto
         {
             PartyId = p.PartyId,

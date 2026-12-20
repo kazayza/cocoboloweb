@@ -127,9 +127,8 @@ public class TaskService : ITaskService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(t =>
-                (t.TaskDescription != null && t.TaskDescription.Contains(s)) ||
-                (t.ClientName != null && t.ClientName.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<VwCrmTask>(x => x.TaskDescription, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<VwCrmTask>(x => x.ClientName, StringExtensions.SearchLikePattern(s))));
         }
         // ⚡ المصدر الأول (عرض المهام) مع ربط بيانات البدء من جدول المهام:
         // نفس استبعاد نطاقي «عام/ليد» ونفس إثراء حقول البدء كما كانا بعد التحميل.
@@ -187,9 +186,8 @@ public class TaskService : ITaskService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            leadQuery = leadQuery.Where(i =>
-                (i.Summary != null && i.Summary.Contains(s)) ||
-                (i.Lead.FullName != null && i.Lead.FullName.Contains(s)));
+            leadQuery = leadQuery.Where(StringExtensions.NormalizedContains<LeadInteraction>(x => x.Summary, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<LeadInteraction>(x => x.Lead.FullName, StringExtensions.SearchLikePattern(s))));
         }
         // ⚡ المصدر الثاني (متابعات الليدز): نفس الحقول والاشتقاقات — اسم
         // المسؤول من موظف الإسناد عند وجوده وإلا موظف التفاعل كما كان.
@@ -255,7 +253,7 @@ public class TaskService : ITaskService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            leadCrmTaskQuery = leadCrmTaskQuery.Where(t => t.TaskDescription != null && t.TaskDescription.Contains(s));
+            leadCrmTaskQuery = leadCrmTaskQuery.Where(StringExtensions.NormalizedContains<CrmTask>(x => x.TaskDescription, StringExtensions.SearchLikePattern(s)));
         }
         // ⚡ المصدر الثالث (مهام ليدز CRM): الربط الداخلي مع الليد نفسه شرط
         // الظهور كما كان (المهمة بلا ليد موجود لا تظهر)، وحالة الاستحقاق

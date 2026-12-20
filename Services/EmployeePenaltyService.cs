@@ -205,7 +205,7 @@ public class EmployeePenaltyService : IEmployeePenaltyService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var term = filter.SearchText.Trim();
-            query = query.Where(x => x.EmployeeName.Contains(term));
+            query = query.Where(StringExtensions.NormalizedContains<PenaltyRow>(x => x.EmployeeName, StringExtensions.SearchLikePattern(term)));
         }
 
         return query;

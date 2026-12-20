@@ -24,9 +24,10 @@ public class PersonalAccountService : IPersonalAccountService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(a => a.AccountName.Contains(s)
-                || (a.Phone != null && a.Phone.Contains(s))
-                || (a.NationalId != null && a.NationalId.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<PersonalAccount>(x => x.AccountName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<PersonalAccount>(x => x.Phone, s.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<PersonalAccount>(x => x.NationalId, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<PersonalAccount>(x => x.NationalId, s.PhoneDigits())));
         }
 
         if (!string.IsNullOrWhiteSpace(filter.AccountType))
@@ -76,8 +77,8 @@ public class PersonalAccountService : IPersonalAccountService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim();
-            query = query.Where(a => a.AccountName.Contains(s)
-                || (a.Phone != null && a.Phone.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<PersonalAccount>(x => x.AccountName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<PersonalAccount>(x => x.Phone, s.PhoneDigits())));
         }
 
         var accounts = await query.OrderBy(a => a.AccountName).Take(20).ToListAsync();

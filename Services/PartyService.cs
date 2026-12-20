@@ -69,39 +69,36 @@ if (!string.IsNullOrWhiteSpace(filter.SearchText))
     var isNumericOrEmail = search.All(c =>
         char.IsDigit(c) || c == '+' || c == '@' || c == '.' || c == '-');
 
+    // جهات الاتصال المطابقة بنفس التوحيد (الاسم/الهاتف/الإيميل)
+    var contactPartyIds = await _db.PartyContacts.AsNoTracking()
+        .Where(c => c.IsActive)
+        .Where(StringExtensions.NormalizedContains<PartyContact>(x => x.ContactName, StringExtensions.SearchLikePattern(search))
+                    .Or(StringExtensions.PhoneContains<PartyContact>(x => x.Phone, search.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<PartyContact>(x => x.Email, StringExtensions.SearchLikePattern(search))))
+        .Select(c => c.PartyId).Distinct().ToListAsync();
+
     if (isNumericOrEmail)
-{
-    query = query.Where(p =>
-        (p.Phone != null && p.Phone.Contains(search)) ||
-        (p.Phone2 != null && p.Phone2.Contains(search)) ||
-        (p.Email != null && p.Email.Contains(search)) ||
-        (p.NationalId != null && p.NationalId.Contains(search)) ||
-        (p.TaxNumber != null && p.TaxNumber.Contains(search)) ||
-        p.PartyContacts.Any(c =>
-            c.IsActive &&
-            ((c.Phone != null && c.Phone.Contains(search)) ||
-             (c.Email != null && c.Email.Contains(search)))
-        )
-    );
-}
+    {
+        query = query.Where(StringExtensions.PhoneContains<Party>(x => x.Phone, search.PhoneDigits())
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, search.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.Email, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.NationalId, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.NationalId, search.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.TaxNumber, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.TaxNumber, search.PhoneDigits()))
+            .Or(p => contactPartyIds.Contains(p.PartyId)));
+    }
     else
-{
-    // بحث عربي محسّن + جهات الاتصال
-    query = query.Where(p =>
-        p.PartyName.Contains(search) ||
-        (p.ContactPerson != null && p.ContactPerson.Contains(search)) ||
-        (p.City != null && p.City.Contains(search)) ||
-        (p.JobTitle != null && p.JobTitle.Contains(search)) ||
-        (p.Phone != null && p.Phone.Contains(search)) ||
-        (p.Email != null && p.Email.Contains(search)) ||
-        p.PartyContacts.Any(c =>
-            c.IsActive &&
-            (c.ContactName.Contains(search) ||
-             (c.Phone != null && c.Phone.Contains(search)) ||
-             (c.Email != null && c.Email.Contains(search)))
-        )
-    );
-}
+    {
+        // بحث عربي موحّد + جهات الاتصال
+        query = query.Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(search))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.ContactPerson, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.City, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.JobTitle, StringExtensions.SearchLikePattern(search)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, search.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.Email, StringExtensions.SearchLikePattern(search)))
+            .Or(p => contactPartyIds.Contains(p.PartyId)));
+    }
 }
 
         // مرحلة العميل

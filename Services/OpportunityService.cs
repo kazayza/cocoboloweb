@@ -927,7 +927,10 @@ if (f.DateTo.HasValue)
 }
         if (f.IsOverdueFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue && o.NextFollowUpDate.Value < DateTime.Today);
         if (f.HasFollowUp == true) q = q.Where(o => o.StageId != CrmStages.WonStageId && o.StageId != CrmStages.LostStageId && o.StageId != CrmStages.NotInterestedStageId && o.NextFollowUpDate.HasValue);
-        if (!string.IsNullOrWhiteSpace(f.SearchText)) { var s = f.SearchText.Trim(); q = q.Where(o => (o.ClientName != null && o.ClientName.Contains(s)) || (o.Phone1 != null && o.Phone1.Contains(s)) || (o.InterestedProduct != null && o.InterestedProduct.Contains(s)) || (o.EmployeeName != null && o.EmployeeName.Contains(s))); }
+        if (!string.IsNullOrWhiteSpace(f.SearchText)) { var s = f.SearchText.Trim(); q = q.Where(StringExtensions.NormalizedContains<VwSalesOpportunity>(x => x.ClientName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<VwSalesOpportunity>(x => x.Phone1, s.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<VwSalesOpportunity>(x => x.InterestedProduct, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<VwSalesOpportunity>(x => x.EmployeeName, StringExtensions.SearchLikePattern(s)))); }
         return q;
     }
     private static IQueryable<SalesOpportunity> ApplyOppFilters(IQueryable<SalesOpportunity> q, OpportunityFilterDto f)
@@ -1125,10 +1128,9 @@ if (f.DateTo.HasValue)
         var candidates = await _db.Parties
             .AsNoTracking()
             .Where(p => p.IsActive == true && (canSeeB2B || !p.IsB2B))
-            .Where(p =>
-                (p.PartyName != null && p.PartyName.Contains(search)) ||
-                (p.Phone != null && p.Phone.Contains(search)) ||
-                (p.Phone2 != null && p.Phone2.Contains(search)))
+            .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(search))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, search.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, search.PhoneDigits())))
             .OrderBy(p => p.PartyName)
             .Take(30)
             .Select(p => new PartySearchDto
@@ -1180,9 +1182,7 @@ if (f.DateTo.HasValue)
 
         return await _db.Parties
             .AsNoTracking()
-            .AnyAsync(p =>
-                (p.Phone != null && p.Phone.Contains(digits)) ||
-                (p.Phone2 != null && p.Phone2.Contains(digits)));
+            .AnyAsync(StringExtensions.PhoneContains<Party>(x => x.Phone, digits.PhoneDigits()).Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, digits.PhoneDigits())));
     }
 
     public async Task<(bool Success, string Message, int OpportunityId)> SaveWorkflowAsync(

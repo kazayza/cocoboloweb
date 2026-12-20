@@ -75,10 +75,11 @@ public class B2BPortalUserService : IB2BPortalUserService
         if (!string.IsNullOrWhiteSpace(searchText))
         {
             var s = searchText.Trim();
-            query = query.Where(x =>
-                (x.PartyName != null && x.PartyName.Contains(s)) ||
-                (x.Phone != null && x.Phone.Contains(s)) ||
-                (x.Phone2 != null && x.Phone2.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.Phone, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, s.PhoneDigits()))
+                    .Or(StringExtensions.NormalizedContains<Party>(x => x.Phone2, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, s.PhoneDigits())));
         }
 
         return await query

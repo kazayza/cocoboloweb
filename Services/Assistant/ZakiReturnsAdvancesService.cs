@@ -173,7 +173,7 @@ public class ZakiReturnsAdvancesService
         var unappliedOnly = ReadBool(args, "unapplied_only", false);
 
         var parties = await db.Parties.AsNoTracking()
-            .Where(p => p.PartyName.Contains(search))
+            .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(search)))
             .OrderBy(p => p.PartyName)
             .Take(3)
             .Select(p => new { p.PartyId, p.PartyName })

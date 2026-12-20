@@ -109,11 +109,11 @@ public class StockService : IStockService
         if (!string.IsNullOrWhiteSpace(searchText))
         {
             var s = searchText.Trim();
-            query = query.Where(x =>
-                x.ProductId.ToString().Contains(s) ||
-                x.ProductName.Contains(s) ||
-                (x.ProductDescription != null && x.ProductDescription.Contains(s)) ||
-                (x.CustomerName != null && x.CustomerName.Contains(s)));
+            var sNormalized = s.NormalizeForSearch();
+            query = query.Where(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.ProductName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.ProductDescription, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.CustomerName, StringExtensions.SearchLikePattern(s)))
+                .Or(x => x.ProductId.ToString().Contains(sNormalized)));
         }
 
         return await query
@@ -149,11 +149,11 @@ public class StockService : IStockService
         if (!string.IsNullOrWhiteSpace(searchText))
         {
             var s = searchText.Trim();
-            query = query.Where(x =>
-                x.ProductId.ToString().Contains(s) ||
-                x.ProductName.Contains(s) ||
-                (x.ProductDescription != null && x.ProductDescription.Contains(s)) ||
-                (x.CustomerName != null && x.CustomerName.Contains(s)));
+            var sNormalized = s.NormalizeForSearch();
+            query = query.Where(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.ProductName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.ProductDescription, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockProductLookupDto>(x => x.CustomerName, StringExtensions.SearchLikePattern(s)))
+                .Or(x => x.ProductId.ToString().Contains(sNormalized)));
         }
 
         return await query
@@ -516,14 +516,14 @@ public class StockService : IStockService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(t =>
-                t.Product.ProductName.Contains(s)
-                || t.ProductId.ToString().Contains(s)
-                || (t.Warehouse.WarehouseName != null && t.Warehouse.WarehouseName.Contains(s))
-                || (t.Warehouse.Branch != null && t.Warehouse.Branch.BranchNameAr.Contains(s))
-                || (t.Notes != null && t.Notes.Contains(s))
-                || (t.CreatedBy != null && t.CreatedBy.Contains(s))
-                || (t.ReferenceType != null && t.ReferenceType.Contains(s)));
+            var sNormalized = s.NormalizeForSearch();
+            query = query.Where(StringExtensions.NormalizedContains<StockTransaction>(x => x.Product.ProductName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<StockTransaction>(x => x.Warehouse.WarehouseName, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockTransaction>(x => x.Warehouse.Branch.BranchNameAr, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockTransaction>(x => x.Notes, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockTransaction>(x => x.CreatedBy, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<StockTransaction>(x => x.ReferenceType, StringExtensions.SearchLikePattern(s)))
+                .Or(t => t.ProductId.ToString().Contains(sNormalized)));
         }
 
         return await query

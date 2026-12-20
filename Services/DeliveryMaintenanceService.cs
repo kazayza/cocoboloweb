@@ -226,9 +226,9 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             {
                 var s = search.Trim();
                 dtos = dtos.Where(d =>
-                    (d.TransactionRef ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                    || (d.PartyName ?? "").Contains(s, StringComparison.OrdinalIgnoreCase)
-                    || d.ProductName.Contains(s, StringComparison.OrdinalIgnoreCase)
+                    (d.TransactionRef ?? "").ContainsArabic(s)
+                    || (d.PartyName ?? "").ContainsArabic(s)
+                    || d.ProductName.ContainsArabic(s)
                     || d.TransactionId.ToString() == s).ToList();
             }
 
@@ -624,11 +624,11 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         using var db = await _factory.CreateDbContextAsync();
         // عملاء لهم فاتورة بيع واحدة على الأقل — البحث بالاسم أو الهاتفين
         var rows = await db.Parties.AsNoTracking()
-            .Where(p => (p.PartyName.Contains(term)
-                         || (p.Phone != null && p.Phone.Contains(term))
-                         || (p.Phone2 != null && p.Phone2.Contains(term)))
-                        && db.Transactions.Any(t => t.PartyId == p.PartyId
+            .Where(p => db.Transactions.Any(t => t.PartyId == p.PartyId
                                                     && t.TransactionType == TransactionTypes.Sale))
+            .Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, term.PhoneDigits())))
             .OrderBy(p => p.PartyName)
             .Take(20)
             .Select(p => new MaintenanceClientOptionDto

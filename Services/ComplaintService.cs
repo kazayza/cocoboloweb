@@ -111,10 +111,9 @@ public class ComplaintService : IComplaintService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(c =>
-                c.Subject.Contains(s) ||
-                (c.ClientName != null && c.ClientName.Contains(s)) ||
-                (c.ClientPhone != null && c.ClientPhone.Contains(s)));
+            query = query.Where(StringExtensions.NormalizedContains<VwComplaintsList>(x => x.Subject, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<VwComplaintsList>(x => x.ClientName, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<VwComplaintsList>(x => x.ClientPhone, s.PhoneDigits())));
         }
 
         var total = await query.CountAsync();
@@ -893,7 +892,8 @@ public class ComplaintService : IComplaintService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim();
-            q = q.Where(p => p.PartyName.Contains(s) || (p.Phone != null && p.Phone.Contains(s)));
+            q = q.Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, s.PhoneDigits())));
         }
         return await q.OrderBy(p => p.PartyName).Take(max)
             .Select(p => new PartyLookupItemDto

@@ -127,7 +127,8 @@ public class MaterialService : IMaterialService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim();
-            query = query.Where(m => m.Code.Contains(s) || m.Name.Contains(s));
+            query = query.Where(StringExtensions.NormalizedContains<Material>(x => x.Code, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Material>(x => x.Name, StringExtensions.SearchLikePattern(s))));
         }
 
         return await query

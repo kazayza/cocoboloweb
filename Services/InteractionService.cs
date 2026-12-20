@@ -102,18 +102,12 @@ public class InteractionService : IInteractionService
         {
             // بحث حر جزئي: الاسم أو الهاتف أو محتوى التواصل، مع توحيد صور الحروف العربية
             // (أ/إ/آ→ا، ة→ه، ى→ي) والأرقام العربية، فيطابق «احمد» اسم «أحمد».
-            var term = NormalizeArabicText(filter.SearchText.Trim());
-            var digits = NormalizePhoneDigits(filter.SearchText);
-            var hasDigits = digits.Length >= 3;
-            query = query.Where(i =>
-                (i.ClientName != null && i.ClientName.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
-                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
-                (i.Summary != null && i.Summary.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
-                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
-                (i.Notes != null && i.Notes.Replace("أ", "ا").Replace("إ", "ا").Replace("آ", "ا")
-                    .Replace("ة", "ه").Replace("ى", "ي").Contains(term)) ||
-                (hasDigits && i.Phone != null && i.Phone.Replace(" ", "").Replace("-", "").Contains(digits)) ||
-                (hasDigits && i.AllPhones != null && i.AllPhones.Replace(" ", "").Replace("-", "").Contains(digits)));
+            var term = filter.SearchText.Trim();
+            query = query.Where(StringExtensions.NormalizedContains<VwCustomerInteraction>(x => x.ClientName, StringExtensions.SearchLikePattern(term))
+                    .Or(StringExtensions.NormalizedContains<VwCustomerInteraction>(x => x.Summary, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.NormalizedContains<VwCustomerInteraction>(x => x.Notes, StringExtensions.SearchLikePattern(term)))
+                    .Or(StringExtensions.PhoneContains<VwCustomerInteraction>(x => x.Phone, term.PhoneDigits()))
+                    .Or(StringExtensions.PhoneContains<VwCustomerInteraction>(x => x.AllPhones, term.PhoneDigits())));
         }
 
         return query;

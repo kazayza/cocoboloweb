@@ -121,9 +121,9 @@ public class PasswordService : IPasswordService
         if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim();
-            q = q.Where(u => u.Username.Contains(s)
-                          || u.FullName.Contains(s)
-                          || (u.Email != null && u.Email.Contains(s)));
+            q = q.Where(StringExtensions.NormalizedContains<User>(x => x.Username, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<User>(x => x.FullName, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<User>(x => x.Email, StringExtensions.SearchLikePattern(s))));
         }
 
         return await q.OrderBy(u => u.FullName).Take(max)

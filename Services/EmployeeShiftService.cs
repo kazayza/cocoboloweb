@@ -57,11 +57,13 @@ public class EmployeeShiftService : IEmployeeShiftService
 {
     var s = filter.SearchText.Trim();
     
+    var sNormalized = s.NormalizeForSearch();
     var matchingEmployeeIds = await db.Employees.AsNoTracking()
-        .Where(e => e.FullName.Contains(s)
-            || (e.Department != null && e.Department.Contains(s))
-            || (e.NationalId != null && e.NationalId.Contains(s))
-            || (e.BioEmployeeId.HasValue && e.BioEmployeeId.ToString().Contains(s)))
+        .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, s.PhoneDigits()))
+            .Or(e => e.BioEmployeeId.HasValue && e.BioEmployeeId.ToString().Contains(sNormalized)))
         .Select(e => e.EmployeeId)
         .ToListAsync();
 
@@ -173,10 +175,11 @@ public class EmployeeShiftService : IEmployeeShiftService
 
         var s = search.Trim();
         return await db.Employees.AsNoTracking()
-            .Where(e => e.Status == "نشط"
-                && (e.FullName.ContainsArabic(s)
-                    || (e.Department != null && e.Department.ContainsArabic(s))
-                    || (e.NationalId != null && e.NationalId.Contains(s))))
+            .Where(e => e.Status == "نشط")
+            .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(s))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(s)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, s.PhoneDigits())))
             .OrderBy(e => e.FullName)
             .Take(20)
             .Select(e => new ShiftEmployeeLookupDto

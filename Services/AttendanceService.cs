@@ -57,10 +57,10 @@ public class AttendanceService : IAttendanceService
             if (!string.IsNullOrWhiteSpace(filter.SearchText))
             {
                 var searchText = filter.SearchText.Trim();
-                employeesQuery = employeesQuery.Where(e =>
-                    e.FullName.Contains(searchText) ||
-                    (e.Department != null && e.Department.Contains(searchText)) ||
-                    (e.NationalId != null && e.NationalId.Contains(searchText)));
+                employeesQuery = employeesQuery.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(searchText)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, searchText.PhoneDigits())));
             }
 
             if (!string.IsNullOrWhiteSpace(filter.Department))
@@ -870,9 +870,9 @@ public class AttendanceService : IAttendanceService
             var searchText = filter.SearchText.Trim();
             
             var matchingCodes = await _db.Employees.AsNoTracking()
-                .Where(e => e.BioEmployeeId.HasValue &&
-                           (e.FullName.Contains(searchText) ||
-                            (e.Department != null && e.Department.Contains(searchText))))
+                .Where(e => e.BioEmployeeId.HasValue)
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText))))
                 .Select(e => e.BioEmployeeId!.Value)
                 .ToListAsync();
 
@@ -2060,10 +2060,10 @@ public class AttendanceService : IAttendanceService
             if (!string.IsNullOrWhiteSpace(filter.SearchText))
             {
                 var searchText = filter.SearchText.Trim();
-                employeesQuery = employeesQuery.Where(e =>
-                    e.FullName.Contains(searchText) ||
-                    (e.Department != null && e.Department.Contains(searchText)) ||
-                    (e.NationalId != null && e.NationalId.Contains(searchText)));
+                employeesQuery = employeesQuery.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText)))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(searchText)))
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, searchText.PhoneDigits())));
             }
 
             if (!string.IsNullOrWhiteSpace(filter.Department))
