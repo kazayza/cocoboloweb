@@ -54,6 +54,7 @@ public interface IDeliveryMaintenanceService
     Task<(bool Success, string Message)> DeleteCostLineAsync(int costLineId, string userName);
     Task<(bool Success, string Message)> SetQuoteAsync(int maintenanceId, decimal amount, string userName);
     Task<(bool Success, string Message)> DecideQuoteAsync(int maintenanceId, bool approved, string userName);
+    Task<(bool Success, string Message)> LinkExistingPaidInvoiceAsync(int maintenanceId, string userName);
     Task<(bool Success, string Message)> DecidePenaltyAsync(
         int maintenanceId, bool waive, decimal? amount, string? reason, string userName);
     Task<(bool Success, string Message)> CloseOrderAsync(

@@ -203,9 +203,9 @@ else
                             @foreach (var row in deptRows)
                             {
                                 var state = StateOf(row);
-                                <tr class="dp-row" @onclick="() => OpenPlan(row.OrderId)">
+                                <tr class="dp-row" @onclick="() => OpenPlan(row)">
                                     <td class="dp-customer"><strong>@row.CustomerName</strong><small>مسؤول المرحلة: @(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</small></td>
-                                    <td class="dp-order">@row.OrderId</td>
+                                    <td class="dp-order">@row.Number</td>
                                     <td class="dp-summary">@row.ProductsSummary<small class="dp-dates">@DurationText(row)</small>@foreach (var sub in row.SubStages) { <small class="dp-dates">↳ فرعية @sub.Name: @sub.Start.ToString("yyyy/MM/dd") ← @sub.End.ToString("yyyy/MM/dd")</small> }</td>
                                     @if (!row.PlannedStart.HasValue || !row.PlannedEnd.HasValue)
                                     {
@@ -291,7 +291,7 @@ else
                             <span class="sf-progress-text">أُنجز @group.Done من @group.Total مراحل</span>
                             <span class="sf-progress"><i style="width:@(group.Percent)%"></i></span>
                             <b>@group.Percent%</b>
-                            <button type="button" class="sf-open" @onclick="() => OpenPlan(group.OrderId)">فتح الخطة</button>
+                            <button type="button" class="sf-open" @onclick="() => OpenPlan(group.Rows[0])">فتح الخطة</button>
                         </div>
                     </div>
                     <div class="sf-row sf-row-head" aria-hidden="true">
@@ -301,8 +301,8 @@ else
                     {
                         <div class="sf-row">
                             <span class="sf-stage"><i>@StageNumber(row)</i><strong>@row.StageName</strong></span>
-                            <span>@(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</span>
-                            <span>@(string.IsNullOrWhiteSpace(row.QualityUserName) ? "غير معيّن" : row.QualityUserName)</span>
+                            <span><small>مسؤول المرحلة: </small>@(string.IsNullOrWhiteSpace(row.WorkerName) ? "غير معيّن" : row.WorkerName)</span>
+                            <span><small>مسؤول الجودة: </small>@if (string.IsNullOrWhiteSpace(row.QualityUserName)) { <em class="chip late">غير مُسند</em> } else { @row.QualityUserName }</span>
                             <span class="sf-dates">
                                 @PlannedText(row)
                                 <small>@ActualText(row)</small>
@@ -320,6 +320,10 @@ else
                                 else if (row.WaitingManagers)
                                 {
                                     <em class="chip managers">بانتظار المديرين</em>
+                                }
+                                else if (row.RunningUnrecorded)
+                                {
+                                    <em class="chip running">جارية حسب الخطة — لم يُسجَّل بدؤها</em>
                                 }
                                 else if (row.IsRunning)
                                 {
@@ -363,7 +367,7 @@ else
                                 {
                                     <button type="button" class="sf-btn danger" disabled="@_saving" @onclick="() => OpenReturn(row.StageId)">طلب تعديل</button>
                                 }
-                                <button type="button" class="sf-btn ghost" @onclick="() => OpenPlan(row.OrderId)">فتح الخطة</button>
+                                <button type="button" class="sf-btn ghost" @onclick="() => OpenPlan(row)">فتح الخطة</button>
                             </span>
                         </div>
                         @if (!string.IsNullOrWhiteSpace(row.LastReturnReason))
@@ -664,7 +668,7 @@ else
     private sealed class OrderGroup
     {
         public int OrderId { get; set; }
-        public string Number => $"EXE-{OrderId:D5}";
+        public string Number { get; set; } = "";
         public string CustomerName { get; set; } = "";
         public DateTime DueDate { get; set; }
         public List<StageFollowRow> Rows { get; set; } = new();
@@ -688,7 +692,8 @@ else
         if (term.Length > 0)
             rows = rows.Where(row => row.CustomerName.ContainsArabic(term)
                 || row.Number.ContainsArabic(term)
-                || row.OrderId.ToString().ContainsArabic(term));
+                || row.OrderId.ToString().ContainsArabic(term)
+                || row.ProductsSummary.ContainsArabic(term));
         return rows;
     }
 
@@ -703,6 +708,7 @@ else
                 {
                     OrderId = g.Key,
                     CustomerName = g.First().CustomerName,
+                    Number = g.First().Number,
                     DueDate = g.First().DueDate,
                     Rows = g.OrderBy(row => row.SortOrder).ThenBy(row => row.StageId).ToList(),
                     Total = all.Count,
@@ -778,9 +784,10 @@ else
         {
             row.QualityStatus == "Approved" ? "الجودة تم" : "الجودة معلّقة",
             row.ProductionApprovedAt.HasValue ? "الإنتاج تم" : "الإنتاج معلّق",
-            row.FactoryApprovedAt.HasValue ? "المصنع تم" : "المصنع معلّق",
-            row.ExecutionApprovedAt.HasValue ? "التنفيذ تم" : "التنفيذ معلّق"
+            row.FactoryApprovedAt.HasValue ? "المصنع تم" : "المصنع معلّق"
         };
+        if (!row.IsMaintenance)
+            parts.Add(row.ExecutionApprovedAt.HasValue ? "التنفيذ تم" : "التنفيذ معلّق");
         return string.Join(" · ", parts);
     }
 
@@ -788,7 +795,7 @@ else
     private bool CanSubstitute(StageFollowRow row) => row.WaitingQuality && (_factoryManager || _officer);
     private bool CanApproveProduction(StageFollowRow row) => row.WaitingManagers && row.ProductionApprovedAt == null && _productionManager;
     private bool CanApproveFactory(StageFollowRow row) => row.WaitingManagers && row.FactoryApprovedAt == null && _factoryManager;
-    private bool CanApproveExecution(StageFollowRow row) => row.Status == "Done" && row.ExecutionApprovedAt == null && _executionSeatParties.Contains(row.PartyId);
+    private bool CanApproveExecution(StageFollowRow row) => !row.IsMaintenance && row.Status == "Done" && row.ExecutionApprovedAt == null && _executionSeatParties.Contains(row.PartyId);
     private bool CanReject(StageFollowRow row) =>
         _returnsReady && ((row.WaitingQuality && (row.QualityUserId == _userId || _factoryManager))
             || (row.WaitingManagers && (_factoryManager || _productionManager)));
@@ -805,7 +812,8 @@ else
         row.IsLate ? "late"
         : row.IsRunning ? "running"
         : row.Status == "Done" && row.QualityStatus == "Approved"
-            && row.ProductionApprovedAt.HasValue && row.FactoryApprovedAt.HasValue && row.ExecutionApprovedAt.HasValue ? "done"
+            && row.ProductionApprovedAt.HasValue && row.FactoryApprovedAt.HasValue
+            && (row.IsMaintenance || row.ExecutionApprovedAt.HasValue) ? "done"
         : row.Status == "Done" ? "waiting"
         : "upcoming";
 
@@ -827,7 +835,8 @@ else
             .Where(row => term.Length == 0
                 || row.CustomerName.ContainsArabic(term)
                 || row.Number.ContainsArabic(term)
-                || row.OrderId.ToString().ContainsArabic(term))
+                || row.OrderId.ToString().ContainsArabic(term)
+                || row.ProductsSummary.ContainsArabic(term))
             .Where(row => !row.PlannedStart.HasValue || !row.PlannedEnd.HasValue
                 || (row.PlannedStart.Value.Date <= _to.Date && row.PlannedEnd.Value.Date >= _from.Date))
             .OrderBy(row => _deptSort == "late" ? -row.LateDays : 0)
@@ -915,6 +924,7 @@ else
         {
             CustomerName = row.CustomerName,
             OrderId = row.OrderId,
+            OrderNumber = row.Number,
             Summary = row.ProductsSummary,
             Responsible = row.WorkerName,
             Start = row.PlannedStart,
@@ -973,7 +983,9 @@ else
 
     private async Task PrintDept() => await JS.InvokeVoidAsync("window.print");
 
-    private void OpenPlan(int orderId) => Navigation.NavigateTo($"/factory/production-plans/{orderId}");
+    private void OpenPlan(StageFollowRow row) => Navigation.NavigateTo(row.IsMaintenance
+        ? $"/factory/maintenance-plans/{row.PlanId}"
+        : $"/factory/production-plans/{row.OrderId}");
 
     private void OpenReturn(int stageId)
     {

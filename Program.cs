@@ -194,7 +194,8 @@ builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه 
 builder.Services.AddScoped<ExecutionSampleService>();
 builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
-builder.Services.AddScoped<FactoryReportsService>(); // 📊 مركز تقارير المصنع
+builder.Services.AddScoped<FactoryReportsService>();
+builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع
 builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
 builder.Services.AddHostedService<ProductionStageClockService>();
 builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام

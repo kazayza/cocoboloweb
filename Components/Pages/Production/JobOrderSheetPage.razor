@@ -1,6 +1,7 @@
 @page "/production/job-order-sheet"
 @using Microsoft.EntityFrameworkCore
 @using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
 @using Cocobolo.JobOrderSheet
 @inject IDbContextFactory<db24804Context> DbFactory
@@ -29,7 +30,7 @@ else if (_denied)
 {
     <div class="jos-empty">
         <MudAlert Severity="Severity.Error" Variant="Variant.Filled">
-            طباعة أمر التشغيل لطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
+            ورقة الجوب أوردر لأصحاب صلاحيتها وطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
         </MudAlert>
     </div>
 }
@@ -59,6 +60,7 @@ else
                 <button type="button" class="jos-btn" @onclick="SaveEpub">حفظ كتاب إلكتروني EPUB</button>
                 <button type="button" class="jos-btn" @onclick="() => _classicRail = !_classicRail">@(_classicRail ? "عرض الكتاب" : "القائمة الكاملة")</button>
                 <button type="button" class="jos-btn" @onclick="EditSelection">تعديل الاختيار</button>
+                <button type="button" class="jos-btn" @onclick="OpenPicker">اختيار فاتورة أخرى</button>
             </div>
         </div>
 
@@ -167,6 +169,45 @@ else
     </div>
 }
 
+@if (_pickerOpen)
+{
+    <div class="jos-modal-back no-print" @onclick="() => _pickerOpen = false">
+        <div class="jos-modal" @onclick:stopPropagation="true">
+            <div class="jos-modal-head">
+                <strong>اختيار الفاتورة</strong>
+                <span>ابحث برقم الفاتورة أو اسم العميل، ثم اخترها لعرض ورقة الجوب أوردر وطباعتها.</span>
+            </div>
+            <input class="jos-picker-search" placeholder="ابحث برقم الفاتورة أو اسم العميل"
+                   @bind="_pickerSearch" @bind:event="oninput" />
+            @if (_pickerLoading)
+            {
+                <div style="display:flex;justify-content:center;padding:2rem;">
+                    <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                </div>
+            }
+            else if (!FilteredPickerInvoices.Any())
+            {
+                <p class="jos-modal-empty">لا توجد فواتير مطابقة.</p>
+            }
+            else
+            {
+                <div class="jos-edit-list jos-picker-list">
+                    @foreach (var invoice in FilteredPickerInvoices)
+                    {
+                        <button type="button" class="jos-picker-row" @onclick="() => PickInvoice(invoice)">
+                            <span class="nm">@invoice.PartyName</span>
+                            <span class="qt">@invoice.ReferenceNumber · @invoice.TransactionDate.ToString("yyyy/MM/dd")</span>
+                        </button>
+                    }
+                </div>
+            }
+            <div class="jos-modal-actions">
+                <button type="button" class="jos-btn" @onclick="() => _pickerOpen = false">إلغاء</button>
+            </div>
+        </div>
+    </div>
+}
+
 <style>
     .jos-wrap { background: #EDE7D9; min-height: 100%; padding: 0 0 2rem; }
     .jos-toolbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; background: #fff; border-bottom: 3px solid #D4AF37; padding: .7rem 1rem; box-shadow: 0 2px 10px rgba(10,22,40,.06); }
@@ -207,6 +248,12 @@ else
     .jos-edit-row .qt { font-size: .8rem; color: #6B7A90; white-space: nowrap; }
     .jos-modal-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
     .jos-modal-actions .jos-btn:disabled { opacity: .45; cursor: not-allowed; }
+    .jos-picker-search { width: 100%; border: 1px solid #D9E0EB; border-radius: 10px; padding: .65rem .8rem; font-family: inherit; margin-bottom: .8rem; }
+    .jos-picker-list { max-height: 52vh; overflow: auto; }
+    .jos-picker-row { display: flex; align-items: center; gap: .6rem; width: 100%; text-align: start; border: 1px solid #E4E9F2; background: #fff; border-radius: 10px; padding: .65rem .8rem; cursor: pointer; color: #0A1628; font-family: inherit; }
+    .jos-picker-row:hover { border-color: #D4AF37; }
+    .jos-picker-row .nm { flex: 1; font-weight: 800; }
+    .jos-picker-row .qt { font-size: .8rem; color: #6B7A90; white-space: nowrap; }
     .jos-print-only { display: none; }
 
     @@media print {
@@ -238,6 +285,26 @@ else
     private bool _editOpen;
     private bool _editLoading;
     private List<EditProduct> _editProducts = new();
+    private bool _pickerOpen;
+    private bool _pickerLoading;
+    private string _pickerSearch = "";
+    private List<PickerInvoice> _pickerInvoices = new();
+
+    private sealed class PickerInvoice
+    {
+        public int TransactionId;
+        public int PartyId;
+        public string ReferenceNumber = "";
+        public string PartyName = "";
+        public DateTime TransactionDate;
+    }
+
+    private IEnumerable<PickerInvoice> FilteredPickerInvoices =>
+        string.IsNullOrWhiteSpace(_pickerSearch)
+            ? _pickerInvoices
+            : _pickerInvoices.Where(x =>
+                x.ReferenceNumber.ContainsArabic(_pickerSearch.Trim())
+                || x.PartyName.ContainsArabic(_pickerSearch.Trim()));
 
     private sealed class EditProduct
     {
@@ -325,7 +392,12 @@ else
             _resolvedPartyId = partyId;
 
             var auth = await AuthProvider.GetAuthenticationStateAsync();
-            _denied = !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId);
+            // بلا فاتورة ولا عميل بعد: صاحب صلاحية الورقة (أو دورها) يدخل لاختيار
+            // الفاتورة من داخل الصفحة نفسها، وموظف المبيعات يختار من فواتيره فقط.
+            _denied = InvoiceId is not > 0 && partyId <= 0
+                ? !JobOrderSheetAccess.HasSheetRole(auth.User)
+                    && !auth.User.IsInRole(SystemRoles.Sales)
+                : !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId);
             if (_denied)
             {
                 _model = null;
@@ -589,8 +661,9 @@ else
     {
         if (InvoiceId is not int invoiceId || invoiceId <= 0)
         {
-            var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
-            Navigation.NavigateTo(party > 0 ? $"/production/job-orders?print=1&party={party}" : "/production/job-orders?print=1");
+            // اختيار الفاتورة داخل الورقة نفسها: صلاحية الورقة وحدها تكفي،
+            // ولا حاجة لصلاحية قائمة أوامر التشغيل.
+            await OpenPicker();
             return;
         }
         _editOpen = true;
@@ -641,6 +714,69 @@ else
         var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
         Navigation.NavigateTo(
             $"/production/job-order-sheet?invoice={invoiceId}&products={string.Join(",", chosen)}&party={party}",
+            forceLoad: false);
+    }
+    private async Task OpenPicker()
+    {
+        _pickerOpen = true;
+        _pickerLoading = true;
+        _pickerSearch = "";
+        try
+        {
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            var user = auth.User;
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
+
+            var hasSheetRole = JobOrderSheetAccess.HasSheetRole(user);
+            int? ownEmployeeId = null;
+            var ownUsername = user.Identity?.Name ?? "";
+            if (!hasSheetRole)
+            {
+                // موظف المبيعات بلا صلاحية ورقة: فواتيره هو فقط، كما في بوابة الطباعة.
+                ownEmployeeId = await db.Users.AsNoTracking()
+                    .Where(u => u.Username == ownUsername)
+                    .Select(u => u.EmployeeId)
+                    .FirstOrDefaultAsync();
+            }
+
+            _pickerInvoices = await db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionType == TransactionTypes.Sale
+                    && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                    && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+                    && (party <= 0 || t.PartyId == party)
+                    && (hasSheetRole
+                        || (ownEmployeeId != null && t.EmpId == ownEmployeeId)
+                        || t.CreatedBy == ownUsername))
+                .OrderByDescending(t => t.TransactionDate)
+                .Take(500)
+                .Select(t => new PickerInvoice
+                {
+                    TransactionId = t.TransactionId,
+                    PartyId = t.PartyId,
+                    ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
+                    PartyName = db.Parties.Where(x => x.PartyId == t.PartyId)
+                        .Select(x => x.PartyName).FirstOrDefault() ?? "",
+                    TransactionDate = t.TransactionDate
+                })
+                .ToListAsync();
+        }
+        catch
+        {
+            Snackbar.Add("تعذر تحميل الفواتير.", Severity.Error);
+            _pickerOpen = false;
+        }
+        finally
+        {
+            _pickerLoading = false;
+        }
+    }
+
+    private void PickInvoice(PickerInvoice invoice)
+    {
+        _pickerOpen = false;
+        Navigation.NavigateTo(
+            $"/production/job-order-sheet?invoice={invoice.TransactionId}&party={invoice.PartyId}",
             forceLoad: false);
     }
 }

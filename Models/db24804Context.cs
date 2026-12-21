@@ -1254,6 +1254,9 @@ modelBuilder.Entity<PartyContact>(entity =>
             entity.Property(e => e.PayrollRunId)
                 .HasColumnName("PayrollRunID");
 
+            entity.Property(e => e.BranchId)
+                .HasColumnName("BranchID");
+
             // ── العلاقات ─────────────────────────────────────
             entity.HasOne(d => d.CashboxTransaction)
                 .WithMany(p => p.Payrolls)
@@ -1325,6 +1328,9 @@ modelBuilder.Entity<PartyContact>(entity =>
 
     entity.Property(e => e.CashBoxId)
         .HasColumnName("CashBoxID");
+
+    entity.Property(e => e.BranchId)
+        .HasColumnName("BranchID");
 
             entity.Property(e => e.PayrollMonth)
                 .HasMaxLength(7)

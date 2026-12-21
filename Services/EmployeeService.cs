@@ -5,6 +5,7 @@ using System.Security.Claims;
 using System.Threading.Tasks;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
@@ -16,18 +17,37 @@ namespace COCOBOLOERPNEW.Services
         private readonly IAuditService _audit;
         private readonly NotificationService _notify;
         private readonly IHttpContextAccessor _http;
+        private readonly AuthenticationStateProvider _authProvider;
 
         public EmployeeService(
             db24804Context db,
             IAuditService audit,
             NotificationService notify,
-            IHttpContextAccessor http)
+            IHttpContextAccessor http,
+            AuthenticationStateProvider authProvider)
         {
             _db = db;
             _audit = audit;
             _notify = notify;
             _http = http;
+            _authProvider = authProvider;
         }
+
+        // نفس مصدر الصفحة أولًا (حالة المصادقة) حتى لا تنكسر الصلاحية
+        // بعد تحديث الصفحة، وHttpContext احتياطًا.
+        private async Task<ClaimsPrincipal?> CurrentUserAsync()
+        {
+            try
+            {
+                var state = await _authProvider.GetAuthenticationStateAsync();
+                if (state.User?.Identity?.IsAuthenticated == true) return state.User;
+            }
+            catch { }
+            return _http.HttpContext?.User;
+        }
+
+        private async Task<bool> CanViewBasicSalaryAsync()
+            => AppAuthorization.CanViewEmployeeBasicSalary(await CurrentUserAsync());
 
         // ⛔ F-09 (دفاع في العمق): كتابات الموظفين — داخلي + Admin أو صلاحية
         // الوحدة بنفس إملاء الصفحات القائم حرفيًا (العائلتان مختلفتان في المصدر):
@@ -39,7 +59,10 @@ namespace COCOBOLOERPNEW.Services
         private bool CanMutateEmployees(string claim) => AppAuthorization.HasClaim(CurrentUser, claim);
         private const string EmployeeDeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على بيانات الموظفين.";
 
-        public async Task<PagedResult<EmployeeListDto>> GetEmployeesAsync(EmployeeFilterDto filter)
+        // بناء استعلام الفلتر في مكان واحد: القائمة والإحصائيات يستخدمانه
+        // نفسه فلا يفترقان أبدًا. includeStatus=false لكروت الحالات:
+        // تحترم البحث والقسم والفرع والنوع وتتجاهل فلتر الحالة وحده.
+        private IQueryable<Employee> ApplyEmployeeFilter(EmployeeFilterDto filter, bool includeStatus = true)
         {
             var query = _db.Employees.AsQueryable();
 
@@ -68,7 +91,7 @@ namespace COCOBOLOERPNEW.Services
             }
 
             // فلتر الحالة
-            if (!string.IsNullOrWhiteSpace(filter.Status))
+            if (includeStatus && !string.IsNullOrWhiteSpace(filter.Status))
             {
                 query = query.Where(e => e.Status == filter.Status);
             }
@@ -78,6 +101,13 @@ namespace COCOBOLOERPNEW.Services
             {
                 query = query.Where(e => e.Gender == filter.Gender);
             }
+
+            return query;
+        }
+
+        public async Task<PagedResult<EmployeeListDto>> GetEmployeesAsync(EmployeeFilterDto filter)
+        {
+            var query = ApplyEmployeeFilter(filter);
 
             var totalCount = await query.CountAsync();
 
@@ -106,6 +136,9 @@ namespace COCOBOLOERPNEW.Services
                     BranchId = e.BranchId
                 })
                 .ToListAsync();
+
+            if (!await CanViewBasicSalaryAsync())
+                foreach (var item in items) item.CurrentSalaryBase = null;
 
             // ⭐ ملء اسم الفرع عبر قاموس (نمط batch لتحاشي JOIN على كل صف)
             if (items.Any(x => x.BranchId.HasValue))
@@ -140,7 +173,13 @@ namespace COCOBOLOERPNEW.Services
 
             if (employee == null) return null;
 
-            var salaryHistory = employee.SalaryHistories
+            // فصل ملف الموظف عن المرتبات: الراتب الحالي وسجله لمن معه
+            // صلاحية الراتب الأساسي أو رؤية المرتبات فقط، حجبًا خادميًا.
+            var currentUser = await CurrentUserAsync();
+            var canSalary = AppAuthorization.CanViewEmployeeBasicSalary(currentUser)
+                            || AppAuthorization.CanViewPayroll(currentUser);
+
+            var salaryHistory = !canSalary ? new List<SalaryHistoryDto>() : employee.SalaryHistories
                 .OrderByDescending(s => s.ChangeDate)
                 .Select(s => new SalaryHistoryDto
                 {
@@ -177,7 +216,7 @@ namespace COCOBOLOERPNEW.Services
                 EndDate = employee.EndDate,
                 BioEmployeeId = employee.BioEmployeeId,
                 IsPermanentlyExempt = employee.IsPermanentlyExempt,
-                CurrentSalaryBase = employee.CurrentSalaryBase,
+                CurrentSalaryBase = canSalary ? employee.CurrentSalaryBase : null,
                 Status = employee.Status,
                 Notes = employee.Notes,
                 CreatedBy = employee.CreatedBy,
@@ -185,7 +224,7 @@ namespace COCOBOLOERPNEW.Services
                 SalaryHistory = salaryHistory,
                 Stats = new EmployeeStatsDto
                 {
-                    TotalSalaries = employee.CurrentSalaryBase ?? 0
+                    TotalSalaries = canSalary ? employee.CurrentSalaryBase ?? 0 : 0
                 }
             };
         }
@@ -194,6 +233,7 @@ namespace COCOBOLOERPNEW.Services
         {
             var employee = await _db.Employees.FindAsync(employeeId);
             if (employee == null) return null;
+            var canSalary = await CanViewBasicSalaryAsync();
 
             return new EmployeeFormDto
             {
@@ -214,11 +254,11 @@ namespace COCOBOLOERPNEW.Services
                 EndDate = employee.EndDate,
                 BioEmployeeId = employee.BioEmployeeId,
                 IsPermanentlyExempt = employee.IsPermanentlyExempt,
-                CurrentSalaryBase = employee.CurrentSalaryBase,
+                CurrentSalaryBase = canSalary ? employee.CurrentSalaryBase : null,
                 Status = employee.Status,
                 Notes = employee.Notes,
                 CreatedBy = employee.CreatedBy,
-                OldSalary = employee.CurrentSalaryBase,
+                OldSalary = canSalary ? employee.CurrentSalaryBase : null,
                 BranchId = employee.BranchId,
                 DirectManagerId = employee.DirectManagerId
             };
@@ -228,6 +268,7 @@ namespace COCOBOLOERPNEW.Services
         {
             if (!CanMutateEmployees("frm_Employees:Add"))
                 return (false, EmployeeDeniedMessage, null);
+            if (!await CanViewBasicSalaryAsync()) dto.CurrentSalaryBase = null;
             // التحقق من الرقم القومي المكرر
             var exists = await _db.Employees.AnyAsync(e => e.NationalId == dto.NationalId);
             if (exists)
@@ -267,7 +308,7 @@ namespace COCOBOLOERPNEW.Services
                     EndDate = dto.EndDate,
                     BioEmployeeId = dto.BioEmployeeId,
                     IsPermanentlyExempt = dto.IsPermanentlyExempt ?? false,
-                    CurrentSalaryBase = dto.CurrentSalaryBase ?? 0,
+                    CurrentSalaryBase = dto.CurrentSalaryBase,
                     Status = dto.Status ?? EmployeeStatuses.Active,
                     Notes = dto.Notes?.Trim(),
                     CreatedBy = userName,
@@ -419,8 +460,10 @@ namespace COCOBOLOERPNEW.Services
                 employee.BranchId = dto.BranchId;
                 employee.DirectManagerId = dto.DirectManagerId;
 
-                // تتبع تغيير المرتب
-                var newSalary = dto.CurrentSalaryBase ?? 0;
+                // تتبع تغيير المرتب — بلا صلاحية الراتب يبقى القديم كما هو
+                // ولا يُصفَّر أبدًا مهما أرسل النموذج.
+                var canSalary = await CanViewBasicSalaryAsync();
+                var newSalary = canSalary ? (dto.CurrentSalaryBase ?? 0) : (oldData.CurrentSalaryBase ?? 0);
                 var oldSalary = oldData.CurrentSalaryBase ?? 0;
 
                 if (newSalary != oldSalary)
@@ -579,36 +622,50 @@ namespace COCOBOLOERPNEW.Services
         }
 
         public async Task<EmployeeStatsDto> GetStatsAsync(int? branchId = null)
+            => await GetStatsAsync(new EmployeeFilterDto { BranchId = branchId });
+
+        // إحصائيات حسب الفلاتر الحالية على كامل الناتج المفلتر لا الصفحة
+        // المعروضة، بتجميعات في قاعدة البيانات:
+        // - الإجمالي وإجمالي الرواتب والمتوسط: كل الفلاتر بما فيها الحالة،
+        //   فالمجموع على المعروض فعلًا (فلتر «موقوف» لا يظهر صفرًا).
+        // - كروت الحالات: كل الفلاتر عدا الحالة، فيظهر توزيع النطاق كاملًا.
+        // - الراتب محجوب خادميًا: دون صلاحيته لا تُحسب الرواتب أصلًا
+        //   وتخرج صفرًا، فلا استنتاج لراتب قسم أو فرع من الكروت.
+        public async Task<EmployeeStatsDto> GetStatsAsync(EmployeeFilterDto filter)
         {
-            var query = _db.Employees.AsQueryable();
+            filter ??= new EmployeeFilterDto();
+            var filtered = ApplyEmployeeFilter(filter);
+            var statusScope = ApplyEmployeeFilter(filter, includeStatus: false);
+            var canSalary = await CanViewBasicSalaryAsync();
 
-            if (branchId.HasValue)
-                query = query.Where(e => e.BranchId == branchId.Value);
-
-            var employees = await query.ToListAsync();
-
-            return new EmployeeStatsDto
+            var stats = new EmployeeStatsDto
             {
-                TotalEmployees = employees.Count,
-                ActiveCount = employees.Count(e => e.Status == EmployeeStatuses.Active),
-                SuspendedCount = employees.Count(e => e.Status == EmployeeStatuses.Suspended),
-                ResignedCount = employees.Count(e => e.Status == EmployeeStatuses.Resigned),
-                OnLeaveCount = employees.Count(e => e.Status == EmployeeStatuses.OnLeave),
-                TotalSalaries = employees.Where(e => e.Status == EmployeeStatuses.Active)
-                    .Sum(e => e.CurrentSalaryBase ?? 0),
-                AverageSalary = employees.Where(e => e.Status == EmployeeStatuses.Active && e.CurrentSalaryBase > 0)
-                    .Select(e => e.CurrentSalaryBase ?? 0)
-                    .DefaultIfEmpty(0)
-                    .Average(),
-                DepartmentCount = employees.Where(e => !string.IsNullOrEmpty(e.Department))
+                TotalEmployees = await filtered.CountAsync(),
+                ActiveCount = await statusScope.CountAsync(e => e.Status == EmployeeStatuses.Active),
+                SuspendedCount = await statusScope.CountAsync(e => e.Status == EmployeeStatuses.Suspended),
+                ResignedCount = await statusScope.CountAsync(e => e.Status == EmployeeStatuses.Resigned),
+                OnLeaveCount = await statusScope.CountAsync(e => e.Status == EmployeeStatuses.OnLeave),
+                DepartmentCount = await filtered
+                    .Where(e => !string.IsNullOrEmpty(e.Department))
                     .Select(e => e.Department)
                     .Distinct()
-                    .Count()
+                    .CountAsync()
             };
+
+            if (canSalary)
+            {
+                stats.TotalSalaries = await filtered.SumAsync(e => e.CurrentSalaryBase ?? 0m);
+                stats.AverageSalary = await filtered
+                    .Where(e => e.CurrentSalaryBase > 0)
+                    .AverageAsync(e => (decimal?)e.CurrentSalaryBase) ?? 0m;
+            }
+
+            return stats;
         }
 
         public async Task<List<SalaryHistoryDto>> GetSalaryHistoryAsync(int employeeId)
         {
+            if (!await CanViewBasicSalaryAsync()) return new List<SalaryHistoryDto>();
             return await _db.SalaryHistories
                 .Where(s => s.EmployeeId == employeeId)
                 .OrderByDescending(s => s.ChangeDate)

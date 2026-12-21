@@ -476,9 +476,12 @@ else
     </MudPaper>
 
     <MudGrid Class="mb-4">
+        @if (_canViewSalary)
+        {
         <MudItem xs="6" sm="4" md="2">
             @RenderStatCard("المرتب الحالي", ((_employee.CurrentSalaryBase ?? 0).ToString("N0") + " جـ"), "المرتب الأساسي النشط", "#2563eb", "#eff6ff", Icons.Material.Filled.AccountBalanceWallet)
         </MudItem>
+        }
         <MudItem xs="6" sm="4" md="2">
             @RenderStatCard("حضور الشهر", (_attendanceSummary?.PresentDays ?? 0).ToString(), "أيام حضور فعلية", "#10b981", "#ecfdf5", Icons.Material.Filled.HowToReg)
         </MudItem>
@@ -491,9 +494,12 @@ else
         <MudItem xs="6" sm="4" md="2">
             @RenderStatCard("انصراف مبكر", EarlyLeaveDisplay, "إجمالي الانصراف المبكر", "#f97316", "#fff7ed", Icons.Material.Filled.ExitToApp)
         </MudItem>
+        @if (_canViewPayroll)
+        {
         <MudItem xs="6" sm="4" md="2">
             @RenderStatCard("آخر راتب", LatestPayroll is null ? "—" : LatestPayroll.NetSalary.ToString("N0") + " جـ", LatestPayroll is null ? "لا يوجد راتب" : LatestPayroll.PayrollMonth, "#06b6d4", "#f0fdfa", Icons.Material.Filled.ReceiptLong)
         </MudItem>
+        }
         <MudItem xs="6" sm="4" md="2">
             @RenderStatCard("رصيد السلف", ActiveLoansRemaining.ToString("N0") + " جـ", ActiveLoansCount == 0 ? "بدون سلف نشطة" : $"{ActiveLoansCount} سلفة نشطة", "#7c3aed", "#f5f3ff", Icons.Material.Filled.AccountBalance)
         </MudItem>
@@ -568,6 +574,8 @@ else
                             </MudPaper>
                         </MudItem>
 
+                        @if (_canViewSalary)
+                        {
                         <MudItem xs="12">
                             <MudPaper Class="ep-section-card" Elevation="0">
                                 <div class="ep-table-head">
@@ -616,6 +624,7 @@ else
                                 }
                             </MudPaper>
                         </MudItem>
+                        }
                     </MudGrid>
                 </div>
             </MudTabPanel>
@@ -710,6 +719,8 @@ else
                 </div>
             </MudTabPanel>
 
+            @if (_canViewPayroll)
+            {
             <MudTabPanel Text="الرواتب" Icon="@Icons.Material.Filled.Payments">
                 <div class="ep-tab-content">
                     <MudGrid Spacing="3">
@@ -818,6 +829,7 @@ else
                 </div>
             </MudTabPanel>
 
+            }
             <MudTabPanel Text="السلف" Icon="@Icons.Material.Filled.AccountBalance">
                 <div class="ep-tab-content">
                     <MudPaper Class="ep-section-card" Elevation="0">
@@ -1037,6 +1049,8 @@ else
     private EmployeeShiftListDto? _activeShift;
     private bool _loading = true;
     private bool _canEdit;
+    private bool _canViewPayroll;
+    private bool _canViewSalary;
     private int _activeTab;
 
     private PayrollListDto? LatestPayroll => _payrolls.OrderByDescending(x => x.PayrollMonth).FirstOrDefault();
@@ -1065,7 +1079,7 @@ else
     private List<(string Label, string Value)> OperationalFields => new()
     {
         ("الحالة", _employee?.Status ?? "—"),
-        ("المرتب الحالي", ((_employee?.CurrentSalaryBase ?? 0).ToString("N2") + " جـ")),
+        ("المرتب الحالي", _canViewSalary ? ((_employee?.CurrentSalaryBase ?? 0).ToString("N2") + " جـ") : "—"),
         ("معفى من البصمة", _employee?.IsPermanentlyExempt == true ? "نعم" : "لا"),
         ("الشيفت الحالي", _activeShift?.ShiftType ?? "—"),
         ("أيام الراحة", _activeShift?.OffDaysDisplay ?? "—"),
@@ -1143,6 +1157,8 @@ else
                       || user.IsInRole("HrManager")
                       || user.IsInRole("HRManager");
 
+        _canViewPayroll = AppAuthorization.CanViewPayroll(user);
+        _canViewSalary = AppAuthorization.CanViewEmployeeBasicSalary(user) || _canViewPayroll;
         _canEdit = user.HasClaim("Permission", "frm_Employeeslist:Edit")
                    || user.IsInRole("Admin")
                    || user.IsInRole("HrManager")
@@ -1193,7 +1209,7 @@ else
                 SortDescending = true
             })).Items;
 
-            _payrolls = (await PayrollService.GetPayrollsAsync(new PayrollFilterDto
+            _payrolls = !_canViewPayroll ? new() : (await PayrollService.GetPayrollsAsync(new PayrollFilterDto
             {
                 EmployeeID = employeeId,
                 MonthFrom = yearBack,
@@ -1202,7 +1218,7 @@ else
                 PageSize = 24
             })).Items.OrderByDescending(x => x.PayrollMonth).ToList();
 
-            _offPayrolls = (await PayrollService.GetOffPayrollPaymentsAsync(new OffPayrollPaymentFilterDto
+            _offPayrolls = !_canViewPayroll ? new() : (await PayrollService.GetOffPayrollPaymentsAsync(new OffPayrollPaymentFilterDto
             {
                 EmployeeID = employeeId
             })).OrderByDescending(x => x.PayrollMonth).ThenByDescending(x => x.RequestedAt).ToList();

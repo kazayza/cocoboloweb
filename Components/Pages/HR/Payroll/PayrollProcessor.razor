@@ -1,4 +1,4 @@
-﻿@page "/hr/payroll/processor"
+@page "/hr/payroll/processor"
 @attribute [Authorize]
 
 @using Microsoft.AspNetCore.Authorization
@@ -10,6 +10,7 @@
 @using System.Globalization
 
 @inject IPayrollService PayrollService
+@inject IBranchService BranchService
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
 @inject NavigationManager Nav
@@ -64,7 +65,7 @@
                 {
                     <MudButton Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Calculate"
                                OnClick="CalculateAsync" Class="dh-btn-primary"
-                               Disabled="_calculating || string.IsNullOrWhiteSpace(_selectedMonth)">
+                               Disabled="_calculating || string.IsNullOrWhiteSpace(_selectedMonth) || !_branchKey.HasValue">
                         <span class="btn-shine"></span>@(_calculating ? "جاري الحساب..." : "احسب المرتبات")
                     </MudButton>
                 }
@@ -78,7 +79,7 @@
 
     @* ══ شريط الخطوات والتنبيه ══ *@
     <div class="pp-steps mb-3">
-        <span class="pp-step"><b>1</b> احسب مرتبات الشهر</span>
+        <span class="pp-step"><b>1</b> اختر الفرع واحسب مرتباته</span>
         <MudIcon Icon="@Icons.Material.Filled.ArrowBack" Class="pp-step-arrow" />
         <span class="pp-step"><b>2</b> راجع وعدّل البنود</span>
         <MudIcon Icon="@Icons.Material.Filled.ArrowBack" Class="pp-step-arrow" />
@@ -101,17 +102,52 @@
                     <MudSelectItem T="string" Value="@m.Month">@FormatMonth(m.Month)@(m.PayrollCount > 0 ? " — مسجل" : "")</MudSelectItem>
                 }
             </MudSelect>
+            <MudSelect T="int?" Class="pfr-month" Value="_branchKey" ValueChanged="OnBranchChanged"
+                       Label="الفرع (إلزامي)" Variant="Variant.Outlined" Margin="Margin.Dense"
+                       Placeholder="اختر الفرع">
+                @foreach (var b in _branches)
+                {
+                    <MudSelectItem T="int?" Value="@((int?)b.BranchId)">@b.BranchNameAr</MudSelectItem>
+                }
+                <MudSelectItem T="int?" Value="@((int?)PayrollBranchKeys.NoBranch)">@PayrollBranchKeys.NoBranchName</MudSelectItem>
+            </MudSelect>
             <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="pfr-chip" OnClick="@(() => QuickMonthAsync(0))">الشهر الحالي</MudButton>
             <MudButton Variant="Variant.Outlined" Size="Size.Small" Class="pfr-chip" OnClick="@(() => QuickMonthAsync(-1))">الشهر السابق</MudButton>
-            @if (_calculations.Any() && _selectedMonth != _calculationsMonth)
+            @if (!_branchKey.HasValue)
+            {
+                <div class="pp-mismatch">
+                    <MudIcon Icon="@Icons.Material.Filled.Store" />
+                    <span>اختر الفرع أولًا — المرتبات تُعالج فرعًا فرعًا، ومن لا فرع له في مجموعة «بدون فرع»</span>
+                </div>
+            }
+            @if (_calculations.Any() && (_selectedMonth != _calculationsMonth || _branchKey != _calculationsBranchKey))
             {
                 <div class="pp-mismatch">
                     <MudIcon Icon="@Icons.Material.Filled.WarningAmber" />
-                    <span>البيانات المعروضة محسوبة لشهر <b>@FormatMonth(_calculationsMonth)</b> — اضغط «احسب المرتبات» لتحديث الشهر المختار قبل الإرسال</span>
+                    <span>البيانات المعروضة محسوبة لشهر <b>@FormatMonth(_calculationsMonth)</b> وفرع <b>@BranchNameOf(_calculationsBranchKey)</b> — اضغط «احسب المرتبات» للتحديث قبل الإرسال</span>
                 </div>
             }
         </div>
     </MudPaper>
+
+    @* ══ لوحة تقدّم الشهر فرعًا فرعًا ══ *@
+    @if (_progress.Any())
+    {
+        <MudPaper Class="pa-3 mb-4" Elevation="2" Style="border-radius: 16px;">
+            <MudText Typo="Typo.subtitle2" Class="mb-2"><b>تقدّم مرتبات @FormatMonth(_selectedMonth) — فرع فرع</b></MudText>
+            <div class="pp-filter-row">
+                @foreach (var p in _progress)
+                {
+                    <MudChip T="string" Size="Size.Medium"
+                             Color="@(p.StateAr == "صُرف" ? Color.Success : p.StateAr == "لم يبدأ" ? Color.Default : Color.Warning)"
+                             Variant="@(_branchKey == p.BranchId ? Variant.Filled : Variant.Outlined)"
+                             OnClick="@(() => SelectProgressBranch(p))">
+                        @p.BranchName: @p.StateAr (@p.CalculatedCount/@p.ActiveEmployees) — @p.TotalNet.ToString("N0") جـ
+                    </MudChip>
+                }
+            </div>
+        </MudPaper>
+    }
 
     @* ══ KPIs ══ *@
     @if (_calculations.Any())
@@ -150,7 +186,7 @@
                     <MudButton Variant="Variant.Filled" Color="Color.Primary"
                                StartIcon="@Icons.Material.Filled.Send"
                                OnClick="SaveWithoutPayAsync"
-                               Disabled="_processing || !HasSelected || _selectedMonth != _calculationsMonth">
+                               Disabled="_processing || !HasSelected || _selectedMonth != _calculationsMonth || _branchKey != _calculationsBranchKey">
                         @(_processing ? "جاري الإرسال..." : $"حفظ وإرسال للمراجعة ({SelectedCount} موظف)")
                     </MudButton>
                 }
@@ -386,6 +422,27 @@
 @code {
     private string _selectedMonth = DateTime.Today.ToString("yyyy-MM");
     private string? _calculationsMonth;   // (12-H14) الشهر الفعلي للبيانات المحسوبة — حماية عدم التطابق
+    private int? _branchKey;              // الفرع المختار (0 = بدون فرع) — إلزامي قبل الحساب
+    private int? _calculationsBranchKey;  // فرع البيانات المحسوبة فعليًا
+    private List<BranchOptionDto> _branches = new();
+    private List<PayrollBranchProgressDto> _progress = new();
+
+    private string BranchNameOf(int? key) => key switch
+    {
+        null => "—",
+        PayrollBranchKeys.NoBranch => PayrollBranchKeys.NoBranchName,
+        _ => _branches.FirstOrDefault(b => b.BranchId == key)?.BranchNameAr ?? $"فرع {key}"
+    };
+
+    private void OnBranchChanged(int? key) => _branchKey = key;
+
+    private void SelectProgressBranch(PayrollBranchProgressDto p) => _branchKey = p.BranchId;
+
+    private async Task LoadProgressAsync()
+    {
+        try { _progress = await PayrollService.GetBranchProgressAsync(_selectedMonth); }
+        catch { _progress = new(); }
+    }
     private List<PayrollMonthSummaryDto> _monthOptions = new();
     private bool _calculating;
     private bool _processing;
@@ -423,11 +480,14 @@
         _currentUser = user.Identity?.Name ?? "system";
 
         await LoadMonthOptionsAsync();
+        try { _branches = await BranchService.GetBranchesForFilterAsync(); } catch { _branches = new(); }
+        await LoadProgressAsync();
 
         var canView = user.IsInRole("Admin")
                       || user.IsInRole("HrManager")
                       || user.IsInRole("HRManager")
                       || user.IsInRole("AccountManager")
+                      || user.IsInRole("Account")
                       || user.IsInRole("Accountant")
                       || user.IsInRole("AccountsManager")
                       || user.HasClaim("Permission", "frm_Payroll:View");
@@ -480,21 +540,27 @@
             Snackbar.Add("صيغة الشهر غير صحيحة (مثال: 2026-05)", Severity.Warning);
             return;
         }
+        if (!_branchKey.HasValue)
+        {
+            Snackbar.Add("اختر الفرع أولًا — المرتبات تُعالج فرعًا فرعًا", Severity.Warning);
+            return;
+        }
 
         _calculating = true;
         StateHasChanged();
 
         try
         {
-            _calculations = await PayrollService.CalculateMonthAsync(_selectedMonth);
+            _calculations = await PayrollService.CalculateMonthAsync(_selectedMonth, _branchKey.Value);
             foreach (var calc in _calculations)
                 calc.IsSelected = !calc.HasExistingPayroll;
 
             _allSelected = _calculations.Any(c => !c.HasExistingPayroll);
             _calculationsMonth = _selectedMonth;   // (12-H14) سجّل شهر البيانات
+            _calculationsBranchKey = _branchKey;
             _dirty = false;
             _searchText = null; _deptFilter = null; _onlyOverridden = false;
-            Snackbar.Add($"تم حساب {_calculations.Count} موظف", Severity.Info);
+            Snackbar.Add($"تم حساب {_calculations.Count} موظف من {BranchNameOf(_branchKey)}", Severity.Info);
         }
         catch (Exception ex)
         {
@@ -545,7 +611,7 @@
 
         var parameters = new DialogParameters<MudMessageBox>
         {
-            { x => x.Message,    $"سيتم حفظ وإرسال {SelectedCount} راتب لشهر {FormatMonth(monthToSave)} للمراجعة. هل تريد المتابعة؟" },
+            { x => x.Message,    $"سيتم حفظ وإرسال {SelectedCount} راتب من {BranchNameOf(_calculationsBranchKey)} لشهر {FormatMonth(monthToSave)} للمراجعة. هل تريد المتابعة؟" },
             { x => x.YesText,    "نعم، إرسال للمراجعة" },
             { x => x.CancelText, "إلغاء" }
         };
@@ -562,11 +628,12 @@
 
         try
         {
-            var (ok, msg, _) = await PayrollService.SaveOnlyAsync(monthToSave, _calculations, _currentUser);
+            var (ok, msg, _) = await PayrollService.SaveOnlyAsync(monthToSave, _calculationsBranchKey ?? PayrollBranchKeys.NoBranch, _calculations, _currentUser);
             Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
             if (ok)
             {
                 _dirty = false;
+                await LoadProgressAsync();
                 await CalculateAsync();
             }
         }
@@ -687,13 +754,13 @@
         _selectedMonth = string.IsNullOrWhiteSpace(month)
             ? DateTime.Today.ToString("yyyy-MM")
             : month;
-        await Task.CompletedTask;
+        await LoadProgressAsync();
     }
 
     private async Task QuickMonthAsync(int monthsOffset)
     {
         _selectedMonth = DateTime.Today.AddMonths(monthsOffset).ToString("yyyy-MM");
-        await Task.CompletedTask;
+        await LoadProgressAsync();
         StateHasChanged();
     }
 

@@ -12,6 +12,8 @@ public partial class PayrollRun
     public decimal?  TotalDeductions { get; set; }
     public decimal?  TotalNet        { get; set; }
     public int?      CashBoxId       { get; set; }
+    // ختم فرع الكشف: 0 = مجموعة بدون فرع، Null = كشف قديم غير مختوم
+    public int?      BranchId        { get; set; }
     public string?   Notes           { get; set; }
     public string?   ProcessedBy     { get; set; }
     public DateTime? ProcessedAt     { get; set; }

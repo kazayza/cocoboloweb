@@ -1,0 +1,178 @@
+@using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@using MudBlazor
+@using Microsoft.AspNetCore.Components.Authorization
+
+@inject MaintenanceStagePlanService Plans
+@inject ISnackbar Snackbar
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Nav
+
+<MudDialog>
+    <TitleContent>
+        <div class="msp-title">
+            <MudIcon Icon="@Icons.Material.Outlined.AccountTree" />
+            <strong>أمر صيانة — إنشاء خطة مراحل</strong>
+        </div>
+    </TitleContent>
+    <DialogContent>
+        <div class="msp" dir="rtl">
+            <p class="msp-flow">أمر الصيانة ← اختيار المراحل ← خطة صيانة في المتابعة ← الإغلاق بعد انتهاء المراحل والتسليم</p>
+            <div class="msp-head">
+                <div><span>العميل</span><strong>@(Item.PartyName ?? "—")</strong></div>
+                <div><span>البيان</span><strong>@Item.ProductName — @Item.IssueDescription</strong></div>
+                <div><span>من يتحمل التكلفة</span><strong>@(Item.CostBearerName ?? "غير محدد")</strong></div>
+                <div><span>تاريخ التسليم</span><strong>@(Item.DueDate?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+            </div>
+            <p class="msp-warn">ترتيب المراحل ملزم: لا تبدأ مرحلة قبل انتهاء التي قبلها. التواريخ الماضية مقبولة لشغل بدأ فعلًا.</p>
+            @if (!string.IsNullOrWhiteSpace(_error))
+            {
+                <MudAlert Severity="Severity.Error" Class="my-2">@_error</MudAlert>
+            }
+            @if (_loading)
+            {
+                <p>جارٍ التحميل...</p>
+            }
+            else
+            {
+                @foreach (var s in _selections)
+                {
+                    <section class="msp-stage @(s.Selected ? "on" : "")">
+                        <label class="msp-stage-head">
+                            <MudCheckBox T="bool" @bind-Value="s.Selected" />
+                            <strong>@s.SortOrder. @s.StageName</strong>
+                            @if (!s.Selected) { <span>غير مطلوبة — لا تدخل الخطة</span> }
+                        </label>
+                        @if (s.Selected)
+                        {
+                            <div class="msp-grid">
+                                <div class="msp-field">
+                                    <span class="msp-label">مسؤول المرحلة</span>
+                                    <div class="msp-box">
+                                        <MudSelect T="int?" @bind-Value="s.WorkerUserId" Placeholder="اختر المسؤول"
+                                                   Variant="Variant.Text" Margin="Margin.Dense" Class="msp-bare">
+                                            @foreach (var person in _staff)
+                                            {
+                                                <MudSelectItem T="int?" Value="@person.UserId">@person.Display</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                </div>
+                                <div class="msp-field">
+                                    <span class="msp-label">مسؤول الجودة</span>
+                                    <div class="msp-box">
+                                        <MudSelect T="int?" @bind-Value="s.QualityUserId" Placeholder="اختر مسؤول الجودة"
+                                                   Variant="Variant.Text" Margin="Margin.Dense" Class="msp-bare">
+                                            @foreach (var person in _staff)
+                                            {
+                                                <MudSelectItem T="int?" Value="@person.UserId">@person.Display</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                </div>
+                                <div class="msp-field">
+                                    <span class="msp-label">تاريخ البدء</span>
+                                    <div class="msp-box">
+                                        <MudDatePicker @bind-Date="s.PlannedStart" Variant="Variant.Text"
+                                                       Margin="Margin.Dense" Class="msp-bare" />
+                                    </div>
+                                </div>
+                                <div class="msp-field">
+                                    <span class="msp-label">تاريخ الانتهاء</span>
+                                    <div class="msp-box">
+                                        <MudDatePicker @bind-Date="s.PlannedEnd" Variant="Variant.Text"
+                                                       Margin="Margin.Dense" Class="msp-bare" />
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </section>
+                }
+                <aside class="msp-summary">
+                    <strong>الخطة التي ستُنشأ: صيانة — @(Item.PartyName ?? "عميل")</strong>
+                    <span>تظهر في متابعة المراحل وخطة القسم وتقارير المصنع دون تكلفة، وفي أمر الصيانة نفسه.</span>
+                </aside>
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">إلغاء</MudButton>
+        <MudButton Variant="Variant.Filled" Class="msp-gold" Disabled="_saving || _loading" OnClick="CreateAsync">
+            إنشاء خطة مراحل الصيانة
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+<style>
+    .msp-title { display:flex; align-items:center; gap:.5rem; }
+    .msp { color: var(--mud-palette-text-primary); }
+    .msp-flow { font-weight:800; color: var(--gold-dark, #8b6f17); }
+    .msp-head { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; margin-bottom:.75rem; }
+    .msp-head div { border:1px solid var(--mud-palette-divider); border-radius:12px; padding:.7rem .85rem; background:var(--mud-palette-background); }
+    .msp-head span { display:block; font-size:.75rem; font-weight:800; color:var(--mud-palette-text-secondary); }
+    .msp-warn { border-inline-start:4px solid var(--gold, #D4AF37); background:var(--gold-subtle, rgba(212,175,55,.14)); padding:.6rem .85rem; border-radius:10px; font-weight:700; }
+    .msp-stage { border:1px solid var(--mud-palette-divider); border-radius:14px; padding:.55rem .85rem; margin-bottom:.55rem; opacity:.62; }
+    .msp-stage.on { opacity:1; border-color:var(--gold-border, rgba(212,175,55,.55)); }
+    .msp-stage-head { display:flex; align-items:center; gap:.5rem; cursor:pointer; }
+    .msp-stage-head span { color:var(--mud-palette-text-secondary); font-size:.8rem; }
+    .msp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; margin:.5rem 0 .35rem; }
+    .msp-label { display:block; margin:0 .15rem .35rem; font-size:.75rem; font-weight:800; color:var(--mud-palette-text-secondary); }
+    .msp-box { height:48px; display:flex; align-items:center; padding:0 .75rem; background:var(--mud-palette-background); border:1px solid var(--mud-palette-divider); border-radius:12px; }
+    .msp-box:focus-within { background:var(--mud-palette-surface); border-color:var(--gold, #D4AF37); box-shadow:0 0 0 3px var(--gold-subtle, rgba(212,175,55,.18)); }
+    ::deep .msp-bare { flex:1; min-width:0; }
+    ::deep .msp-bare .mud-input-control { margin:0; }
+    ::deep .msp-bare .mud-input-underline:before, ::deep .msp-bare .mud-input-underline:after { display:none; }
+    .msp-summary { border:1px dashed var(--gold-border, rgba(212,175,55,.55)); border-radius:12px; padding:.75rem .9rem; display:grid; gap:.25rem; }
+    .msp-summary span { color:var(--mud-palette-text-secondary); font-size:.85rem; }
+    ::deep .msp-gold { background:var(--gold, #D4AF37); color:var(--mud-palette-drawer-background); font-weight:800; }
+    @@media (max-width:900px) { .msp-head, .msp-grid { grid-template-columns:1fr 1fr; } }
+</style>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [Parameter] public DeliveryMaintenanceItemDto Item { get; set; } = new();
+
+    private List<MaintenanceStagePlanService.StageSelection> _selections = new();
+    private List<MaintenanceStagePlanService.StaffOption> _staff = new();
+    private bool _loading = true;
+    private bool _saving;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _staff = await Plans.StaffAsync();
+        _selections = await Plans.DefaultSelectionsAsync();
+        _loading = false;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private async Task CreateAsync()
+    {
+        _saving = true;
+        _error = null;
+        try
+        {
+            var user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+            var (ok, message, planId) = await Plans.CreatePlanAsync(
+                Item.MaintenanceId, _selections, user.Identity?.Name ?? "");
+            if (!ok)
+            {
+                // سبب الرفض داخل الحوار نفسه، لا تنبيهًا عابرًا قد يفوت.
+                _error = message;
+                return;
+            }
+            Snackbar.Add(message, Severity.Success);
+            if (planId.HasValue)
+            {
+                MudDialog.Close(DialogResult.Ok(planId.Value));
+                Nav.NavigateTo($"/factory/maintenance-plans/{planId.Value}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"تعذّر إنشاء خطة مراحل الصيانة: {ex.Message}";
+        }
+        finally { _saving = false; }
+    }
+}

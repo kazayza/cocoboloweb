@@ -36,7 +36,7 @@ else
                     <div class="fpd-badge"><MudIcon Icon="@Icons.Material.Filled.Schedule" /></div>
                     <div>
                         <h1>متابعة التصنيع</h1>
-                        <p>كل أمر: مرحلته الحالية، وما اكتمل منها، وما تبقّى، والتأخير. مرّر على المرحلة لعرض التفاصيل.</p>
+                        <p>كل أمر تنفيذ وصيانة: مرحلته الحالية، وما اكتمل منها، وما تبقّى، والتأخير. مرّر على المرحلة لعرض التفاصيل.</p>
                     </div>
                 </div>
                 <div class="fpd-today-plate">
@@ -62,7 +62,7 @@ else
                 </MudTooltip>
                 <MudTooltip Text="كل أوامر التنفيذ المعتمدة غير الملغاة." Placement="Placement.Bottom" Arrow="true">
                     <button type="button" class="fpd-stat @On("all")" @onclick='() => Set("all")'>
-                        <strong>@_rows.Count</strong><em>كل الأوامر</em>
+                        <strong>@_rows.Count</strong><em>الكل</em>
                     </button>
                 </MudTooltip>
             </div>
@@ -163,7 +163,7 @@ else
             <div class="fpd-board">
                 @foreach (var row in Visible)
                 {
-                    <article class="fpd-card @(row.Late ? "late" : "")" @onclick="() => Open(row.OrderId)">
+                    <article class="fpd-card @(row.Late ? "late" : "")" @onclick="() => Open(row)">
                         <div class="fpd-top">
                             <MudTooltip Text="@row.RingTip" Placement="Placement.Top" Arrow="true">
                                 <div class="fpd-ring" style="@RingStyle(row)">
@@ -174,6 +174,7 @@ else
                                 <div class="fpd-name-row">
                                     <strong>@row.CustomerName</strong>
                                     <span class="fpd-no">@row.Number</span>
+                                    @if (row.IsMaintenance) { <span class="fpd-no">صيانة</span> }
                                     @if (row.ExcuseCount > 0)
                                     {
                                         <MudTooltip Text="@row.ExcuseText" Placement="Placement.Top" Arrow="true">
@@ -321,7 +322,7 @@ else
                                 <div class="chips">
                                     @foreach (var chip in CalChips(day))
                                     {
-                                        <button type="button" class="cc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.OrderId)">@chip.Text</button>
+                                        <button type="button" class="cc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.Link)">@chip.Text</button>
                                     }
                                     @if (CalOverflow(day) > 0)
                                     {
@@ -370,7 +371,7 @@ else
                                     <td>
                                         @foreach (var chip in BoardChips(day, st))
                                         {
-                                            <button type="button" class="oc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.OrderId)">
+                                            <button type="button" class="oc @chip.Css" style="@chip.Style" title="@chip.Tip" @onclick="() => Open(chip.Link)">
                                                 <b>@chip.Text</b>
                                                 @if (chip.Sub != "")
                                                 {
@@ -413,7 +414,7 @@ else
                         @foreach (var tr in TlModel)
                         {
                             <tr>
-                                <td class="ord" title="@tr.Tip" @onclick="() => Open(tr.OrderId)">
+                                <td class="ord" title="@tr.Tip" @onclick="() => Open(tr.Link)">
                                     <b>@tr.Customer</b>
                                     <span>@tr.Sub</span>
                                     @if (tr.Badge != "")
@@ -423,7 +424,7 @@ else
                                 </td>
                                 @foreach (var cell in tr.Cells)
                                 {
-                                    <td class="@cell.TdCls" title="@cell.Tip" @onclick="() => Open(tr.OrderId)">
+                                    <td class="@cell.TdCls" title="@cell.Tip" @onclick="() => Open(tr.Link)">
                                         @if (cell.Show)
                                         {
                                             <div class="sg @cell.SgCls" style="@cell.Style"><span>@cell.Text</span></div>
@@ -770,7 +771,36 @@ else
             select new { order.ExecutionOrderId, order.DueDate, party.PartyName }).ToListAsync();
         var ids = orders.Select(o => o.ExecutionOrderId).ToList();
         var plans = ids.Count == 0 ? new List<ProductionPlan>() : await Db.ProductionPlans.AsNoTracking().Where(p => ids.Contains(p.ExecutionOrderId)).ToListAsync();
-        var planIds = plans.Select(p => p.PlanId).ToList();
+        // خطط الصيانة بلا أمر تنفيذ (ExecutionOrderId = 0) فلا تصلها استعلامات
+        // أوامر التنفيذ — تُحمَّل وحدها وتدخل اللوحة بعلامة «صيانة».
+        var maintenancePlans = new List<ProductionPlan>();
+        var maintenanceInfo = new Dictionary<int, (string Name, DateTime Due)>();
+        try
+        {
+            maintenancePlans = await Db.ProductionPlans.AsNoTracking()
+                .Where(p => p.PlanKind == MaintenanceStagePlanService.KindMaintenance && p.Status == "Saved" && p.MaintenanceId != null)
+                .ToListAsync();
+            if (maintenancePlans.Count > 0)
+            {
+                var maintIds = maintenancePlans.Select(p => p.MaintenanceId!.Value).Distinct().ToList();
+                var maintOrders = await Db.DeliveryMaintenanceItems.AsNoTracking()
+                    .Where(x => maintIds.Contains(x.MaintenanceId) && !x.IsVoided)
+                    .Select(x => new { x.MaintenanceId, x.PartyId, x.DueDate }).ToListAsync();
+                var partyIds = maintOrders.Where(x => x.PartyId.HasValue).Select(x => x.PartyId!.Value).Distinct().ToList();
+                var names = await Db.Parties.AsNoTracking().Where(x => partyIds.Contains(x.PartyId))
+                    .ToDictionaryAsync(x => x.PartyId, x => x.PartyName);
+                foreach (var plan in maintenancePlans)
+                {
+                    var order = maintOrders.FirstOrDefault(x => x.MaintenanceId == plan.MaintenanceId!.Value);
+                    if (order == null) continue;
+                    var client = order.PartyId.HasValue && names.TryGetValue(order.PartyId.Value, out var n) && !string.IsNullOrWhiteSpace(n) ? n : "عميل";
+                    maintenanceInfo[plan.PlanId] = ("صيانة — " + client, order.DueDate ?? DateTime.Today.AddYears(1));
+                }
+                maintenancePlans = maintenancePlans.Where(p => maintenanceInfo.ContainsKey(p.PlanId)).ToList();
+            }
+        }
+        catch { maintenancePlans = new(); maintenanceInfo = new(); }
+        var planIds = plans.Select(p => p.PlanId).Concat(maintenancePlans.Select(p => p.PlanId)).ToList();
         var stages = new List<ProductionStage>();
         try
         {
@@ -794,9 +824,16 @@ else
         }
         var today = DateTime.Today;
         _rows = orders.Select(order => BuildRow(order.ExecutionOrderId, order.PartyName, order.DueDate, plans, stages, today)).ToList();
+        foreach (var plan in maintenancePlans)
+        {
+            var info = maintenanceInfo[plan.PlanId];
+            _rows.Add(BuildRow(-plan.MaintenanceId!.Value, info.Name, info.Due, plans, stages, today, plan, $"صيانة #{plan.MaintenanceId}"));
+        }
         foreach (var row in _rows)
         {
-            var plan = plans.FirstOrDefault(p => p.ExecutionOrderId == row.OrderId);
+            var plan = row.IsMaintenance
+                ? maintenancePlans.FirstOrDefault(p => -p.MaintenanceId!.Value == row.OrderId)
+                : plans.FirstOrDefault(p => p.ExecutionOrderId == row.OrderId);
             var mineIds = plan == null ? new HashSet<int>() : stages.Where(s => s.PlanId == plan.PlanId).Select(s => s.StageId).ToHashSet();
             var open = excuses.Where(e => mineIds.Contains(e.StageId)).ToList();
             row.ExcuseCount = open.Count;
@@ -804,21 +841,23 @@ else
         }
     }
 
-    private static bool FullyClosed(ProductionStage stage) =>
-        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue;
+    private static bool FullyClosed(ProductionStage stage, bool maintenance = false) =>
+        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue
+        && (maintenance || stage.ExecutionApprovedAt.HasValue);
 
-    private static DashRow BuildRow(int orderId, string? partyName, DateTime due, List<ProductionPlan> plans, List<ProductionStage> stages, DateTime today)
+    private static DashRow BuildRow(int orderId, string? partyName, DateTime due, List<ProductionPlan> plans, List<ProductionStage> stages, DateTime today, ProductionPlan? maintenancePlan = null, string? number = null)
     {
         var name = string.IsNullOrWhiteSpace(partyName) ? "عميل" : partyName;
-        var plan = plans.FirstOrDefault(p => p.ExecutionOrderId == orderId);
+        var isMaintenance = maintenancePlan != null;
+        var plan = maintenancePlan ?? plans.FirstOrDefault(p => p.ExecutionOrderId == orderId);
         var mine = plan == null ? new List<ProductionStage>() : stages.Where(s => s.PlanId == plan.PlanId).OrderBy(s => s.SortOrder).ThenBy(s => s.PlannedStart ?? DateTime.MaxValue).ToList();
-        var running = mine.Where(s => s.Status == "Started").ToList();
+        var running = mine.Where(s => ProductionStageStatusRules.IsRunning(s, today)).ToList();
         var waiting = mine.Where(s => s.Status == "Done" && s.QualityStatus != "Approved").ToList();
-        var closing = mine.Where(s => s.Status == "Done" && s.QualityStatus == "Approved" && !FullyClosed(s)).ToList();
-        var passed = mine.Count(s => FullyClosed(s));
+        var closing = mine.Where(s => s.Status == "Done" && s.QualityStatus == "Approved" && !FullyClosed(s, isMaintenance)).ToList();
+        var passed = mine.Count(s => FullyClosed(s, isMaintenance));
         var complete = mine.Count > 0 && passed == mine.Count;
         var shown = running.Count > 0 ? running : waiting.Count > 0 ? waiting : closing.Count > 0 ? closing : mine.Where(s => s.Status == "Pending").Take(1).ToList();
-        var overdue = running.Where(s => s.PlannedEnd.HasValue && today > s.PlannedEnd.Value.Date).ToList();
+        var overdue = mine.Where(s => ProductionStageStatusRules.IsLate(s, today)).ToList();
         var state = running.Count > 0 ? "قيد التشغيل" : waiting.Count > 0 ? "بانتظار الجودة" : closing.Count > 0 ? "بانتظار الاعتماد" : complete ? "مكتمل" : plan?.Status == "Saved" ? "لم تبدأ" : "بدون خطة";
         var current = shown.Count > 0 ? string.Join("، ", shown.Select(s => s.StageName)) : "لا توجد مرحلة";
         var dueLate = !complete && today > due.Date ? (today - due.Date).Days : 0;
@@ -852,7 +891,9 @@ else
         var row = new DashRow
         {
             OrderId = orderId,
-            Number = $"EXE-{orderId:D5}",
+            IsMaintenance = isMaintenance,
+            Link = isMaintenance ? $"/factory/maintenance-plans/{plan!.PlanId}" : $"/factory/production-plans/{orderId}",
+            Number = number ?? $"EXE-{orderId:D5}",
             CustomerName = name,
             DueDate = due,
             CurrentStage = current,
@@ -865,8 +906,8 @@ else
             RemainText = remain,
             Alert = string.Join(" · ", alerts),
             Sentence = mine.Count == 0
-                ? $"أمر {name} بدون خطة. تاريخ التنفيذ {due:yyyy/MM/dd}."
-                : $"أمر {name} {where}، اكتمل {passed} من {mine.Count} من المراحل، {time}.{stageBit}",
+                ? $"{(isMaintenance ? "صيانة" : "أمر")} {name} بدون خطة. تاريخ التنفيذ {due:yyyy/MM/dd}."
+                : $"{(isMaintenance ? "صيانة" : "أمر")} {name} {where}، اكتمل {passed} من {mine.Count} من المراحل، {time}.{stageBit}",
             RingTip = mine.Count == 0 ? "لا توجد مراحل." : $"أُغلقت {passed} من {mine.Count} مرحلة بالكامل.",
             RemainTip = dueLate > 0 ? $"انقضى تاريخ التنفيذ {due:yyyy/MM/dd} منذ {dueLate} يوم." : stageLate > 0 ? "مرحلة قيد التشغيل تجاوزت نهايتها." : "المتبقي حتى تاريخ التنفيذ، أو حتى نهاية المرحلة الحالية.",
             WorkerLine = focus == null ? "" : $"الموظف: {(string.IsNullOrWhiteSpace(focus.WorkerName) ? "غير معيّن" : focus.WorkerName)} · الجودة: {(string.IsNullOrWhiteSpace(focus.QualityUserName) ? "غير معيّن" : focus.QualityUserName)}",
@@ -898,12 +939,10 @@ else
             var width = Math.Max(1, (stage.PlannedEnd.Value.Date - stage.PlannedStart.Value.Date).Days + 1) * 100.0 / span;
             if (barLeft + width > 100) width = 100 - barLeft;
             if (width < 1.8) width = 1.8;
-            var late = stage.Status == "Started" && today > stage.PlannedEnd!.Value.Date;
-            var css = late ? "late" : stage.Status == "Started" ? "live" : FullyClosed(stage) ? "done" : stage.Status == "Done" ? "wait" : "pending";
+            var late = ProductionStageStatusRules.IsLate(stage, today);
+            var css = late ? "late" : ProductionStageStatusRules.IsRunning(stage, today) ? "live" : FullyClosed(stage, isMaintenance) ? "done" : stage.Status == "Done" ? "wait" : "pending";
             var duration = Math.Max(1, (stage.PlannedEnd.Value.Date - stage.PlannedStart!.Value.Date).Days + 1);
-            var fill = stage.Status == "Pending" ? 0
-                : late || stage.Status == "Done" ? 100
-                : Math.Clamp((int)Math.Round((today - stage.PlannedStart.Value.Date).Days * 100.0 / duration), 8, 100);
+            var fill = ProductionStageStatusRules.ElapsedPercent(stage, today);
             row.Bars.Add(new GanttBar
             {
                 Index = index++,
@@ -915,7 +954,7 @@ else
                 StartText = stage.PlannedStart!.Value.ToString("yyyy/MM/dd"),
                 EndText = stage.PlannedEnd!.Value.ToString("yyyy/MM/dd"),
                 Days = duration,
-                StateText = late ? "متأخرة وما زالت قيد التشغيل" : stage.Status == "Started" ? "المرحلة الحالية" : FullyClosed(stage) ? "اكتملت واعتُمدت" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "بانتظار الاعتماد" : stage.Status == "Done" ? "بانتظار الجودة" : "لم تبدأ",
+                StateText = late ? "متأخرة وما زالت قيد التشغيل" : FullyClosed(stage, isMaintenance) ? "اكتملت واعتُمدت" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "بانتظار الاعتماد" : stage.Status == "Done" ? "بانتظار الجودة" : ProductionStageStatusRules.Text(stage, today),
                 Worker = string.IsNullOrWhiteSpace(stage.WorkerName) ? "غير معيّن" : stage.WorkerName,
                 Quality = string.IsNullOrWhiteSpace(stage.QualityUserName) ? "غير معيّن" : stage.QualityUserName,
                 PlannedStart = stage.PlannedStart!.Value.Date,
@@ -1019,12 +1058,12 @@ else
         foreach (var row in Visible)
         {
             if (row.DueDate.Date == day)
-                list.Add(new CalChip { OrderId = row.OrderId, Text = "✦ تسليم · " + row.CustomerName, Css = "dlv", Tip = $"{row.Number} · تسليم {row.DueDate:yyyy/MM/dd}", Sort = 0 });
+                list.Add(new CalChip { OrderId = row.OrderId, Link = row.Link, Text = "✦ تسليم · " + row.CustomerName, Css = "dlv", Tip = $"{row.Number} · تسليم {row.DueDate:yyyy/MM/dd}", Sort = 0 });
             if (day == today && row.Late)
-                list.Add(new CalChip { OrderId = row.OrderId, Text = row.CustomerName + " · " + row.RemainText, Css = "late", Tip = $"{row.Number} · {row.Alert}", Sort = 0 });
+                list.Add(new CalChip { OrderId = row.OrderId, Link = row.Link, Text = row.CustomerName + " · " + row.RemainText, Css = "late", Tip = $"{row.Number} · {row.Alert}", Sort = 0 });
             foreach (var bar in row.Bars)
                 if (bar.PlannedStart == day)
-                    list.Add(new CalChip { OrderId = row.OrderId, Text = row.CustomerName + " · " + bar.Name, Style = "background:" + StageColor(bar.Name), Tip = BarTip(row, bar), Sort = 1 });
+                    list.Add(new CalChip { OrderId = row.OrderId, Link = row.Link, Text = row.CustomerName + " · " + bar.Name, Style = "background:" + StageColor(bar.Name), Tip = BarTip(row, bar), Sort = 1 });
         }
         return list.OrderBy(c => c.Sort).ToList();
     }
@@ -1047,7 +1086,7 @@ else
                 if (day == today && row.Late && (bar.Css == "late" || bar.Css == "live")) continue;
                 var chip = new CellChip
                 {
-                    OrderId = row.OrderId,
+                    OrderId = row.OrderId, Link = row.Link,
                     Text = row.CustomerName,
                     Tip = BarTip(row, bar),
                     Style = "border-inline-start-color:" + StageColor(bar.Name)
@@ -1078,7 +1117,7 @@ else
                 {
                     chips.Insert(0, new CellChip
                     {
-                        OrderId = row.OrderId,
+                        OrderId = row.OrderId, Link = row.Link,
                         Text = row.CustomerName,
                         Css = "late",
                         Style = "border-inline-start-color:" + StageColor(bar.Name),
@@ -1105,7 +1144,7 @@ else
             {
                 var tr = new TlRow
                 {
-                    OrderId = row.OrderId,
+                    OrderId = row.OrderId, Link = row.Link,
                     Customer = row.CustomerName,
                     Tip = row.Number + " · " + row.CustomerName,
                     Sub = row.CurrentStage + " · تسليم " + row.DueDate.ToString("dd/MM")
@@ -1152,6 +1191,7 @@ else
     private sealed class CalChip
     {
         public int OrderId { get; set; }
+        public string Link { get; set; } = "";
         public string Text { get; set; } = "";
         public string Css { get; set; } = "";
         public string Style { get; set; } = "";
@@ -1162,6 +1202,7 @@ else
     private sealed class CellChip
     {
         public int OrderId { get; set; }
+        public string Link { get; set; } = "";
         public string Text { get; set; } = "";
         public string Sub { get; set; } = "";
         public string Css { get; set; } = "";
@@ -1174,6 +1215,7 @@ else
     private sealed class TlRow
     {
         public int OrderId { get; set; }
+        public string Link { get; set; } = "";
         public string Customer { get; set; } = "";
         public string Sub { get; set; } = "";
         public string Tip { get; set; } = "";
@@ -1192,11 +1234,14 @@ else
         public string Tip { get; set; } = "";
     }
 
-    private void Open(int id) => Navigation.NavigateTo($"/factory/production-plans/{id}");
+    private void Open(DashRow row) => Navigation.NavigateTo(row.Link);
+    private void Open(string link) => Navigation.NavigateTo(link);
 
     private sealed class DashRow
     {
         public int OrderId { get; set; }
+        public bool IsMaintenance { get; set; }
+        public string Link { get; set; } = "";
         public string Number { get; set; } = "";
         public string CustomerName { get; set; } = "";
         public DateTime DueDate { get; set; }

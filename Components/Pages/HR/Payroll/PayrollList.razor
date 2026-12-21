@@ -208,8 +208,8 @@
             </MudSelect>
 
             <MudSelect T="int?"
-                       Value="_filter.BranchId"
-                       ValueChanged="@(async v => { _filter.BranchId = v; await SearchAsync(); })"
+                       Value="@(_filter.NoBranchOnly ? PayrollBranchKeys.NoBranch : _filter.BranchId)"
+                       ValueChanged="@(async v => { _filter.NoBranchOnly = v == PayrollBranchKeys.NoBranch; _filter.BranchId = _filter.NoBranchOnly ? null : v; await SearchAsync(); })"
                        Placeholder="كل الفروع"
                        Style="min-width:175px"
                        Variant="Variant.Outlined"
@@ -219,6 +219,7 @@
                 {
                     <MudSelectItem T="int?" Value="b.BranchId">@b.BranchNameAr</MudSelectItem>
                 }
+                <MudSelectItem T="int?" Value="@((int?)PayrollBranchKeys.NoBranch)">@PayrollBranchKeys.NoBranchName</MudSelectItem>
             </MudSelect>
 
             <MudButton Variant="Variant.Outlined"
@@ -336,7 +337,7 @@
                                        OnClick="@(() => OpenPayDialog(context))" />
                     }
 
-                    @if (context.PaymentStatus != PayrollPaymentStatuses.Paid)
+                    @if (context.PaymentStatus != PayrollPaymentStatuses.Paid && _canEditPayroll)
                     {
                         <MudIconButton Icon="@Icons.Material.Filled.Cancel"
                                        Size="Size.Small"
@@ -389,6 +390,7 @@
     private string _currentUser = "system";
     private bool _canReview;
     private bool _canPay;
+    private bool _canEditPayroll;
     private List<CashBoxListDto> _cashBoxes = new();
 
     // (12-H16) عنوان الإحصاء يوضح الشهر الفعلي المعروض
@@ -405,13 +407,15 @@
                       || user.IsInRole("HRManager")
                       || user.IsInRole("AccountManager")
                       || user.IsInRole("Account")
+                      || user.IsInRole("Accountant")
                       || user.IsInRole("AccountsManager")
                       || user.HasClaim("Permission", "frmPayrollProcessor:View")
                       || user.HasClaim("Permission", "frm_Payroll:View");
 
         // (12-H16) توحيد مسمى AccountsManager مع باقي الشاشات
-        _canReview = user.IsInRole("Admin") || user.IsInRole("AccountManager") || user.IsInRole("AccountsManager");
-        _canPay = user.IsInRole("Admin") || user.IsInRole("AccountManager") || user.IsInRole("Account");
+        _canReview = AppAuthorization.CanApprovePayroll(user);
+        _canPay = AppAuthorization.CanPayPayroll(user);
+        _canEditPayroll = AppAuthorization.CanEditPayroll(user);
 
         if (!canView)
         {
@@ -470,7 +474,7 @@
     {
         try
         {
-            _stats = await PayrollService.GetStatsAsync(_filter.PayrollMonth ?? DateTime.Today.ToString("yyyy-MM"));
+            _stats = await PayrollService.GetStatsAsync(_filter.PayrollMonth ?? DateTime.Today.ToString("yyyy-MM"), _filter.BranchId, _filter.NoBranchOnly);
         }
         catch
         {
@@ -581,6 +585,8 @@
                 MonthFrom = _filter.MonthFrom,
                 MonthTo = _filter.MonthTo,
                 EmployeeID = _filter.EmployeeID,
+                BranchId = _filter.BranchId,
+                NoBranchOnly = _filter.NoBranchOnly,
                 Department = _filter.Department,
                 PaymentStatus = string.IsNullOrWhiteSpace(_selectedStatus) ? null : _selectedStatus,
                 SearchText = _filter.SearchText,
@@ -680,7 +686,8 @@
             [nameof(PayrollPayDialog.EmployeeName)] = payroll.EmployeeName,
             [nameof(PayrollPayDialog.MonthDisplay)] = FormatMonth(payroll.PayrollMonth),
             [nameof(PayrollPayDialog.NetSalary)] = payroll.NetSalary,
-            [nameof(PayrollPayDialog.CashBoxes)] = _cashBoxes
+            [nameof(PayrollPayDialog.CashBoxes)] = _cashBoxes,
+            [nameof(PayrollPayDialog.BranchId)] = payroll.BranchId
         };
 
         var dialog = await DialogService.ShowAsync<PayrollPayDialog>(

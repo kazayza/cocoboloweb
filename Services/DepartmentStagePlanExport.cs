@@ -12,6 +12,7 @@ public sealed class DepartmentPlanRow
 {
     public string CustomerName { get; set; } = "";
     public int OrderId { get; set; }
+    public string OrderNumber { get; set; } = "";
     public string Summary { get; set; } = "";
     public string? Responsible { get; set; }
     public DateTime? Start { get; set; }
@@ -160,7 +161,7 @@ public static class DepartmentStagePlanExport
             customer.Style.Alignment.SetWrapText().Alignment.SetVertical(XLAlignmentVerticalValues.Center);
 
             var order = ws.Cell(row, 2);
-            order.Value = item.OrderId;
+            order.Value = string.IsNullOrWhiteSpace(item.OrderNumber) ? item.OrderId.ToString() : item.OrderNumber;
             order.Style.Font.SetFontName("Tajawal").Font.SetFontSize(11);
             order.Style.Alignment.SetHorizontal(XLAlignmentHorizontalValues.Center).Alignment.SetVertical(XLAlignmentVerticalValues.Center);
 
@@ -421,7 +422,7 @@ public static class DepartmentStagePlanExport
                         col.Item().Text($"مسؤول المرحلة: {(string.IsNullOrWhiteSpace(item.Responsible) ? "غير معيّن" : item.Responsible)}").FontSize(7).FontColor("#64748B");
                     });
                 table.Cell().BorderBottom(0.5f).BorderColor("#EDE6D2").AlignCenter().AlignMiddle()
-                    .Text(item.OrderId.ToString()).FontSize(8);
+                    .Text(string.IsNullOrWhiteSpace(item.OrderNumber) ? item.OrderId.ToString() : item.OrderNumber).FontSize(8);
                 table.Cell().BorderBottom(0.5f).BorderColor("#EDE6D2").PaddingVertical(3).PaddingHorizontal(2)
                     .AlignMiddle().Column(col =>
                     {

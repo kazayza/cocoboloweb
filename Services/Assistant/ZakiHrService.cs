@@ -328,7 +328,7 @@ public class ZakiHrService
         var department = ReadRawString(args, "department");
         var status = ReadRawString(args, "status");
 
-        var stats = await _employees.GetStatsAsync(null);
+        var stats = await _employees.GetStatsAsync((int?)null);
 
         var page = await _employees.GetEmployeesAsync(new EmployeeFilterDto
         {

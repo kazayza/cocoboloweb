@@ -85,7 +85,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             var txIds = records.Select(r => r.TransactionId).Distinct().ToList();
             var txs = await db.Transactions.AsNoTracking()
                 .Where(t => txIds.Contains(t.TransactionId))
-                .Select(t => new { t.TransactionId, t.ReferenceNumber, t.PartyId, t.TransactionType })
+                .Select(t => new { t.TransactionId, t.ReferenceNumber, t.PartyId, t.TransactionType, t.InvoiceStatus, t.GrandTotal, t.PaidAmount })
                 .ToListAsync();
             var txById = txs.ToDictionary(t => t.TransactionId);
 
@@ -165,6 +165,10 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
                 TransactionId       = m.TransactionId,
                 TransactionRef      = txById.TryGetValue(m.TransactionId, out var tx) ? tx.ReferenceNumber : null,
                 TransactionType     = txById.TryGetValue(m.TransactionId, out var txType) ? txType.TransactionType : null,
+                LinkedInvoicePaidInFull = txById.TryGetValue(m.TransactionId, out var txPaid)
+                    && txPaid.TransactionType == TransactionTypes.Sale
+                    && txPaid.InvoiceStatus != InvoiceStatuses.Cancelled
+                    && txPaid.GrandTotal > 0 && txPaid.PaidAmount >= txPaid.GrandTotal,
                 PartyName           = txById.TryGetValue(m.TransactionId, out var tx2)
                                       && partyById.TryGetValue(tx2.PartyId, out var pn) ? pn
                                       : (m.PartyId.HasValue && partyById.TryGetValue(m.PartyId.Value, out var pn3) ? pn3 : null),
@@ -282,6 +286,26 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         }
     }
 
+
+    /// <summary>لا جاهزية ولا إغلاق قبل انتهاء مراحل خطة الصيانة إن وُجدت.</summary>
+    private async Task<string?> StagePlanBlockAsync(db24804Context db, int maintenanceId)
+    {
+        try
+        {
+            var planId = await db.ProductionPlans.AsNoTracking()
+                .Where(p => p.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                    && p.MaintenanceId == maintenanceId)
+                .Select(p => (int?)p.PlanId).FirstOrDefaultAsync();
+            if (planId == null) return null;
+            var open = await db.ProductionStages.AsNoTracking()
+                .Where(s => s.PlanId == planId && s.Status != "Done")
+                .OrderBy(s => s.SortOrder).Select(s => s.StageName).FirstOrDefaultAsync();
+            return open == null ? null
+                : $"مرحلة «{open}» في خطة الصيانة لم تنتهِ بعد — لا إغلاق قبل انتهاء المراحل والتسليم.";
+        }
+        catch { return null; } // قبل تشغيل سكربت خطة الصيانة لا حارس
+    }
+
     public async Task<(bool Success, string Message)> StartAsync(
         int maintenanceId, int? handledByEmployeeId, string userName)
     {
@@ -293,9 +317,6 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         if (rec == null) return (false, error!);
         if (rec.Status != DeliveryMaintenanceStatuses.Pending)
             return (false, "بدء الصيانة من حالة «بانتظار الصيانة» فقط.");
-        if (rec.CostBearer == MaintenanceVocab.BearerClient
-            && rec.QuoteStatus != MaintenanceVocab.QuoteApproved)
-            return (false, "الصيانة على العميل لا تبدأ قبل موافقته على عرض السعر.");
 
         var old = rec.Status;
         rec.Status = DeliveryMaintenanceStatuses.InProgress;
@@ -326,6 +347,8 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             return (false, "الجاهزية من «بانتظار الصيانة» أو «قيد الصيانة» فقط.");
         if (rec.Source != MaintenanceVocab.SourceDeliveryReturn && rec.CostBearer == null)
             return (false, "حدّد متحمّل التكلفة أولًا: على الشركة أم على العميل.");
+        if (await StagePlanBlockAsync(db, maintenanceId) is string readyBlock)
+            return (false, readyBlock);
 
         var old = rec.Status;
         rec.Status = DeliveryMaintenanceStatuses.ReadyForRedelivery;
@@ -372,6 +395,8 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         if (rec == null) return (false, error!);
         if (rec.Status != DeliveryMaintenanceStatuses.Unrepairable)
             return (false, "الإغلاق باستبدال يأتي بعد تعليم «تعذّر إصلاحه» (قرار لكل حالة — D11).");
+        if (await StagePlanBlockAsync(db, maintenanceId) is string replaceBlock)
+            return (false, replaceBlock);
 
         var old = rec.Status;
         rec.Status = DeliveryMaintenanceStatuses.ClosedByReplacement;
@@ -399,6 +424,8 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             if (rec == null) return (false, error!);
             if (rec.Status != DeliveryMaintenanceStatuses.Unrepairable)
                 return (false, "الإغلاق بردّ نهائي يأتي بعد تعليم «تعذّر إصلاحه» (قرار لكل حالة — D11).");
+            if (await StagePlanBlockAsync(db, maintenanceId) is string creditBlock)
+                return (false, creditBlock);
 
             var old = rec.Status;
             rec.Status = DeliveryMaintenanceStatuses.ClosedByCredit;
@@ -762,7 +789,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             new { Bearer = bearer, ResponsibleEmployeeId = rec.ResponsibleEmployeeId });
         return (true, bearer == MaintenanceVocab.BearerCompany
             ? "التكلفة على الشركة — مستند داخلي يُحمَّل على فاتورة البيع في قائمة الدخل."
-            : "التكلفة على العميل — يلزم عرض سعر وموافقته قبل بدء الإصلاح.");
+            : "التكلفة على العميل.");
     }
 
     private async Task RecomputeRepairCostAsync(db24804Context db, DeliveryMaintenanceItem rec)
@@ -844,6 +871,47 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             $"أمر الصيانة #{rec.MaintenanceId}: عرض السعر {amount:N2} ج.م بانتظار موافقة العميل.",
             userName, rec.TransactionId, SystemRoles.SalesManager, SystemRoles.Sales);
         return (true, "سُجّل عرض السعر وبانتظار موافقة العميل.");
+    }
+
+    /// <summary>
+    /// فاتورة موجودة أصلًا ومدفوعة بالكامل (كفاتورة صيانة رامي منير 98)
+    /// تفي بخطوة عرض السعر: تُربط فاتورةَ صيانة ويُعتمد العرض بمبلغها،
+    /// فلا عرض ولا فاتورة مكررة. ربط صريح بضغطة، لا افتراض تلقائي من
+    /// أي فاتورة أصلية مدفوعة.
+    /// </summary>
+    public async Task<(bool Success, string Message)> LinkExistingPaidInvoiceAsync(
+        int maintenanceId, string userName)
+    {
+        if (User == null || !DeliveryPermissions.CanQuoteMaintenance(User))
+            return (false, "ربط فاتورة موجودة من الحسابات.");
+        using var db = await _factory.CreateDbContextAsync();
+        var (rec, error) = await LoadForTransitionAsync(db, maintenanceId);
+        if (rec == null) return (false, error!);
+        if (rec.CostBearer != MaintenanceVocab.BearerClient)
+            return (false, "ربط فاتورة موجودة لأمر على العميل فقط — حدّد متحمّل التكلفة أولًا.");
+        if (rec.QuoteStatus == MaintenanceVocab.QuoteApproved && rec.MaintenanceInvoiceId.HasValue)
+            return (true, "عرض السعر معتمد وفاتورة الصيانة مربوطة أصلًا — لا تكرار.");
+        var invoice = await db.Transactions.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.TransactionId == rec.TransactionId);
+        if (invoice == null) return (false, "الفاتورة المرتبطة بالأمر غير موجودة.");
+        if (invoice.TransactionType != TransactionTypes.Sale
+            || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
+            return (false, "الفاتورة المرتبطة ليست فاتورة بيع سارية.");
+        if (rec.PartyId.HasValue && invoice.PartyId != rec.PartyId.Value)
+            return (false, "الفاتورة المرتبطة لا تخص عميل أمر الصيانة.");
+        if (invoice.GrandTotal <= 0 || invoice.PaidAmount < invoice.GrandTotal)
+            return (false, "الفاتورة المرتبطة ليست مدفوعة بالكامل — يلزم عرض سعر وموافقة العميل.");
+        rec.MaintenanceInvoiceId = invoice.TransactionId;
+        rec.QuoteAmount = invoice.GrandTotal;
+        rec.QuoteStatus = MaintenanceVocab.QuoteApproved;
+        rec.QuoteDecidedAt = DateTime.Now;
+        rec.QuoteDecidedBy = userName;
+        rec.StatusBy = userName;
+        await db.SaveChangesAsync();
+        await AuditTransitionAsync(rec, "MaintenanceExistingPaidInvoiceLinked", rec.Status, userName,
+            new { rec.QuoteAmount, rec.MaintenanceInvoiceId, invoice.ReferenceNumber });
+        return (true,
+            $"رُبطت الفاتورة الموجودة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"} المدفوعة بالكامل — خطوة عرض السعر منتهية بلا فاتورة مكررة، ويمكن بدء الإصلاح وخطة المراحل.");
     }
 
     public async Task<(bool Success, string Message)> DecideQuoteAsync(
@@ -1069,10 +1137,11 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
 
         if (rec.CostBearer == MaintenanceVocab.BearerClient)
         {
-            if (rec.QuoteStatus != MaintenanceVocab.QuoteApproved || !rec.MaintenanceInvoiceId.HasValue)
-                return (false, "لا فاتورة صيانة معتمدة لهذا الأمر.");
-            var invoice = await db.Transactions.AsNoTracking()
-                .FirstOrDefaultAsync(t => t.TransactionId == rec.MaintenanceInvoiceId.Value);
+            // لا عرض سعر ولا فاتورة صيانة شرطًا للإغلاق؛ إن وُجدت فاتورة يُفحص سدادها فقط.
+            var invoice = rec.MaintenanceInvoiceId.HasValue
+                ? await db.Transactions.AsNoTracking()
+                    .FirstOrDefaultAsync(t => t.TransactionId == rec.MaintenanceInvoiceId.Value)
+                : null;
             var remaining = invoice == null ? 0 : invoice.GrandTotal - invoice.PaidAmount;
             if (remaining > 0)
             {

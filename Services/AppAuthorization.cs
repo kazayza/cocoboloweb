@@ -81,6 +81,54 @@ public static class AppAuthorization
                || user.IsInRole(SystemRoles.Account)
                || user.IsInRole(SystemRoles.AccountManager));
 
+    // الراتب الأساسي في قائمة الموظفين وإضافة/تعديل موظف (قرار المالك
+    // 2026-12-20): الأدمن أو صاحب صلاحية الشاشة frm_EmployeeBasicSalary:View
+    // فقط، تُمنح للشخص بعينه. لا علاقة لها بشاشات الرواتب.
+    public static bool CanViewEmployeeBasicSalary(ClaimsPrincipal? user)
+        => IsInternalUser(user)
+           && (user!.IsInRole(SystemRoles.Admin)
+               || user.HasClaim("Permission", "frm_EmployeeBasicSalary:View"));
+
+    // ── المرتبات (إصلاح أمان 2026-12-20): قاعدة واحدة لكل الشاشات والخدمة.
+    //    الاعتماد/الرفض كما هما: Admin وAccountManager فقط.
+    //    الصرف: Admin وAccountManager والمحاسب بصيغتي دوره (Account/Accountant).
+    //    الإلغاء وإنشاء دفعة خارج الراتب: مستوى تعديل لا عرض.
+    private static readonly string[] PayrollHrRoles = { "HrManager", "HRManager" };
+    private static readonly string[] PayrollManagerRoles = { "AccountManager", "AccountsManager" };
+    private static readonly string[] PayrollAccountantRoles = { "Account", "Accountant" };
+    private static readonly string[] PayrollViewClaims =
+        { "frm_Payroll:View", "frmPayrollProcessor:View", "frm_PayrollPayment:View", "frmPayrollReport:View" };
+    private static readonly string[] PayrollEditClaims =
+        { "frm_Payroll:Edit", "frmPayrollProcessor:Edit", "frm_PayrollPayment:Edit" };
+
+    public static bool CanViewPayroll(ClaimsPrincipal? user)
+        => HasClaimOrRole(user, PayrollViewClaims,
+            PayrollHrRoles.Concat(PayrollManagerRoles).Concat(PayrollAccountantRoles).ToArray());
+
+    public static bool CanProcessPayroll(ClaimsPrincipal? user)
+        => HasClaimOrRole(user, new[] { "frm_Payroll:Edit" },
+            PayrollHrRoles.Concat(PayrollManagerRoles).ToArray());
+
+    public static bool CanApprovePayroll(ClaimsPrincipal? user)
+        => IsInternalUser(user)
+           && (user!.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.AccountManager));
+
+    public static bool CanPayPayroll(ClaimsPrincipal? user)
+        => HasClaimOrRole(user, Array.Empty<string>(),
+            new[] { SystemRoles.AccountManager }.Concat(PayrollAccountantRoles).ToArray());
+
+    public static bool CanEditPayroll(ClaimsPrincipal? user)
+        => HasClaimOrRole(user, PayrollEditClaims,
+            PayrollHrRoles.Concat(PayrollManagerRoles).ToArray());
+
+    public static bool CanViewPayrollReport(ClaimsPrincipal? user) => CanViewPayroll(user);
+
+    public static bool CanViewManualAttendance(ClaimsPrincipal? user) => CanViewPayroll(user);
+
+    public static bool CanManageManualAttendance(ClaimsPrincipal? user)
+        => HasClaimOrRole(user, new[] { "frmPayrollReport:Edit", "frm_Payroll:Edit" },
+            PayrollHrRoles.Concat(PayrollManagerRoles).ToArray());
+
     /// <summary>دخول شاشة كل المنتجات: داخلي + (Admin أو frm_ProductList:View) — نفس شرط رابط القائمة.</summary>
     public static bool CanViewProductList(ClaimsPrincipal? user)
         => IsInternalUser(user)

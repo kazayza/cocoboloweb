@@ -87,13 +87,17 @@ else if (OrderId <= 0)
                 {
                     var left = (plan.DueDate.Date - DateTime.Today).Days;
                     var tl = TimelinePct(plan);
-                    <article class="fpp-plan-card @(plan.IsLate ? "late" : plan.AwaitingCount > 0 ? "await" : plan.IsRunning ? "running" : "")" @onclick="@(() => Open(plan.OrderId))" title="فتح الخطة">
+                    <article class="fpp-plan-card @(plan.IsLate ? "late" : plan.AwaitingCount > 0 ? "await" : plan.IsRunning ? "running" : "")" @onclick="@(() => Open(plan))" title="فتح الخطة">
                         <div class="fpp-plan-top">
                             <div class="fpp-plan-id">
                                 <strong>@plan.CustomerName</strong>
-                                <span class="fpp-plan-no">أمر التنفيذ <b class="num">@plan.Number</b></span>
+                                <span class="fpp-plan-no">@(plan.IsMaintenance ? "أمر الصيانة" : "أمر التنفيذ") <b class="num">@plan.Number</b></span>
                             </div>
                             <div class="fpp-plan-chips">
+                                @if (plan.IsMaintenance)
+                                {
+                                    <span class="fpp-plan-status await">صيانة</span>
+                                }
                                 @if (plan.IsLate)
                                 {
                                     <span class="fpp-plan-status late">متأخرة</span>
@@ -112,7 +116,7 @@ else if (OrderId <= 0)
                                 <b class="num">@plan.Percent%</b>
                                 <small>@(plan.StagesTotal == 0 ? "المراحل لم تنزّل بعد" : $"أُنجز {plan.StagesDone} من {plan.StagesTotal} مراحل")</small>
                             </div>
-                            <MudButton Variant="Variant.Filled" Class="fpp-gold fpp-open-btn" OnClick="@(() => Open(plan.OrderId))">فتح الخطة</MudButton>
+                            <MudButton Variant="Variant.Filled" Class="fpp-gold fpp-open-btn" OnClick="@(() => Open(plan))">فتح الخطة</MudButton>
                         </div>
                         @if (plan.Journey.Count > 0)
                         {
@@ -136,7 +140,7 @@ else if (OrderId <= 0)
                                 <span class="fpp-mini-today" style="inset-inline-start:calc(@(tl)% - 1px)"><em>اليوم</em></span>
                             </div>
                             <div class="fpp-mini-dates">
-                                <span>اعتماد أمر التنفيذ <b class="num">@plan.ApprovalDate.ToString("yyyy/MM/dd")</b></span>
+                                <span>@(plan.IsMaintenance ? "إنشاء الخطة" : "اعتماد أمر التنفيذ") <b class="num">@plan.ApprovalDate.ToString("yyyy/MM/dd")</b></span>
                                 <span>التسليم <b class="num">@plan.DueDate.ToString("yyyy/MM/dd")</b></span>
                             </div>
                         </div>
@@ -169,7 +173,7 @@ else
                             <MudTooltip Text="@GuideTipText"><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip>
                             <span class="fpp-pill @(_saved ? "ok" : "warn")">@PlanStateText@(!_saved && _attendees.Count > 0 && !MeetingApproved ? " — بانتظار اكتمال الموافقات" : "")</span>
                         </div>
-                        <p>أمر التنفيذ: <b>@_number</b>@(_plan != null && !string.IsNullOrWhiteSpace(_plan.CreatedBy) ? $" · أُنشئت بواسطة: {_plan.CreatedBy}" : "")</p>
+                        <p>أمر التنفيذ: <b>@_number</b>@(_plan != null && !string.IsNullOrWhiteSpace(_plan.CreatedBy) ? $" · أُنشئت بواسطة: {DisplayActor(_plan.CreatedBy)}" : "")</p>
                         <div class="fpp-head-dates">
                             <span class="fpp-hdate"><MudIcon Icon="@Icons.Material.Filled.FactCheck" Size="Size.Small" /><span>تاريخ اعتماد أمر التنفيذ</span><b>@(_approvalDate?.ToString("yyyy/MM/dd") ?? "—")</b></span>
                             <span class="fpp-hdate"><MudIcon Icon="@Icons.Material.Filled.LocalShipping" Size="Size.Small" /><span>تاريخ التسليم</span><b>@_due.ToString("yyyy/MM/dd")</b><span class="fpp-hdate-left">@((_due.Date - DateTime.Today).Days >= 0 ? $"متبقٍّ {DaysPhrase((_due.Date - DateTime.Today).Days)}" : $"تجاوز بـ{DaysPhrase((DateTime.Today - _due.Date).Days)}")</span></span>
@@ -178,7 +182,7 @@ else
                 </div>
                 <div class="fpp-kpis">
                     <div class="fpp-kpi"><b>@_stages.Count</b><span>مراحل</span></div>
-                    <div class="fpp-kpi"><b>@(_stages.Count == 0 ? 0 : (int)_stages.Average(k => k.Status == "Done" ? 100 : k.Status == "Started" ? StageProgress(k) : 0))%</b><span>مُنجز</span></div>
+                    <div class="fpp-kpi"><b>@(_stages.Count == 0 ? 0 : (int)_stages.Average(k => StageProgress(k)))%</b><span>انقضى من مدد المراحل</span></div>
                     <div class="fpp-kpi"><b>@Math.Max(0, (_due.Date - DateTime.Today).Days)</b><span>@DaysLeftUnit(Math.Max(0, (_due.Date - DateTime.Today).Days))</span></div>
                     <div class="fpp-kpi"><b>@_stages.Count(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue)</b><span>بدون تواريخ</span></div>
                 </div>
@@ -335,7 +339,7 @@ else
                                     var canBar = _saved || (MeetingApproved && (gStage.WorkerUserId == _userId || _canDateProxy));
                                     var gr = hasDates ? ((gStage.PlannedStart.Value.Date - gMin).Days * 100.0 / gSpan).ToString("0.##", inv) : "0";
                                     var gw = hasDates ? Math.Max(2.0, ((gStage.PlannedEnd.Value.Date - gStage.PlannedStart.Value.Date).Days + 1) * 100.0 / gSpan).ToString("0.##", inv) : "0";
-                                    var gp = gStage.Status == "Done" ? 100 : gStage.Status == "Started" ? StageProgress(gStage) : 0;
+                                    var gp = StageProgress(gStage);
                                     var todayPct = (DateTime.Today - gMin).Days * 100.0 / gSpan;
                                     <div class="fpp-g-row">
                                         <span class="fpp-g-name">@gStage.StageName</span>
@@ -419,7 +423,7 @@ else
                     <div class="fpp-filters">
                         <button type="button" class="fpp-fchip @(_stageFilter == "" ? "on" : "")" @onclick="@(() => { _stageFilter = ""; })">الكل (@_stages.Count)</button>
                         <button type="button" class="fpp-fchip @(_stageFilter == "late" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "late" ? "" : "late"; })">متأخرة (@(_stages.Count(s => StageIsLate(s))))</button>
-                        <button type="button" class="fpp-fchip @(_stageFilter == "unassigned" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "unassigned" ? "" : "unassigned"; })">بدون مسؤول (@(_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName))))</button>
+                        <button type="button" class="fpp-fchip @(_stageFilter == "unassigned" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "unassigned" ? "" : "unassigned"; })">بدون مسؤول أو جودة (@(_stages.Count(s => string.IsNullOrWhiteSpace(s.WorkerName) || string.IsNullOrWhiteSpace(s.QualityUserName))))</button>
                         <button type="button" class="fpp-fchip @(_stageFilter == "approval" ? "on" : "")" @onclick="@(() => { _stageFilter = _stageFilter == "approval" ? "" : "approval"; })">بانتظار الاعتماد (@(_stages.Count(s => AwaitingApproval(s))))</button>
                     </div>
                     @if (_runningCarpentry.Count > 0 && HasCarpentry)
@@ -442,7 +446,7 @@ else
                             var locked = !_saved && !MeetingApproved;
                             var hasActions = _saved || _canPlan || _canDateProxy || IsCarpentry(stage)
                                 || stage.WorkerUserId == _userId
-                                || (_canEditPlan && stage.Status == "Pending" && !HasDependents(stage.StageId));
+                                || (_canPlan && stage.Status == "Pending" && !HasDependents(stage.StageId));
                             <article class="fpp-scard st-@stage.Status.ToLowerInvariant() @(locked ? "locked" : "")">
                             <div class="fpp-scard-head">
                                 <span class="fpp-sbadge">@(i + 1)</span>
@@ -458,7 +462,7 @@ else
                                     }
                                 </div>
                                 <span class="fpp-status-chips">
-                                    <MudChip T="string" Size="Size.Small" Color="@StageColor(stage.Status)">@StageText(stage.Status)</MudChip>
+                                    <MudChip T="string" Size="Size.Small" Color="@StageColor(stage)">@StageText(stage)</MudChip>
                                     @if (FullyClosed(stage))
                                     {
                                         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="fpp-approved-chip">معتمدة</MudChip>
@@ -472,7 +476,10 @@ else
                                         <MudChip T="string" Size="Size.Small" Color="Color.Error">متأخر عن نهاية المرحلة</MudChip>
                                     }
                                 </span>
+                                <MudIconButton Icon="@(IsStageOpen(stage) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" aria-label="@(IsStageOpen(stage) ? "طي المرحلة" : "فتح المرحلة")" OnClick="@(() => ToggleStage(stage))" />
                             </div>
+                            @if (IsStageOpen(stage))
+                            {
                             <div class="fpp-facts">
                                 <div class="fpp-fact"><span class="fpp-fact-lbl">المسؤول</span>
                                     @if (!string.IsNullOrWhiteSpace(stage.WorkerName))
@@ -517,11 +524,11 @@ else
 @if (hasActions)
                             {
                                 <div class="fpp-sfoot">
-                                    @if (_canMove && _saved && stage.Status == "Pending" && CanStart(stage.StageId))
+                                    @if (CanMoveStage(stage) && _saved && stage.Status == "Pending" && CanStart(stage.StageId))
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="@(() => StartStage(stage.StageId))">بدء</MudButton>
                                     }
-                                    @if (_canMove && _saved && stage.Status == "Started")
+                                    @if (CanMoveStage(stage) && _saved && stage.Status == "Started")
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" StartIcon="@Icons.Material.Filled.CheckCircle" OnClick="@(() => FinishStage(stage.StageId))">إنهاء</MudButton>
                                     }
@@ -577,11 +584,11 @@ else
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => SubstituteQuality(stage.StageId))">اعتماد بدل الجودة</MudButton>
                                     }
-                                    @if (_canMove && _saved)
+                                    @if (CanMoveStage(stage) && _saved)
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => { _excuseStageId = stage.StageId; })">إبلاغ بتعذر</MudButton>
                                     }
-                                    @if (_canEditPlan && !_saved && stage.Status == "Pending" && !HasDependents(stage.StageId))
+                                    @if (_canPlan && stage.Status == "Pending" && !stage.ActualStart.HasValue && !HasDependents(stage.StageId))
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Disabled="_saving" OnClick="@(() => { _deleteStageId = stage.StageId; })">حذف</MudButton>
                                     }
@@ -589,15 +596,15 @@ else
                             }
                             </div>
                             }
-                            @if ((stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue && (stage.Status == "Started" || stage.Status == "Done")) || stage.ActualStart.HasValue || !string.IsNullOrWhiteSpace(stage.DatesSetBy) || stage.QualityStatus == "Approved" || (IsCarpentry(stage) && _carpentryLines.Count > 0) || !string.IsNullOrWhiteSpace(gate) || pendingDate != null || IssuesOf(stage.StageId).Count > 0 || ExcusesOf(stage.StageId).Count > 0)
+                            @if ((stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue && ProductionStageStatusRules.IsRunning(stage) || ProductionStageStatusRules.IsDone(stage)) || stage.ActualStart.HasValue || !string.IsNullOrWhiteSpace(stage.DatesSetBy) || stage.QualityStatus == "Approved" || (IsCarpentry(stage) && _carpentryLines.Count > 0) || !string.IsNullOrWhiteSpace(gate) || pendingDate != null || IssuesOf(stage.StageId).Count > 0 || ExcusesOf(stage.StageId).Count > 0)
                             {
                             <div class="fpp-scard-detail">
-@if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue && (stage.Status == "Started" || stage.Status == "Done"))
+@if (stage.PlannedStart.HasValue && stage.PlannedEnd.HasValue && ProductionStageStatusRules.IsRunning(stage) || ProductionStageStatusRules.IsDone(stage))
                                 {
                                     var pct = StageProgress(stage);
                                     <div class="fpp-prog-row">
                                         <div class="fpp-prog"><span style="width:@(pct)%"></span></div>
-                                        <span class="fpp-pct">أُنجز @pct%</span>
+                                        <span class="fpp-pct">انقضى @pct% من مدتها</span>
                                     </div>
                                 }
 @if (stage.ActualStart.HasValue)
@@ -606,7 +613,7 @@ else
                                     }
                                     @if (!string.IsNullOrWhiteSpace(stage.DatesSetBy))
                                     {
-                                        <div class="fpp-srow"><b>حدّد المواعيد</b><span>@stage.DatesSetBy@(stage.DatesSetAt.HasValue ? $" · {stage.DatesSetAt.Value:yyyy/MM/dd}" : "")</span></div>
+                                        <div class="fpp-srow"><b>حدّد المواعيد</b><span>@DisplayActor(stage.DatesSetBy)@(stage.DatesSetAt.HasValue ? $" · {stage.DatesSetAt.Value:yyyy/MM/dd}" : "")</span></div>
                                     }
                                     @if (stage.QualityStatus == "Approved")
                                     {
@@ -800,6 +807,7 @@ else
                                     </div>
                                     </div>
                                 }
+                            }
                             </article>
                         }
                     </div>
@@ -1135,7 +1143,7 @@ else
                         <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="fpp-editor-x" aria-label="إغلاق" OnClick="CloseEditors" />
                     </div>
                     <div class="fpp-form">
-                        <p class="fpp-confirm-text">سيتم حذف مرحلة «@(_stages.FirstOrDefault(s => s.StageId == _deleteStageId.Value)?.StageName)» من الخطة. هل تريد المتابعة؟</p>
+                        <p class="fpp-confirm-text">سيتم حذف مرحلة «@(_stages.FirstOrDefault(s => s.StageId == _deleteStageId.Value)?.StageName)» من هذه الخطة فقط. لا تُحذف مرحلة بدأت أو لها صور أو خامات أو طلبات. هل تريد المتابعة؟</p>
                         <div class="fpp-actions">
                             <MudButton Variant="Variant.Filled" Color="Color.Error" Disabled="_saving" OnClick="@(async () => { var id = _deleteStageId.Value; _deleteStageId = null; await DeleteStage(id); })">حذف المرحلة</MudButton>
                             <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="CloseEditors">إلغاء</MudButton>
@@ -1304,16 +1312,19 @@ else
                     <span class="fpp-plan-chip">@(_saved ? "محفوظة" : $"الخطوة {Math.Min(GuideStep, 4)}")</span>
                 </div>
                 <nav class="fpp-stepper">
+                    @if (!_importedPlan)
+                    {
                     <div class="fpp-stp @StepClass(1)">
                         <span class="fpp-stp-ball">1</span>
                         <span class="fpp-stp-t">الدعوة للاجتماع</span>
                         <small class="fpp-stp-s">@(_attendees.Count == 0 ? "لم تُرسل الدعوة بعد" : "وافق " + _attendees.Count(a => a.Status == "Approved") + " من " + _attendees.Count)</small>
                     </div>
                     <div class="fpp-conn"></div>
+                    }
                     <div class="fpp-stp @StepClass(2)">
                         <span class="fpp-stp-ball">2</span>
                         <span class="fpp-stp-t">المراحل والمواعيد</span>
-                        <small class="fpp-stp-s">@(!MeetingApproved ? "تُفتح بعد موافقة كل المدعوين" : _stages.Count == 0 ? "تنزيل المراحل العشر" : _stages.Any(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue) ? $"{_stages.Count(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue)} مراحل بدون تواريخ" : "اكتملت المواعيد")</small>
+                        <small class="fpp-stp-s">@(_importedPlan ? "مواعيد مستوردة كما هي" : !MeetingApproved ? "تُفتح بعد موافقة كل المدعوين" : _stages.Count == 0 ? "تنزيل المراحل العشر" : _stages.Any(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue) ? $"{_stages.Count(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue)} مراحل بدون تواريخ" : "اكتملت المواعيد")</small>
                     </div>
                     <div class="fpp-conn"></div>
                     <div class="fpp-stp @StepClass(3)">
@@ -1330,6 +1341,8 @@ else
                 </nav>
             </section>
 
+            @if (!_importedPlan)
+            {
             <section class="fpp-card" id="fpp-s1">
                 <div class="fpp-card-title">
                     <h2>دعوة الاجتماع<MudTooltip Text="حدّد موعد الاجتماع واختر من يجب أن يراجع الخطة ويوافق عليها. لن تُفتح مواعيد المراحل قبل موافقة كل المدعوين."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
@@ -1528,6 +1541,7 @@ else
                 }
                 }
             </section>
+            }
 
             <section class="fpp-card">
                 <div class="fpp-card-title">
@@ -2141,7 +2155,8 @@ else
     private bool StageMatchesFilter(ProductionStage stage) => _stageFilter switch
     {
         "late" => StageIsLate(stage),
-        "unassigned" => string.IsNullOrWhiteSpace(stage.WorkerName),
+        "unassigned" => string.IsNullOrWhiteSpace(stage.WorkerName)
+                        || string.IsNullOrWhiteSpace(stage.QualityUserName),
         "approval" => AwaitingApproval(stage),
         _ => true
     };
@@ -2157,10 +2172,14 @@ else
         }
     }
     private string StepClass(int step) => GuideStep == step ? "on" : GuideStep > step ? "done" : "";
+    // خطة مستوردة من بيانات قديمة: لا دعوة اجتماع لها ولا مسار دعوة.
+    private bool _importedPlan => ProductionStageStatusRules.IsImportedPlan(_plan?.CreatedBy);
     private string NowText
     {
         get
         {
+            if (_importedPlan && _saved)
+                return "خطة مستوردة من بيانات قديمة ومحفوظة بمواعيدها. لا دعوة اجتماع لها؛ المتابعة من إجراءات المراحل واعتماداتها.";
             if (MyInvite != null && MyInvite.Status != "Approved" && MyInvite.Status != "Rejected")
                 return _canInvite
                     ? "توجد دعوة باسمك في أعلى الصفحة. يُرجى الموافقة أو الرفض، ويمكن إرسال دعوة لموظف آخر."
@@ -2234,6 +2253,18 @@ else
     private int? _assignStageId;
     private int? _dateStageId;
     private int? _deleteStageId;
+    // الطي: تفتح الخطة مطوية إلا المراحل البادئة (جارية أو منتهية بانتظار الاعتماد)،
+    // واختيار المستخدم لكل مرحلة يبقى كما تركه عند إعادة تحميل الصفحة.
+    private readonly Dictionary<int, bool> _stageOpenChoice = new();
+    private bool IsStageOpen(ProductionStage stage)
+        => _stageOpenChoice.TryGetValue(stage.StageId, out var open)
+            ? open
+            : stage.Status == "Started" || (stage.Status == "Done" && !FullyClosed(stage));
+    private void ToggleStage(ProductionStage stage) => _stageOpenChoice[stage.StageId] = !IsStageOpen(stage);
+    private static string DisplayActor(string? name)
+        => string.IsNullOrWhiteSpace(name) ? "" : name.TrimStart().StartsWith("import-", StringComparison.OrdinalIgnoreCase) ? "مستوردة من الإكسيل" : name;
+    private static string CleanImportCodes(string? text)
+        => string.IsNullOrEmpty(text) ? "" : System.Text.RegularExpressions.Regex.Replace(text, @"\s*\((?:started-fix|baz-actual-start-fix)-\d+\)|\s*—?\s*ActualStart = PlannedStart من الإكسيل|import-\d+-v\d+", "");
     private int? _workerId;
     private int? _qualityId;
     private DateTime? _changeStart;
@@ -2785,7 +2816,7 @@ else
                 continue;
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
-            var running = stages.Where(x => x.Status == "Started").ToList();
+            var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
             var done = stages.Count(x => x.Status == "Done");
             var finished = stages.Count > 0 && done == stages.Count;
             var awaiting = stages.Where(AwaitingApproval).ToList();
@@ -2801,8 +2832,8 @@ else
                 PlanText = !hasPlan ? "لا توجد خطة" : finished ? "منتهية" : planInfo.Status == "Saved" ? "خطة محفوظة" : "مسودة",
                 StagesTotal = stages.Count,
                 StagesDone = done,
-                Percent = stages.Count == 0 ? 0 : (int)stages.Average(x => x.Status == "Done" ? 100 : x.Status == "Started" ? StageProgress(x) : 0),
-                IsRunning = running.Count > 0,
+                Percent = stages.Count == 0 ? 0 : (int)stages.Average(x => StageProgress(x)),
+                IsRunning = stages.Any(x => ProductionStageStatusRules.IsRunning(x)),
                 RunningCount = running.Count,
                 AwaitingCount = awaiting.Count,
                 Journey = stages.Select((x, i) => new JourneyStage
@@ -2811,8 +2842,8 @@ else
                     Name = x.StageName,
                     State = FullyClosed(x) ? "done"
                         : AwaitingApproval(x) ? "await"
-                        : x.Status == "Started" && x.PlannedEnd.HasValue && DateTime.Today > x.PlannedEnd.Value.Date ? "late"
-                        : x.Status == "Started" ? "running"
+                        : ProductionStageStatusRules.IsLate(x) ? "late"
+                        : ProductionStageStatusRules.IsRunning(x) ? "running"
                         : x.Status == "Done" ? "done"
                         : "pending"
                 }).ToList(),
@@ -2822,17 +2853,91 @@ else
                     : !hasPlan ? "لا توجد خطة بعد"
                     : stages.Count == 0 ? "دعوة الاجتماع وتنزيل المراحل"
                     : planInfo.Status != "Saved" ? "مسودة — لم تُحفظ بعد"
-                    : running.Count > 0 && !string.IsNullOrWhiteSpace(qualityName) ? $"الجودة — {qualityName}"
-                    : running.Count > 0 ? "جارية الآن"
+                    : running.Count > 0 ? $"جارية الآن: {string.Join("، ", running.Select(x => x.StageName))}"
                     : "محفوظة — لم تبدأ المراحل بعد",
                 IsFinished = finished,
-                IsLate = !finished && (running.Any(x => x.PlannedEnd.HasValue && DateTime.Today > x.PlannedEnd.Value.Date)
+                IsLate = !finished && (stages.Any(x => ProductionStageStatusRules.IsLate(x))
                     || (hasPlan && DateTime.Today > row.DueDate.Date)),
                 RunningText = running.Count == 0
                     ? (finished ? "اكتملت كل المراحل" : stages.Count == 0 ? "لم تبدأ بعد" : "لا مرحلة جارية الآن")
                     : string.Join("، ", running.Select(x => x.StageName + (string.IsNullOrWhiteSpace(x.WorkerName) ? "" : $" — {x.WorkerName}")))
             });
         }
+        // خطط الصيانة بلا أمر تنفيذ فلا تصلها قائمة أوامر التنفيذ — تُضاف
+        // هنا بعلامة «صيانة» وتفتح صفحة خطة الصيانة. بلا أي مبالغ.
+        try
+        {
+            var maintPlans = await Db.ProductionPlans.AsNoTracking()
+                .Where(x => x.PlanKind == MaintenanceStagePlanService.KindMaintenance && x.Status == "Saved" && x.MaintenanceId != null)
+                .Select(x => new { x.PlanId, MaintenanceId = x.MaintenanceId!.Value, x.CreatedAt }).ToListAsync();
+            if (maintPlans.Count > 0)
+            {
+                var maintIds = maintPlans.Select(x => x.MaintenanceId).Distinct().ToList();
+                var maintOrders = await Db.DeliveryMaintenanceItems.AsNoTracking()
+                    .Where(x => maintIds.Contains(x.MaintenanceId) && !x.IsVoided)
+                    .Select(x => new { x.MaintenanceId, x.PartyId, x.DueDate }).ToListAsync();
+                var partyIds = maintOrders.Where(x => x.PartyId.HasValue).Select(x => x.PartyId!.Value).Distinct().ToList();
+                var names = await Db.Parties.AsNoTracking().Where(x => partyIds.Contains(x.PartyId))
+                    .ToDictionaryAsync(x => x.PartyId, x => x.PartyName);
+                var maintPlanIds = maintPlans.Select(x => x.PlanId).ToList();
+                var maintStages = await Db.ProductionStages.AsNoTracking()
+                    .Where(x => maintPlanIds.Contains(x.PlanId)).OrderBy(x => x.SortOrder)
+                    .Select(x => new ProductionStage { PlanId = x.PlanId, StageName = x.StageName, Status = x.Status, WorkerName = x.WorkerName, QualityUserName = x.QualityUserName, QualityStatus = x.QualityStatus, PlannedStart = x.PlannedStart, PlannedEnd = x.PlannedEnd, ProductionApprovedAt = x.ProductionApprovedAt, FactoryApprovedAt = x.FactoryApprovedAt, ExecutionApprovedAt = x.ExecutionApprovedAt, SortOrder = x.SortOrder })
+                    .ToListAsync();
+                foreach (var plan in maintPlans)
+                {
+                    var order = maintOrders.FirstOrDefault(x => x.MaintenanceId == plan.MaintenanceId);
+                    if (order == null) continue;
+                    var stages = maintStages.Where(x => x.PlanId == plan.PlanId).ToList();
+                    var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
+                    var done = stages.Count(x => x.Status == "Done");
+                    var finished = stages.Count > 0 && done == stages.Count
+                        && stages.All(x => MaintenanceStagePlanService.FullyApproved(x));
+                    var awaiting = stages.Where(x => x.Status == "Done" && !MaintenanceStagePlanService.FullyApproved(x)).ToList();
+                    var due = order.DueDate ?? DateTime.Today.AddYears(1);
+                    var client = order.PartyId.HasValue && names.TryGetValue(order.PartyId.Value, out var n) && !string.IsNullOrWhiteSpace(n) ? n : "عميل";
+                    rows.Add(new OrderRow
+                    {
+                        OrderId = -plan.MaintenanceId,
+                        IsMaintenance = true,
+                        PlanId = plan.PlanId,
+                        Number = $"صيانة #{plan.MaintenanceId}",
+                        CustomerName = "صيانة — " + client,
+                        DueDate = due,
+                        ApprovalDate = plan.CreatedAt,
+                        PlanStatus = "Saved",
+                        PlanText = finished ? "منتهية" : "خطة محفوظة",
+                        StagesTotal = stages.Count,
+                        StagesDone = done,
+                        Percent = stages.Count == 0 ? 0 : (int)stages.Average(x => StageProgress(x)),
+                        IsRunning = running.Count > 0,
+                        RunningCount = running.Count,
+                        AwaitingCount = awaiting.Count,
+                        Journey = stages.Select((x, i) => new JourneyStage
+                        {
+                            Number = i + 1,
+                            Name = x.StageName,
+                            State = MaintenanceStagePlanService.FullyApproved(x) ? "done"
+                                : x.Status == "Done" ? "await"
+                                : ProductionStageStatusRules.IsLate(x) ? "late"
+                                : ProductionStageStatusRules.IsRunning(x) ? "running"
+                                : "pending"
+                        }).ToList(),
+                        StateText = awaiting.Count > 0
+                            ? $"{string.Join("، ", awaiting.Select(x => x.StageName))} انتهت وتنتظر الاعتمادات"
+                            : finished ? "اكتملت كل المراحل واعتمدت"
+                            : running.Count > 0 ? $"جارية الآن: {string.Join("، ", running.Select(x => x.StageName))}"
+                            : "محفوظة — لم تبدأ المراحل بعد",
+                        IsFinished = finished,
+                        IsLate = !finished && (stages.Any(x => ProductionStageStatusRules.IsLate(x)) || DateTime.Today > due.Date),
+                        RunningText = running.Count == 0
+                            ? (finished ? "اكتملت كل المراحل" : "لا مرحلة جارية الآن")
+                            : string.Join("، ", running.Select(x => x.StageName + (string.IsNullOrWhiteSpace(x.WorkerName) ? "" : $" — {x.WorkerName}")))
+                    });
+                }
+            }
+        }
+        catch { /* غياب أعمدة خطة الصيانة لا يعطّل قائمة خطط الإنتاج */ }
         _orders = rows;
     }
 
@@ -3190,14 +3295,17 @@ else
         _step3Open = true;
     }
 
+    // مسؤول المرحلة يبدأ وينهي مرحلته هو فقط؛ المديرون كما كانوا، والاعتمادات الأربعة دون مساس.
+    private bool CanMoveStage(ProductionStage stage) => _canMove || (_userId > 0 && stage.WorkerUserId == _userId);
+
     private async Task StartStage(int stageId)
     {
-        if (!_canMove || !_saved || !CanStart(stageId) || _saving) return;
+        if (!_saved || !CanStart(stageId) || _saving) return;
         _saving = true;
         try
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
-            if (stage == null || stage.Status != "Pending") return;
+            if (stage == null || stage.Status != "Pending" || !CanMoveStage(stage)) return;
             if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue)
             {
                 Snackbar.Add("المرحلة بلا مدد. مسئولها يكتب البداية والنهاية قبل البدء.", Severity.Warning);
@@ -3221,12 +3329,12 @@ else
 
     private async Task FinishStage(int stageId)
     {
-        if (!_canMove || _saving) return;
+        if (_saving) return;
         _saving = true;
         try
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Started");
-            if (stage == null) return;
+            if (stage == null || !CanMoveStage(stage)) return;
             if (stage.QualityUserId is not > 0)
             {
                 Snackbar.Add("حدد مسؤول الجودة قبل إنهاء المرحلة.", Severity.Warning);
@@ -3331,11 +3439,12 @@ else
 
     private async Task SendExcuse(int stageId)
     {
-        if (!_canMove || _saving || string.IsNullOrWhiteSpace(_excuseNote)) return;
+        if (_saving || string.IsNullOrWhiteSpace(_excuseNote)) return;
         _saving = true;
         try
         {
             var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+            if (stage == null || !CanMoveStage(stage)) return;
             Db.ProductionExcuses.Add(new ProductionExcuse
             {
                 StageId = stageId,
@@ -3412,17 +3521,40 @@ else
 
     private async Task DeleteStage(int stageId)
     {
-        if (!_canEditPlan || _saved || _saving || HasDependents(stageId)) return;
+        // حذف مرحلة من خطة بعينها: مدير الإنتاج أو الأدمن فقط، ومرحلة لم تبدأ
+        // ولا صور ولا خامات ولا طلبات ولا اعتمادات عليها. يُسجل في التدقيق.
+        if (!_canPlan || _saving || HasDependents(stageId)) return;
         _saving = true;
         try
         {
+            var stage = await Db.ProductionStages.FirstOrDefaultAsync(x => x.StageId == stageId);
+            if (stage == null || stage.Status != "Pending" || stage.ActualStart.HasValue || stage.ActualEnd.HasValue
+                || stage.QualityStatus == "Approved" || stage.ProductionApprovedAt.HasValue
+                || stage.FactoryApprovedAt.HasValue || stage.ExecutionApprovedAt.HasValue)
+            { Snackbar.Add("لا تُحذف مرحلة بدأت أو اعتُمدت.", Severity.Warning); return; }
+            var blocked = await Db.ProductionMaterialIssues.AnyAsync(x => x.StageId == stageId)
+                || await Db.ProductionExcuses.AnyAsync(x => x.StageId == stageId)
+                || await Db.ProductionStageDateRequests.AnyAsync(x => x.StageId == stageId)
+                || await Db.MaterialIssueRequests.AnyAsync(x => x.StageId == stageId)
+                || await Db.ProductionPlanMaterialRequests.AnyAsync(x => x.StageId == stageId);
+            if (!blocked)
+            {
+                try { blocked = await Db.ProductionStageImages.AnyAsync(x => x.StageId == stageId); } catch { }
+            }
+            if (blocked)
+            { Snackbar.Add("لا تُحذف مرحلة لها صور أو خامات أو طلبات.", Severity.Warning); return; }
             var deps = await Db.ProductionStageDependencies.Where(d => d.StageId == stageId || d.DependsOnStageId == stageId).ToListAsync();
             Db.ProductionStageDependencies.RemoveRange(deps);
-            var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Pending");
-            if (stage == null) return;
+            Db.AuditLogs.Add(new AuditLog
+            {
+                TableName = "ProductionStages", ActionType = "DeleteStageFromPlan",
+                PrimaryKeyValue = stageId.ToString(),
+                OldData = $"PlanId={stage.PlanId}; Stage={stage.StageName}; Planned={stage.PlannedStart:yyyy-MM-dd}..{stage.PlannedEnd:yyyy-MM-dd}",
+                ActionDate = DateTime.Now, LoginName = _userName, AppName = "COCOBOLO"
+            });
             Db.ProductionStages.Remove(stage);
             await Db.SaveChangesAsync();
-            Snackbar.Add("تم حذف المرحلة.", Severity.Success);
+            Snackbar.Add("تم حذف المرحلة من الخطة.", Severity.Success);
             _seen = -1;
             await LoadAsync();
         }
@@ -4640,8 +4772,8 @@ else
         _noteStageId = stageId;
         _dateStageId = null;
         _assignStageId = null;
-        _editInstructions = stage.Instructions ?? "";
-        _editNote = stage.Note ?? "";
+        _editInstructions = CleanImportCodes(stage.Instructions);
+        _editNote = CleanImportCodes(stage.Note);
     }
 
     private async Task SaveStageNotes(int stageId)
@@ -4890,7 +5022,7 @@ else
         => Snackbar.Add("كل التعديلات تُحفظ في المسودة فور إدخالها. زر «حفظ الخطة» هو الاعتماد النهائي.", Severity.Info);
 
     private int OverallProgress => _stages.Count == 0 ? 0
-        : (int)Math.Round(_stages.Average(s => s.Status == "Done" ? 100 : s.Status == "Started" ? StageProgress(s) : 0));
+        : (int)Math.Round(_stages.Average(s => StageProgress(s)));
     private int DaysLeft => Math.Max(0, (_due.Date - DateTime.Today).Days);
     private int CurrentStep => _saved ? 4 : MeetingApproved ? 2 : 1;
     private string CurrentStepText => CurrentStep switch
@@ -4989,9 +5121,12 @@ else
             _selectedPreds.Remove(id);
     }
 
-    private static Color StageColor(string status) => status switch { "Started" => Color.Warning, "Done" => Color.Success, _ => Color.Default };
-    private static string StageText(string status) => status switch { "Started" => "بدأت", "Done" => "انتهت", _ => "لم تبدأ" };
-    private void Open(int id) => Navigation.NavigateTo($"/factory/production-plans/{id}");
+    private static Color StageColor(ProductionStage stage)
+        => ProductionStageStatusRules.IsDone(stage) ? Color.Success
+           : ProductionStageStatusRules.IsRunning(stage) ? Color.Warning : Color.Default;
+    private static string StageText(ProductionStage stage)
+        => ProductionStageStatusRules.Text(stage);
+    private void Open(OrderRow row) => Navigation.NavigateTo(row.Link);
     private async Task DeliverSample()
     {
         if (_order == null || _saving) return;
@@ -5009,7 +5144,7 @@ else
     private void GoList() => Navigation.NavigateTo("/factory/production-plans");
 
     private bool IsAssignedQuality(ProductionStage stage) => _userId > 0 && stage.QualityUserId == _userId;
-    private bool StageIsLate(ProductionStage stage) => stage.Status == "Started" && stage.PlannedEnd.HasValue && DateTime.Today > stage.PlannedEnd.Value.Date;
+    private bool StageIsLate(ProductionStage stage) => ProductionStageStatusRules.IsLate(stage);
     private ProductionStageDateRequest? PendingDate(int stageId) => _dateRequests.FirstOrDefault(r => r.StageId == stageId && r.Status == "Pending");
 
     private bool TryMeetingAt(out DateTime at)
@@ -5228,17 +5363,9 @@ else
             && _lineComponents.Any(pair => otherLineIds.Contains(pair.Key) && pair.Value.Any(c => c.ComponentId == componentId));
     }
 
+    // نسبة انقضاء المدة المخطط، لا إنجاز العمل.
     private int StageProgress(ProductionStage stage)
-    {
-        if (stage.Status == "Done") return 100;
-        if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue) return 0;
-        var total = InclusiveDays(stage.PlannedStart.Value, stage.PlannedEnd.Value);
-        if (total <= 0) return 0;
-        var elapsed = (DateTime.Today - stage.PlannedStart.Value.Date).Days + 1;
-        if (elapsed < 0) elapsed = 0;
-        if (elapsed > total) elapsed = total;
-        return (int)Math.Round(elapsed * 100.0 / total);
-    }
+        => ProductionStageStatusRules.ElapsedPercent(stage);
 
     private string LineScopeShort(ProductionCarpentryLine line)
         => _lineComponents.TryGetValue(line.LineId, out var components) && components.Count > 0
@@ -5386,6 +5513,9 @@ else
     private sealed class OrderRow
     {
         public int OrderId { get; set; }
+        public bool IsMaintenance { get; set; }
+        public int PlanId { get; set; }
+        public string Link => IsMaintenance ? $"/factory/maintenance-plans/{PlanId}" : $"/factory/production-plans/{OrderId}";
         public string Number { get; set; } = "";
         public string CustomerName { get; set; } = "";
         public DateTime DueDate { get; set; }

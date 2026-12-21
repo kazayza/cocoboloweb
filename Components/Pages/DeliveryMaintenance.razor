@@ -6,6 +6,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 
 @inject IDeliveryMaintenanceService MaintenanceService
+@inject MaintenanceStagePlanService StagePlans
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
 @inject AuthenticationStateProvider AuthProvider
@@ -242,6 +243,12 @@ else
                                 <button type="button" class="dm-act" title="تفاصيل أمر الصيانة" @onclick="() => OpenOrderAsync(context)">
                                     <MudIcon Icon="@Icons.Material.Outlined.Visibility" />
                                 </button>
+                                @if (_canStagePlan && !context.IsTerminal)
+                                {
+                                    <button type="button" class="dm-act" title="خطة مراحل الصيانة" @onclick="() => OpenStagePlanAsync(context)">
+                                        <MudIcon Icon="@Icons.Material.Outlined.AccountTree" />
+                                    </button>
+                                }
                                 @if (_canCreateTask)
                                 {
                                     <button type="button" class="dm-act" title="تكليف جديد" @onclick="() => OpenCreateTaskAsync(context)">
@@ -368,6 +375,7 @@ else
     private string? _sourceFilter;
     private string? _bearerFilter;
     private bool _canCreateOrder;
+    private bool _canStagePlan;
     private string _search = "";
     private bool _includeTerminal;
 
@@ -401,6 +409,7 @@ else
         var user = state.User;
         _canView = DeliveryPermissions.CanViewMaintenance(user);
         _canCreateOrder = DeliveryPermissions.CanCreateMaintenanceOrder(user);
+        _canStagePlan = MaintenanceStagePlanService.CanCreatePlan(user);
         _canCreateTask = GeneralTaskPermissions.CanCreate(user);
         _canTransition = DeliveryPermissions.CanTransitionMaintenance(user);
         _canReplace = DeliveryPermissions.CanCloseMaintenanceByReplacement(user);
@@ -503,6 +512,25 @@ else
         };
         var options = new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true };
         var dialog = await DialogService.ShowAsync<MaintenanceOrderDialog>("أمر صيانة", parameters, options);
+        var result = await dialog.Result;
+        if (result is { Canceled: false })
+            await LoadAsync();
+    }
+
+    private async Task OpenStagePlanAsync(DeliveryMaintenanceItemDto item)
+    {
+        var existing = await StagePlans.PlanIdForMaintenanceAsync(item.MaintenanceId);
+        if (existing.HasValue)
+        {
+            Nav.NavigateTo($"/factory/maintenance-plans/{existing.Value}");
+            return;
+        }
+        var parameters = new DialogParameters<MaintenanceStagePlanDialog>
+        {
+            { x => x.Item, item }
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<MaintenanceStagePlanDialog>("خطة مراحل الصيانة", parameters, options);
         var result = await dialog.Result;
         if (result is { Canceled: false })
             await LoadAsync();

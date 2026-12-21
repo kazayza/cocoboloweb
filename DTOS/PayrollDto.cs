@@ -8,6 +8,8 @@
 public class PayrollListDto
 {
     public int       PayrollID          { get; set; }
+    public int?      BranchId           { get; set; } // لقطة الفرع (0 = بدون فرع)
+    public string?   BranchName         { get; set; }
     public int?      PayrollRunId       { get; set; }
     public int       EmployeeID         { get; set; }
     public string    EmployeeName       { get; set; } = "";
@@ -63,6 +65,7 @@ public class PayrollCalculationDto
     public int      EmployeeID          { get; set; }
     public string   EmployeeName        { get; set; } = "";
     public string?  Department          { get; set; }
+    public int      BranchId            { get; set; } // مفتاح الفرع (0 = بدون فرع)
     public decimal  BasicSalary         { get; set; }
 
     // الحضور
@@ -211,6 +214,8 @@ public class PayslipDto
 public class PayrollRunDto
 {
     public int       RunID           { get; set; }
+    public int?      BranchId        { get; set; } // ختم الفرع (0 = بدون فرع، Null = قديم)
+    public string?   BranchName      { get; set; }
     public string    PayrollMonth    { get; set; } = "";
     public string    MonthDisplay    =>
         DateTime.TryParseExact(PayrollMonth + "-01", "yyyy-MM-dd",
@@ -358,6 +363,31 @@ public static class PayrollPaymentStatuses
     public const string Cancelled     = "ملغي";
 }
 
+// مفتاح الفرع في المرتبات: رقم الفرع، وصفر = مجموعة «بدون فرع» الصريحة
+public static class PayrollBranchKeys
+{
+    public const int NoBranch = 0;
+    public const string NoBranchName = "بدون فرع";
+}
+
+// ── لوحة تقدّم مرتبات الشهر فرعًا فرعًا ─────────────────────
+public class PayrollBranchProgressDto
+{
+    public int     BranchId        { get; set; } // 0 = بدون فرع
+    public string  BranchName      { get; set; } = "";
+    public int     ActiveEmployees { get; set; }
+    public int     CalculatedCount { get; set; }
+    public int     PendingCount    { get; set; }
+    public int     ApprovedCount   { get; set; }
+    public int     PaidCount       { get; set; }
+    public decimal TotalNet        { get; set; }
+    public int?    LatestRunId     { get; set; }
+    public string  StateAr => CalculatedCount == 0 ? "لم يبدأ"
+        : PaidCount >= CalculatedCount ? "صُرف"
+        : PendingCount > 0 ? "قيد المراجعة"
+        : ApprovedCount > 0 ? "معتمد" : "قيد المعالجة";
+}
+
 // ── فلاتر ────────────────────────────────────────────────────
 public class PayrollFilterDto
 {
@@ -378,6 +408,7 @@ public class PayrollFilterDto
 
     // ⭐ فلتر الفرع (اختياري — Null = كل الفروع) — عبر Employee.BranchId
     public int?    BranchId       { get; set; }
+    public bool    NoBranchOnly   { get; set; } // مجموعة بدون فرع فقط
 
     // فلاتر متقدمة
     public bool?   HasLoans         { get; set; }

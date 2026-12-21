@@ -1,4 +1,4 @@
-﻿// ============================================================
+// ============================================================
 // ✅ PayrollService.cs - النسخة المُصلَحة الكاملة
 // بناءً على الـ SQL Script الفعلي للـ Database
 // ============================================================
@@ -40,47 +40,71 @@ public class PayrollService : IPayrollService
     //    PayrollProcessor (HrManager/HRManager/AccountManager/AccountsManager)
     //    أو frm_Payroll:Edit. ‏ProcessMonth بلا مستدعٍ حالي في الواجهة، وحارسه
     //    بنفس قاعدة توأمه SaveOnly.
-    //  - الاعتماد/الرفض والصرف: أدوار _canReview/_canPay في صفحات القائمة
-    //    والمراجعة وخارج الراتب (AccountManager/AccountsManager + Admin) —
-    //    وتظل قاعدة المراجع الأضيق القائمة (Admin/AccountManager من قاعدة
-    //    البيانات) مطبَّقة كما هي داخل Approve/Reject/PayOne.
-    //  - الإلغاء وحفظ دفعة خارج الراتب: زراهما في الصفحات غير محكومين إلا
-    //    ببوابة دخول الصفحة نفسها، فنطابقها (أدوار العرض أو أيٍّ من صلاحيات
-    //    عرض الوحدة الثلاث المستخدمة عبر صفحاتها).
-    //  - الحضور اليدوي: صفحته بلا أي بوابة دور/صلاحية أصلًا (Authorize فقط)،
-    //    فحارسه InternalUser فقط حتى لا ينكسر مستخدموها الشرعيون الحاليون.
-    // القراءات والحسابات وتصدير Excel غير محروسة (زكي يقرأ ملخصات الشهور
-    // بأدوات قراءة فقط، وصفحات التقارير تقرأ لمستخدمين داخليين أوسع).
+    //  - الاعتماد/الرفض: Admin وAccountManager فقط (من قاعدة البيانات أيضًا).
+    //  - الصرف: Admin وAccountManager والمحاسب (Account/Accountant).
+    //  - الإلغاء وحفظ دفعة خارج الراتب: مستوى تعديل (Edit) لا عرض.
+    //  - الحضور اليدوي وكشف الرواتب: بوابة مرتبات حقيقية في الصفحة والخدمة.
+    //  - القراءات والحساب والقسيمة والإحصائيات والتصدير محروسة هنا خادميًا،
+    //    فلا تتسرب من ملف الموظف أو لوحة HR أو أي صفحة تستدعي الخدمة.
+    //  - الاعتماد/الرفض: Admin وAccountManager فقط كما هما.
+    //    الصرف الشهري: يزيد عليهما المحاسب (Account/Accountant).
     private ClaimsPrincipal? CurrentUser => _http.HttpContext?.User;
 
-    private static readonly string[] PayrollProcessRoles =
-        { "HrManager", "HRManager", "AccountManager", "AccountsManager" };
-    private static readonly string[] PayrollReviewPayRoles =
-        { "AccountManager", "AccountsManager" };
-    private static readonly string[] OffPayrollPayRoles =
-        { "AccountManager", "Account", "Accountant" };
-    private static readonly string[] PayrollViewRoles =
-        { "HrManager", "HRManager", "AccountManager", "Accountant", "AccountsManager" };
-    private static readonly string[] PayrollViewClaims =
-        { "frm_Payroll:View", "frmPayrollProcessor:View", "frm_PayrollPayment:View" };
-
-    private bool CanProcessPayroll()
-        => AppAuthorization.HasClaimOrRole(CurrentUser, new[] { "frm_Payroll:Edit" }, PayrollProcessRoles);
-    private bool CanReviewOrPayPayroll()
-        => AppAuthorization.HasClaimOrRole(CurrentUser, Array.Empty<string>(), PayrollReviewPayRoles);
-    private bool CanPayOffPayroll()
-        => AppAuthorization.HasClaimOrRole(CurrentUser, Array.Empty<string>(), OffPayrollPayRoles);
-    private bool CanEnterPayroll()
-        => AppAuthorization.HasClaimOrRole(CurrentUser, PayrollViewClaims, PayrollViewRoles);
-    private bool IsInternalPayrollUser() => AppAuthorization.IsInternalUser(CurrentUser);
+    private bool CanViewPayroll() => AppAuthorization.CanViewPayroll(CurrentUser);
+    private bool CanProcessPayroll() => AppAuthorization.CanProcessPayroll(CurrentUser);
+    private bool CanApprovePayroll() => AppAuthorization.CanApprovePayroll(CurrentUser);
+    private bool CanPayPayroll() => AppAuthorization.CanPayPayroll(CurrentUser);
+    private bool CanEditPayroll() => AppAuthorization.CanEditPayroll(CurrentUser);
+    private bool CanManageManualAttendance() => AppAuthorization.CanManageManualAttendance(CurrentUser);
 
     private const string PayrollDeniedMessage = "غير مصرح لك بتنفيذ هذا الإجراء على الرواتب.";
+
+    // ── فرع فرع: مفتاح الفرع رقم الفرع، وصفر = مجموعة «بدون فرع» ──
+    private async Task<string> BranchNameAsync(int branchKey)
+        => branchKey == PayrollBranchKeys.NoBranch
+            ? PayrollBranchKeys.NoBranchName
+            : await _db.Branches.AsNoTracking()
+                .Where(b => b.BranchId == branchKey)
+                .Select(b => b.BranchNameAr).FirstOrDefaultAsync()
+              ?? $"فرع {branchKey}";
+
+    private async Task FillBranchNamesAsync(List<PayrollListDto> items)
+    {
+        var ids = items.Where(i => i.BranchId is > 0).Select(i => i.BranchId!.Value).Distinct().ToList();
+        var names = ids.Any()
+            ? await _db.Branches.AsNoTracking().Where(b => ids.Contains(b.BranchId))
+                .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr)
+            : new Dictionary<int, string>();
+        foreach (var i in items)
+            i.BranchName = i.BranchId == PayrollBranchKeys.NoBranch
+                ? PayrollBranchKeys.NoBranchName
+                : i.BranchId.HasValue && names.TryGetValue(i.BranchId.Value, out var n) ? n : null;
+    }
+
+    // تحقق خادمي: كل مختار ينتمي فعلًا لفرع الكشف، وإلا رُفض الحفظ كله
+    private async Task<string?> ValidateBranchSelectionAsync(
+        List<PayrollCalculationDto> selected, int branchKey)
+    {
+        if (branchKey < 0) return "اختر الفرع أولًا قبل معالجة المرتبات.";
+        if (branchKey > 0 && !await _db.Branches.AsNoTracking().AnyAsync(b => b.BranchId == branchKey))
+            return "الفرع المختار غير موجود.";
+        var ids = selected.Select(s => s.EmployeeID).Distinct().ToList();
+        var branches = await _db.Employees.AsNoTracking()
+            .Where(e => ids.Contains(e.EmployeeId))
+            .Select(e => new { e.EmployeeId, e.BranchId })
+            .ToDictionaryAsync(e => e.EmployeeId, e => e.BranchId ?? PayrollBranchKeys.NoBranch);
+        var outside = selected.Count(s =>
+            !branches.TryGetValue(s.EmployeeID, out var b) || b != branchKey);
+        return outside == 0 ? null
+            : $"يوجد {outside} موظف لا ينتمي لفرع «{await BranchNameAsync(branchKey)}» — أعد الحساب بعد اختيار الفرع الصحيح.";
+    }
 
     // ============================================================
     // قائمة المرتبات
     // ============================================================
     public async Task<PagedResult<PayrollListDto>> GetPayrollsAsync(PayrollFilterDto filter)
     {
+        if (!CanViewPayroll()) return new PagedResult<PayrollListDto> { Items = new(), TotalCount = 0, PageNumber = filter.PageNumber, PageSize = filter.PageSize };
         var q = from p in _db.Payrolls.AsNoTracking()
                 join e in _db.Employees.AsNoTracking()
                     on p.EmployeeId equals e.EmployeeId
@@ -106,9 +130,11 @@ public class PayrollService : IPayrollService
         if (filter.EmployeeID.HasValue)
             q = q.Where(x => x.p.EmployeeId == filter.EmployeeID.Value);
 
-        // ⭐ فلتر الفرع (اختياري — Null = كل الفروع) عبر فرع الموظف
-        if (filter.BranchId.HasValue)
-            q = q.Where(x => x.e.BranchId == filter.BranchId.Value);
+        // فلتر الفرع بلقطة الراتب وقت المعالجة؛ القديم غير المختوم بفرع الموظف الحالي
+        if (filter.NoBranchOnly)
+            q = q.Where(x => (x.p.BranchId ?? x.e.BranchId ?? PayrollBranchKeys.NoBranch) == PayrollBranchKeys.NoBranch);
+        else if (filter.BranchId.HasValue)
+            q = q.Where(x => (x.p.BranchId ?? x.e.BranchId) == filter.BranchId.Value);
 
         if (!string.IsNullOrWhiteSpace(filter.Department))
             q = q.Where(x => x.e.Department == filter.Department);
@@ -194,6 +220,7 @@ public class PayrollService : IPayrollService
             .Select(x => new PayrollListDto
             {
                 PayrollID = x.p.PayrollId,
+                BranchId = x.p.BranchId ?? x.e.BranchId ?? PayrollBranchKeys.NoBranch,
                 PayrollRunId = x.p.PayrollRunId,
                 EmployeeID = x.p.EmployeeId,
                 EmployeeName = x.e.FullName,
@@ -218,6 +245,7 @@ public class PayrollService : IPayrollService
                 CreatedAt = x.p.CreatedAt
             })
             .ToListAsync();
+        await FillBranchNamesAsync(items);
 
         return new PagedResult<PayrollListDto>
         {
@@ -233,6 +261,7 @@ public class PayrollService : IPayrollService
     // ============================================================
     public async Task<PayslipDto?> GetPayslipAsync(int payrollId)
     {
+        if (!CanViewPayroll()) return null;
         var rec = await (
             from p  in _db.Payrolls.AsNoTracking()
             join e  in _db.Employees.AsNoTracking() on p.EmployeeId equals e.EmployeeId
@@ -311,6 +340,7 @@ public class PayrollService : IPayrollService
     // ============================================================
     public async Task<PayrollCalculationDto> CalculateOneAsync(int employeeId, string month)
     {
+        if (!CanViewPayroll()) return new PayrollCalculationDto();
         var emp = await _db.Employees.AsNoTracking()
             .FirstOrDefaultAsync(e => e.EmployeeId == employeeId)
             ?? throw new Exception($"الموظف {employeeId} غير موجود");
@@ -378,6 +408,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             EmployeeID            = employeeId,
             EmployeeName          = emp.FullName,
             Department            = emp.Department,
+            BranchId              = emp.BranchId ?? PayrollBranchKeys.NoBranch,
             BasicSalary           = basic,
             WorkingDaysInMonth    = workDays,
             PresentDays           = att.PresentDays,
@@ -403,10 +434,12 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     // حساب شهر كامل
     // ============================================================
-    public async Task<List<PayrollCalculationDto>> CalculateMonthAsync(string month)
+    public async Task<List<PayrollCalculationDto>> CalculateMonthAsync(string month, int branchKey)
     {
+        if (!CanViewPayroll()) return new();
         var ids = await _db.Employees.AsNoTracking()
-            .Where(e => e.Status == "نشط" || e.Status == "Active")
+            .Where(e => (e.Status == "نشط" || e.Status == "Active")
+                     && (e.BranchId ?? PayrollBranchKeys.NoBranch) == branchKey)
             .OrderBy(e => e.Department).ThenBy(e => e.FullName)
             .Select(e => e.EmployeeId)
             .ToListAsync();
@@ -435,6 +468,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     public async Task<(bool Ok, string Msg, int? RunId)> SaveOnlyAsync(
         string month,
+        int branchKey,
         List<PayrollCalculationDto> data,
         string user)
     {
@@ -443,6 +477,9 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         var selected = data.Where(d => d.IsSelected && !d.HasExistingPayroll).ToList();
         if (!selected.Any())
             return (false, "لم يتم اختيار أي موظف", null);
+        var branchError = await ValidateBranchSelectionAsync(selected, branchKey);
+        if (branchError != null) return (false, branchError, null);
+        var branchName = await BranchNameAsync(branchKey);
 
         using var tx = await _db.Database.BeginTransactionAsync();
         PayrollRun? run = null;
@@ -452,8 +489,9 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             run = new PayrollRun
             {
                 PayrollMonth = month,
+                BranchId     = branchKey,
                 Status       = "PendingReview",
-                Notes        = $"تم إنشاء كشف الرواتب وإرساله للمراجعة بواسطة {user}",
+                Notes        = $"تم إنشاء كشف رواتب {branchName} وإرساله للمراجعة بواسطة {user}",
                 CreatedBy    = user,
                 CreatedAt    = DateTime.Now
             };
@@ -490,6 +528,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                     IsManualAttendance = calc.IsManualAttendance,
                     PaymentStatus      = PayrollPaymentStatuses.PendingReview,
                     Notes              = BuildPayrollNotes(calc, user),
+                    BranchId           = branchKey,
                     PayrollRunId       = run.RunId,
                     CreatedBy          = user,
                     CreatedAt          = DateTime.Now
@@ -535,7 +574,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                 // لا نُفشل حفظ الكشف إذا تعذّر إرسال الإشعار
             }
 
-            return (true, $"✅ تم حفظ وإرسال {count} راتب للمراجعة", run.RunId);
+            return (true, $"✅ تم حفظ وإرسال {count} راتب من {branchName} للمراجعة", run.RunId);
         }
         catch (Exception ex)
         {
@@ -550,6 +589,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     public async Task<(bool Ok, string Msg, int? RunId)> ProcessMonthAsync(
     string month,
+    int branchKey,
     List<PayrollCalculationDto> data,
     int cashBoxId,
     string user)
@@ -559,6 +599,8 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     var selected = data.Where(d => d.IsSelected && !d.HasExistingPayroll).ToList();
     if (!selected.Any())
         return (false, "لم يتم اختيار أي موظف", null);
+    var branchError = await ValidateBranchSelectionAsync(selected, branchKey);
+    if (branchError != null) return (false, branchError, null);
 
     var totalNet = selected.Sum(d => d.NetSalary);
     var balance  = await GetCashBalanceAsync(cashBoxId);
@@ -575,6 +617,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         var run = new PayrollRun
         {
             PayrollMonth = month,
+            BranchId     = branchKey,
             Status       = "Draft",
             CashBoxId    = cashBoxId,
             CreatedBy    = user,
@@ -616,6 +659,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                 LateMinutesTotal   = calc.LateMinutesTotal,
                 IsManualAttendance = calc.IsManualAttendance,
                 PaymentStatus      = "غير مدفوع",
+                BranchId           = branchKey,
                 PayrollRunId       = run.RunId,
                 CreatedBy          = user,
                 CreatedAt          = DateTime.Now
@@ -790,10 +834,10 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         var payer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
         if (IsOffPayrollRecord(p.Notes))
         {
-            if (!CanPayOffPayroll() && !IsOffPayrollPayerRole(payer?.Role))
+            if (!CanPayPayroll() || !IsOffPayrollPayerRole(payer?.Role))
                 return (false, "ليس لديك صلاحية صرف الدفعات خارج الراتب.");
         }
-        else if (!CanReviewOrPayPayroll() || !IsPayrollReviewerRole(payer?.Role))
+        else if (!CanPayPayroll() || !IsPayrollPayerRole(payer?.Role))
         {
             return (false, PayrollDeniedMessage);
         }
@@ -897,7 +941,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         int payrollId, int cashBoxId, List<OutOfPayrollPaymentItemDto> allocations, string user)
     {
         var payer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
-        if (!CanPayOffPayroll() && !IsOffPayrollPayerRole(payer?.Role))
+        if (!CanPayPayroll() || !IsOffPayrollPayerRole(payer?.Role))
             return (false, "ليس لديك صلاحية صرف الدفعات خارج الراتب.");
         if (allocations is null || allocations.Count == 0)
             return await PayOneAsync(payrollId, cashBoxId, user);
@@ -1098,7 +1142,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
     public async Task<(bool Ok, string Msg)> ApprovePayrollAsync(int payrollId, string user)
     {
-        if (!CanReviewOrPayPayroll())
+        if (!CanApprovePayroll())
             return (false, PayrollDeniedMessage);
         var reviewer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
         if (!IsPayrollReviewerRole(reviewer?.Role))
@@ -1130,7 +1174,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
     public async Task<(bool Ok, string Msg)> RejectPayrollAsync(int payrollId, string user, string? reason = null)
     {
-        if (!CanReviewOrPayPayroll())
+        if (!CanApprovePayroll())
             return (false, PayrollDeniedMessage);
         var reviewer = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == user);
         if (!IsPayrollReviewerRole(reviewer?.Role))
@@ -1165,7 +1209,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     public async Task<(bool Ok, string Msg)> CancelAsync(int payrollId, string user)
     {
-        if (!CanEnterPayroll())
+        if (!CanEditPayroll())
             return (false, PayrollDeniedMessage);
         var p = await _db.Payrolls.FirstOrDefaultAsync(x => x.PayrollId == payrollId);
         if (p is null) return (false, "الراتب غير موجود");
@@ -1186,16 +1230,19 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     // إحصائيات
     // ============================================================
-    public async Task<PayrollStatsDto> GetStatsAsync(string month, int? branchId = null)
+    public async Task<PayrollStatsDto> GetStatsAsync(string month, int? branchId = null, bool noBranchOnly = false)
     {
+        if (!CanViewPayroll()) return new PayrollStatsDto();
         var query = from p in _db.Payrolls.AsNoTracking()
                     join e in _db.Employees.AsNoTracking()
                         on p.EmployeeId equals e.EmployeeId
                     where p.PayrollMonth == month && (p.Notes == null || !p.Notes.Contains(OffPayrollMarker))
                     select new { p, e };
 
-        if (branchId.HasValue)
-            query = query.Where(x => x.e.BranchId == branchId.Value);
+        if (noBranchOnly)
+            query = query.Where(x => (x.p.BranchId ?? x.e.BranchId ?? PayrollBranchKeys.NoBranch) == PayrollBranchKeys.NoBranch);
+        else if (branchId.HasValue)
+            query = query.Where(x => (x.p.BranchId ?? x.e.BranchId) == branchId.Value);
 
         var list = await query
             .Select(x => new
@@ -1235,6 +1282,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ============================================================
     public async Task<List<PayrollMonthSummaryDto>> GetMonthSummariesAsync(int take = 36, bool offPayrollOnly = false)
     {
+        if (!CanViewPayroll()) return new();
         var baseQuery = _db.Payrolls.AsNoTracking()
             .Where(p => p.PayrollMonth != null);
         baseQuery = offPayrollOnly
@@ -1256,15 +1304,17 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
     public async Task<List<PayrollRunDto>> GetRunsAsync(string? month = null)
     {
+        if (!CanViewPayroll()) return new();
         var q = _db.PayrollRuns.AsNoTracking()
             .Where(r => r.Notes == null || !r.Notes.Contains(OffPayrollMarker))
             .AsQueryable();
         if (!string.IsNullOrWhiteSpace(month)) q = q.Where(r => r.PayrollMonth == month);
 
-        return await q.OrderByDescending(r => r.CreatedAt)
+        var runs = await q.OrderByDescending(r => r.CreatedAt)
             .Select(r => new PayrollRunDto
             {
                 RunID          = r.RunId,
+                BranchId       = r.BranchId,
                 PayrollMonth   = r.PayrollMonth,
                 Status         = r.Status,
                 TotalEmployees = r.TotalEmployees ?? 0,
@@ -1275,10 +1325,69 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                 ProcessedAt    = r.ProcessedAt,
                 CreatedAt      = r.CreatedAt
             }).ToListAsync();
+        var runBranchIds = runs.Where(r => r.BranchId is > 0).Select(r => r.BranchId!.Value).Distinct().ToList();
+        var runNames = runBranchIds.Any()
+            ? await _db.Branches.AsNoTracking().Where(b => runBranchIds.Contains(b.BranchId))
+                .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr)
+            : new Dictionary<int, string>();
+        foreach (var r in runs)
+            r.BranchName = r.BranchId == PayrollBranchKeys.NoBranch
+                ? PayrollBranchKeys.NoBranchName
+                : r.BranchId.HasValue && runNames.TryGetValue(r.BranchId.Value, out var n) ? n : null;
+        return runs;
+    }
+
+    // لوحة تقدّم الشهر: صف لكل فرع + مجموعة بدون فرع
+    public async Task<List<PayrollBranchProgressDto>> GetBranchProgressAsync(string month)
+    {
+        if (!CanViewPayroll()) return new();
+        var branches = await _db.Branches.AsNoTracking()
+            .Where(b => b.IsActive).OrderBy(b => b.BranchNameAr)
+            .Select(b => new { b.BranchId, b.BranchNameAr }).ToListAsync();
+
+        var active = await _db.Employees.AsNoTracking()
+            .Where(e => e.Status == "نشط" || e.Status == "Active")
+            .Select(e => e.BranchId).ToListAsync();
+
+        var rows = await (from p in _db.Payrolls.AsNoTracking()
+                          join e in _db.Employees.AsNoTracking() on p.EmployeeId equals e.EmployeeId
+                          where p.PayrollMonth == month
+                             && (p.Notes == null || !p.Notes.Contains(OffPayrollMarker))
+                          select new
+                          {
+                              Key = p.BranchId ?? e.BranchId ?? PayrollBranchKeys.NoBranch,
+                              p.PaymentStatus,
+                              Net = p.NetSalary ?? p.BasicSalary,
+                              p.PayrollRunId
+                          }).ToListAsync();
+
+        var result = branches.Select(b => new PayrollBranchProgressDto
+        {
+            BranchId = b.BranchId, BranchName = b.BranchNameAr
+        }).ToList();
+        result.Add(new PayrollBranchProgressDto
+        {
+            BranchId = PayrollBranchKeys.NoBranch, BranchName = PayrollBranchKeys.NoBranchName
+        });
+
+        foreach (var dto in result)
+        {
+            dto.ActiveEmployees = active.Count(x => (x ?? PayrollBranchKeys.NoBranch) == dto.BranchId);
+            var mine = rows.Where(r => r.Key == dto.BranchId).ToList();
+            dto.CalculatedCount = mine.Count;
+            dto.PendingCount = mine.Count(r => r.PaymentStatus == PayrollPaymentStatuses.PendingReview);
+            dto.ApprovedCount = mine.Count(r => r.PaymentStatus == PayrollPaymentStatuses.Approved);
+            dto.PaidCount = mine.Count(r => r.PaymentStatus == PayrollPaymentStatuses.Paid);
+            dto.TotalNet = mine.Sum(r => r.Net);
+            dto.LatestRunId = mine.Where(r => r.PayrollRunId.HasValue)
+                .Select(r => r.PayrollRunId).Max();
+        }
+        return result;
     }
 
     public async Task<List<OffPayrollPaymentListDto>> GetOffPayrollPaymentsAsync(OffPayrollPaymentFilterDto filter)
     {
+        if (!CanViewPayroll()) return new();
         var q = from p in _db.Payrolls.AsNoTracking()
                 join e in _db.Employees.AsNoTracking() on p.EmployeeId equals e.EmployeeId
                 where p.Notes != null && p.Notes.Contains(OffPayrollMarker)
@@ -1289,6 +1398,9 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
         if (filter.EmployeeID.HasValue)
             q = q.Where(x => x.p.EmployeeId == filter.EmployeeID.Value);
+
+        if (filter.BranchId.HasValue)
+            q = q.Where(x => (x.p.BranchId ?? x.e.BranchId ?? PayrollBranchKeys.NoBranch) == filter.BranchId.Value);
 
         if (!string.IsNullOrWhiteSpace(filter.PaymentStatus))
             q = q.Where(x => x.p.PaymentStatus == filter.PaymentStatus);
@@ -1357,7 +1469,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
     public async Task<(bool Ok, string Msg, int? PayrollId)> SaveOffPayrollPaymentAsync(OffPayrollPaymentFormDto dto, string user)
     {
-        if (!CanEnterPayroll())
+        if (!CanEditPayroll())
             return (false, PayrollDeniedMessage, null);
         if (!dto.EmployeeID.HasValue)
             return (false, "يجب اختيار الموظف", null);
@@ -1380,6 +1492,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             run = new PayrollRun
             {
                 PayrollMonth    = dto.EffectiveMonth,
+                BranchId        = employee.BranchId ?? PayrollBranchKeys.NoBranch,
                 Status          = "PendingReview",
                 Notes           = $"{OffPayrollMarker} دفعة خارج الراتب للموظف {employee.FullName}",
                 TotalEmployees  = 1,
@@ -1411,6 +1524,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                 IsManualAttendance = false,
                 PaymentStatus      = PayrollPaymentStatuses.PendingReview,
                 Notes              = BuildOffPayrollNotes(dto, employee.FullName, user),
+                BranchId           = employee.BranchId ?? PayrollBranchKeys.NoBranch,
                 PayrollRunId       = run.RunId,
                 CreatedBy          = user,
                 CreatedAt          = DateTime.Now
@@ -1455,6 +1569,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ── الحضور اليدوي ──────────────────────────────────────────
     public async Task<List<ManualAttendanceDto>> GetManualAttendanceAsync(string month)
 {
+        if (!AppAuthorization.CanViewManualAttendance(CurrentUser)) return new();
     // أيام العمل في الشهر
     var workingDays = 26; // سيتم حسابها per-employee في GetAttendanceAsync
 
@@ -1519,8 +1634,12 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     public async Task<(bool Ok, string Msg)> SaveManualAttendanceAsync(
         ManualAttendanceDto dto, string user)
     {
-        if (!IsInternalPayrollUser())
+        if (!CanManageManualAttendance())
             return (false, PayrollDeniedMessage);
+        if (dto.PresentDays < 0 || dto.AbsenceDays < 0 || dto.LateMinutes < 0
+            || dto.PresentDays > 31 || dto.AbsenceDays > 31
+            || dto.PresentDays + dto.AbsenceDays > 31)
+            return (false, "قيم الحضور اليدوي غير صحيحة.");
         var rec = await _db.AttendanceManuals.FirstOrDefaultAsync(
             a => a.EmployeeId == dto.EmployeeID && a.AttendanceMonth == dto.AttendanceMonth);
 
@@ -1559,6 +1678,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
     public async Task<byte[]> ExportPayrollsExcelAsync(PayrollFilterDto filter)
     {
+        if (!CanViewPayroll()) return Array.Empty<byte>();
         var exportFilter = new PayrollFilterDto
         {
             PayrollRunId = filter.PayrollRunId,
@@ -1566,6 +1686,8 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             MonthFrom = filter.MonthFrom,
             MonthTo = filter.MonthTo,
             EmployeeID = filter.EmployeeID,
+            BranchId = filter.BranchId,
+            NoBranchOnly = filter.NoBranchOnly,
             Department = filter.Department,
             JobTitle = filter.JobTitle,
             PaymentStatus = filter.PaymentStatus,
@@ -1599,7 +1721,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
 
         var titleCell = ws.Cell(1, 1);
         titleCell.Value = $"تقرير الرواتب — {rangeLabel}";
-        ws.Range(1, 1, 1, 18).Merge();
+        ws.Range(1, 1, 1, 19).Merge();
         titleCell.Style
             .Font.SetBold(true)
             .Font.SetFontSize(15)
@@ -1610,7 +1732,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         ws.Row(1).Height = 30;
 
         ws.Cell(2, 1).Value = $"تاريخ الطباعة: {DateTime.Now:yyyy-MM-dd HH:mm}";
-        ws.Range(2, 1, 2, 18).Merge();
+        ws.Range(2, 1, 2, 19).Merge();
         ws.Cell(2, 1).Style
             .Font.SetFontSize(9)
             .Font.SetItalic(true)
@@ -1622,7 +1744,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             "م", "الشهر", "اسم الموظف", "القسم", "الوظيفة",
             "أيام العمل", "أيام الحضور", "أيام الغياب", "دقائق التأخير",
             "الراتب الأساسي", "المكافآت", "خصم غياب", "خصم تأخير", "خصم سلفة", "خصم جزاء",
-            "صافي الراتب", "الحالة", "مصدر الحضور"
+            "صافي الراتب", "الحالة", "مصدر الحضور", "الفرع"
         };
 
         for (int i = 0; i < headers.Length; i++)
@@ -1665,6 +1787,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             ws.Cell(row, 16).Value = (double)item.NetSalary;
             ws.Cell(row, 17).Value = item.PaymentStatus;
             ws.Cell(row, 18).Value = item.AttendanceSource;
+            ws.Cell(row, 19).Value = item.BranchName ?? PayrollBranchKeys.NoBranchName;
 
             totalBasic += item.BasicSalary;
             totalBonus += item.BonusInPayroll;
@@ -1674,7 +1797,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
             totalPenDed += item.PenaltyDeduction;
             totalNet += item.NetSalary;
 
-            var rowRange = ws.Range(row, 1, row, 18);
+            var rowRange = ws.Range(row, 1, row, 19);
             rowRange.Style.Fill.SetBackgroundColor(rowBg)
                 .Border.SetOutsideBorder(XLBorderStyleValues.Hair)
                 .Border.SetOutsideBorderColor(XLColor.FromHtml("#E2E8F0"));
@@ -1694,7 +1817,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         ws.Cell(row, 15).Value = (double)totalPenDed;
         ws.Cell(row, 16).Value = (double)totalNet;
 
-        var totalRange = ws.Range(row, 1, row, 18);
+        var totalRange = ws.Range(row, 1, row, 19);
         totalRange.Style
             .Font.SetBold(true)
             .Fill.SetBackgroundColor(XLColor.FromHtml("#1E293B"))
@@ -1843,6 +1966,8 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         if (string.IsNullOrWhiteSpace(role)) return false;
         return role == SystemRoles.Admin || role == SystemRoles.AccountManager;
     }
+
+    private static bool IsPayrollPayerRole(string? role) => IsOffPayrollPayerRole(role);
 
     private static bool IsOffPayrollPayerRole(string? role)
     {

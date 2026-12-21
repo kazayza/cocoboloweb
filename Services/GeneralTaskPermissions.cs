@@ -15,10 +15,14 @@ namespace COCOBOLOERPNEW.Services;
 public static class GeneralTaskPermissions
 {
     public const string CreateClaim = "frm_GeneralTasks:Create";
+    // ربط الصلاحيات يولّد :Add لا :Create — يُقبلان معًا حتى تعمل الإضافة
+    // لمن رُبطت له شاشة التكليفات العامة بعلامة «إضافة».
+    public const string AddClaim = "frm_GeneralTasks:Add";
 
     public static bool CanCreate(ClaimsPrincipal? user)
         => user?.Identity?.IsAuthenticated == true
-           && (CanManageAll(user) || user.HasClaim("Permission", CreateClaim));
+           && (CanManageAll(user) || user.HasClaim("Permission", CreateClaim)
+               || user.HasClaim("Permission", AddClaim));
 
     public static bool CanManageAll(ClaimsPrincipal? user)
         => user?.Identity?.IsAuthenticated == true

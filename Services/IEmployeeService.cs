@@ -26,6 +26,9 @@ namespace COCOBOLOERPNEW.Services
         // الإحصائيات
         Task<EmployeeStatsDto> GetStatsAsync(int? branchId = null);
 
+        // إحصائيات حسب فلاتر قائمة الموظفين الحالية
+        Task<EmployeeStatsDto> GetStatsAsync(EmployeeFilterDto filter);
+
         // تاريخ المرتبات
         Task<List<SalaryHistoryDto>> GetSalaryHistoryAsync(int employeeId);
 

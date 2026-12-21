@@ -1,0 +1,192 @@
+@page "/factory/maintenance-plans/{PlanId:int}"
+@using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.Services
+@using MudBlazor
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+@using System.Security.Claims
+
+@inject MaintenanceStagePlanService Plans
+@inject ISnackbar Snackbar
+@inject AuthenticationStateProvider AuthProvider
+
+@attribute [Authorize]
+
+<PageTitle>خطة مراحل الصيانة</PageTitle>
+
+<div class="mp-page" dir="rtl">
+    @if (_loading)
+    {
+        <p>جارٍ التحميل...</p>
+    }
+    else if (_view == null)
+    {
+        <div class="mp-empty">
+            <MudIcon Icon="@Icons.Material.Outlined.Lock" />
+            <h3>خطة الصيانة غير موجودة أو غير مصرح بعرضها</h3>
+        </div>
+    }
+    else
+    {
+        <header class="mp-header">
+            <div>
+                <h1>صيانة — @_view.ClientName</h1>
+                <p>@_view.Issue · أمر صيانة #@_view.Plan.MaintenanceId
+                   @if (!string.IsNullOrWhiteSpace(_view.CostBearerName)) { <span>· @_view.CostBearerName</span> }
+                   @if (_view.DueDate.HasValue) { <span>· التسليم @_view.DueDate.Value.ToString("yyyy/MM/dd")</span> }
+                </p>
+            </div>
+            <div class="mp-stats">
+                <div><span>المراحل</span><strong>@_view.Stages.Count</strong></div>
+                <div><span>منتهية</span><strong>@_view.Stages.Count(s => s.Status == "Done")</strong></div>
+                <div><span>بانتظار الاعتماد</span><strong>@_view.Stages.Count(s => s.Status == "Done" && !MaintenanceStagePlanService.FullyApproved(s))</strong></div>
+            </div>
+        </header>
+
+        @foreach (var stage in _view.Stages)
+        {
+            var folded = _folded.Contains(stage.StageId);
+            <section class="mp-stage">
+                <button type="button" class="mp-stage-head" @onclick="() => Toggle(stage.StageId)">
+                    <MudIcon Icon="@(folded ? Icons.Material.Outlined.ExpandMore : Icons.Material.Outlined.ExpandLess)" />
+                    <strong>@stage.SortOrder. @stage.StageName</strong>
+                    <span class="mp-badge">@StatusText(stage)</span>
+                    <span class="mp-dates">@DatesText(stage)</span>
+                </button>
+                @if (!folded)
+                {
+                    <div class="mp-body">
+                        <div class="mp-grid">
+                            <div><span>مسؤول المرحلة</span><strong>@(stage.WorkerName ?? "غير مُسند")</strong></div>
+                            <div><span>مسؤول الجودة</span><strong>@(stage.QualityUserName ?? "غير مُسند")</strong></div>
+                            <div><span>البدء الفعلي</span><strong>@(stage.ActualStart?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                            <div><span>الانتهاء الفعلي</span><strong>@(stage.ActualEnd?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                        </div>
+                        <div class="mp-approvals">
+                            <span class="@(stage.QualityStatus == "Approved" ? "ok" : "")">الجودة @(stage.QualityStatus == "Approved" ? "✓" : "")</span>
+                            <span class="@(stage.ProductionApprovedAt.HasValue ? "ok" : "")">مدير الإنتاج @(stage.ProductionApprovedAt.HasValue ? "✓" : "")</span>
+                            <span class="@(stage.FactoryApprovedAt.HasValue ? "ok" : "")">مدير المصنع @(stage.FactoryApprovedAt.HasValue ? "✓" : "")</span>
+                        </div>
+                        <div class="mp-actions">
+                            @if (stage.Status == "Pending")
+                            {
+                                <button type="button" class="mp-gold" disabled="@_busy" @onclick="() => StartAsync(stage)">بدء</button>
+                            }
+                            @if (stage.Status == "Started")
+                            {
+                                <button type="button" class="mp-gold" disabled="@_busy" @onclick="() => FinishAsync(stage)">إنهاء</button>
+                            }
+                            @if (stage.Status == "Done" && stage.QualityStatus != "Approved")
+                            {
+                                <button type="button" class="mp-btn" disabled="@_busy" @onclick="@(() => ApproveAsync(stage, "quality"))">اعتماد الجودة</button>
+                            }
+                            @if (stage.Status == "Done" && !stage.ProductionApprovedAt.HasValue)
+                            {
+                                <button type="button" class="mp-btn" disabled="@_busy" @onclick="@(() => ApproveAsync(stage, "production"))">اعتماد مدير الإنتاج</button>
+                            }
+                            @if (stage.Status == "Done" && !stage.FactoryApprovedAt.HasValue)
+                            {
+                                <button type="button" class="mp-btn" disabled="@_busy" @onclick="@(() => ApproveAsync(stage, "factory"))">اعتماد مدير المصنع</button>
+                            }
+                        </div>
+                    </div>
+                }
+            </section>
+        }
+    }
+</div>
+
+<style>
+    .mp-page { padding:1.5rem 1.75rem 2.5rem; color:var(--mud-palette-text-primary); }
+    .mp-header { background:linear-gradient(135deg, var(--mud-palette-drawer-background), var(--mud-palette-dark)); border-bottom:3px solid var(--gold, #D4AF37); border-radius:18px; padding:1.3rem 1.5rem; margin-bottom:1rem; display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
+    .mp-header h1 { margin:0; color:#fff; font-size:1.5rem; font-weight:800; }
+    .mp-header p { margin:.35rem 0 0; color:var(--mud-palette-drawer-text); }
+    .mp-stats { display:flex; gap:.55rem; }
+    .mp-stats div { min-width:84px; border-radius:14px; background:rgba(255,255,255,.06); border:1px solid var(--gold-border, rgba(212,175,55,.35)); padding:.55rem .8rem; text-align:center; }
+    .mp-stats span { display:block; color:var(--mud-palette-drawer-text); font-size:.7rem; font-weight:700; }
+    .mp-stats strong { color:var(--gold, #D4AF37); font-size:1.15rem; }
+    .mp-stage { background:var(--mud-palette-surface); border:1px solid var(--mud-palette-divider); border-radius:16px; margin-bottom:.7rem; overflow:hidden; }
+    .mp-stage-head { width:100%; display:flex; align-items:center; gap:.6rem; padding:.85rem 1rem; background:transparent; border:0; cursor:pointer; color:var(--mud-palette-text-primary); text-align:start; }
+    .mp-badge { background:var(--gold-subtle, rgba(212,175,55,.16)); border-radius:999px; padding:.18rem .65rem; font-size:.78rem; font-weight:800; }
+    .mp-dates { color:var(--mud-palette-text-secondary); font-size:.85rem; }
+    .mp-body { padding:0 1rem 1rem; }
+    .mp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; }
+    .mp-grid div { border:1px solid var(--mud-palette-divider); border-radius:12px; padding:.65rem .8rem; background:var(--mud-palette-background); }
+    .mp-grid span { display:block; font-size:.72rem; font-weight:800; color:var(--mud-palette-text-secondary); }
+    .mp-approvals { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.75rem; }
+    .mp-approvals span { border:1px solid var(--mud-palette-divider); border-radius:999px; padding:.25rem .75rem; font-weight:700; color:var(--mud-palette-text-secondary); }
+    .mp-approvals span.ok { color:var(--mud-palette-success); border-color:var(--mud-palette-success); }
+    .mp-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.85rem; }
+    .mp-gold { border:0; border-radius:12px; padding:.65rem 1.2rem; background:var(--gold, #D4AF37); color:var(--mud-palette-drawer-background); font-weight:800; cursor:pointer; }
+    .mp-btn { border:1px solid var(--gold-border, rgba(212,175,55,.55)); border-radius:12px; padding:.65rem 1.1rem; background:transparent; color:var(--gold-dark, #8b6f17); font-weight:800; cursor:pointer; }
+    .mp-empty { text-align:center; padding:3rem 1rem; color:var(--mud-palette-text-secondary); }
+    @@media (max-width:900px) { .mp-grid { grid-template-columns:1fr 1fr; } }
+</style>
+
+@code {
+    [Parameter] public int PlanId { get; set; }
+
+    private MaintenanceStagePlanService.PlanView? _view;
+    private HashSet<int> _folded = new();
+    private bool _loading = true;
+    private bool _busy;
+    private ClaimsPrincipal? _user;
+    private int _userId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _userId = int.TryParse(_user.FindFirst("UserId")?.Value, out var id) ? id : 0;
+        await LoadAsync(first: true);
+        _loading = false;
+    }
+
+    private async Task LoadAsync(bool first = false)
+    {
+        _view = await Plans.LoadPlanAsync(PlanId);
+        if (first && _view != null)
+            _folded = _view.Stages
+                .Where(s => s.Status != "Started"
+                    && !(s.Status == "Done" && !MaintenanceStagePlanService.FullyApproved(s)))
+                .Select(s => s.StageId).ToHashSet();
+    }
+
+    private void Toggle(int stageId)
+    {
+        if (!_folded.Remove(stageId)) _folded.Add(stageId);
+    }
+
+    private static string StatusText(ProductionStage s) => s.Status switch
+    {
+        "Started" => "بدأت",
+        "Done" => MaintenanceStagePlanService.FullyApproved(s) ? "منتهية معتمدة" : "بانتظار الاعتماد",
+        _ => ProductionStageStatusRules.RunningUnrecorded(s.Status, s.PlannedStart, s.ActualStart, s.ActualEnd)
+            ? "جارية حسب الخطة" : "لم تبدأ"
+    };
+
+    private static string DatesText(ProductionStage s) =>
+        s.PlannedStart.HasValue && s.PlannedEnd.HasValue
+            ? $"{s.PlannedStart:yyyy/MM/dd} ← {s.PlannedEnd:yyyy/MM/dd}"
+            : "بلا تواريخ";
+
+    private async Task RunAsync(Func<Task<(bool Ok, string Message)>> action)
+    {
+        _busy = true;
+        try
+        {
+            var (ok, message) = await action();
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await LoadAsync();
+        }
+        finally { _busy = false; }
+    }
+
+    private Task StartAsync(ProductionStage s) =>
+        RunAsync(() => Plans.StartStageAsync(s.StageId, _userId, _user?.Identity?.Name ?? ""));
+
+    private Task FinishAsync(ProductionStage s) =>
+        RunAsync(() => Plans.FinishStageAsync(s.StageId, _userId, _user?.Identity?.Name ?? ""));
+
+    private Task ApproveAsync(ProductionStage s, string kind) =>
+        RunAsync(() => Plans.ApproveStageAsync(s.StageId, kind, _userId, _user?.Identity?.Name ?? ""));
+}

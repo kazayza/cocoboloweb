@@ -185,21 +185,20 @@ public class FactoryReportsService
         => s.Status is "Done" or "Approved" || s.ActualEnd.HasValue;
 
     private static bool StageLate(ProductionStage s, DateTime today)
-        => s.PlannedEnd.HasValue && s.PlannedEnd.Value.Date < today && !StageDone(s)
+        => ProductionStageStatusRules.IsLate(s, today)
            || s.ActualEnd.HasValue && s.PlannedEnd.HasValue
               && s.ActualEnd.Value.Date > s.PlannedEnd.Value.Date;
 
     private static string D(DateTime? d) => d?.ToString("yyyy/MM/dd") ?? "—";
     private static string M(decimal? v) => v.HasValue ? v.Value.ToString("#,##0") : "—";
     private static string Q(decimal v) => v.ToString("#,##0.###");
-    private static string StageStatusName(ProductionStage s) => s.Status switch
-    {
-        "Pending" => "لم تبدأ",
-        "Started" => "قيد التشغيل",
-        "Done" => s.QualityStatus == "Approved" ? "منتهية معتمدة" : "بانتظار الاعتماد",
-        "Approved" => "منتهية معتمدة",
-        _ => s.Status
-    };
+    private static string StageStatusName(ProductionStage s)
+        => ProductionStageStatusRules.IsDone(s)
+            ? s.QualityStatus == "Approved" ? "منتهية معتمدة" : "بانتظار الاعتماد"
+            : ProductionStageStatusRules.RunningUnrecorded(
+                s.Status, s.PlannedStart, s.ActualStart, s.ActualEnd)
+                ? "جارية حسب الخطة"
+                : ProductionStageStatusRules.IsRunning(s) ? "قيد التشغيل" : "لم تبدأ";
 
     private bool InPeriod(DateTime? d, Filter f)
         => d.HasValue && d.Value.Date >= f.From.Date && d.Value.Date <= f.To.Date;
@@ -224,7 +223,7 @@ public class FactoryReportsService
             .Select(o => new { o.ExecutionOrderId, o.TransactionId, o.Status, o.DueDate, o.CreatedAt })
             .ToListAsync();
         var plans = await db.ProductionPlans.AsNoTracking()
-            .Select(p => new { p.PlanId, p.ExecutionOrderId, p.Status, p.CreatedAt })
+            .Select(p => new { p.PlanId, p.ExecutionOrderId, p.Status, p.CreatedAt, p.PlanKind, p.MaintenanceId })
             .ToListAsync();
         var stages = await db.ProductionStages.AsNoTracking().ToListAsync();
         var orderIds = orders.Select(o => o.ExecutionOrderId).ToHashSet();
@@ -242,7 +241,47 @@ public class FactoryReportsService
             .Select(e => new { e.EmployeeId, e.FullName })
             .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName);
 
-        var planByOrder = plans.GroupBy(p => p.ExecutionOrderId)
+        // خطط الصيانة: اسم العميل بعلامة «صيانة» حتى لا تظهر مراحلها
+        // في العبء والخط الأسبوعي بلا عميل أو برقم أمر وهمي.
+        var maintPlanIds = plans.Where(x => x.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                && x.MaintenanceId != null)
+            .Select(x => x.MaintenanceId!.Value).Distinct().ToList();
+        var maintOrders = maintPlanIds.Count == 0
+            ? new Dictionary<int, (int? PartyId, DateTime? DueDate)>()
+            : (await db.DeliveryMaintenanceItems.AsNoTracking()
+                .Where(x => maintPlanIds.Contains(x.MaintenanceId) && !x.IsVoided)
+                .Select(x => new { x.MaintenanceId, x.PartyId, x.DueDate }).ToListAsync())
+                .ToDictionary(x => x.MaintenanceId, x => (x.PartyId, x.DueDate));
+        var maintPartyIds = maintOrders.Values.Where(x => x.PartyId.HasValue)
+            .Select(x => x.PartyId!.Value).Where(id => !parties.ContainsKey(id)).Distinct().ToList();
+        if (maintPartyIds.Count > 0)
+            foreach (var party in await db.Parties.AsNoTracking()
+                         .Where(x => maintPartyIds.Contains(x.PartyId))
+                         .Select(x => new { x.PartyId, x.PartyName }).ToListAsync())
+                parties[party.PartyId] = party.PartyName;
+        string ClientOfPlan(int planId)
+        {
+            var plan = plans.FirstOrDefault(x => x.PlanId == planId);
+            if (plan?.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                && plan.MaintenanceId is int maintId
+                && maintOrders.TryGetValue(maintId, out var mo))
+            {
+                var name = mo.PartyId.HasValue && parties.TryGetValue(mo.PartyId.Value, out var n)
+                    && !string.IsNullOrWhiteSpace(n) ? n : "عميل";
+                return $"صيانة — {name}";
+            }
+            return plan == null ? "—" : ClientOf(plan.ExecutionOrderId);
+        }
+        string CodeOfPlan(int planId)
+        {
+            var plan = plans.FirstOrDefault(x => x.PlanId == planId);
+            return plan?.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                && plan.MaintenanceId is int maintId
+                ? $"صيانة #{maintId}"
+                : plan == null ? "—" : $"EXE-{plan.ExecutionOrderId:00000}";
+        }
+        var planByOrder = plans.Where(x => x.PlanKind != MaintenanceStagePlanService.KindMaintenance)
+            .GroupBy(p => p.ExecutionOrderId)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.PlanId).First());
         var stagesByPlan = stages.GroupBy(s => s.PlanId)
             .ToDictionary(g => g.Key, g => g.OrderBy(s => s.SortOrder).ToList());
@@ -281,7 +320,9 @@ public class FactoryReportsService
                 && o.DueDate.Date >= today && o.DueDate.Date <= today.AddDays(7));
             center.LateSamples = samples.Count(s => s.Late);
             BuildPremium(center, orders.Select(o => (o.ExecutionOrderId, o.DueDate)).ToList(),
-                stages, samples, StagesOf, OrderComplete, ClientOf, today);
+                stages, samples, StagesOf, OrderComplete, ClientOf, today, ClientOfPlan, CodeOfPlan,
+                plans.Where(x => x.PlanKind == MaintenanceStagePlanService.KindMaintenance)
+                    .Select(x => x.PlanId).ToHashSet());
         }
 
         if (CanOperational(user))
@@ -289,7 +330,7 @@ public class FactoryReportsService
             center.Reports.Add(await StageProductivityAsync(db, stages, filter, today));
             center.Reports.Add(await ClientDelaysAsync(db, orders, StagesOf, OrderComplete,
                 ClientOf, InvoiceRefOf, filter, today));
-            center.Reports.Add(DepartmentLoad(stages, planByOrder.ToDictionary(kv => kv.Value.PlanId, kv => kv.Key), ClientOf, filter, today));
+            center.Reports.Add(DepartmentLoad(stages, ClientOfPlan, filter, today));
         }
         if (CanMaintenance(user))
             center.Reports.Add(await MaintenanceReportAsync(db, user, filter, parties, employees, today));
@@ -310,7 +351,9 @@ public class FactoryReportsService
         Center center, List<(int Id, DateTime Due)> orders,
         List<ProductionStage> stages, List<SampleRow> samples,
         Func<int, List<ProductionStage>> stagesOf, Func<int, bool> complete,
-        Func<int, string> clientOf, DateTime today)
+        Func<int, string> clientOf, DateTime today,
+        Func<int, string> clientOfPlan, Func<int, string> codeOfPlan,
+        HashSet<int> maintenancePlanIds)
     {
         var ar = new System.Globalization.CultureInfo("ar-EG");
         string Weekday(DateTime d) => d.ToString("dddd", ar);
@@ -423,6 +466,7 @@ public class FactoryReportsService
             .Select(s =>
             {
                 var orderId = orders.FirstOrDefault(o => stagesOf(o.Id).Any(x => x.StageId == s.StageId)).Id;
+                var isMaint = maintenancePlanIds.Contains(s.PlanId);
                 var start = Math.Max(0, (s.PlannedStart!.Value.Date - weekStart).TotalDays);
                 var end = Math.Min(7, (s.PlannedEnd!.Value.Date - weekStart).TotalDays + 1);
                 var lateDays = s.PlannedEnd.Value.Date < today
@@ -430,14 +474,15 @@ public class FactoryReportsService
                 return new GanttRow
                 {
                     Stage = s.StageName,
-                    Client = orderId > 0 ? clientOf(orderId) : "—",
-                    OrderCode = orderId > 0 ? $"EXE-{orderId:00000}" : "—",
+                    Client = isMaint ? clientOfPlan(s.PlanId) : orderId > 0 ? clientOf(orderId) : "—",
+                    OrderCode = isMaint ? codeOfPlan(s.PlanId) : orderId > 0 ? $"EXE-{orderId:00000}" : "—",
                     StartPct = start * 100 / 7,
                     WidthPct = Math.Max(4, (end - start) * 100 / 7),
                     Label = lateDays > 0 ? $"{s.StageName} — متأخر {lateDays} يوم"
                         : $"{s.StageName} — تنتهي {Weekday(s.PlannedEnd.Value)}",
                     Tone = lateDays > 0 ? "red" : s.Status == "Started" ? "teal" : "gold",
-                    Link = orderId > 0 ? $"/factory/production-plans/{orderId}" : "/factory/stage-follow"
+                    Link = isMaint ? $"/factory/maintenance-plans/{s.PlanId}"
+                        : orderId > 0 ? $"/factory/production-plans/{orderId}" : "/factory/stage-follow"
                 };
             }).ToList();
         // شريط العينة البنفسجي كما في الصورة — عينة معلقة مستحقة هذا الأسبوع أو متأخرة، إن وُجدت
@@ -510,6 +555,44 @@ public class FactoryReportsService
                 Title = $"{busiestHeat.Dept} عند {busiestHeat.Percents.Max()}% من أعلى عبء",
                 Detail = "أسابيع مزدحمة قادمة — راجع عبء الأقسام قبل قبول مواعيد جديدة",
                 Chip = "أسبوعان", Tone = "teal", ReportKey = "load", Link = "/factory/stage-follow"
+            });
+        // تجاوز متوقع للتسليم ومراحل بلا تواريخ: إنذار قبل حدوث التأخير،
+        // لا «كل الخطط في موعدها» بينما مرحلة تنتهي بعد التسليم.
+        var forecast = orders.Where(o => !complete(o.Id)
+            && ProductionStageStatusRules.ForecastOverrun(stagesOf(o.Id), o.Due))
+            .OrderBy(o => o.Due).ToList();
+        if (forecast.Count > 0)
+        {
+            var o = forecast[0];
+            var worst = stagesOf(o.Id).Where(s => !StageDone(s) && s.PlannedEnd.HasValue)
+                .OrderByDescending(s => s.PlannedEnd).First();
+            decisions.Insert(0, new Decision
+            {
+                Title = $"تجاوز متوقع للتسليم: {worst.StageName} تنتهي {D(worst.PlannedEnd)} والتسليم {D(o.Due)}",
+                Detail = $"{clientOf(o.Id)} — {forecast.Count} خطة بمراحل تنتهي بعد تسليمها",
+                Chip = "عاجل", Tone = "red", ReportKey = "delays", Status = "متأخر",
+                Link = $"/factory/production-plans/{o.Id}"
+            });
+        }
+        var undated = stages.Count(s => !StageDone(s)
+            && (!s.PlannedStart.HasValue || !s.PlannedEnd.HasValue));
+        if (undated > 0)
+            decisions.Add(new Decision
+            {
+                Title = $"{undated} مرحلة بلا تواريخ",
+                Detail = "مراحل غير منتهية بلا بداية أو نهاية مخطط، فلا تظهر في العبء ولا التأخير",
+                Chip = "اليوم", Tone = "warn", ReportKey = "stages", Status = "لم تبدأ",
+                Link = "/factory/stage-follow"
+            });
+        var qualityMissing = stages.Count(s => !StageDone(s)
+            && string.IsNullOrWhiteSpace(s.QualityUserName));
+        if (qualityMissing > 0)
+            decisions.Add(new Decision
+            {
+                Title = $"{qualityMissing} مرحلة بلا مسؤول جودة",
+                Detail = "لا اعتماد جودة ممكنًا لهذه المراحل حتى يُسند مسؤولها",
+                Chip = "اليوم", Tone = "warn", ReportKey = "stages", Status = "لم تبدأ",
+                Link = "/factory/stage-follow"
             });
         center.Decisions = decisions.Take(3).ToList();
     }
@@ -698,8 +781,7 @@ public class FactoryReportsService
     // ── 3) عبء الأقسام ────────────────────────────────────────
     private Report DepartmentLoad(
         List<ProductionStage> stages,
-        Dictionary<int, int> planOrder,
-        Func<int, string> clientOf,
+        Func<int, string> clientOfPlan,
         Filter f, DateTime today)
     {
 
@@ -729,7 +811,7 @@ public class FactoryReportsService
             var late = scoped.Count(s => StageLate(s, today) && !StageDone(s));
             var status = congestion >= 4 ? "مزدحم" : late > 0 ? "متأخرة فيه مراحل" : "هادئ";
             if (!string.IsNullOrWhiteSpace(f.Status) && status != f.Status) continue;
-            var clients = upcoming.Select(s => planOrder.TryGetValue(s.PlanId, out var oid) ? clientOf(oid) : "—")
+            var clients = upcoming.Select(s => clientOfPlan(s.PlanId))
                 .Distinct().Count();
             report.Rows.Add(new Row
             {
@@ -817,12 +899,36 @@ public class FactoryReportsService
         string NameOf(int? employeeId)
             => employeeId.HasValue && employees.TryGetValue(employeeId.Value, out var n) ? n : "—";
 
+        // تقدم مراحل خطة الصيانة (تشغيلي فقط، بلا تكلفة)
+        var stageProgress = new Dictionary<int, string>();
+        try
+        {
+            var maintPlans = await db.ProductionPlans.AsNoTracking()
+                .Where(p => p.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                    && p.MaintenanceId != null && ids.Contains(p.MaintenanceId.Value))
+                .Select(p => new { p.PlanId, MaintenanceId = p.MaintenanceId!.Value }).ToListAsync();
+            if (maintPlans.Count > 0)
+            {
+                var planIds = maintPlans.Select(p => p.PlanId).ToList();
+                var planStages = await db.ProductionStages.AsNoTracking()
+                    .Where(s => planIds.Contains(s.PlanId))
+                    .Select(s => new { s.PlanId, s.Status }).ToListAsync();
+                foreach (var mp in maintPlans)
+                {
+                    var ss = planStages.Where(s => s.PlanId == mp.PlanId).ToList();
+                    stageProgress[mp.MaintenanceId] =
+                        $"{ss.Count(s => s.Status == "Done")} من {ss.Count} منتهية";
+                }
+            }
+        }
+        catch { /* قبل سكربت خطة الصيانة */ }
+
         var report = new Report
         {
             Key = "maintenance", Title = "الصيانة والجزاءات", Restricted = true,
             Description = "تكلفة صيانة الشركة شهريًا، وأكثر المتسببين وأسباب الخطأ.",
             Columns = new() { "أمر الصيانة", "العميل", "الفاتورة", "المنتج", "المصدر",
-                "متحمّل التكلفة", "الحالة", "الموعد", "التكلفة", "المتسبب", "الجزاء", "حالة الجزاء" },
+                "متحمّل التكلفة", "الحالة", "مراحل الخطة", "الموعد", "التكلفة", "المتسبب", "الجزاء", "حالة الجزاء" },
             DeptOptions = items.Select(m => DeliveryDispositions.NameOf(m.ReasonClass)).Distinct().OrderBy(x => x).ToList(),
             StatusOptions = DeliveryMaintenanceStatuses.All.Values.ToList()
         };
@@ -857,7 +963,7 @@ public class FactoryReportsService
                     MaintenanceVocab.NameOf(MaintenanceVocab.Sources, m.Source),
                     string.IsNullOrWhiteSpace(m.CostBearer) ? "لم يُحدد"
                         : MaintenanceVocab.NameOf(MaintenanceVocab.Bearers, m.CostBearer),
-                    statusName, D(m.DueDate),
+                    statusName, stageProgress.TryGetValue(m.MaintenanceId, out var sp) ? sp : "لا خطة مراحل", D(m.DueDate),
                     canCost ? M(cost) : "محجوبة",
                     canPenalty ? NameOf(m.ResponsibleEmployeeId) : "محجوب",
                     canPenalty

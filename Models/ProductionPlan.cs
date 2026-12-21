@@ -9,6 +9,10 @@ public class ProductionPlan
     [Key]
     public int PlanId { get; set; }
     public int ExecutionOrderId { get; set; }
+    // نوع الخطة: Production لأمر تنفيذ، Maintenance لأمر صيانة (ExecutionOrderId = 0).
+    [MaxLength(20)]
+    public string PlanKind { get; set; } = "Production";
+    public int? MaintenanceId { get; set; }
     public string Status { get; set; } = "Draft";
     public string CreatedBy { get; set; } = "";
     public DateTime CreatedAt { get; set; }

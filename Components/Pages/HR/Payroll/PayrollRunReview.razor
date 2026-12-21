@@ -36,7 +36,7 @@ else
             <div>
                 <MudText Typo="Typo.h5"><b>مراجعة كشف الرواتب</b></MudText>
                 <MudText Typo="Typo.body2" Style="opacity:.85;">
-                    الكشف رقم #@_run.RunID • @_run.MonthDisplay • الحالة: @_run.StatusAr
+                    الكشف رقم #@_run.RunID • @_run.MonthDisplay • الفرع: @(_run.BranchName ?? "غير مختوم (قديم)") • الحالة: @_run.StatusAr
                 </MudText>
             </div>
 
@@ -180,7 +180,7 @@ else
         <MudSelect T="int?" @bind-Value="_selectedPayCashBoxId" Label="الخزينة" Variant="Variant.Outlined" Margin="Margin.Dense" FullWidth>
             @foreach (var cb in _cashBoxes)
             {
-                <MudSelectItem T="int?" Value="@((int?)cb.CashBoxId)">@cb.CashBoxName (@cb.CurrentBalance.ToString("N0") جـ)</MudSelectItem>
+                <MudSelectItem T="int?" Value="@((int?)cb.CashBoxId)">@cb.CashBoxName@(cb.BranchName != null ? $" — {cb.BranchName}" : " — مركزية") (@cb.CurrentBalance.ToString("N0") جـ)</MudSelectItem>
             }
         </MudSelect>
     </DialogContent>
@@ -238,12 +238,13 @@ else
                       || user.IsInRole("HrManager")
                       || user.IsInRole("HRManager")
                       || user.IsInRole("AccountManager")
+                      || user.IsInRole("Account")
                       || user.IsInRole("Accountant")
                       || user.IsInRole("AccountsManager")
                       || user.HasClaim("Permission", "frm_Payroll:View");
 
-        _canReview = user.IsInRole("Admin") || user.IsInRole("AccountManager");
-        _canPay = user.IsInRole("Admin") || user.IsInRole("Account")|| user.IsInRole("AccountManager");
+        _canReview = AppAuthorization.CanApprovePayroll(user);
+        _canPay = AppAuthorization.CanPayPayroll(user);
 
         if (!canView)
         {
@@ -323,11 +324,19 @@ else
         }
     }
 
+    // اقتراح خزينة فرع الكشف، وإلا المركزية، وإلا الافتراضية
+    private int? SuggestedCashBoxId() =>
+        (_run?.BranchId is > 0 ? _cashBoxes.FirstOrDefault(c => c.BranchId == _run.BranchId)?.CashBoxId : null)
+        ?? _cashBoxes.FirstOrDefault(c => c.BranchId == null && c.IsDefault)?.CashBoxId
+        ?? _cashBoxes.FirstOrDefault(c => c.BranchId == null)?.CashBoxId
+        ?? _cashBoxes.FirstOrDefault(c => c.IsDefault)?.CashBoxId
+        ?? _cashBoxes.FirstOrDefault()?.CashBoxId;
+
     private void OpenPayDialog(PayrollListDto payroll)
     {
         _batchPayMode = false;
         _payPayrollId = payroll.PayrollID;
-        _selectedPayCashBoxId = _cashBoxes.FirstOrDefault(c => c.IsDefault)?.CashBoxId ?? _cashBoxes.FirstOrDefault()?.CashBoxId;
+        _selectedPayCashBoxId = SuggestedCashBoxId();
         _payDialogOpen = true;
     }
 
@@ -340,7 +349,7 @@ else
         }
 
         _batchPayMode = true;
-        _selectedPayCashBoxId = _cashBoxes.FirstOrDefault(c => c.IsDefault)?.CashBoxId ?? _cashBoxes.FirstOrDefault()?.CashBoxId;
+        _selectedPayCashBoxId = SuggestedCashBoxId();
         _payDialogOpen = true;
     }
 

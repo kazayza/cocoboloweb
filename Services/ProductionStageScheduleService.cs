@@ -819,6 +819,73 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             snapshot.NeedsScript = true;
             return snapshot;
         }
+        // مراحل خطط الصيانة في المتابعة نفسها بعلامة «صيانة» — بلا مبالغ.
+        // استعلامات بسيطة وربط في الذاكرة: الربط السابق في استعلام واحد كان
+        // يفشل صامتًا فلا تظهر مراحل الصيانة أصلًا في المتابعة وخطة القسم.
+        try
+        {
+            var maintPlans = await db.ProductionPlans.AsNoTracking()
+                .Where(x => x.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                    && x.Status == "Saved" && x.MaintenanceId != null)
+                .Select(x => new { x.PlanId, MaintenanceId = x.MaintenanceId!.Value })
+                .ToListAsync();
+            if (maintPlans.Count > 0)
+            {
+                var maintIds = maintPlans.Select(x => x.MaintenanceId).Distinct().ToList();
+                var maintOrders = await db.DeliveryMaintenanceItems.AsNoTracking()
+                    .Where(x => maintIds.Contains(x.MaintenanceId) && !x.IsVoided)
+                    .Select(x => new { x.MaintenanceId, x.PartyId, x.DueDate, x.IssueDescription })
+                    .ToDictionaryAsync(x => x.MaintenanceId);
+                var maintPlanIds = maintPlans.Where(x => maintOrders.ContainsKey(x.MaintenanceId))
+                    .Select(x => x.PlanId).ToList();
+                var maintStages = await db.ProductionStages.AsNoTracking()
+                    .Where(x => maintPlanIds.Contains(x.PlanId)).ToListAsync();
+                var partyIds = maintOrders.Values.Where(x => x.PartyId.HasValue)
+                    .Select(x => x.PartyId!.Value).Distinct().ToList();
+                var names = await db.Parties.AsNoTracking()
+                    .Where(x => partyIds.Contains(x.PartyId))
+                    .ToDictionaryAsync(x => x.PartyId, x => x.PartyName);
+                var planMaint = maintPlans.ToDictionary(x => x.PlanId, x => x.MaintenanceId);
+                foreach (var stage in maintStages)
+                {
+                    var maintId = planMaint[stage.PlanId];
+                    var order = maintOrders[maintId];
+                    var client = order.PartyId.HasValue && names.TryGetValue(order.PartyId.Value, out var n)
+                        && !string.IsNullOrWhiteSpace(n) ? n : "عميل";
+                    allRaw.Add(new StageFollowRow
+                    {
+                        StageId = stage.StageId,
+                        PlanId = stage.PlanId,
+                        OrderId = -maintId,
+                        IsMaintenance = true,
+                        MaintenanceId = maintId,
+                        CustomerName = "صيانة — " + client,
+                        StageName = stage.StageName,
+                        SortOrder = stage.SortOrder,
+                        Status = stage.Status,
+                        QualityStatus = stage.QualityStatus,
+                        WorkerName = stage.WorkerName,
+                        QualityUserName = stage.QualityUserName,
+                        QualityUserId = stage.QualityUserId,
+                        WorkerUserId = stage.WorkerUserId,
+                        PlannedStart = stage.PlannedStart,
+                        PlannedEnd = stage.PlannedEnd,
+                        ActualStart = stage.ActualStart,
+                        ActualEnd = stage.ActualEnd,
+                        DueDate = order.DueDate ?? DateTime.Today.AddYears(1),
+                        ProductionApprovedAt = stage.ProductionApprovedAt,
+                        FactoryApprovedAt = stage.FactoryApprovedAt,
+                        PartyId = order.PartyId ?? 0,
+                        TransactionId = 0,
+                        ProductsSummary = order.IssueDescription
+                    });
+                }
+            }
+        }
+        catch (Exception ex) when (ex.ToString().Contains("Invalid column", StringComparison.OrdinalIgnoreCase))
+        {
+            // قبل سكربت خطة الصيانة فقط لا صفوف صيانة؛ أي خطأ آخر يظهر ولا يُبتلع.
+        }
         snapshot.Rows = allRaw.Where(row => row.NeedsFollow || row.IsRunning)
             .OrderBy(row => row.PlannedEnd ?? DateTime.MaxValue)
             .ThenBy(row => row.OrderId)
@@ -1143,8 +1210,10 @@ public sealed class StageFollowRow
     public int StageId { get; set; }
     public int PlanId { get; set; }
     public int OrderId { get; set; }
+    public bool IsMaintenance { get; set; }
+    public int? MaintenanceId { get; set; }
     public int SortOrder { get; set; }
-    public string Number => $"EXE-{OrderId:D5}";
+    public string Number => IsMaintenance ? $"صيانة #{MaintenanceId}" : $"EXE-{OrderId:D5}";
     public string CustomerName { get; set; } = "";
     public string StageName { get; set; } = "";
     public string Status { get; set; } = "";
@@ -1169,14 +1238,20 @@ public sealed class StageFollowRow
     public string? LastReturnReason { get; set; }
     public List<CarpentrySubStageBar> SubStages { get; set; } = new();
     public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
-    public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null || ExecutionApprovedAt == null);
+    public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null
+        || (!IsMaintenance && ExecutionApprovedAt == null));
     // تعريفات موحدة مع شاشة الخطة: المتأخرة بادئة تجاوزت نهايتها ولم تنتهِ،
     // والجارية بادئة غير متأخرة، والمنتظرة منتهية اعتماداتها الأربعة لم تكتمل
     // مقسومة بمن تبقّى (الجودة و/أو المديرون ومهندس التنفيذ).
-    public bool IsLate => Status == "Started" && PlannedEnd.HasValue && PlannedEnd.Value.Date < DateTime.Today;
-    public bool IsRunning => Status == "Started" && !IsLate;
-    public int LateDays => IsLate ? (DateTime.Today - PlannedEnd!.Value.Date).Days : 0;
-    public bool NeedsFollow => IsLate || WaitingQuality || WaitingManagers;
+    // تعريف موحد مع الخطة والتقارير (ProductionStageStatusRules): الجارية
+    // تشمل من مرّ بدؤها المخطط ولم يُسجَّل بدؤها، والمتأخرة كل من تجاوزت
+    // نهايتها المخطط ولم تنتهِ، فتدخل قائمة «تحتاج إجراء» ولا تختفي منها.
+    public bool IsLate => ProductionStageStatusRules.IsLate(Status, PlannedEnd, ActualEnd);
+    public bool IsRunning => ProductionStageStatusRules.IsRunning(Status, PlannedStart, ActualStart, ActualEnd) && !IsLate;
+    public bool RunningUnrecorded => ProductionStageStatusRules.RunningUnrecorded(Status, PlannedStart, ActualStart, ActualEnd);
+    public bool QualityUnassigned => string.IsNullOrWhiteSpace(QualityUserName);
+    public int LateDays => IsLate ? ProductionStageStatusRules.LateDays(PlannedEnd) : 0;
+    public bool NeedsFollow => IsLate || RunningUnrecorded || WaitingQuality || WaitingManagers;
 }
 
 public sealed class CarpentrySubStageBar

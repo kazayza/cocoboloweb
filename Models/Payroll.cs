@@ -31,6 +31,8 @@ public partial class Payroll
     public int?      LateMinutesTotal     { get; set; }
     public bool?     IsManualAttendance   { get; set; }
     public int?      PayrollRunId         { get; set; }
+    // لقطة فرع وقت المعالجة: 0 = بدون فرع، Null = قديم غير مختوم
+    public int?      BranchId             { get; set; }
 
     // Navigation
     public virtual CashboxTransaction?        CashboxTransaction { get; set; }

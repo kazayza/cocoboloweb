@@ -151,6 +151,7 @@ public class DeliveryMaintenanceItemDto
     public int TransactionId { get; set; }
     public string? TransactionRef { get; set; }
     public string? TransactionType { get; set; }
+    public bool LinkedInvoicePaidInFull { get; set; }
     public string? PartyName { get; set; }
     public int TransactionDetailId { get; set; }
     public string ProductName { get; set; } = "";
