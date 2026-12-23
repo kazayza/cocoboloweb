@@ -476,6 +476,10 @@ else
                                         <MudChip T="string" Size="Size.Small" Color="Color.Error">متأخر عن نهاية المرحلة</MudChip>
                                     }
                                 </span>
+                                @if (_saved)
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="fpp-hist-btn" StartIcon="@Icons.Material.Filled.History" Disabled="_saving" OnClick="@(() => _historyStageId = stage.StageId)">سجل التعديلات@(DateHistory(stage.StageId).Count > 0 ? $" ({DateHistory(stage.StageId).Count})" : "")</MudButton>
+                                }
                                 <MudIconButton Icon="@(IsStageOpen(stage) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)" Size="Size.Small" aria-label="@(IsStageOpen(stage) ? "طي المرحلة" : "فتح المرحلة")" OnClick="@(() => ToggleStage(stage))" />
                             </div>
                             @if (IsStageOpen(stage))
@@ -566,7 +570,7 @@ else
                                     }
                                     @if (_saved)
                                     {
-                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CalendarMonth" Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">@(_canEditDuration ? "تعديل المواعيد" : "طلب تغيير التاريخ")</MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CalendarMonth" Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">@(CanDirectDate(stage) ? "تعديل المواعيد" : "طلب تغيير التاريخ")</MudButton>
                                     }
                                     @if (_canPlan)
                                     {
@@ -665,7 +669,7 @@ else
                                         {
                                             <text> — أُغلق @(excuse.ClosedBy ?? "") ولم يتغير تاريخ التنفيذ.</text>
                                         }
-                                        else if (_canApproveDate)
+                                        else if (_canCloseExcuse)
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => CloseExcuse(excuse.ExcuseId))">إغلاق</MudButton>
                                         }
@@ -819,7 +823,7 @@ else
             {
                 <section class="fpp-card">
                     <div class="fpp-card-title">
-                        <h2>طلبات تغيير التاريخ<MudTooltip Text="الموافقة لمدير الإنتاج أو الأدمن. يبقى التاريخ الظاهر على المرحلة ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        <h2>طلبات تغيير التاريخ<MudTooltip Text="البت للأدمن وحده. يبقى التاريخ الظاهر على المرحلة ساريًا حتى الموافقة."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
                     </div>
                     @foreach (var req in PendingDates)
                     {
@@ -835,6 +839,56 @@ else
                         </div>
                     }
                 </section>
+            }
+
+            @if (_historyStageId.HasValue)
+            {
+                var histStage = _stages.FirstOrDefault(s => s.StageId == _historyStageId.Value);
+                var hist = DateHistory(_historyStageId.Value);
+                <div class="fpp-ovl" tabindex="0" autofocus @onkeydown="OnEditorKeyDown" @onclick="CloseEditors"><section class="fpp-card fpp-editor" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
+                    <div class="fpp-card-title">
+                        <h2>سجل تعديلات المواعيد — @histStage?.StageName<MudTooltip Text="كل تعديل أو طلب تغيير مواعيد لهذه المرحلة: من طلبه ومتى، والمواعيد قبل وبعد، والسبب، وقرار الأدمن."><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="fpp-editor-x" aria-label="إغلاق" OnClick="CloseEditors" />
+                    </div>
+                    @if (hist.Count == 0)
+                    {
+                        <div class="fpp-empty">لا تعديلات على مواعيد هذه المرحلة حتى الآن.</div>
+                    }
+                    else
+                    {
+                        <div class="fpp-hist">
+                            @foreach (var req in hist)
+                            {
+                                <div class="fpp-hist-item">
+                                    <span class="fpp-hist-dot @DateHistoryClass(req)"></span>
+                                    <div class="fpp-hist-card">
+                                        <div class="fpp-hist-top">
+                                            <MudChip T="string" Size="Size.Small" Color="@DateHistoryColor(req)">@DateHistoryStatus(req)</MudChip>
+                                            <span class="fpp-hist-who">@DisplayActor(req.RequestedBy) · @req.RequestedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                                        </div>
+                                        <div class="fpp-hist-dates num">
+                                            <s>@req.OldStart.ToString("yyyy/MM/dd") ← @req.OldEnd.ToString("yyyy/MM/dd")</s>
+                                            <MudIcon Icon="@Icons.Material.Filled.ArrowBack" Size="Size.Small" Class="fpp-hist-arrow" />
+                                            <b>@req.NewStart.ToString("yyyy/MM/dd") ← @req.NewEnd.ToString("yyyy/MM/dd")</b>
+                                            <span>· @DaysPhrase(InclusiveDays(req.NewStart, req.NewEnd))</span>
+                                        </div>
+                                        @if (!string.IsNullOrWhiteSpace(req.Reason))
+                                        {
+                                            <div class="fpp-hist-reason">@req.Reason</div>
+                                        }
+                                        @if (req.DecidedAt.HasValue && req.Status != "Pending")
+                                        {
+                                            <div class="fpp-hist-decided">@(req.Status == "Approved" ? "اعتمد" : "رفض"): @DisplayActor(req.DecidedBy) · @req.DecidedAt.Value.ToString("yyyy/MM/dd HH:mm")</div>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+                    <div class="fpp-actions">
+                        <MudButton Variant="Variant.Text" OnClick="CloseEditors">إغلاق</MudButton>
+                    </div>
+                </section></div>
             }
 
             @if (_carpentryBusyUntil.HasValue)
@@ -921,7 +975,7 @@ else
             {
                 <div class="fpp-ovl" tabindex="0" autofocus @onkeydown="OnEditorKeyDown" @onclick="CloseEditors"><section class="fpp-card fpp-editor" role="dialog" aria-modal="true" @onclick:stopPropagation="true">
                     <div class="fpp-card-title">
-                        <h2>@(_saved ? (_canEditDuration ? "تعديل المواعيد" : "طلب تغيير التاريخ") : "مواعيد المرحلة") — @(_stages.FirstOrDefault(s => s.StageId == _dateStageId.Value)?.StageName)<MudTooltip Text="@(_saved ? "بعد حفظ الخطة، يعدّل صاحب النظام أو مدير المصنع أو مدير الإنتاج التاريخ مباشرة مع كتابة السبب. غيرهما يرسل طلبًا، ويبقى التاريخ الحالي ساريًا حتى الموافقة." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل التاريخين. اليومان شاملان.")"><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
+                        <h2>@(_saved ? (CanDirectDate(_dateStageId.Value) ? "تعديل المواعيد" : "طلب تغيير التاريخ") : "مواعيد المرحلة") — @(_stages.FirstOrDefault(s => s.StageId == _dateStageId.Value)?.StageName)<MudTooltip Text="@(_saved ? "قبل بدء المرحلة يعدّل الأدمن أو مدير المصنع أو مدير الإنتاج التاريخ مباشرة مع كتابة السبب. بعد بدء المرحلة لا تعديل مباشرًا لأحد: يُرسل طلب بسببه ويبت فيه الأدمن وحده، ويبقى التاريخ الحالي ساريًا حتى الموافقة." : "أدخل تاريخ البداية وعدد الأيام فيُحسب تاريخ النهاية، أو أدخل التاريخين. اليومان شاملان.")"><MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" Class="fpp-info" /></MudTooltip></h2>
                         <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="fpp-editor-x" aria-label="إغلاق" OnClick="CloseEditors" />
                         <p class="fpp-editor-hint">@ScheduleHint(_dateStageId.Value)</p>
                     </div>
@@ -940,7 +994,7 @@ else
                                     <span class="fpp-field-label">طريقة البدء</span>
                                     <div class="fpp-field-box">
                                         <MudIcon Icon="@Icons.Material.Outlined.PlayArrow" Class="fpp-field-icon" />
-                                        <MudSelect T="string" Value="_startMode" ValueChanged="OnStartModeChanged" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !_canEditDuration)">
+                                        <MudSelect T="string" Value="_startMode" ValueChanged="OnStartModeChanged" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !CanDirectDate(_dateStageId.Value))">
                                             <MudSelectItem T="string" Value="@("Manual")">تاريخ يدوي</MudSelectItem>
                                             <MudSelectItem T="string" Value="@("After")">بعد انتهاء مرحلة</MudSelectItem>
                                             <MudSelectItem T="string" Value="@("With")">مع مرحلة في الوقت نفسه</MudSelectItem>
@@ -955,7 +1009,7 @@ else
                                         <span class="fpp-field-label">@(_startMode == "After" ? "تبدأ بعد انتهاء" : "تبدأ مع")</span>
                                         <div class="fpp-field-box">
                                             <MudIcon Icon="@Icons.Material.Outlined.AccountTree" Class="fpp-field-icon" />
-                                            <MudSelect T="int?" Value="_startRefId" ValueChanged="OnStartRefChanged" Placeholder="اختر المرحلة" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !_canEditDuration)">
+                                            <MudSelect T="int?" Value="_startRefId" ValueChanged="OnStartRefChanged" Placeholder="اختر المرحلة" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" Disabled="@(_saved && !CanDirectDate(_dateStageId.Value))">
                                                 @foreach (var other in _stages.Where(x => x.StageId != _dateStageId.Value))
                                                 {
                                                     <MudSelectItem T="int?" Value="@((int?)other.StageId)">@other.StageName</MudSelectItem>
@@ -1016,7 +1070,7 @@ else
                                 <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, false))">ابدأ بعد آخر أمر</MudButton>
                                 <MudButton Variant="Variant.Outlined" Disabled="_saving" OnClick="@(() => ChooseOverlap(_dateStageId.Value, true))">احفظ في نفس الفترة</MudButton>
                             }
-                            else if (_saved && _canEditDuration)
+                            else if (_saved && CanDirectDate(_dateStageId.Value))
                             {
                                 <MudButton Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApplyDirectDates(_dateStageId.Value))">حفظ وتحديث التواريخ</MudButton>
                             }
@@ -1910,6 +1964,24 @@ else
 /* ---------- طلبات التاريخ والمحررات ---------- */
 .fpp-req{display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid color-mix(in srgb,var(--fpp-line) 65%,transparent);font-size:13px}
 .fpp-req strong{font-size:14px}
+.fpp-hist-btn{flex:none;color:var(--fpp-head-text)!important;border:1px solid color-mix(in srgb,var(--gold) 75%,transparent)!important;background:color-mix(in srgb,var(--gold) 18%,transparent)!important;font-weight:800}
+.fpp-hist-btn:hover{background:color-mix(in srgb,var(--gold) 30%,transparent)!important}
+.fpp-hist-btn .mud-button-icon-start{color:var(--gold-light)}
+.fpp-hist{display:flex;flex-direction:column;gap:14px;padding:14px 16px}
+.fpp-hist-item{display:flex;gap:12px}
+.fpp-hist-dot{flex:none;width:12px;height:12px;border-radius:50%;margin-top:16px;background:var(--gold)}
+.fpp-hist-dot.ok{background:var(--fpp-success)}
+.fpp-hist-dot.no{background:var(--fpp-error)}
+.fpp-hist-dot.wait{background:var(--fpp-warning)}
+.fpp-hist-card{flex:1;min-width:0;background:var(--fpp-bg);border:1px solid var(--fpp-line);border-radius:12px;padding:12px 14px}
+.fpp-hist-top{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.fpp-hist-who{font-size:13px;color:var(--fpp-muted)}
+.fpp-hist-dates{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:14px}
+.fpp-hist-dates s{color:var(--fpp-error)}
+.fpp-hist-dates b{color:var(--fpp-success)}
+.fpp-hist-arrow{color:var(--gold)}
+.fpp-hist-reason{margin-top:8px;border:1px dashed var(--gold-border);border-radius:12px;padding:8px 12px;font-size:13px}
+.fpp-hist-decided{margin-top:8px;font-size:13px;color:var(--fpp-muted)}
 .fpp-ovl{position:fixed;inset:0;z-index:1400;background:color-mix(in srgb,var(--fpp-text) 45%,transparent);display:flex;align-items:center;justify-content:center;padding:16px;overflow:hidden;outline:none}
 .fpp-editor{width:min(760px,100%);max-height:calc(100dvh - 32px);overflow-y:auto;overscroll-behavior:contain;box-shadow:0 18px 48px color-mix(in srgb,var(--fpp-text) 28%,transparent)}
 .fpp-confirm{width:min(460px,100%)}
@@ -2056,6 +2128,7 @@ else
     private bool _canEditPlan;
     private bool _canMove;
     private bool _canApproveDate;
+    private bool _canCloseExcuse;
     private bool _canDateProxy;
     private bool _canEditCatalog;
     private bool _canEditDuration;
@@ -2110,6 +2183,7 @@ else
     private DateTime? _carpentryBusyUntil;
     private int? _durationDays;
     private int? _noteStageId;
+    private int? _historyStageId;
     private string _editInstructions = "";
     private string _editNote = "";
     private DateTime? _newStart;
@@ -2207,7 +2281,7 @@ else
     {
         get
         {
-            if (_dateStageId.HasValue) return _saved ? (_canEditDuration ? "نموذج تعديل المواعيد مفتوح الآن." : "نموذج طلب تغيير التاريخ مفتوح الآن.") : "نموذج تحديد البداية والنهاية مفتوح الآن.";
+            if (_dateStageId.HasValue) return _saved ? (CanDirectDate(_dateStageId.Value) ? "نموذج تعديل المواعيد مفتوح الآن." : "نموذج طلب تغيير التاريخ مفتوح الآن.") : "نموذج تحديد البداية والنهاية مفتوح الآن.";
             if (_assignStageId.HasValue) return "نموذج التعيين مفتوح الآن.";
             if (_issueStageId.HasValue) return "نموذج طلب صرف الخامة مفتوح الآن. أمين المخزن يسلّم فيُخصم الرصيد من مخزن الخامات.";
             if (_excuseStageId.HasValue) return "نموذج التعذر مفتوح الآن. يصل إلى مدير الإنتاج ولا يغيّر تاريخ التنفيذ.";
@@ -2367,7 +2441,9 @@ else
         // بدء المرحلة وإنهاؤها لمسؤولها أو المديرين فقط؛ دور factory العام
         // وحده لا يحرّك أي مرحلة (يبقى للعرض وتسليم العينة كما كان).
         _canMove = admin || user.IsInRole(SystemRoles.FactoryManager) || production;
-        _canApproveDate = admin || production;
+        // البت في تغيير تاريخ مرحلة بدأت للأدمن وحده.
+        _canApproveDate = admin;
+        _canCloseExcuse = admin || production;
         _canDateProxy = admin || production || officer;
         _canEditCatalog = admin || user.IsInRole(SystemRoles.FactoryManager);
         _canEditDuration = admin || production || user.IsInRole(SystemRoles.FactoryManager);
@@ -3302,6 +3378,32 @@ else
     // مسؤول المرحلة يبدأ وينهي مرحلته هو فقط؛ المديرون كما كانوا، والاعتمادات الأربعة دون مساس.
     private bool CanMoveStage(ProductionStage stage) => _canMove || (_userId > 0 && stage.WorkerUserId == _userId);
 
+    private static bool StageStarted(ProductionStage stage) =>
+        stage.ActualStart.HasValue || stage.Status == "Started" || stage.Status == "Done";
+
+    // التعديل المباشر قبل بدء المرحلة فقط؛ بعد البدء طلب يبت فيه الأدمن وحده.
+    private bool CanDirectDate(ProductionStage? stage) =>
+        _canEditDuration && stage != null && !StageStarted(stage);
+    private bool CanDirectDate(int stageId) =>
+        CanDirectDate(_stages.FirstOrDefault(s => s.StageId == stageId));
+
+    private async Task NotifyStagePeopleAsync(ProductionStage stage, string title, string message)
+    {
+        var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var personId in new int?[] { stage.WorkerUserId, stage.QualityUserId }.Where(id => id is > 0).Distinct())
+        {
+            var username = _staff.FirstOrDefault(x => x.UserId == personId)?.Username
+                ?? await Db.Users.AsNoTracking().Where(u => u.UserId == personId).Select(u => u.Username).FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(username) && sent.Add(username))
+                await NotificationService.AddAsync(title, message, username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+        }
+        foreach (var username in await Reviews.ExecutionReviewRecipientsAsync(_partyId))
+        {
+            if (!string.IsNullOrWhiteSpace(username) && sent.Add(username))
+                await NotificationService.AddAsync(title, message, username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+        }
+    }
+
     private async Task StartStage(int stageId)
     {
         if (!_saved || _saving) return;
@@ -3518,6 +3620,7 @@ else
     {
         _assignStageId = null;
         _noteStageId = null;
+        _historyStageId = null;
         _dateStageId = null;
         _issueStageId = null;
         _excuseStageId = null;
@@ -3832,7 +3935,7 @@ else
     {
         // في طلب تغيير التاريخ (خطة محفوظة بلا صلاحية مباشرة) لا تتغير
         // طريقة البدء؛ يغيّرها مدير الإنتاج أو مدير المصنع مباشرة.
-        if (_saved && !_canEditDuration) return;
+        if (_saved && !CanDirectDate(stageId)) return;
         var result = await Schedule.SaveStartModeAsync(stageId, _startMode, _startRefId);
         if (!result.Ok)
         {
@@ -3954,6 +4057,11 @@ else
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
             if (stage == null) return;
+            if (StageStarted(stage))
+            {
+                Snackbar.Add("المرحلة بدأت، فلا تعديل مباشرًا. أرسل طلب تغيير بسببه ويبت فيه الأدمن وحده.", Severity.Warning);
+                return;
+            }
             var oldEnd = stage.PlannedEnd;
             var oldStart = stage.PlannedStart;
             stage.PlannedStart = _changeStart.Value.Date;
@@ -4532,10 +4640,11 @@ else
             });
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage.StageName, InclusiveDays(start, end), stageId);
-            var message = $"{_number}: طلب تغيير {stage.StageName} من {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd} إلى {start:yyyy/MM/dd}–{end:yyyy/MM/dd}. السبب: {_changeReason.Trim()}. التاريخ الحالي ساري حتى الموافقة.";
-            await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            var message = $"العميل {_customer}: طلب تغيير تاريخ مرحلة {stage.StageName} من {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd} إلى {start:yyyy/MM/dd}–{end:yyyy/MM/dd}. السبب: {_changeReason.Trim()}. التاريخ الحالي ساري حتى يبت الأدمن.";
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotifyStagePeopleAsync(stage, "طلب تغيير تاريخ", message);
             _dateStageId = null;
             _changeReason = "";
             Snackbar.Add("أُرسل الطلب. التاريخ الحالي لم يتغير.", Severity.Success);
@@ -4558,6 +4667,11 @@ else
             var request = await Db.ProductionStageDateRequests.FirstOrDefaultAsync(r => r.RequestId == requestId && r.Status == "Pending");
             var stage = request == null ? null : await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == request.StageId);
             if (request == null || stage == null) return;
+            if (approve && (stage.PlannedStart?.Date != request.OldStart.Date || stage.PlannedEnd?.Date != request.OldEnd.Date))
+            {
+                Snackbar.Add("تواريخ المرحلة تغيرت بعد هذا الطلب، فلا يُطبق. أرسل طلبًا جديدًا بالتواريخ الحالية.", Severity.Warning);
+                return;
+            }
             if (approve && !DatesFit(stage.StageId, request.NewStart, request.NewEnd, out var error))
             {
                 Snackbar.Add(error, Severity.Warning);
@@ -4586,11 +4700,13 @@ else
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
                 if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
             }
-            var decision = approve ? "تمت الموافقة وتحدّث تاريخ المرحلة." : "رُفض الطلب. التاريخ القديم ما زال ساريًا.";
-            await NotificationService.AddAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", request.RequestedBy, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", $"{_number}: {stage.StageName} — {decision}", SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            var decision = approve ? "وافق الأدمن وتحدّث تاريخ المرحلة." : "رفض الأدمن الطلب. التاريخ القديم ما زال ساريًا.";
+            var decisionMessage = $"العميل {_customer}: مرحلة {stage.StageName} — {decision} التواريخ السارية {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}.";
+            await NotificationService.AddAsync("تغيير تاريخ المرحلة", decisionMessage, request.RequestedBy, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", decisionMessage, SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", decisionMessage, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", decisionMessage, SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotifyStagePeopleAsync(stage, "تغيير تاريخ المرحلة", decisionMessage);
             Snackbar.Add(decision, approve ? Severity.Success : Severity.Info);
             _seen = -1;
             await LoadAsync();
@@ -4600,7 +4716,7 @@ else
 
     private async Task CloseExcuse(int excuseId)
     {
-        if (!_canApproveDate || _saving) return;
+        if (!_canCloseExcuse || _saving) return;
         _saving = true;
         try
         {
@@ -5162,6 +5278,28 @@ else
     private bool IsAssignedQuality(ProductionStage stage) => _userId > 0 && stage.QualityUserId == _userId;
     private bool StageIsLate(ProductionStage stage) => ProductionStageStatusRules.IsLate(stage);
     private ProductionStageDateRequest? PendingDate(int stageId) => _dateRequests.FirstOrDefault(r => r.StageId == stageId && r.Status == "Pending");
+    private List<ProductionStageDateRequest> DateHistory(int stageId)
+        => _dateRequests.Where(r => r.StageId == stageId).OrderByDescending(r => r.RequestedAt).ThenByDescending(r => r.RequestId).ToList();
+    private static string DateHistoryStatus(ProductionStageDateRequest req) => req.Status switch
+    {
+        "Pending" => "بانتظار اعتماد الأدمن",
+        "Approved" when string.Equals(req.RequestedBy, req.DecidedBy, StringComparison.OrdinalIgnoreCase) => "تعديل مباشر",
+        "Approved" => "معتمد",
+        "Rejected" => "مرفوض",
+        _ => req.Status
+    };
+    private static Color DateHistoryColor(ProductionStageDateRequest req) => req.Status switch
+    {
+        "Approved" => Color.Success,
+        "Rejected" => Color.Error,
+        _ => Color.Warning
+    };
+    private static string DateHistoryClass(ProductionStageDateRequest req) => req.Status switch
+    {
+        "Approved" => "ok",
+        "Rejected" => "no",
+        _ => "wait"
+    };
 
     private bool TryMeetingAt(out DateTime at)
     {
@@ -5197,7 +5335,7 @@ else
             _overlapChoice = "Overlap";
             _overlapNote = "تداخل مقصود مع " + string.Join("، ", _overlaps.Select(hit => hit.Number));
         }
-        if (_saved && _canEditDuration) await ApplyDirectDates(stageId);
+        if (_saved && CanDirectDate(stageId)) await ApplyDirectDates(stageId);
         else if (_saved) await RequestDateChange(stageId);
         else await SetStageDates(stageId);
     }
@@ -5205,6 +5343,12 @@ else
     private async Task ApplyDirectDates(int stageId)
     {
         if (!_canEditDuration || _saving) return;
+        var currentStage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        if (currentStage != null && StageStarted(currentStage))
+        {
+            Snackbar.Add("المرحلة بدأت، فلا تعديل مباشرًا. أرسل طلب تغيير بسببه ويبت فيه الأدمن وحده.", Severity.Warning);
+            return;
+        }
         if (_saved && string.IsNullOrWhiteSpace(_changeReason))
         {
             Snackbar.Add("اكتب سبب التغيير.", Severity.Warning);
@@ -5268,8 +5412,8 @@ else
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
                 if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
             }
-            var directMessage = $"{_number}: عدّل {_userName} تاريخ {stage.StageName} من {oldStart:yyyy/MM/dd}–{oldEnd:yyyy/MM/dd} إلى {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}. السبب: {_changeReason.Trim()}.";
-            await NotifyUserAsync(stage.WorkerUserId, "تغيير تاريخ المرحلة", directMessage);
+            var directMessage = $"العميل {_customer}: عدّل {_userName} تاريخ مرحلة {stage.StageName} من {oldStart:yyyy/MM/dd}–{oldEnd:yyyy/MM/dd} إلى {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}. السبب: {_changeReason.Trim()}.";
+            await NotifyStagePeopleAsync(stage, "تغيير تاريخ المرحلة", directMessage);
             await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", directMessage, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", directMessage, SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("تغيير تاريخ المرحلة", directMessage, SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
