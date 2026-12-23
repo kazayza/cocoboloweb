@@ -2184,6 +2184,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 actorUserName, "delivery-maintenance", "Transactions", transactionId);
             await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.FactoryManager,
                 actorUserName, "delivery-maintenance", "Transactions", transactionId);
+            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.HrOperation,
+                actorUserName, "delivery-maintenance", "Transactions", transactionId);
 
             if (salesEmployeeId.HasValue)
             {

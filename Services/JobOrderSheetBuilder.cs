@@ -74,12 +74,44 @@ public static class JobOrderSheetBuilder
         var ids = request.ProductIds.Where(id => id > 0).Distinct().ToList();
         if (ids.Count == 0) return model;
 
-        // ---- customer (projection only) ----
+        // ---- بوابة الانتماء للفاتورة (خادمية) ----
+        // الورقة لا تُبنى إلا من فاتورة بيع قائمة: عميلها هو عميل الورقة،
+        // ومنتجاتها وحدها المسموحة، والبديل المعروض هو المختار في بند
+        // الفاتورة فقط. عميل أو منتج من خارج الفاتورة يرفض الورقة كلها،
+        // فلا تظهر بيانات عميل على منتجات عميل آخر مهما عُدّل الرابط.
+        if (request.InvoiceId is not int invoiceId || invoiceId <= 0) return model;
+        var invoice = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == invoiceId)
+            .Select(t => new
+            {
+                t.PartyId, t.TransactionType, t.InvoiceStatus,
+                t.ReferenceNumber, t.TransactionDate, t.DueDate, t.EmpId, t.CreatedBy
+            })
+            .FirstOrDefaultAsync();
+        if (invoice == null
+            || invoice.TransactionType != TransactionTypes.Sale
+            || invoice.InvoiceStatus == InvoiceStatuses.Cancelled
+            || (request.PartyId > 0 && request.PartyId != invoice.PartyId))
+            return model;
+        var partyId = invoice.PartyId;
+
+        var rows = await db.TransactionDetails.AsNoTracking()
+            .Where(d => d.TransactionId == invoiceId)
+            .Select(d => new { d.ProductId, d.Quantity, d.DeliveryDate, d.DeliveryDateIsCustom, d.SelectedAlternativeId })
+            .ToListAsync();
+        var invoiceProductIds = rows.Select(r => r.ProductId).ToHashSet();
+        if (ids.Any(id => !invoiceProductIds.Contains(id))) return model;
+        // البدائل المختارة فعلًا في بنود المنتجات المطلوبة، مقترنة بمنتجها.
+        var chosenAlternatives = rows
+            .Where(r => ids.Contains(r.ProductId) && r.SelectedAlternativeId is > 0)
+            .Select(r => (r.ProductId, AlternativeId: r.SelectedAlternativeId!.Value))
+            .ToHashSet();
+
+        // ---- customer: عميل الفاتورة نفسه دائمًا (projection only) ----
         string city = "", area = "", address = "";
-        if (request.PartyId > 0)
         {
             var party = await db.Parties.AsNoTracking()
-                .Where(p => p.PartyId == request.PartyId)
+                .Where(p => p.PartyId == partyId)
                 .Select(p => new { p.PartyName, p.Phone, p.City, p.Area, p.Address })
                 .FirstOrDefaultAsync();
             if (party != null)
@@ -95,35 +127,19 @@ public static class JobOrderSheetBuilder
 
         // ---- invoice: reference, dates, sales employee, per-line quantity ----
         var lines = new Dictionary<int, (decimal Quantity, DateTime? DeliveryDate, bool IsCustom)>();
-        var invoiceRef = "";
-        var invoiceDate = "";
-        int? invoiceEmpId = null;
-        var invoiceCreatedBy = "";
-        if (request.InvoiceId is int invoiceId && invoiceId > 0)
-        {
-            var rows = await db.TransactionDetails.AsNoTracking()
-                .Where(d => d.TransactionId == invoiceId)
-                .Select(d => new { d.ProductId, d.Quantity, d.DeliveryDate, d.DeliveryDateIsCustom })
-                .ToListAsync();
-            foreach (var row in rows)
-                if (!lines.ContainsKey(row.ProductId))
-                    lines[row.ProductId] = (row.Quantity, row.DeliveryDate, row.DeliveryDateIsCustom);
-
-            var invoice = await db.Transactions.AsNoTracking()
-                .Where(t => t.TransactionId == invoiceId)
-                .Select(t => new { t.ReferenceNumber, t.TransactionDate, t.DueDate, t.EmpId, t.CreatedBy })
-                .FirstOrDefaultAsync();
-            invoiceRef = invoice?.ReferenceNumber ?? "";
-            invoiceDate = invoice == null ? "" : invoice.TransactionDate.ToString("yyyy/MM/dd");
-            invoiceEmpId = invoice?.EmpId;
-            invoiceCreatedBy = invoice?.CreatedBy ?? "";
-            var lineDate = rows.Where(r => r.DeliveryDate.HasValue)
-                .OrderByDescending(r => r.DeliveryDateIsCustom)
-                .Select(r => r.DeliveryDate)
-                .FirstOrDefault();
-            var due = lineDate ?? invoice?.DueDate;
-            if (due.HasValue) model.DeliveryDate = due.Value.ToString("yyyy/MM/dd");
-        }
+        foreach (var row in rows)
+            if (!lines.ContainsKey(row.ProductId))
+                lines[row.ProductId] = (row.Quantity, row.DeliveryDate, row.DeliveryDateIsCustom);
+        var invoiceRef = invoice.ReferenceNumber ?? "";
+        var invoiceDate = invoice.TransactionDate.ToString("yyyy/MM/dd");
+        int? invoiceEmpId = invoice.EmpId;
+        var invoiceCreatedBy = invoice.CreatedBy ?? "";
+        var lineDate = rows.Where(r => r.DeliveryDate.HasValue)
+            .OrderByDescending(r => r.DeliveryDateIsCustom)
+            .Select(r => r.DeliveryDate)
+            .FirstOrDefault();
+        var due = lineDate ?? invoice.DueDate;
+        if (due.HasValue) model.DeliveryDate = due.Value.ToString("yyyy/MM/dd");
         model.InvoiceRef = invoiceRef;
         model.ApprovalDate = invoiceDate;
 
@@ -168,8 +184,9 @@ public static class JobOrderSheetBuilder
             .ToListAsync();
         var componentsByProduct = components.GroupBy(c => c.ProductId).ToDictionary(g => g.Key, g => g.ToList());
 
-        var alternatives = await db.ProductFactoryAlternatives.AsNoTracking()
-            .Where(a => ids.Contains(a.ProductId) && a.Status != ProductFactoryAlternativeStatuses.Rejected)
+        var chosenAlternativeIds = chosenAlternatives.Select(c => c.AlternativeId).Distinct().ToList();
+        var alternatives = (await db.ProductFactoryAlternatives.AsNoTracking()
+            .Where(a => ids.Contains(a.ProductId) && chosenAlternativeIds.Contains(a.AlternativeId))
             .OrderByDescending(a => a.IsPrimary).ThenBy(a => a.AlternativeId)
             .Select(a => new AltRow
             {
@@ -177,7 +194,9 @@ public static class JobOrderSheetBuilder
                 Summary = a.SpecificationSummary ?? "", Manufacturing = a.ManufacturingDescription ?? "",
                 Period = a.Period, Status = a.Status ?? ""
             })
-            .ToListAsync();
+            .ToListAsync())
+            .Where(a => chosenAlternatives.Contains((a.ProductId, a.AlternativeId)))
+            .ToList();
         var alternativesByProduct = alternatives.GroupBy(a => a.ProductId).ToDictionary(g => g.Key, g => g.ToList());
         var alternativeIds = alternatives.Select(a => a.AlternativeId).ToList();
         var altImagesById = alternativeIds.Count == 0
@@ -245,7 +264,7 @@ public static class JobOrderSheetBuilder
         var partImages = await LoadComponentImagesAsync(db, components.Select(c => c.ComponentId).ToList());
 
         // ---- names: design/execution seats + the invoice's sales employee ----
-        var names = await JobOrderSheetNameSource.ReadAsync(db, request.PartyId);
+        var names = await JobOrderSheetNameSource.ReadAsync(db, partyId);
         model.DesignName = names.Design;
         model.ExecutionName = names.Execution;
         model.SalesName = names.Sales;

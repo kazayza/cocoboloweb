@@ -9,7 +9,7 @@ namespace COCOBOLOERPNEW.Services;
 /// خطة مراحل الصيانة: أمر الصيانة يولّد خطة مرتبطة به في جدول الخطط نفسه
 /// (PlanKind = Maintenance) بمراحل مختارة فقط من العشر الثابتة، فتظهر في
 /// متابعة المراحل وخطة القسم وتقارير المصنع بعلامة «صيانة» دون فاتورة أو
-/// أمر تنفيذ وهمي. الترتيب ملزم: لا تبدأ مرحلة قبل انتهاء سابقتها المختارة.
+/// أمر تنفيذ وهمي. الترتيب ملزم: لا تبدأ مرحلة قبل انتهاء سابقتها المختارة واعتمادها بالكامل.
 /// لا مبالغ في هذه الخدمة إطلاقًا — التكلفة تبقى لأصحابها في شاشة الصيانة.
 /// </summary>
 public class MaintenanceStagePlanService
@@ -285,6 +285,10 @@ public class MaintenanceStagePlanService
             ? await db.Parties.AsNoTracking().Where(p => p.PartyId == order.PartyId)
                 .Select(p => p.PartyName).FirstOrDefaultAsync() ?? "عميل"
             : "عميل";
+        await _notify.NotifyRoleAsync("خطة مراحل صيانة",
+            $"أُنشئت خطة مراحل صيانة للعميل {client} (أمر صيانة #{maintenanceId}) بعدد {chosen.Count} مرحلة.",
+            SystemRoles.HrOperation, username,
+            "factory/maintenance-plans", "ProductionPlans", plan.PlanId);
         foreach (var s in chosen)
         {
             await _notify.AddAsync("خطة مراحل صيانة",
@@ -342,12 +346,14 @@ public class MaintenanceStagePlanService
             return (false, "حدّد تاريخي بداية المرحلة ونهايتها قبل البدء.");
         if (stage.QualityUserId == null)
             return (false, "حدّد مسؤول الجودة قبل البدء.");
-        // بوابة التسلسل: كل مرحلة مختارة قبلها يجب أن تكون منتهية.
-        var previous = await db.ProductionStages.AsNoTracking()
-            .Where(s => s.PlanId == stage.PlanId && s.SortOrder < stage.SortOrder && s.Status != "Done")
-            .OrderBy(s => s.SortOrder).FirstOrDefaultAsync();
-        if (previous != null)
-            return (false, $"لا تبدأ «{stage.StageName}» قبل انتهاء «{previous.StageName}».");
+        // بوابة التسلسل الموحدة: كل مرحلة مختارة قبلها يجب أن تنتهي
+        // وتُعتمد بالكامل (الجودة ومدير الإنتاج ومدير المصنع) قبل البدء.
+        var planStages = await db.ProductionStages.AsNoTracking()
+            .Where(s => s.PlanId == stage.PlanId).ToListAsync();
+        var blockReason = ProductionStageStatusRules.StartBlockReason(
+            stage, planStages, isMaintenance: true);
+        if (blockReason != null)
+            return (false, blockReason);
         stage.Status = "Started";
         stage.ActualStart = DateTime.Now;
         await db.SaveChangesAsync();
@@ -372,10 +378,10 @@ public class MaintenanceStagePlanService
         await db.SaveChangesAsync();
         await _notify.NotifyRoleAsync("بانتظار الاعتماد",
             $"مرحلة صيانة «{stage.StageName}» انتهت وبانتظار اعتماد الجودة والمديرين.",
-            "ProductionManager", username, "factory/maintenance-plans", "ProductionStages", stage.StageId);
+            "ProductionManager", username, "factory/maintenance-plans", "ProductionPlans", stage.PlanId);
         await _notify.NotifyRoleAsync("بانتظار الاعتماد",
             $"مرحلة صيانة «{stage.StageName}» انتهت وبانتظار اعتماد الجودة والمديرين.",
-            "FactoryManager", username, "factory/maintenance-plans", "ProductionStages", stage.StageId);
+            "FactoryManager", username, "factory/maintenance-plans", "ProductionPlans", stage.PlanId);
         return (true, $"انتهت مرحلة «{stage.StageName}» وبانتظار الاعتماد.");
     }
 
@@ -424,6 +430,5 @@ public class MaintenanceStagePlanService
     }
 
     public static bool FullyApproved(ProductionStage s) =>
-        s.Status == "Done" && s.QualityStatus == "Approved"
-        && s.ProductionApprovedAt.HasValue && s.FactoryApprovedAt.HasValue;
+        ProductionStageStatusRules.IsFullyApproved(s, isMaintenance: true);
 }

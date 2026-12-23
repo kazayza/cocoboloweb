@@ -26,7 +26,8 @@ public class ComplaintService : IComplaintService
     {
         SystemRoles.Admin,
         SystemRoles.SalesManager,
-        SystemRoles.GeneralManager
+        SystemRoles.GeneralManager,
+        SystemRoles.HrOperation
     };
     private static readonly string[] ComplaintCreateNotifyRoles =
     {
@@ -35,7 +36,8 @@ public class ComplaintService : IComplaintService
         "factory",
         SystemRoles.HrManager,
         SystemRoles.ProductionManager,
-        SystemRoles.Admin
+        SystemRoles.Admin,
+        SystemRoles.HrOperation
     };
 
     public ComplaintService(

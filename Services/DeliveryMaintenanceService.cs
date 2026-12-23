@@ -593,7 +593,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await NotifyMaintenanceAsync("أمر صيانة جديد من شكوى",
             $"أُنشئ أمر صيانة #{rec.MaintenanceId} من الشكوى #{complaintId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"}.",
             userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer);
+            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId} من الشكوى.", rec.MaintenanceId);
     }
 
@@ -637,7 +637,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await NotifyMaintenanceAsync("أمر صيانة جديد",
             $"أُنشئ أمر صيانة #{rec.MaintenanceId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"}.",
             userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer);
+            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId}.", rec.MaintenanceId);
     }
 
@@ -761,7 +761,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await NotifyMaintenanceAsync("أمر صيانة جديد",
             $"أُنشئ أمر صيانة #{rec.MaintenanceId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"} — موعد الحل {rec.DueDate:yyyy/MM/dd}.",
             userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer);
+            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId} — موعد الحل {rec.DueDate:yyyy/MM/dd}.", rec.MaintenanceId);
     }
 

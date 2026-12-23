@@ -95,4 +95,152 @@ public static class ProductionStageStatusRules
     public static int UndatedCount(IEnumerable<ProductionStage> stages)
         => stages.Count(s => !IsDone(s)
                               && (!s.PlannedStart.HasValue || !s.PlannedEnd.HasValue));
+
+    // ── تعريفات موحدة: الاعتماد الكامل، العدّ، النسبة، الترقيم، بوابة البدء ──
+    // «أُنجزت» مرحلة = انتهت واكتملت اعتماداتها كلها؛ المنتهية بانتظار
+    // اعتماد لا تُحسب منجزة في أي شاشة. الإنتاج اعتماداته أربعة (الجودة،
+    // مدير الإنتاج، مدير المصنع، مهندس التنفيذ)، والصيانة ثلاثة بلا تنفيذ.
+
+    public static bool IsFullyApproved(string? status, string? qualityStatus,
+        DateTime? productionApprovedAt, DateTime? factoryApprovedAt,
+        DateTime? executionApprovedAt, bool isMaintenance)
+        => status == "Done" && qualityStatus == "Approved"
+           && productionApprovedAt.HasValue && factoryApprovedAt.HasValue
+           && (isMaintenance || executionApprovedAt.HasValue);
+
+    public static bool IsFullyApproved(ProductionStage s, bool isMaintenance = false)
+        => IsFullyApproved(s.Status, s.QualityStatus, s.ProductionApprovedAt,
+            s.FactoryApprovedAt, s.ExecutionApprovedAt, isMaintenance);
+
+    /// <summary>انتهت ومسؤول الجودة لم يعتمدها بعد — تعريف «بانتظار الجودة» الوحيد.</summary>
+    public static bool IsAwaitingQuality(string? status, string? qualityStatus)
+        => status == "Done" && qualityStatus != "Approved";
+
+    public static bool IsAwaitingQuality(ProductionStage s)
+        => IsAwaitingQuality(s.Status, s.QualityStatus);
+
+    /// <summary>انتهت ولم تكتمل اعتماداتها — تعريف «بانتظار الاعتماد» الوحيد.</summary>
+    public static bool IsAwaitingApproval(ProductionStage s, bool isMaintenance = false)
+        => s.Status == "Done" && !IsFullyApproved(s, isMaintenance);
+
+    /// <summary>عدد المراحل المنجزة فعلًا: منتهية ومعتمدة بالكامل فقط.</summary>
+    public static int CompletedCount(IEnumerable<ProductionStage> stages, bool isMaintenance = false)
+        => stages.Count(s => IsFullyApproved(s, isMaintenance));
+
+    /// <summary>نسبة تقدّم الخطة الوحيدة في كل الشاشات: المنجز المعتمد ÷ الكل.</summary>
+    public static int ProgressPercent(int completed, int total)
+        => total <= 0 ? 0 : (int)Math.Round(completed * 100.0 / total);
+
+    public static int ProgressPercent(IEnumerable<ProductionStage> stages, bool isMaintenance = false)
+    {
+        var list = stages as ICollection<ProductionStage> ?? stages.ToList();
+        return ProgressPercent(CompletedCount(list, isMaintenance), list.Count);
+    }
+
+    /// <summary>
+    /// رقم المرحلة الأصلي في العشر الثابتة (الدهان 5 دائمًا ولو اختيرت
+    /// مرحلتان فقط في خطة صيانة). الموضع داخل القائمة بديل فقط لبيانات
+    /// قديمة بلا ترتيب مسجل.
+    /// </summary>
+    public static int StageNumber(int sortOrder, int positionInPlan)
+        => sortOrder > 0 ? sortOrder : positionInPlan;
+
+    public static int StageNumber(ProductionStage s, int positionInPlan)
+        => StageNumber(s.SortOrder, positionInPlan);
+
+    private static bool IsPaint(ProductionStage s) => s.StageName.Contains("دهان");
+    private static bool IsUpholstery(ProductionStage s) => s.StageName.Contains("تنجيد");
+
+    /// <summary>
+    /// المراحل السابقة التي تمنع بدء هذه المرحلة: كل سابقة لم تنتهِ
+    /// وتُعتمد بالكامل. السابقات تُحدَّد بالاعتمادات الصريحة إن وُجدت،
+    /// وإلا بطريقة البدء (After سابقتها، With متوازية معها فتنتظر
+    /// سابقاتها هي)، وإلا بكل ما قبلها في الترتيب. الدهان والتنجيد
+    /// متوازيان في الإنتاج فلا ينتظر أحدهما الآخر، وما بعدهما ينتظرهما
+    /// معًا. الصيانة تسلسلية دائمًا بلا توازٍ.
+    /// </summary>
+    public static List<ProductionStage> StartBlockers(
+        ProductionStage stage,
+        IReadOnlyList<ProductionStage> planStages,
+        IReadOnlyDictionary<int, List<int>>? dependencies = null,
+        IReadOnlyDictionary<int, (string Mode, int? RefStageId)>? startModes = null,
+        bool isMaintenance = false)
+    {
+        var byId = planStages.ToDictionary(s => s.StageId);
+        var ordered = planStages.OrderBy(s => s.SortOrder).ThenBy(s => s.StageId).ToList();
+
+        HashSet<int> DirectPredecessors(ProductionStage current, out bool explicitDeps, HashSet<int>? seen = null)
+        {
+            explicitDeps = false;
+            seen ??= new HashSet<int>();
+            if (!seen.Add(current.StageId)) return new HashSet<int>();
+            if (dependencies != null
+                && dependencies.TryGetValue(current.StageId, out var deps)
+                && deps.Count > 0)
+            {
+                explicitDeps = true;
+                return deps.Where(id => id != current.StageId && byId.ContainsKey(id)).ToHashSet();
+            }
+            if (!isMaintenance && startModes != null
+                && startModes.TryGetValue(current.StageId, out var mode)
+                && mode.RefStageId is int refId && byId.TryGetValue(refId, out var refStage))
+            {
+                if (mode.Mode == "After") return new HashSet<int> { refId };
+                if (mode.Mode == "With")
+                    return DirectPredecessors(refStage, out _, seen);
+            }
+            var position = ordered.FindIndex(s => s.StageId == current.StageId);
+            return ordered.Take(Math.Max(0, position)).Select(s => s.StageId).ToHashSet();
+        }
+
+        var direct = DirectPredecessors(stage, out var explicitDeps);
+        // توسعة متعدية: سابقة السابقة تمنع أيضًا، حتى لا يمر بدء فوق
+        // مرحلة أقدم لم تُعتمد لمجرد أن الوسيطة اعتُمدت خارج الترتيب.
+        var predecessorIds = new HashSet<int>();
+        var stack = new Stack<int>(direct);
+        while (stack.Count > 0)
+        {
+            var id = stack.Pop();
+            if (id == stage.StageId || !predecessorIds.Add(id)) continue;
+            foreach (var pred in DirectPredecessors(byId[id], out _))
+                stack.Push(pred);
+        }
+
+        if (!isMaintenance && !explicitDeps)
+        {
+            // التوازي المقرر: التنجيد لا ينتظر الدهان.
+            if (IsUpholstery(stage))
+                predecessorIds.RemoveWhere(id => IsPaint(byId[id]));
+            // وما بعد الزوج ينتظر أطولهما: الدهان والتنجيد معًا.
+            if (!IsPaint(stage) && !IsUpholstery(stage))
+                foreach (var pair in ordered.Where(s =>
+                             (IsPaint(s) || IsUpholstery(s)) && s.SortOrder < stage.SortOrder))
+                    predecessorIds.Add(pair.StageId);
+        }
+
+        return ordered
+            .Where(s => predecessorIds.Contains(s.StageId)
+                        && !IsFullyApproved(s, isMaintenance))
+            .ToList();
+    }
+
+    /// <summary>سبب منع البدء بصياغة واحدة، أو null إن كان البدء مسموحًا.</summary>
+    public static string? StartBlockReason(
+        ProductionStage stage,
+        IReadOnlyList<ProductionStage> planStages,
+        IReadOnlyDictionary<int, List<int>>? dependencies = null,
+        IReadOnlyDictionary<int, (string Mode, int? RefStageId)>? startModes = null,
+        bool isMaintenance = false)
+    {
+        var blockers = StartBlockers(stage, planStages, dependencies, startModes, isMaintenance);
+        if (blockers.Count == 0) return null;
+        var first = blockers[0];
+        var detail = first.Status != "Done" ? "لم تنتهِ بعد"
+            : IsAwaitingQuality(first) ? "انتهت وبانتظار اعتماد الجودة"
+            : "انتهت وبانتظار باقي الاعتمادات";
+        var rest = blockers.Count > 1
+            ? $" وسابقات أخرى لم تُعتمد: {string.Join("، ", blockers.Skip(1).Select(s => s.StageName))}."
+            : "";
+        return $"لا تبدأ «{stage.StageName}» قبل انتهاء واعتماد «{first.StageName}» ({detail}).{rest}";
+    }
 }

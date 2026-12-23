@@ -445,6 +445,36 @@ public class ProductionStageScheduleService
         return (true, "");
     }
 
+
+    /// <summary>
+    /// بوابة بدء المرحلة على الخادم ببيانات طازجة من قاعدة البيانات:
+    /// لا تبدأ مرحلة قبل انتهاء سابقاتها واكتمال اعتماداتها
+    /// (ProductionStageStatusRules.StartBlockReason). تُستدعى قبل أي
+    /// كتابة «Started» حتى لو أظهرت الواجهة زر البدء ببيانات قديمة.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> StartGateAsync(int stageId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var stage = await db.ProductionStages.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.StageId == stageId);
+        if (stage == null) return (false, "المرحلة غير موجودة.");
+        var plan = await db.ProductionPlans.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.PlanId == stage.PlanId);
+        var isMaintenance = plan?.PlanKind == MaintenanceStagePlanService.KindMaintenance;
+        var stages = await db.ProductionStages.AsNoTracking()
+            .Where(x => x.PlanId == stage.PlanId).ToListAsync();
+        var ids = stages.Select(x => x.StageId).ToList();
+        var dependencies = (await db.ProductionStageDependencies.AsNoTracking()
+                .Where(d => ids.Contains(d.StageId)).ToListAsync())
+            .GroupBy(d => d.StageId)
+            .ToDictionary(g => g.Key, g => g.Select(d => d.DependsOnStageId).ToList());
+        var modes = (await StartModesAsync(stage.PlanId))
+            .ToDictionary(kv => kv.Key, kv => (kv.Value.Mode, kv.Value.RefStageId));
+        var reason = ProductionStageStatusRules.StartBlockReason(
+            stage, stages, dependencies, modes, isMaintenance);
+        return reason == null ? (true, "") : (false, reason);
+    }
+
     // نجارة شغالة فعلًا لأمر آخر الآن (بدأت ولم تنتهِ)، للتحذير فقط.
     public async Task<List<CarpentryOverlap>> RunningCarpentryAsync(int orderId)
     {
@@ -723,7 +753,8 @@ public class ProductionStageScheduleService
 UPDATE dbo.ProductionStages SET {column} = GETDATE()
 WHERE StageId = @id AND {column} IS NULL", ("@id", row.StageId));
         if (marked != 1) return;
-        await NotifyAsync(db, row, title, message);
+        // انتهاء المدة يصل لمتابع العمليات، وتنبيه الاقتراب لمن ينفذ ويدير فقط
+        await NotifyAsync(db, row, title, message, includeHrOperation: column == "DeadlineNoticeAt");
     }
 
     private async Task PenalizeAsync(db24804Context db, DueStage row, string column, decimal days, DateTime dueAt, bool onlyOpen)
@@ -744,19 +775,21 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             await _penalties.CreateSystemDaysAsync(id, days, reason);
         else
             reason += " تعذر خصم اليوم لأن مسؤول المرحلة غير مربوط بموظف.";
-        await NotifyAsync(db, row, "جزاء تأخر المرحلة", reason);
+        await NotifyAsync(db, row, "جزاء تأخر المرحلة", reason, includeHrOperation: true);
     }
 
-    private async Task NotifyAsync(db24804Context db, DueStage row, string title, string message)
+    private async Task NotifyAsync(db24804Context db, DueStage row, string title, string message, bool includeHrOperation = false)
     {
+        if (includeHrOperation)
+            await _notify.NotifyRoleAsync(title, message, SystemRoles.HrOperation, "system", "factory/production-plans", "ProductionStages", row.StageId);
         if (row.WorkerUserId is int userId)
         {
             var username = await db.Users.AsNoTracking().Where(u => u.UserId == userId).Select(u => u.Username).FirstOrDefaultAsync();
             if (!string.IsNullOrWhiteSpace(username))
-                await _notify.AddAsync(title, message, username, "system", "factory/production-plans", "ProductionStages", row.StageId);
+                await _notify.AddAsync(title, message, username, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
         }
-        await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, "system", "factory/production-plans", "ProductionStages", row.StageId);
-        await _notify.NotifyRoleAsync(title, message, SystemRoles.FactoryManager, "system", "factory/production-plans", "ProductionStages", row.StageId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.FactoryManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
     }
 
     public async Task<StageFollowSnapshot> LoadFollowAsync()
@@ -962,8 +995,8 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.QualityAt = DateTime.Now;
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
-        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", stage.StageId);
-        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", stage.StageId);
+        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", null);
+        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", null);
         return (true, "تم اعتماد الجودة. اعتماد مدير المصنع ضغطة مستقلة.");
     }
 
@@ -1073,7 +1106,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             .ToListAsync();
         var message = $"مرحلة {stage.StageName} رجعت للشغل. السبب: {reason}";
         foreach (var recipient in users.Where(name => !string.Equals(name, username, StringComparison.OrdinalIgnoreCase)))
-            await _notify.AddAsync("رجوع مرحلة للشغل", message, recipient, username, "factory/stage-follow", "ProductionStages", stage.StageId);
+            await _notify.AddAsync("رجوع مرحلة للشغل", message, recipient, username, "factory/stage-follow", "ProductionStages", null);
     }
 
     private static async Task<bool> ColumnReadyAsync(db24804Context db, string table, string column)
@@ -1237,7 +1270,9 @@ public sealed class StageFollowRow
     public string ProductsSummary { get; set; } = "";
     public string? LastReturnReason { get; set; }
     public List<CarpentrySubStageBar> SubStages { get; set; } = new();
-    public bool WaitingQuality => Status == "Done" && QualityStatus != "Approved";
+    public bool WaitingQuality => ProductionStageStatusRules.IsAwaitingQuality(Status, QualityStatus);
+    public bool IsFullyApproved => ProductionStageStatusRules.IsFullyApproved(
+        Status, QualityStatus, ProductionApprovedAt, FactoryApprovedAt, ExecutionApprovedAt, IsMaintenance);
     public bool WaitingManagers => Status == "Done" && (ProductionApprovedAt == null || FactoryApprovedAt == null
         || (!IsMaintenance && ExecutionApprovedAt == null));
     // تعريفات موحدة مع شاشة الخطة: المتأخرة بادئة تجاوزت نهايتها ولم تنتهِ،

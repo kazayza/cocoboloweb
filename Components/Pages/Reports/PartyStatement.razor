@@ -1,0 +1,756 @@
+@page "/reports/party-statement"
+@page "/reports/customer-balance"
+@using System.Security.Claims
+@using COCOBOLOERPNEW.Services
+@inject PartyStatementService StatementService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+@inject IWebHostEnvironment Env
+
+<div class="ps-page" dir="rtl">
+    <div class="ps-header">
+        <div class="ps-header-main">
+            <div class="ps-icon"><MudIcon Icon="@Icons.Material.Rounded.AccountBalanceWallet" /></div>
+            <div>
+                <h1>كشف حساب العملاء والموردين</h1>
+                <p>الرصيد الجاري بعد كل حركة، وتقرير الأرصدة، والتصدير، وملخص الواتساب.</p>
+            </div>
+        </div>
+        @if (_statement != null && _view == "statement")
+        {
+            <div class="ps-header-stats">
+                <div class="ps-hstat"><span>@(HasFilter ? "رصيد المعروض" : "الرصيد الختامي")</span><strong>@Signed(DisplayClosing)</strong></div>
+                <div class="ps-hstat"><span>المتأخر</span><strong>@Money(_statement.Overdue)</strong></div>
+            </div>
+        }
+    </div>
+
+    @if (!_allowed)
+    {
+        <div class="ps-card ps-empty">
+            <MudIcon Icon="@Icons.Material.Rounded.Lock" />
+            <h2>غير مصرح</h2>
+            <p>كشف الحساب للأدمن ومدير الحسابات والمحاسب فقط.</p>
+        </div>
+    }
+    else
+    {
+        <div class="ps-card">
+            <div class="ps-tabs">
+                <button class="@(_kind == PartyStatementService.Customer ? "active" : "")"
+                        @onclick='() => SetKind(PartyStatementService.Customer)'>عملاء</button>
+                <button class="@(_kind == PartyStatementService.Supplier ? "active" : "")"
+                        @onclick='() => SetKind(PartyStatementService.Supplier)'>موردون</button>
+                <span class="ps-tabs-sep"></span>
+                <button class="@(_view == "statement" ? "active" : "")"
+                        @onclick='() => _view = "statement"'>كشف حساب</button>
+                <button class="@(_view == "balances" ? "active" : "")"
+                        @onclick="ShowBalances">تقرير الأرصدة</button>
+            </div>
+
+            <div class="ps-filters">
+                <div class="ps-field">
+                    <label>@(_kind == PartyStatementService.Supplier ? "بحث المورد بالاسم أو الهاتف" : "بحث العميل بالاسم أو الهاتف")</label>
+                    <div class="ps-field-box">
+                        <MudIcon Icon="@Icons.Material.Rounded.Search" Class="ps-field-icon" />
+                        <MudTextField T="string" @bind-Value="_search" Variant="Variant.Text"
+                                      Class="bare-field" Immediate="true"
+                                      OnKeyUp="OnSearchKey" Placeholder="اكتب الاسم أو رقم الهاتف" />
+                    </div>
+                </div>
+                <div class="ps-field">
+                    <label>من تاريخ</label>
+                    <div class="ps-field-box">
+                        <MudDatePicker @bind-Date="_from" Variant="Variant.Text" Class="bare-field"
+                                       DateFormat="yyyy/MM/dd" Clearable="true" />
+                    </div>
+                </div>
+                <div class="ps-field">
+                    <label>إلى تاريخ</label>
+                    <div class="ps-field-box">
+                        <MudDatePicker @bind-Date="_to" Variant="Variant.Text" Class="bare-field"
+                                       DateFormat="yyyy/MM/dd" Clearable="true" />
+                    </div>
+                </div>
+                <div class="ps-field">
+                    <label>الفرع</label>
+                    <div class="ps-field-box">
+                        <MudSelect T="int?" @bind-Value="_branchId" Variant="Variant.Text" Class="bare-field">
+                            <MudSelectItem T="int?" Value="@((int?)null)">كل الفروع</MudSelectItem>
+                            @foreach (var b in _branches)
+                            {
+                                <MudSelectItem T="int?" Value="@b.Id">@b.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+                <div class="ps-filter-actions">
+                    @if (_view == "statement")
+                    {
+                        <button class="ps-btn ps-btn-main" @onclick="LoadStatement" disabled="@(_selected == null || _busy)">
+                            <MudIcon Icon="@Icons.Material.Rounded.ReceiptLong" /> عرض الكشف
+                        </button>
+                    }
+                    else
+                    {
+                        <label class="ps-check">
+                            <MudCheckBox T="bool" @bind-Value="_onlyWithBalance" Dense="true" />
+                            عليه رصيد فقط
+                        </label>
+                        <button class="ps-btn ps-btn-main" @onclick="LoadBalances" disabled="@_busy">
+                            <MudIcon Icon="@Icons.Material.Rounded.Refresh" /> تحديث
+                        </button>
+                    }
+                </div>
+            </div>
+
+            @if (_view == "statement" && _results.Count > 0)
+            {
+                <div class="ps-results">
+                    @foreach (var p in _results)
+                    {
+                        <button class="ps-result @(_selected?.PartyId == p.PartyId ? "active" : "")"
+                                @onclick="() => SelectParty(p)">
+                            <strong>@p.Name</strong>
+                            <span>@(p.Phone ?? "—")</span>
+                        </button>
+                    }
+                </div>
+            }
+        </div>
+
+        @if (_busy)
+        {
+            <div class="ps-card ps-empty"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /><p>جارٍ التحميل…</p></div>
+        }
+        else if (_view == "statement" && _statement != null)
+        {
+            <div class="ps-card">
+                <div class="ps-statement-head">
+                    <div>
+                        <h2>@_statement.PartyName</h2>
+                        <p>@(_statement.Phone ?? "—") — @PartyStatementService.PeriodLine(_statement)</p>
+                    </div>
+                    <div class="ps-actions">
+                        <button class="ps-btn" @onclick="ExportStatementExcel">
+                            <MudIcon Icon="@Icons.Material.Rounded.TableView" /> Excel
+                        </button>
+                        <button class="ps-btn" @onclick="ExportStatementPdf">
+                            <MudIcon Icon="@Icons.Material.Rounded.PictureAsPdf" /> PDF
+                        </button>
+                        @if (WhatsAppLink != null)
+                        {
+                            <a class="ps-btn ps-btn-wa" href="@WhatsAppLink" target="_blank" rel="noopener">
+                                <MudIcon Icon="@Icons.Material.Rounded.Chat" /> واتساب
+                            </a>
+                        }
+                    </div>
+                </div>
+
+                <div class="ps-tiles">
+                    <div class="ps-tile"><span>الرصيد الافتتاحي</span><strong>@Signed(_statement.OpeningBalance)</strong></div>
+                    <div class="ps-tile"><span>إجمالي مدين</span><strong>@Money(_statement.TotalDebit)</strong></div>
+                    <div class="ps-tile"><span>إجمالي دائن</span><strong>@Money(_statement.TotalCredit)</strong></div>
+                    <div class="ps-tile ps-tile-main"><span>الرصيد الختامي</span><strong>@Signed(_statement.ClosingBalance)</strong></div>
+                    <div class="ps-tile"><span>المتأخر</span><strong>@Money(_statement.Overdue)</strong></div>
+                    <div class="ps-tile"><span>آخر حركة</span><strong>@(_statement.LastMovementDate?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                </div>
+
+                <div class="ps-counts">
+                    <div class="ps-count"><span>إجمالي الفواتير</span><strong>@_statement.Invoices.Count</strong></div>
+                    <div class="ps-count"><span>فواتير مفتوحة</span><strong>@_statement.Invoices.Count(i => !i.IsSettled)</strong></div>
+                    <div class="ps-count"><span>فواتير مسددة</span><strong>@_statement.Invoices.Count(i => i.IsSettled)</strong></div>
+                    <div class="ps-count"><span>الحركات المعروضة</span><strong>@FilteredMovements.Count من @_statement.Movements.Count</strong></div>
+                </div>
+
+                <div class="ps-filter-panel">
+                    <div class="ps-filter-head">
+                        <div class="ps-filter-title">
+                            <MudIcon Icon="@Icons.Material.Rounded.FilterAlt" />
+                            <strong>عرض الحركات والتصفية</strong>
+                        </div>
+                        <span class="ps-filter-hint">اضغط كارت مدة للتصفية بها، واضغطه ثانية للإلغاء. التصدير والطباعة والواتساب على حسب المعروض.</span>
+                    </div>
+
+                    <div class="ps-aging">
+                        @foreach (var a in _statement.Aging)
+                        {
+                            <button type="button" title="اضغط للتصفية بهذه المدة، واضغط ثانية للإلغاء"
+                                    class="ps-age @(a.Label != "حالي" && a.Amount > 0 ? "late" : "") @(_ageFilter == a.Label ? "active" : "")"
+                                    @onclick="() => ToggleAge(a.Label)">
+                                <span>@a.Label</span><strong>@Money(a.Amount)</strong><small>@a.Count فاتورة</small>
+                            </button>
+                        }
+                    </div>
+
+                    <div class="ps-viewfilter">
+                        <div class="ps-field">
+                            <label>ترتيب العرض</label>
+                            <div class="ps-segmented" role="group" aria-label="ترتيب عرض الحركات">
+                                <button type="button" class="@(!_groupByInvoice ? "active" : "")"
+                                        @onclick="() => _groupByInvoice = false">
+                                    <MudIcon Icon="@Icons.Material.Rounded.CalendarMonth" /> بترتيب التاريخ
+                                </button>
+                                <button type="button" class="@(_groupByInvoice ? "active" : "")"
+                                        @onclick="() => _groupByInvoice = true">
+                                    <MudIcon Icon="@Icons.Material.Rounded.ReceiptLong" /> تجميع بالفاتورة
+                                </button>
+                            </div>
+                        </div>
+                        <div class="ps-field ps-invoice-filter">
+                            <label>فلتر فاتورة</label>
+                            <div class="ps-field-box">
+                                <MudIcon Icon="@Icons.Material.Rounded.Search" Class="ps-field-icon" />
+                                <MudSelect T="int?" Value="_invoiceFilter" ValueChanged="SetInvoiceFilter"
+                                           Variant="Variant.Text" Class="bare-field" Clearable="true"
+                                           Placeholder="كل الفواتير">
+                                    @foreach (var inv in _statement.Invoices)
+                                    {
+                                        <MudSelectItem T="int?" Value="@inv.TransactionId">
+                                            @(inv.Reference ?? "—")@(inv.IsMirror ? " (مرآة)" : "") — @inv.Date.ToString("yyyy/MM/dd") — @(inv.IsSettled ? "مسددة" : $"متبقي {Money(inv.Remaining)} — {inv.AgeLabel}")
+                                        </MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                        </div>
+                        <div class="ps-filter-state">
+                            @if (HasFilter)
+                            {
+                                <div class="ps-filter-chip">
+                                    <MudIcon Icon="@Icons.Material.Rounded.FilterAlt" />
+                                    <span>@FilterLabel — إجمالي المعروض مدين @Money(FilteredDebit) / دائن @Money(FilteredCredit) / الرصيد @Signed(DisplayClosing)</span>
+                                    <button type="button" class="ps-clear" @onclick="ClearViewFilters">إلغاء كل الفلاتر</button>
+                                </div>
+                            }
+                            else
+                            {
+                                <span class="ps-filter-none">لا فلتر محدد — يعرض الكشف كاملًا @(_groupByInvoice ? "مجمعًا بالفاتورة" : "بترتيب التاريخ").</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <div class="ps-table-wrap">
+                    <table class="ps-table @(_groupByInvoice ? "ps-grouped" : "")">
+                        <thead>
+                            <tr><th>التاريخ</th><th>البيان</th><th>المرجع</th><th>مدين</th><th>دائن</th><th>الرصيد</th><th>ملاحظات</th></tr>
+                        </thead>
+                        <tbody>
+                            @if (!HasFilter)
+                            {
+                                <tr class="ps-opening">
+                                    <td>@(_statement.From?.ToString("yyyy/MM/dd") ?? "—")</td>
+                                    <td><span class="ps-badge ps-badge-open">افتتاحي</span> رصيد افتتاحي</td><td>—</td>
+                                    <td>@(_statement.OpeningBalance > 0 ? Money(_statement.OpeningBalance) : "—")</td>
+                                    <td>@(_statement.OpeningBalance < 0 ? Money(-_statement.OpeningBalance) : "—")</td>
+                                    <td><strong>@Signed(_statement.OpeningBalance)</strong></td><td></td>
+                                </tr>
+                            }
+                            @{ var shown = DisplayMovements; }
+                            @for (var idx = 0; idx < shown.Count; idx++)
+                            {
+                                var m = shown[idx];
+                                var groupEnd = _groupByInvoice && (idx == shown.Count - 1
+                                    || shown[idx + 1].TransactionId != m.TransactionId);
+                                <tr class="@(m.TransactionId.HasValue ? "ps-clickable" : "") @(m.IsInvoice ? "ps-row-invoice" : "ps-row-pay") @(groupEnd ? "ps-group-end" : "")"
+                                    @onclick="() => OpenMovement(m)">
+                                    <td>@m.Date.ToString("yyyy/MM/dd")</td>
+                                    <td>
+                                        <span class="ps-badge @(m.IsInvoice ? "ps-badge-invoice" : "ps-badge-pay")">@BadgeText(m)</span>
+                                        @m.Kind
+                                        @if (m.LinkedTransactionId.HasValue)
+                                        {
+                                            <button class="ps-linked" @onclick:stopPropagation="true"
+                                                    @onclick="() => OpenLinked(m)">
+                                                فاتورة العميل @m.LinkedInvoiceReference
+                                            </button>
+                                        }
+                                    </td>
+                                    <td class="ps-ref">@(m.Reference ?? "—")</td>
+                                    <td class="ps-num">@(m.Debit != 0 ? Money(m.Debit) : "—")</td>
+                                    <td class="ps-num">@(m.Credit != 0 ? Money(m.Credit) : "—")</td>
+                                    <td class="ps-num"><strong>@Signed(m.RunningBalance)</strong></td>
+                                    <td class="ps-notes">@m.Notes</td>
+                                </tr>
+                            }
+                            @if (shown.Count == 0)
+                            {
+                                <tr><td colspan="7" class="ps-none">@(HasFilter ? "لا حركات مطابقة للفلتر المحدد." : "لا حركات في الفترة المختارة.")</td></tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="3">@(HasFilter ? $"إجمالي المعروض ({shown.Count} حركة)" : "الإجمالي")</td>
+                                <td class="ps-num">@Money(FilteredDebit)</td>
+                                <td class="ps-num">@Money(FilteredCredit)</td>
+                                <td class="ps-num">@Signed(DisplayClosing)</td><td></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            </div>
+        }
+        else if (_view == "balances")
+        {
+            <div class="ps-card">
+                <div class="ps-statement-head">
+                    <div>
+                        <h2>@(_kind == PartyStatementService.Supplier ? "أرصدة الموردين" : "أرصدة العملاء")</h2>
+                        <p>@_balances.Count طرف — إجمالي الرصيد @Signed(_balances.Sum(r => r.Balance)) — المتأخر @Money(_balances.Sum(r => r.Overdue))</p>
+                    </div>
+                    <div class="ps-actions">
+                        <button class="ps-btn" @onclick="ExportBalancesExcel">
+                            <MudIcon Icon="@Icons.Material.Rounded.TableView" /> Excel
+                        </button>
+                        <button class="ps-btn" @onclick="ExportBalancesPdf">
+                            <MudIcon Icon="@Icons.Material.Rounded.PictureAsPdf" /> PDF
+                        </button>
+                    </div>
+                </div>
+                <div class="ps-table-wrap">
+                    <table class="ps-table">
+                        <thead>
+                            <tr><th>الاسم</th><th>الهاتف</th><th>الرصيد</th><th>المتأخر</th><th>آخر حركة</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var r in _balances)
+                            {
+                                <tr class="ps-clickable" @onclick="() => OpenBalance(r)">
+                                    <td><strong>@r.Name</strong></td>
+                                    <td>@(r.Phone ?? "—")</td>
+                                    <td><strong>@Signed(r.Balance)</strong></td>
+                                    <td class="@(r.Overdue > 0 ? "ps-late" : "")">@(r.Overdue != 0 ? Money(r.Overdue) : "—")</td>
+                                    <td>@(r.LastMovementDate?.ToString("yyyy/MM/dd") ?? "—")</td>
+                                </tr>
+                            }
+                            @if (_balances.Count == 0)
+                            {
+                                <tr><td colspan="5" class="ps-none">لا أرصدة مطابقة.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+<style>
+    .ps-page { display: flex; flex-direction: column; gap: 1rem; padding: 1rem; }
+    .ps-header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap;
+        background: var(--mud-palette-drawer-background); color: #fff; border-radius: 16px; padding: 1.1rem 1.25rem; }
+    .ps-header-main { display: flex; align-items: center; gap: 1rem; }
+    .ps-icon { width: 58px; height: 58px; border-radius: 14px; display: grid; place-items: center;
+        border: 1px solid var(--gold-border); color: var(--gold); }
+    .ps-header h1 { font-size: 1.35rem; font-weight: 800; margin: 0; }
+    .ps-header p { margin: .25rem 0 0; opacity: .8; font-size: .88rem; }
+    .ps-header-stats { display: flex; gap: .6rem; }
+    .ps-hstat { border: 1px solid var(--gold-border); border-radius: 12px; padding: .45rem .8rem; text-align: center; }
+    .ps-hstat span { display: block; font-size: .68rem; opacity: .8; }
+    .ps-hstat strong { color: var(--gold); font-size: 1.05rem; }
+    .ps-card { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider);
+        border-radius: 16px; padding: 1.1rem 1.25rem; }
+    .ps-empty { text-align: center; padding: 3rem 1rem; color: var(--mud-palette-text-secondary); }
+    .ps-tabs { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+    .ps-tabs button { height: 40px; padding: 0 1.1rem; border-radius: 12px; font-weight: 800; cursor: pointer;
+        border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
+        color: var(--mud-palette-text-primary); }
+    .ps-tabs button.active { background: var(--gold); border-color: var(--gold);
+        color: var(--mud-palette-drawer-background, #0A1628); }
+    .ps-tabs-sep { width: 1px; height: 28px; background: var(--mud-palette-divider); margin: 0 .4rem; }
+    .ps-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .9rem; align-items: end; }
+    .ps-field label { display: block; font-size: .78rem; font-weight: 800;
+        color: var(--mud-palette-text-secondary); margin-bottom: .35rem; }
+    .ps-field-box { height: 48px; border-radius: 12px; display: flex; align-items: center; gap: .4rem;
+        padding: 0 .7rem; background: var(--mud-palette-background);
+        border: 1px solid var(--mud-palette-divider); }
+    .ps-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold);
+        box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .ps-field-icon { color: var(--gold); }
+    .ps-filter-actions { display: flex; align-items: center; gap: .8rem; }
+    .ps-check { display: flex; align-items: center; gap: .3rem; font-weight: 700; }
+    .ps-btn { height: 42px; padding: 0 1rem; border-radius: 12px; font-weight: 800; cursor: pointer;
+        display: inline-flex; align-items: center; gap: .45rem; text-decoration: none;
+        border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface);
+        color: var(--mud-palette-text-primary); }
+    .ps-btn:disabled { opacity: .45; cursor: default; }
+    .ps-btn-main { background: var(--gold); border-color: var(--gold);
+        color: var(--mud-palette-drawer-background, #0A1628); }
+    .ps-btn-wa { border-color: var(--mud-palette-success); color: var(--mud-palette-success); }
+    .ps-results { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+    .ps-result { border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
+        border-radius: 12px; padding: .5rem .9rem; cursor: pointer; text-align: right;
+        color: var(--mud-palette-text-primary); }
+    .ps-result span { display: block; font-size: .78rem; color: var(--mud-palette-text-secondary); }
+    .ps-result.active { border-color: var(--gold); background: var(--gold-subtle); }
+    .ps-statement-head { display: flex; justify-content: space-between; align-items: center;
+        gap: 1rem; flex-wrap: wrap; border-bottom: 1px solid var(--mud-palette-divider);
+        padding-bottom: .8rem; margin-bottom: 1rem; }
+    .ps-statement-head h2 { margin: 0; font-size: 1.15rem; font-weight: 800; }
+    .ps-statement-head p { margin: .2rem 0 0; color: var(--mud-palette-text-secondary); font-size: .85rem; }
+    .ps-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
+    .ps-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: .6rem; }
+    .ps-tile { background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider);
+        border-radius: 12px; padding: .6rem .8rem; }
+    .ps-tile span { display: block; font-size: .72rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .ps-tile strong { font-size: 1.05rem; }
+    .ps-tile-main { border-color: var(--gold); background: var(--gold-subtle); }
+    .ps-aging { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .6rem; margin-top: .8rem; }
+    .ps-age { border: 1px solid var(--mud-palette-divider); border-radius: 12px; padding: .5rem .7rem; text-align: center; }
+    .ps-age span, .ps-age small { display: block; color: var(--mud-palette-text-secondary); font-size: .72rem; font-weight: 800; }
+    .ps-age.late strong { color: var(--mud-palette-error); }
+    .ps-table-wrap { margin-top: 1rem; border: 1px solid var(--mud-palette-divider);
+        border-radius: 16px; overflow: auto; }
+    .ps-table { width: 100%; border-collapse: collapse; }
+    .ps-table th { font-size: .72rem; font-weight: 800; color: var(--mud-palette-text-secondary);
+        background: var(--mud-palette-background-grey); border-bottom: 2px solid var(--mud-palette-divider);
+        padding: .65rem .8rem; text-align: right; white-space: nowrap; }
+    .ps-table td { padding: .6rem .8rem; border-bottom: 1px solid var(--mud-palette-divider); white-space: nowrap; }
+    .ps-table tbody tr:hover { background: var(--gold-subtle); }
+    .ps-table tfoot td { font-weight: 800; background: var(--mud-palette-background-grey); }
+    .ps-opening td { background: var(--gold-subtle); }
+    .ps-clickable { cursor: pointer; }
+    .ps-notes { white-space: normal; min-width: 160px; color: var(--mud-palette-text-secondary); font-size: .85rem; }
+    .ps-none { text-align: center; color: var(--mud-palette-text-secondary); padding: 2rem !important; }
+    .ps-late { color: var(--mud-palette-error); font-weight: 800; }
+    .ps-linked { display: block; border: 0; background: transparent; padding: 0; cursor: pointer;
+        color: var(--gold); font-size: .78rem; font-weight: 800; text-align: right; }
+    .ps-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .6rem; margin-top: .8rem; }
+    .ps-count { border: 1px dashed var(--gold-border); border-radius: 12px; padding: .5rem .7rem; text-align: center; }
+    .ps-count span { display: block; color: var(--mud-palette-text-secondary); font-size: .72rem; font-weight: 800; }
+    .ps-count strong { font-size: 1.05rem; color: var(--gold); }
+    button.ps-age { font: inherit; cursor: pointer; background: var(--mud-palette-surface);
+        color: var(--mud-palette-text-primary); transition: border-color .15s, background .15s; }
+    button.ps-age:hover { border-color: var(--gold); }
+    .ps-age.active { border-color: var(--gold); background: var(--gold-subtle);
+        box-shadow: 0 0 0 2px var(--gold-border) inset; }
+    .ps-filter-panel { margin-top: .9rem; border: 1px solid var(--mud-palette-divider);
+        border-radius: 16px; padding: 1rem 1.1rem; background: var(--mud-palette-background); }
+    .ps-filter-head { display: flex; justify-content: space-between; align-items: center;
+        gap: .8rem; flex-wrap: wrap; margin-bottom: .85rem; }
+    .ps-filter-title { display: flex; align-items: center; gap: .5rem; }
+    .ps-filter-title .mud-icon-root { color: var(--gold); }
+    .ps-filter-title strong { font-size: .98rem; font-weight: 800; }
+    .ps-filter-hint { color: var(--mud-palette-text-secondary); font-size: .8rem; font-weight: 700; }
+    .ps-filter-panel .ps-aging { margin-top: 0; }
+    .ps-viewfilter { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(320px, 1.4fr);
+        gap: .9rem; align-items: end; margin-top: .95rem;
+        border-top: 1px dashed var(--mud-palette-divider); padding-top: .95rem; }
+    @@media (max-width: 820px) { .ps-viewfilter { grid-template-columns: 1fr; } }
+    .ps-segmented { height: 48px; display: grid; grid-template-columns: 1fr 1fr; gap: .3rem;
+        padding: .3rem; border-radius: 12px; background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider); }
+    .ps-segmented button { border: 0; border-radius: 9px; cursor: pointer; font: inherit;
+        font-weight: 800; font-size: .88rem; background: transparent;
+        color: var(--mud-palette-text-secondary);
+        display: inline-flex; align-items: center; justify-content: center; gap: .4rem; }
+    .ps-segmented button .mud-icon-root { font-size: 1.1rem; }
+    .ps-segmented button:hover { color: var(--mud-palette-text-primary); }
+    .ps-segmented button.active { background: var(--gold);
+        color: var(--mud-palette-drawer-background, #0A1628); }
+    .ps-invoice-filter { min-width: 0; }
+    .ps-filter-state { grid-column: 1 / -1; }
+    .ps-filter-none { color: var(--mud-palette-text-secondary); font-size: .82rem; font-weight: 700; }
+    .ps-filter-chip { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;
+        border: 1px solid var(--gold-border); background: var(--gold-subtle);
+        border-radius: 12px; padding: .55rem .8rem; font-weight: 700; font-size: .85rem; }
+    .ps-filter-chip .mud-icon-root { color: var(--gold); }
+    .ps-clear { border: 0; background: transparent; cursor: pointer; font: inherit;
+        color: var(--mud-palette-error); font-weight: 800; }
+    .ps-table tbody tr:nth-child(even) { background: var(--mud-palette-background); }
+    .ps-table tbody tr.ps-row-invoice { background: var(--gold-subtle); font-weight: 700; }
+    .ps-table.ps-grouped tbody tr.ps-row-pay td:first-child { padding-right: 1.4rem; }
+    .ps-table tbody tr.ps-group-end td { border-bottom: 2px solid var(--gold-border); }
+    .ps-num { font-variant-numeric: tabular-nums; }
+    .ps-ref { font-weight: 700; }
+    .ps-badge { display: inline-block; border-radius: 999px; padding: .05rem .55rem;
+        font-size: .68rem; font-weight: 800; margin-left: .35rem; vertical-align: middle; }
+    .ps-badge-invoice { background: var(--gold); color: var(--mud-palette-drawer-background, #0A1628); }
+    .ps-badge-pay { border: 1px solid var(--mud-palette-success); color: var(--mud-palette-success); }
+    .ps-badge-open { border: 1px solid var(--gold-border); color: var(--gold); }
+</style>
+
+@code {
+    private ClaimsPrincipal? _user;
+    private bool _allowed;
+    private bool _busy;
+    private string _kind = PartyStatementService.Customer;
+    private string _view = "statement";
+    private string _search = "";
+    private DateTime? _from;
+    private DateTime? _to;
+    private int? _branchId;
+    private bool _onlyWithBalance = true;
+    private List<(int Id, string Name)> _branches = new();
+    private List<StatementPartyDto> _results = new();
+    private StatementPartyDto? _selected;
+    private PartyStatementDto? _statement;
+    private List<PartyBalanceRowDto> _balances = new();
+    private string? _ageFilter;
+    private int? _invoiceFilter;
+    /// <summary>ترتيب العرض (قرار المالك 2026-12-22): الافتراضي بترتيب
+    /// التاريخ، أو تجميع كل فاتورة ودفعاتها تحتها.</summary>
+    private bool _groupByInvoice;
+
+    private bool HasFilter => _ageFilter != null || _invoiceFilter.HasValue;
+
+    private List<StatementMovementDto> FilteredMovements
+    {
+        get
+        {
+            if (_statement == null) return new();
+            IEnumerable<StatementMovementDto> q = _statement.Movements;
+            if (_invoiceFilter.HasValue)
+                q = q.Where(m => m.TransactionId == _invoiceFilter.Value);
+            if (_ageFilter != null)
+            {
+                var ids = _statement.Aging.FirstOrDefault(a => a.Label == _ageFilter)?.InvoiceIds
+                          ?? new List<int>();
+                q = q.Where(m => m.TransactionId.HasValue && ids.Contains(m.TransactionId.Value));
+            }
+            return q.ToList();
+        }
+    }
+
+    /// <summary>الحركات المعروضة بالترتيب المختار: بترتيب التاريخ من
+    /// الأقدم للأحدث، أو مجمعة بالفاتورة (الفاتورة ثم دفعاتها). الرصيد
+    /// الجاري يُعاد حسابه على ترتيب العرض عند التجميع أو وجود فلتر، حتى
+    /// يكون رصيد المعروض والتصدير على حسب المحدد.</summary>
+    private List<StatementMovementDto> DisplayMovements
+    {
+        get
+        {
+            var list = FilteredMovements;
+            if (!HasFilter && !_groupByInvoice) return list;
+            var ordered = _groupByInvoice ? GroupByInvoice(list) : list;
+            var running = HasFilter ? 0m : _statement?.OpeningBalance ?? 0m;
+            return ordered.Select(m =>
+            {
+                running += m.Debit - m.Credit;
+                return new StatementMovementDto
+                {
+                    PartyId = m.PartyId, Date = m.Date, Kind = m.Kind, Reference = m.Reference,
+                    Debit = m.Debit, Credit = m.Credit, RunningBalance = running,
+                    TransactionId = m.TransactionId, RefId = m.RefId, SortOrder = m.SortOrder,
+                    Notes = m.Notes, IsInvoice = m.IsInvoice,
+                    LinkedClientName = m.LinkedClientName,
+                    LinkedInvoiceReference = m.LinkedInvoiceReference,
+                    LinkedTransactionId = m.LinkedTransactionId
+                };
+            }).ToList();
+        }
+    }
+
+    /// <summary>تجميع الحركات بالفاتورة: المجموعات بترتيب تاريخ الفاتورة،
+    /// وداخل المجموعة الفاتورة أولًا ثم دفعاتها بترتيب التاريخ. الحركة
+    /// بلا فاتورة (دفعة مقدمة) مجموعة وحدها في موضعها بالتاريخ.</summary>
+    private static List<StatementMovementDto> GroupByInvoice(List<StatementMovementDto> list)
+        => list
+            .GroupBy(m => m.TransactionId.HasValue ? $"tx{m.TransactionId.Value}" : $"ref{m.RefId}")
+            .OrderBy(g => g.Where(m => m.IsInvoice).Select(m => m.Date)
+                           .DefaultIfEmpty(g.Min(m => m.Date)).Min())
+            .ThenBy(g => g.Min(m => m.TransactionId ?? int.MaxValue))
+            .SelectMany(g => g.OrderBy(m => m.SortOrder).ThenBy(m => m.Date).ThenBy(m => m.RefId))
+            .ToList();
+
+    private decimal FilteredDebit => FilteredMovements.Sum(m => m.Debit);
+    private decimal FilteredCredit => FilteredMovements.Sum(m => m.Credit);
+    private decimal DisplayClosing => !HasFilter
+        ? _statement?.ClosingBalance ?? 0
+        : FilteredDebit - FilteredCredit;
+
+    private string? FilterLabel
+    {
+        get
+        {
+            if (!HasFilter || _statement == null) return null;
+            var parts = new List<string>();
+            if (_ageFilter != null) parts.Add($"فلتر المدة: {_ageFilter}");
+            if (_invoiceFilter.HasValue)
+            {
+                var inv = _statement.Invoices.FirstOrDefault(i => i.TransactionId == _invoiceFilter.Value);
+                parts.Add($"فلتر فاتورة: {inv?.Reference ?? _invoiceFilter.Value.ToString()}");
+            }
+            return string.Join(" — ", parts);
+        }
+    }
+
+    /// <summary>نسخة الكشف كما هو معروض بالفلتر، للتصدير والطباعة والواتساب.</summary>
+    private PartyStatementDto? DisplayStatement
+    {
+        get
+        {
+            if (_statement == null) return null;
+            if (!HasFilter && !_groupByInvoice) return _statement;
+            var shown = DisplayMovements;
+            var invoices = _statement.Invoices.Where(i =>
+                (!_invoiceFilter.HasValue || i.TransactionId == _invoiceFilter.Value)
+                && (_ageFilter == null || i.AgeLabel == _ageFilter)).ToList();
+            return new PartyStatementDto
+            {
+                Kind = _statement.Kind, PartyId = _statement.PartyId,
+                PartyName = _statement.PartyName, Phone = _statement.Phone,
+                From = _statement.From, To = _statement.To,
+                OpeningBalance = HasFilter ? 0 : _statement.OpeningBalance,
+                TotalDebit = FilteredDebit, TotalCredit = FilteredCredit,
+                ClosingBalance = DisplayClosing,
+                Overdue = HasFilter
+                    ? invoices.Where(i => !i.IsSettled && i.AgeLabel != "حالي").Sum(i => i.Remaining)
+                    : _statement.Overdue,
+                LastMovementDate = shown.Count == 0 ? null : shown.Max(m => m.Date),
+                Movements = shown, Aging = _statement.Aging, Invoices = invoices,
+                FilterLabel = FilterLabel,
+                ViewModeLabel = _groupByInvoice ? "العرض: تجميع بالفاتورة" : "العرض: بترتيب التاريخ"
+            };
+        }
+    }
+
+    private string? WhatsAppLink => DisplayStatement == null
+        ? null : PartyStatementService.WhatsAppLink(DisplayStatement);
+
+    private void ToggleAge(string label)
+        => _ageFilter = _ageFilter == label ? null : label;
+
+    private void SetInvoiceFilter(int? invoiceId) => _invoiceFilter = invoiceId;
+
+    private void ClearViewFilters()
+    {
+        _ageFilter = null;
+        _invoiceFilter = null;
+    }
+
+    private static string BadgeText(StatementMovementDto m)
+        => m.IsInvoice
+            ? m.Kind.StartsWith("مرتجع") ? "مرتجع" : "فاتورة"
+            : m.Kind.StartsWith("دفعة مقدمة") ? "مقدمة"
+            : m.Kind.EndsWith("محصلة") ? "رسوم" : "دفعة";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _user = (await AuthProvider.GetAuthenticationStateAsync()).User;
+        _allowed = AppAuthorization.CanViewPartyStatement(_user);
+        if (!_allowed) return;
+        _branches = await StatementService.BranchesAsync(_user);
+        // بحث فقط: لا اقتراحات عند فتح الشاشة (قرار المالك 2026-12-22).
+    }
+
+    private async Task SetKind(string kind)
+    {
+        _kind = kind;
+        _selected = null;
+        _statement = null;
+        _balances = new();
+        _results = new();
+        _search = "";
+        ClearViewFilters();
+        if (_view == "balances") await LoadBalances();
+    }
+
+    private async Task OnSearchKey(KeyboardEventArgs e)
+    {
+        if (_view == "statement") await Search();
+    }
+
+    private async Task Search()
+    {
+        if (string.IsNullOrWhiteSpace(_search)) { _results = new(); return; }
+        try { _results = await StatementService.SearchPartiesAsync(_user, _kind, _search); }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+    }
+
+    private async Task SelectParty(StatementPartyDto party)
+    {
+        _selected = party;
+        await LoadStatement();
+    }
+
+    private async Task LoadStatement()
+    {
+        if (_selected == null) return;
+        _busy = true;
+        try
+        {
+            ClearViewFilters();
+            _statement = await StatementService.GetStatementAsync(
+                _user, _kind, _selected.PartyId, _from, _to, _branchId);
+            if (_statement == null) Snackbar.Add("لم يُعثر على الطرف.", Severity.Warning);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _busy = false; }
+    }
+
+    private async Task ShowBalances()
+    {
+        _view = "balances";
+        await LoadBalances();
+    }
+
+    private async Task LoadBalances()
+    {
+        _busy = true;
+        try
+        {
+            _balances = await StatementService.GetBalancesAsync(
+                _user, _kind, _search, _branchId, _onlyWithBalance);
+        }
+        catch (Exception ex) { Snackbar.Add(ex.Message, Severity.Error); }
+        finally { _busy = false; }
+    }
+
+    private async Task OpenBalance(PartyBalanceRowDto row)
+    {
+        _view = "statement";
+        _selected = new StatementPartyDto { PartyId = row.PartyId, Name = row.Name, Phone = row.Phone };
+        await LoadStatement();
+    }
+
+    private void OpenLinked(StatementMovementDto m)
+    {
+        if (m.LinkedTransactionId.HasValue)
+            Navigation.NavigateTo($"/sales/invoices/{m.LinkedTransactionId.Value}");
+    }
+
+    private void OpenMovement(StatementMovementDto m)
+    {
+        if (m.TransactionId.HasValue)
+            Navigation.NavigateTo($"/sales/invoices/{m.TransactionId.Value}");
+    }
+
+    private async Task Download(byte[] content, string fileName, string mime)
+        => await JS.InvokeVoidAsync("downloadFile", fileName, mime, Convert.ToBase64String(content));
+
+    private async Task ExportStatementExcel()
+    {
+        if (DisplayStatement == null) return;
+        await Download(StatementService.StatementExcel(_user, DisplayStatement),
+            $"كشف-حساب-{DisplayStatement.PartyName}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    }
+
+    private async Task ExportStatementPdf()
+    {
+        if (DisplayStatement == null) return;
+        await Download(
+            PartyStatementPdfBuilder.CreateStatement(Env.WebRootPath, DisplayStatement, _user?.Identity?.Name ?? ""),
+            $"كشف-حساب-{DisplayStatement.PartyName}.pdf", "application/pdf");
+    }
+
+    private async Task ExportBalancesExcel()
+        => await Download(StatementService.BalancesExcel(_user, _kind, _balances),
+            _kind == PartyStatementService.Supplier ? "أرصدة-الموردين.xlsx" : "أرصدة-العملاء.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+
+    private async Task ExportBalancesPdf()
+        => await Download(
+            PartyStatementPdfBuilder.CreateBalances(Env.WebRootPath, _kind, _balances, _user?.Identity?.Name ?? ""),
+            _kind == PartyStatementService.Supplier ? "أرصدة-الموردين.pdf" : "أرصدة-العملاء.pdf",
+            "application/pdf");
+
+    private static string Money(decimal v) => PartyStatementService.Money(v);
+
+    private static string Signed(decimal balance)
+        => balance == 0 ? "0.00 مسدد"
+            : $"{Money(Math.Abs(balance))} {PartyStatementService.BalanceLabel(balance)}";
+}

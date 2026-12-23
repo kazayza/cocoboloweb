@@ -20,6 +20,7 @@ public static class SystemRoleCatalog
         ("ExecutionEngineer", "مهندس تنفيذ"),
         ("DeliveryOfficer", "مسئول التسليمات"),
         ("HrManager", "مدير الموارد البشرية"),
+        ("HrOperation", "عمليات الموارد البشرية"),
         ("CustomerService", "خدمة العملاء"),
         ("SocialManager", "مدير السوشيال"),
         ("Social", "سوشيال"),

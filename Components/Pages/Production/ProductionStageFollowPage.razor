@@ -712,8 +712,11 @@ else
                     DueDate = g.First().DueDate,
                     Rows = g.OrderBy(row => row.SortOrder).ThenBy(row => row.StageId).ToList(),
                     Total = all.Count,
-                    Done = all.Count(row => row.Status == "Done"),
-                    Percent = all.Count == 0 ? 0 : (int)all.Average(row => row.Status == "Done" ? 100 : row.Status == "Started" ? StageProgress(row) : 0)
+                    // «أُنجز» للمنتهية المعتمدة بالكامل فقط، والنسبة هي
+                    // نسبة الخطة الموحدة نفسها في قائمة الخطط واللوحة.
+                    Done = all.Count(row => row.IsFullyApproved),
+                    Percent = ProductionStageStatusRules.ProgressPercent(
+                        all.Count(row => row.IsFullyApproved), all.Count)
                 };
             });
         groups = _sort switch
@@ -728,23 +731,13 @@ else
         return groups.ToList();
     }
 
-    private static int StageProgress(StageFollowRow row)
-    {
-        if (row.Status == "Done") return 100;
-        if (!row.PlannedStart.HasValue || !row.PlannedEnd.HasValue) return 0;
-        var total = (row.PlannedEnd.Value.Date - row.PlannedStart.Value.Date).Days + 1;
-        if (total <= 0) return 0;
-        var elapsed = (DateTime.Today - row.PlannedStart.Value.Date).Days + 1;
-        elapsed = Math.Clamp(elapsed, 0, total);
-        return (int)Math.Round(elapsed * 100.0 / total);
-    }
-
     private int StageNumber(StageFollowRow row)
     {
         var ordered = _allRows.Where(r => r.PlanId == row.PlanId)
             .OrderBy(r => r.SortOrder).ThenBy(r => r.StageId).ToList();
         var index = ordered.FindIndex(r => r.StageId == row.StageId);
-        return index >= 0 ? index + 1 : row.SortOrder;
+        // الرقم الأصلي في العشر (الدهان 5) لا الموضع داخل الخطة.
+        return ProductionStageStatusRules.StageNumber(row.SortOrder, index + 1);
     }
 
     private static int RemainingDays(OrderGroup group) => (group.DueDate.Date - DateTime.Today).Days;
@@ -811,9 +804,7 @@ else
     private static string StateOf(StageFollowRow row) =>
         row.IsLate ? "late"
         : row.IsRunning ? "running"
-        : row.Status == "Done" && row.QualityStatus == "Approved"
-            && row.ProductionApprovedAt.HasValue && row.FactoryApprovedAt.HasValue
-            && (row.IsMaintenance || row.ExecutionApprovedAt.HasValue) ? "done"
+        : row.IsFullyApproved ? "done"
         : row.Status == "Done" ? "waiting"
         : "upcoming";
 

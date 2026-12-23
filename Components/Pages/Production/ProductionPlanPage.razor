@@ -449,7 +449,7 @@ else
                                 || (_canPlan && stage.Status == "Pending" && !HasDependents(stage.StageId));
                             <article class="fpp-scard st-@stage.Status.ToLowerInvariant() @(locked ? "locked" : "")">
                             <div class="fpp-scard-head">
-                                <span class="fpp-sbadge">@(i + 1)</span>
+                                <span class="fpp-sbadge">@ProductionStageStatusRules.StageNumber(stage, i + 1)</span>
                                 <div class="fpp-scard-title">
                                     <strong>@stage.StageName</strong>
                                     @if (preds.Count > 0)
@@ -2230,7 +2230,7 @@ else
         }
     }
     private bool OrderIsLate => _saved && _stages.Count > 0
-        && !_stages.All(s => s.Status == "Done" && s.QualityStatus == "Approved")
+        && !_stages.All(s => FullyClosed(s))
         && DateTime.Today > _due.Date;
     private List<ProductionStageDateRequest> PendingDates => _dateRequests.Where(r => r.Status == "Pending").ToList();
     private string _issueQty = "";
@@ -2364,7 +2364,9 @@ else
         _canPlan = admin || production;
         _canEditPlan = _canPlan || officer;
         _canDeliverSample = admin || production || factory;
-        _canMove = admin || factory || production;
+        // بدء المرحلة وإنهاؤها لمسؤولها أو المديرين فقط؛ دور factory العام
+        // وحده لا يحرّك أي مرحلة (يبقى للعرض وتسليم العينة كما كان).
+        _canMove = admin || user.IsInRole(SystemRoles.FactoryManager) || production;
         _canApproveDate = admin || production;
         _canDateProxy = admin || production || officer;
         _canEditCatalog = admin || user.IsInRole(SystemRoles.FactoryManager);
@@ -2817,7 +2819,8 @@ else
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
             var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
-            var done = stages.Count(x => x.Status == "Done");
+            // «أُنجز» للمنتهية المعتمدة بالكامل فقط، لا المنتهية المنتظرة.
+            var done = ProductionStageStatusRules.CompletedCount(stages);
             var finished = stages.Count > 0 && done == stages.Count;
             var awaiting = stages.Where(AwaitingApproval).ToList();
             var qualityName = stages.Select(x => x.QualityUserName).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n));
@@ -2832,19 +2835,18 @@ else
                 PlanText = !hasPlan ? "لا توجد خطة" : finished ? "منتهية" : planInfo.Status == "Saved" ? "خطة محفوظة" : "مسودة",
                 StagesTotal = stages.Count,
                 StagesDone = done,
-                Percent = stages.Count == 0 ? 0 : (int)stages.Average(x => StageProgress(x)),
+                Percent = ProductionStageStatusRules.ProgressPercent(done, stages.Count),
                 IsRunning = stages.Any(x => ProductionStageStatusRules.IsRunning(x)),
                 RunningCount = running.Count,
                 AwaitingCount = awaiting.Count,
                 Journey = stages.Select((x, i) => new JourneyStage
                 {
-                    Number = i + 1,
+                    Number = ProductionStageStatusRules.StageNumber(x, i + 1),
                     Name = x.StageName,
                     State = FullyClosed(x) ? "done"
                         : AwaitingApproval(x) ? "await"
                         : ProductionStageStatusRules.IsLate(x) ? "late"
                         : ProductionStageStatusRules.IsRunning(x) ? "running"
-                        : x.Status == "Done" ? "done"
                         : "pending"
                 }).ToList(),
                 StateText = awaiting.Count > 0
@@ -2890,10 +2892,9 @@ else
                     if (order == null) continue;
                     var stages = maintStages.Where(x => x.PlanId == plan.PlanId).ToList();
                     var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
-                    var done = stages.Count(x => x.Status == "Done");
-                    var finished = stages.Count > 0 && done == stages.Count
-                        && stages.All(x => MaintenanceStagePlanService.FullyApproved(x));
-                    var awaiting = stages.Where(x => x.Status == "Done" && !MaintenanceStagePlanService.FullyApproved(x)).ToList();
+                    var done = ProductionStageStatusRules.CompletedCount(stages, isMaintenance: true);
+                    var finished = stages.Count > 0 && done == stages.Count;
+                    var awaiting = stages.Where(x => ProductionStageStatusRules.IsAwaitingApproval(x, isMaintenance: true)).ToList();
                     var due = order.DueDate ?? DateTime.Today.AddYears(1);
                     var client = order.PartyId.HasValue && names.TryGetValue(order.PartyId.Value, out var n) && !string.IsNullOrWhiteSpace(n) ? n : "عميل";
                     rows.Add(new OrderRow
@@ -2909,13 +2910,13 @@ else
                         PlanText = finished ? "منتهية" : "خطة محفوظة",
                         StagesTotal = stages.Count,
                         StagesDone = done,
-                        Percent = stages.Count == 0 ? 0 : (int)stages.Average(x => StageProgress(x)),
+                        Percent = ProductionStageStatusRules.ProgressPercent(done, stages.Count),
                         IsRunning = running.Count > 0,
                         RunningCount = running.Count,
                         AwaitingCount = awaiting.Count,
                         Journey = stages.Select((x, i) => new JourneyStage
                         {
-                            Number = i + 1,
+                            Number = ProductionStageStatusRules.StageNumber(x, i + 1),
                             Name = x.StageName,
                             State = MaintenanceStagePlanService.FullyApproved(x) ? "done"
                                 : x.Status == "Done" ? "await"
@@ -3211,7 +3212,7 @@ else
             await NotificationService.NotifyRoleAsync(
                 "تجاوز الحد الأقصى للمرحلة",
                 $"{_number}: مرحلة {stageName} مدتها المدخلة {DaysPhrase(enteredDays)} وتتجاوز حدها الأقصى ({DaysPhrase(limit.Value)}).",
-                SystemRoles.Admin, _userName, "factory/production-plans", "ProductionStages", stageId);
+                SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
         }
         catch
         {
@@ -3273,6 +3274,9 @@ else
             await Db.SaveChangesAsync();
             await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", "factory", _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", SystemRoles.HrOperation, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             foreach (var personId in _stages.SelectMany(s => new int?[] { s.WorkerUserId, s.QualityUserId }).Where(id => id is > 0).Distinct())
                 await NotifyUserAsync(personId, "خطة الإنتاج", $"{_number}: تم حفظ الخطة وعيّنتك على مرحلة. تغيير التاريخ بعد الحفظ يحتاج سببًا وموافقة.");
             Snackbar.Add("تم حفظ الخطة. التواريخ مقفلة، ويمكن بدء المراحل المتاحة.", Severity.Success);
@@ -3300,12 +3304,20 @@ else
 
     private async Task StartStage(int stageId)
     {
-        if (!_saved || !CanStart(stageId) || _saving) return;
+        if (!_saved || _saving) return;
         _saving = true;
         try
         {
+            // فحص الخادم ببيانات طازجة، لا حالة الواجهة وحدها.
+            var gate = await Schedule.StartGateAsync(stageId);
+            if (!gate.Ok)
+            {
+                Snackbar.Add(gate.Message, Severity.Warning);
+                return;
+            }
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
-            if (stage == null || stage.Status != "Pending" || !CanMoveStage(stage)) return;
+            if (stage == null || _plan == null || stage.PlanId != _plan.PlanId
+                || stage.Status != "Pending" || !CanMoveStage(stage)) return;
             if (!stage.PlannedStart.HasValue || !stage.PlannedEnd.HasValue)
             {
                 Snackbar.Add("المرحلة بلا مدد. مسئولها يكتب البداية والنهاية قبل البدء.", Severity.Warning);
@@ -3334,7 +3346,7 @@ else
         try
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Started");
-            if (stage == null || !CanMoveStage(stage)) return;
+            if (stage == null || _plan == null || stage.PlanId != _plan.PlanId || !CanMoveStage(stage)) return;
             if (stage.QualityUserId is not > 0)
             {
                 Snackbar.Add("حدد مسؤول الجودة قبل إنهاء المرحلة.", Severity.Warning);
@@ -3344,13 +3356,13 @@ else
             stage.ActualEnd = DateTime.Now;
             await Db.SaveChangesAsync();
             await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.");
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             foreach (var username in await Reviews.ExecutionReviewRecipientsAsync(_partyId))
             {
                 if (string.IsNullOrWhiteSpace(username) || string.Equals(username, _userName, StringComparison.OrdinalIgnoreCase))
                     continue;
-                await NotificationService.AddAsync("اعتماد مهندس التنفيذ", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتمادك ضمن الاعتمادات الأربعة.", username, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+                await NotificationService.AddAsync("اعتماد مهندس التنفيذ", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر اعتمادك ضمن الاعتمادات الأربعة.", username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             }
             Snackbar.Add($"انتهت مرحلة {stage.StageName}. بانتظار الاعتمادات الأربعة.", Severity.Success);
             _seen = -1;
@@ -3376,8 +3388,8 @@ else
             stage.QualityAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ProductionStages", stage.StageId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             Snackbar.Add($"تم اعتماد جودة {stage.StageName}.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -3455,6 +3467,7 @@ else
             });
             await Db.SaveChangesAsync();
             await NotificationService.NotifyRoleAsync("طلب تعذر", $"{_number}: {stage?.StageName} — {_excuseNote.Trim()} لا يغيّر تاريخ التنفيذ.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("طلب تعذر", $"{_number}: {stage?.StageName} — {_excuseNote.Trim()} لا يغيّر تاريخ التنفيذ.", SystemRoles.HrOperation, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             _excuseNote = "";
             _excuseStageId = null;
             Snackbar.Add("أُرسل طلب التعذر إلى مدير الإنتاج، ولم يتغير تاريخ التنفيذ.", Severity.Success);
@@ -4806,22 +4819,26 @@ else
     }
 
 
+    // بوابة التسلسل بتعريف واحد: لا بدء قبل انتهاء السابقات واكتمال
+    // اعتماداتها. الواجهة تخفي الزر وتكتب السبب، والخادم يعيد الفحص
+    // ببيانات طازجة في StartStage عبر Schedule.StartGateAsync.
     private string? GateText(int stageId)
     {
         var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
-        if (stage == null || stage.Status != "Pending" || CanStart(stageId))
+        if (stage == null || stage.Status != "Pending")
             return null;
-        var blocked = _deps.Where(d => d.StageId == stageId)
-            .Select(d => _stages.FirstOrDefault(s => s.StageId == d.DependsOnStageId))
-            .Where(s => s != null && !FullyClosed(s!))
-            .Select(s => s!.QualityUserId is > 0 ? s!.StageName : s!.StageName + " (بلا مسؤول جودة)")
-            .ToList();
-        return blocked.Count == 0
-            ? null
-            : "لا تبدأ هذه المرحلة قبل اعتماد الجودة ومدير الإنتاج ومدير المصنع على: " + string.Join("، ", blocked);
+        return ProductionStageStatusRules.StartBlockReason(
+            stage, _stages, DependenciesByStage(), StartModesByStage());
     }
 
-    private bool CanStart(int stageId) => true;
+    private bool CanStart(int stageId) => GateText(stageId) == null;
+
+    private Dictionary<int, List<int>> DependenciesByStage() => _deps
+        .GroupBy(d => d.StageId)
+        .ToDictionary(g => g.Key, g => g.Select(d => d.DependsOnStageId).ToList());
+
+    private Dictionary<int, (string Mode, int? RefStageId)> StartModesByStage() => _startModes
+        .ToDictionary(kv => kv.Key, kv => (kv.Value.Mode, kv.Value.RefStageId));
 
     private const int SampleReplyDays = 5;
     private ProductionPlanSampleBatch? LatestBatch => _sampleBatches.FirstOrDefault();
@@ -5021,8 +5038,7 @@ else
     private void NoteDraftSaved()
         => Snackbar.Add("كل التعديلات تُحفظ في المسودة فور إدخالها. زر «حفظ الخطة» هو الاعتماد النهائي.", Severity.Info);
 
-    private int OverallProgress => _stages.Count == 0 ? 0
-        : (int)Math.Round(_stages.Average(s => StageProgress(s)));
+    private int OverallProgress => ProductionStageStatusRules.ProgressPercent(_stages);
     private int DaysLeft => Math.Max(0, (_due.Date - DateTime.Today).Days);
     private int CurrentStep => _saved ? 4 : MeetingApproved ? 2 : 1;
     private string CurrentStepText => CurrentStep switch
@@ -5458,7 +5474,6 @@ else
         finally { _saving = false; }
     }
 
-    private static bool QualityOpen(ProductionStage stage) => stage.QualityStatus == "Approved";
     private static string ApprovalText(ProductionStage stage)
     {
         string Part(bool done, string label, string? by) => done ? $"{label} ✓ {by}" : $"{label} …";
@@ -5471,12 +5486,12 @@ else
         });
     }
     private static bool FullyClosed(ProductionStage stage) =>
-        stage.Status == "Done" && QualityOpen(stage) && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue;
+        ProductionStageStatusRules.IsFullyApproved(stage);
 
-    // Single definition for the «بانتظار الاعتماد» chip, its filter, and its count:
-    // a finished stage whose four approvals are not yet complete.
+    // تعريف واحد في ProductionStageStatusRules لكل الشاشات: منتهية
+    // واعتماداتها الأربعة لم تكتمل بعد.
     private static bool AwaitingApproval(ProductionStage stage) =>
-        stage.Status == "Done" && !FullyClosed(stage);
+        ProductionStageStatusRules.IsAwaitingApproval(stage);
 
     private static string MeetingScriptHint(Exception ex)
     {

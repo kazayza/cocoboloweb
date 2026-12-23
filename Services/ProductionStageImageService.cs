@@ -385,6 +385,12 @@ public class ProductionStageImageService : IProductionStageImageService
             var invoiceText = string.IsNullOrWhiteSpace(invoice?.ReferenceNumber)
                 ? "" : $" · فاتورة {invoice.ReferenceNumber}";
             var orderText = $"EXE-{plan.ExecutionOrderId:D5}";
+            // رابط الإشعار: مسار الخطة يقبل رقم أمر التنفيذ، ومسار خطة
+            // الصيانة يقبل رقم الخطة — لا رقم المرحلة في أيٍّ منهما.
+            var isMaintenance = plan.PlanKind == MaintenanceStagePlanService.KindMaintenance;
+            var noticeForm = isMaintenance ? "factory/maintenance-plans" : "factory/production-plans";
+            var noticeTable = isMaintenance ? "ProductionPlans" : "ExecutionOrders";
+            var noticeId = isMaintenance ? plan.PlanId : plan.ExecutionOrderId;
 
             // التحصيل: المبيعات والمحاسب ومدير الحسابات — مرة واحدة.
             if (await ClaimNoticeAsync(db, stageId, "Collection", createdBy))
@@ -400,7 +406,7 @@ public class ProductionStageImageService : IProductionStageImageService
                          })
                 {
                     await _notify.NotifyRoleAsync(title, message, role, createdBy,
-                        "factory/production-plans", "ProductionStages", plan.ExecutionOrderId);
+                        noticeForm, noticeTable, noticeId);
                 }
             }
 
@@ -416,7 +422,7 @@ public class ProductionStageImageService : IProductionStageImageService
                          })
                 {
                     await _notify.NotifyRoleAsync("متابعة التسليم", message, role, createdBy,
-                        "factory/production-plans", "ProductionStages", plan.ExecutionOrderId);
+                        noticeForm, noticeTable, noticeId);
                 }
             }
         }

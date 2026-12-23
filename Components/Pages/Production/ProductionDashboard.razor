@@ -652,7 +652,14 @@ else
     private List<DashRow> _rows = new();
 
     private static string RingStyle(DashRow row) => "--p:" + row.Ring.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%";
-    private int Count(string state) => _rows.Count(r => r.State == state);
+    // العدّادات بوجود المرحلة لا بحالة الصف الواحدة: أمر فيه مرحلة جارية
+    // وأخرى بانتظار الجودة يُحسب في العدّادين معًا.
+    private int Count(string state) => state switch
+    {
+        "قيد التشغيل" => _rows.Count(r => r.HasRunning),
+        "بانتظار الجودة" => _rows.Count(r => r.HasAwaitingQuality),
+        _ => _rows.Count(r => r.State == state)
+    };
     private string On(string key) => _filter == key ? "active" : "";
     private void Set(string key) => _filter = key;
     private void Reset() { _search = ""; _quality = ""; _filter = "all"; }
@@ -684,8 +691,8 @@ else
         {
             IEnumerable<DashRow> rows = _filter switch
             {
-                "running" => _rows.Where(r => r.State == "قيد التشغيل"),
-                "quality" => _rows.Where(r => r.State == "بانتظار الجودة"),
+                "running" => _rows.Where(r => r.HasRunning),
+                "quality" => _rows.Where(r => r.HasAwaitingQuality),
                 "late" => _rows.Where(r => r.Late),
                 _ => _rows
             };
@@ -842,8 +849,7 @@ else
     }
 
     private static bool FullyClosed(ProductionStage stage, bool maintenance = false) =>
-        stage.Status == "Done" && stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue
-        && (maintenance || stage.ExecutionApprovedAt.HasValue);
+        ProductionStageStatusRules.IsFullyApproved(stage, maintenance);
 
     private static DashRow BuildRow(int orderId, string? partyName, DateTime due, List<ProductionPlan> plans, List<ProductionStage> stages, DateTime today, ProductionPlan? maintenancePlan = null, string? number = null)
     {
@@ -852,13 +858,16 @@ else
         var plan = maintenancePlan ?? plans.FirstOrDefault(p => p.ExecutionOrderId == orderId);
         var mine = plan == null ? new List<ProductionStage>() : stages.Where(s => s.PlanId == plan.PlanId).OrderBy(s => s.SortOrder).ThenBy(s => s.PlannedStart ?? DateTime.MaxValue).ToList();
         var running = mine.Where(s => ProductionStageStatusRules.IsRunning(s, today)).ToList();
-        var waiting = mine.Where(s => s.Status == "Done" && s.QualityStatus != "Approved").ToList();
-        var closing = mine.Where(s => s.Status == "Done" && s.QualityStatus == "Approved" && !FullyClosed(s, isMaintenance)).ToList();
-        var passed = mine.Count(s => FullyClosed(s, isMaintenance));
+        var waiting = mine.Where(ProductionStageStatusRules.IsAwaitingQuality).ToList();
+        var closing = mine.Where(s => ProductionStageStatusRules.IsAwaitingApproval(s, isMaintenance)
+            && !ProductionStageStatusRules.IsAwaitingQuality(s)).ToList();
+        var passed = ProductionStageStatusRules.CompletedCount(mine, isMaintenance);
         var complete = mine.Count > 0 && passed == mine.Count;
-        var shown = running.Count > 0 ? running : waiting.Count > 0 ? waiting : closing.Count > 0 ? closing : mine.Where(s => s.Status == "Pending").Take(1).ToList();
+        // بانتظار الجودة أولًا: هي التي تمنع بدء ما بعدها وتحتاج إجراءً،
+        // ولو كانت مرحلة أخرى جارية في الأمر نفسه (دهان بدأ ونجارة تنتظر).
+        var shown = waiting.Count > 0 ? waiting : running.Count > 0 ? running : closing.Count > 0 ? closing : mine.Where(s => s.Status == "Pending").Take(1).ToList();
         var overdue = mine.Where(s => ProductionStageStatusRules.IsLate(s, today)).ToList();
-        var state = running.Count > 0 ? "قيد التشغيل" : waiting.Count > 0 ? "بانتظار الجودة" : closing.Count > 0 ? "بانتظار الاعتماد" : complete ? "مكتمل" : plan?.Status == "Saved" ? "لم تبدأ" : "بدون خطة";
+        var state = waiting.Count > 0 ? "بانتظار الجودة" : running.Count > 0 ? "قيد التشغيل" : closing.Count > 0 ? "بانتظار الاعتماد" : complete ? "مكتمل" : plan?.Status == "Saved" ? "لم تبدأ" : "بدون خطة";
         var current = shown.Count > 0 ? string.Join("، ", shown.Select(s => s.StageName)) : "لا توجد مرحلة";
         var dueLate = !complete && today > due.Date ? (today - due.Date).Days : 0;
         var stageLate = overdue.Count == 0 ? 0 : overdue.Max(s => (today - s.PlannedEnd!.Value.Date).Days);
@@ -900,7 +909,9 @@ else
             State = state,
             StageCount = mine.Count,
             Passed = passed,
-            Ring = mine.Count == 0 ? 0 : passed * 100.0 / mine.Count,
+            Ring = ProductionStageStatusRules.ProgressPercent(passed, mine.Count),
+            HasRunning = running.Count > 0,
+            HasAwaitingQuality = waiting.Count > 0,
             Parallel = running.Count > 1,
             Late = alerts.Count > 0,
             RemainText = remain,
@@ -925,7 +936,7 @@ else
         if (axisEnd < axisStart) axisEnd = axisStart;
         var span = Math.Max(1, (axisEnd - axisStart).Days + 1);
         var laneEnds = new List<DateTime>();
-        var index = 1;
+        var position = 0;
         foreach (var stage in dated)
         {
             var lane = laneEnds.FindIndex(end => stage.PlannedStart!.Value.Date > end);
@@ -940,12 +951,12 @@ else
             if (barLeft + width > 100) width = 100 - barLeft;
             if (width < 1.8) width = 1.8;
             var late = ProductionStageStatusRules.IsLate(stage, today);
-            var css = late ? "late" : ProductionStageStatusRules.IsRunning(stage, today) ? "live" : FullyClosed(stage, isMaintenance) ? "done" : stage.Status == "Done" ? "wait" : "pending";
+            var css = late ? "late" : FullyClosed(stage, isMaintenance) ? "done" : ProductionStageStatusRules.IsAwaitingApproval(stage, isMaintenance) ? "wait" : ProductionStageStatusRules.IsRunning(stage, today) ? "live" : "pending";
             var duration = Math.Max(1, (stage.PlannedEnd.Value.Date - stage.PlannedStart!.Value.Date).Days + 1);
             var fill = ProductionStageStatusRules.ElapsedPercent(stage, today);
             row.Bars.Add(new GanttBar
             {
-                Index = index++,
+                Index = ProductionStageStatusRules.StageNumber(stage, ++position),
                 Name = stage.StageName,
                 Css = css,
                 Fill = fill,
@@ -954,7 +965,7 @@ else
                 StartText = stage.PlannedStart!.Value.ToString("yyyy/MM/dd"),
                 EndText = stage.PlannedEnd!.Value.ToString("yyyy/MM/dd"),
                 Days = duration,
-                StateText = late ? "متأخرة وما زالت قيد التشغيل" : FullyClosed(stage, isMaintenance) ? "اكتملت واعتُمدت" : stage.Status == "Done" && stage.QualityStatus == "Approved" ? "بانتظار الاعتماد" : stage.Status == "Done" ? "بانتظار الجودة" : ProductionStageStatusRules.Text(stage, today),
+                StateText = late ? "متأخرة وما زالت قيد التشغيل" : FullyClosed(stage, isMaintenance) ? "اكتملت واعتُمدت" : ProductionStageStatusRules.IsAwaitingQuality(stage) ? "بانتظار الجودة" : ProductionStageStatusRules.IsAwaitingApproval(stage, isMaintenance) ? "بانتظار الاعتماد" : ProductionStageStatusRules.Text(stage, today),
                 Worker = string.IsNullOrWhiteSpace(stage.WorkerName) ? "غير معيّن" : stage.WorkerName,
                 Quality = string.IsNullOrWhiteSpace(stage.QualityUserName) ? "غير معيّن" : stage.QualityUserName,
                 PlannedStart = stage.PlannedStart!.Value.Date,
@@ -1251,6 +1262,8 @@ else
         public int Passed { get; set; }
         public double Ring { get; set; }
         public bool Parallel { get; set; }
+        public bool HasRunning { get; set; }
+        public bool HasAwaitingQuality { get; set; }
         public bool Late { get; set; }
         public string RemainText { get; set; } = "";
         public string Alert { get; set; } = "";

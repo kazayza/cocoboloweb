@@ -537,6 +537,7 @@ public static class SystemRoles
     public const string Sales = "Sales";
     public const string AccountManager = "AccountManager";
     public const string HrManager = "HrManager";
+    public const string HrOperation = "HrOperation";
     public const string Account = "Account";
     public const string SocialManager = "SocialManager";
     public const string ProductionManager = "ProductionManager";

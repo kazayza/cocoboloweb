@@ -75,6 +75,64 @@ public class JobOrderReviewService
         };
     }
 
+    /// <summary>
+    /// بوابة اعتماد أمر التنفيذ (خادمية): لا اعتماد قبل اكتمال مراجعة الجوب
+    /// أوردر لهذه الفاتورة بعينها — إنهاء مهندس التنفيذ، وإغلاق مدير المصنع
+    /// ومدير الإنتاج (اعتمادًا مبدئيًا أو طلب تعديل)، ثم موافقة العميل المسجلة
+    /// في الجولة الحالية. أي خطوة ناقصة تمنع الاعتماد، ولا يكفي ظهور زر
+    /// الاعتماد في الشاشة.
+    /// </summary>
+    public async Task<(bool Ok, string Message)> CanApproveExecutionOrderAsync(int partyId, int invoiceId)
+    {
+        if (partyId <= 0 || invoiceId <= 0)
+            return (false, "لا يمكن الاعتماد. الفاتورة أو العميل غير محدد.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var invoice = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == invoiceId)
+            .Select(t => new { t.PartyId, t.TransactionType, t.InvoiceStatus })
+            .FirstOrDefaultAsync();
+        if (invoice == null || invoice.PartyId != partyId
+            || invoice.TransactionType != TransactionTypes.Sale
+            || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
+            return (false, "لا يمكن الاعتماد. الفاتورة ليست فاتورة بيع قائمة لهذا العميل.");
+        if (!await TablesReadyAsync(db))
+            return (false, "لا يمكن الاعتماد قبل تفعيل مراجعة الجوب أوردر. شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
+        if (!await EnsureStateAsync(db, partyId, invoiceId))
+            return (false, "لا يمكن الاعتماد. شغّل سكربت Database/JobOrderReviewMultiInvoiceFix.sql مرة واحدة حتى تعمل مراجعة كل فاتورة على حدة.");
+
+        var state = await ReadStateAsync(db, partyId, invoiceId);
+        if (state.Phase == PhaseReviewing)
+            return (false, "لا يمكن الاعتماد. مراجعة مهندس التنفيذ لم تنتهِ بعد لهذه الفاتورة.");
+        if (state.Phase == PhaseWaiting
+            || string.IsNullOrWhiteSpace(state.FactoryCloseKind)
+            || string.IsNullOrWhiteSpace(state.ProductionCloseKind))
+            return (false, "لا يمكن الاعتماد. يلزم إغلاق مدير المصنع ومدير الإنتاج دورهما في مراجعة هذه الفاتورة أولًا.");
+        if (state.Phase != PhaseFollowUp)
+            return (false, "لا يمكن الاعتماد. مراجعة الجوب أوردر لهذه الفاتورة غير مكتملة.");
+
+        var finished = await ScalarAsync<int>(db, @"
+SELECT CASE WHEN EXISTS (
+    SELECT 1 FROM dbo.JobOrderReviews
+    WHERE PartyId = @party AND TransactionId = @invoice AND RoundNo = @round AND Kind = @kind
+) THEN 1 ELSE 0 END",
+            ("@party", partyId), ("@invoice", invoiceId), ("@round", state.RoundNo), ("@kind", KindFinish));
+        if (finished != 1)
+            return (false, "لا يمكن الاعتماد. إنهاء مراجعة مهندس التنفيذ غير مسجل في الجولة الحالية.");
+
+        // آخر قرار للعميل في الجولة الحالية يجب أن يكون الموافقة؛ طلب تعديل
+        // لاحق لها يمنع الاعتماد حتى تكتمل جولة جديدة بموافقة جديدة.
+        var lastClientKind = await ScalarAsync<string>(db, @"
+SELECT TOP 1 Kind FROM dbo.JobOrderReviews
+WHERE PartyId = @party AND TransactionId = @invoice AND RoundNo = @round
+  AND Kind IN (@approved, @change)
+ORDER BY ReviewId DESC",
+            ("@party", partyId), ("@invoice", invoiceId), ("@round", state.RoundNo),
+            ("@approved", KindClientApproved), ("@change", KindClientChange));
+        if (!string.Equals(lastClientKind, KindClientApproved, StringComparison.Ordinal))
+            return (false, "لا يمكن الاعتماد. موافقة العميل على أمر التشغيل غير مسجلة لهذه الفاتورة بعد.");
+        return (true, "");
+    }
+
     public async Task<(bool Ok, string Message)> AddAsync(
         int partyId, int invoiceId, string kind, string? body, string? target, string? seat, bool affectsCost, string? username)
     {

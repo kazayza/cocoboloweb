@@ -365,27 +365,45 @@ else
 
             await using var db = await DbFactory.CreateDbContextAsync();
             var partyId = PartyId ?? 0;
+            // منتجات بلا فاتورة، أو عميل لا يطابق عميل الفاتورة: لا ورقة.
+            // الباني يفرض القاعدة نفسها خادميًا؛ هنا رسالة منع واضحة فقط.
+            var mismatch = ids.Count > 0 && InvoiceId is not > 0;
 
             if (InvoiceId is int invoiceId && invoiceId > 0)
             {
-                _invoiceRef = await db.Transactions.AsNoTracking()
+                var invoice = await db.Transactions.AsNoTracking()
                     .Where(t => t.TransactionId == invoiceId)
-                    .Select(t => t.ReferenceNumber)
+                    .Select(t => new { t.ReferenceNumber, t.PartyId, t.TransactionType, t.InvoiceStatus })
                     .FirstOrDefaultAsync();
-                if (ids.Count == 0)
+                _invoiceRef = invoice?.ReferenceNumber;
+                if (invoice == null
+                    || invoice.TransactionType != TransactionTypes.Sale
+                    || invoice.InvoiceStatus == InvoiceStatuses.Cancelled
+                    || (partyId > 0 && partyId != invoice.PartyId))
                 {
-                    ids = await db.TransactionDetails.AsNoTracking()
-                        .Where(d => d.TransactionId == invoiceId)
-                        .Select(d => d.ProductId)
-                        .Distinct()
-                        .ToListAsync();
+                    mismatch = true;
                 }
-                if (partyId <= 0)
+                else
                 {
-                    partyId = await db.Transactions.AsNoTracking()
-                        .Where(t => t.TransactionId == invoiceId)
-                        .Select(t => t.PartyId)
-                        .FirstOrDefaultAsync();
+                    partyId = invoice.PartyId;
+                    if (ids.Count == 0)
+                    {
+                        ids = await db.TransactionDetails.AsNoTracking()
+                            .Where(d => d.TransactionId == invoiceId)
+                            .Select(d => d.ProductId)
+                            .Distinct()
+                            .ToListAsync();
+                    }
+                    else
+                    {
+                        var invoiceProductIds = await db.TransactionDetails.AsNoTracking()
+                            .Where(d => d.TransactionId == invoiceId)
+                            .Select(d => d.ProductId)
+                            .Distinct()
+                            .ToListAsync();
+                        if (ids.Any(id => !invoiceProductIds.Contains(id)))
+                            mismatch = true;
+                    }
                 }
             }
 
@@ -394,10 +412,10 @@ else
             var auth = await AuthProvider.GetAuthenticationStateAsync();
             // بلا فاتورة ولا عميل بعد: صاحب صلاحية الورقة (أو دورها) يدخل لاختيار
             // الفاتورة من داخل الصفحة نفسها، وموظف المبيعات يختار من فواتيره فقط.
-            _denied = InvoiceId is not > 0 && partyId <= 0
+            _denied = mismatch || (InvoiceId is not > 0 && partyId <= 0
                 ? !JobOrderSheetAccess.HasSheetRole(auth.User)
                     && !auth.User.IsInRole(SystemRoles.Sales)
-                : !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId);
+                : !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId));
             if (_denied)
             {
                 _model = null;

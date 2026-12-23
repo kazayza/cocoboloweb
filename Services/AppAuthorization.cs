@@ -129,6 +129,16 @@ public static class AppAuthorization
         => HasClaimOrRole(user, new[] { "frmPayrollReport:Edit", "frm_Payroll:Edit" },
             PayrollHrRoles.Concat(PayrollManagerRoles).ToArray());
 
+    // كشف حساب العملاء والموردين (قرار المالك 2026-12-22):
+    // الأدمن ومدير الحسابات والمحاسب بصيغتي دوره فقط، والحجب خادمي
+    // في PartyStatementService قبل وصول أي رصيد للمتصفح أو التصدير.
+    public static bool CanViewPartyStatement(ClaimsPrincipal? user)
+        => IsInternalUser(user)
+           && (user!.IsInRole(SystemRoles.Admin)
+               || user.IsInRole(SystemRoles.AccountManager)
+               || user.IsInRole(SystemRoles.Account)
+               || user.IsInRole("Accountant"));
+
     /// <summary>دخول شاشة كل المنتجات: داخلي + (Admin أو frm_ProductList:View) — نفس شرط رابط القائمة.</summary>
     public static bool CanViewProductList(ClaimsPrincipal? user)
         => IsInternalUser(user)

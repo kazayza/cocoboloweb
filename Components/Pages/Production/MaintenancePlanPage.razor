@@ -29,29 +29,87 @@
     else
     {
         <header class="mp-header">
-            <div>
-                <h1>صيانة — @_view.ClientName</h1>
-                <p>@_view.Issue · أمر صيانة #@_view.Plan.MaintenanceId
-                   @if (!string.IsNullOrWhiteSpace(_view.CostBearerName)) { <span>· @_view.CostBearerName</span> }
-                   @if (_view.DueDate.HasValue) { <span>· التسليم @_view.DueDate.Value.ToString("yyyy/MM/dd")</span> }
-                </p>
+            <div class="mp-head-main">
+                <div class="mp-tile">
+                    <MudIcon Icon="@Icons.Material.Outlined.Build" />
+                </div>
+                <div>
+                    <h1>صيانة — @_view.ClientName</h1>
+                    <p>@_view.Issue</p>
+                    <div class="mp-chips">
+                        <span class="mp-chip solid">أمر صيانة #@_view.Plan.MaintenanceId</span>
+                        @if (!string.IsNullOrWhiteSpace(_view.CostBearerName))
+                        {
+                            <span class="mp-chip">@_view.CostBearerName</span>
+                        }
+                        @if (_view.DueDate.HasValue)
+                        {
+                            <span class="mp-chip">التسليم @_view.DueDate.Value.ToString("yyyy/MM/dd")</span>
+                            <span class="mp-chip">@RemainingText(_view.DueDate.Value)</span>
+                        }
+                    </div>
+                </div>
             </div>
             <div class="mp-stats">
                 <div><span>المراحل</span><strong>@_view.Stages.Count</strong></div>
-                <div><span>منتهية</span><strong>@_view.Stages.Count(s => s.Status == "Done")</strong></div>
-                <div><span>بانتظار الاعتماد</span><strong>@_view.Stages.Count(s => s.Status == "Done" && !MaintenanceStagePlanService.FullyApproved(s))</strong></div>
+                <div><span>منتهية معتمدة</span><strong>@ProductionStageStatusRules.CompletedCount(_view.Stages, isMaintenance: true)</strong></div>
+                <div class="@(_view.Stages.Any(s => LateDays(s) > 0) ? "bad" : "")">
+                    <span>متأخرة</span><strong>@_view.Stages.Count(s => LateDays(s) > 0)</strong>
+                </div>
+                <div><span>بانتظار الاعتماد</span><strong>@_view.Stages.Count(s => ProductionStageStatusRules.IsAwaitingApproval(s, isMaintenance: true))</strong></div>
             </div>
         </header>
 
-        @foreach (var stage in _view.Stages)
+        @if (_view.Stages.Count > 0)
         {
+            <section class="mp-journey">
+                @for (var i = 0; i < _view.Stages.Count; i++)
+                {
+                    var stage = _view.Stages[i];
+                    var late = LateDays(stage) > 0;
+                    @if (i > 0)
+                    {
+                        <div class="mp-line">
+                            @if (i == 1)
+                            {
+                                <em>لا تبدأ قبل انتهاء سابقتها</em>
+                            }
+                        </div>
+                    }
+                    <div class="mp-step @(late ? "late" : "")">
+                        <span class="mp-dot">@ProductionStageStatusRules.StageNumber(stage, i + 1)</span>
+                        <div>
+                            <strong>@stage.StageName</strong>
+                            <small>@JourneySmall(stage)</small>
+                        </div>
+                    </div>
+                }
+            </section>
+        }
+
+        @for (var i = 0; i < _view.Stages.Count; i++)
+        {
+            var stage = _view.Stages[i];
             var folded = _folded.Contains(stage.StageId);
-            <section class="mp-stage">
+            var late = LateDays(stage) > 0;
+            <section class="mp-stage @(late ? "late" : "")">
                 <button type="button" class="mp-stage-head" @onclick="() => Toggle(stage.StageId)">
-                    <MudIcon Icon="@(folded ? Icons.Material.Outlined.ExpandMore : Icons.Material.Outlined.ExpandLess)" />
-                    <strong>@stage.SortOrder. @stage.StageName</strong>
-                    <span class="mp-badge">@StatusText(stage)</span>
-                    <span class="mp-dates">@DatesText(stage)</span>
+                    <span class="mp-snum">@ProductionStageStatusRules.StageNumber(stage, i + 1)</span>
+                    <span class="mp-stage-title">
+                        <strong>@stage.StageName</strong>
+                        <span class="mp-dates">
+                            المخطط: @DatesText(stage)
+                            @if (folded && !string.IsNullOrWhiteSpace(stage.WorkerName))
+                            {
+                                <text> · @stage.WorkerName</text>
+                            }
+                        </span>
+                    </span>
+                    <span class="mp-badge @(late ? "late" : "")">
+                        @(late ? $"متأخرة {DaysWord(LateDays(stage))}" : StatusText(stage))
+                    </span>
+                    <MudIcon Icon="@(folded ? Icons.Material.Outlined.ExpandMore : Icons.Material.Outlined.ExpandLess)"
+                             Class="mp-chev" />
                 </button>
                 @if (!folded)
                 {
@@ -59,10 +117,25 @@
                         <div class="mp-grid">
                             <div><span>مسؤول المرحلة</span><strong>@(stage.WorkerName ?? "غير مُسند")</strong></div>
                             <div><span>مسؤول الجودة</span><strong>@(stage.QualityUserName ?? "غير مُسند")</strong></div>
-                            <div><span>البدء الفعلي</span><strong>@(stage.ActualStart?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
+                            <div>
+                                <span>البدء الفعلي</span>
+                                @if (stage.ActualStart.HasValue)
+                                {
+                                    <strong>@stage.ActualStart.Value.ToString("yyyy/MM/dd")</strong>
+                                }
+                                else if (stage.PlannedStart.HasValue && stage.PlannedStart.Value.Date <= DateTime.Today)
+                                {
+                                    <strong class="none">لم يُسجَّل</strong>
+                                }
+                                else
+                                {
+                                    <strong>—</strong>
+                                }
+                            </div>
                             <div><span>الانتهاء الفعلي</span><strong>@(stage.ActualEnd?.ToString("yyyy/MM/dd") ?? "—")</strong></div>
                         </div>
                         <div class="mp-approvals">
+                            <span class="lbl">الاعتمادات:</span>
                             <span class="@(stage.QualityStatus == "Approved" ? "ok" : "")">الجودة @(stage.QualityStatus == "Approved" ? "✓" : "")</span>
                             <span class="@(stage.ProductionApprovedAt.HasValue ? "ok" : "")">مدير الإنتاج @(stage.ProductionApprovedAt.HasValue ? "✓" : "")</span>
                             <span class="@(stage.FactoryApprovedAt.HasValue ? "ok" : "")">مدير المصنع @(stage.FactoryApprovedAt.HasValue ? "✓" : "")</span>
@@ -70,11 +143,20 @@
                         <div class="mp-actions">
                             @if (stage.Status == "Pending")
                             {
-                                <button type="button" class="mp-gold" disabled="@_busy" @onclick="() => StartAsync(stage)">بدء</button>
+                                var blockReason = BlockReason(stage);
+                                <button type="button" class="mp-gold" disabled="@(_busy || blockReason != null)" title="@blockReason" @onclick="() => StartAsync(stage)">بدء المرحلة</button>
+                                @if (blockReason != null)
+                                {
+                                    <span class="mp-gate">@blockReason</span>
+                                }
+                                else
+                                {
+                                    <span class="mp-note">البدء لمسؤول المرحلة أو مدير الإنتاج أو مدير المصنع</span>
+                                }
                             }
                             @if (stage.Status == "Started")
                             {
-                                <button type="button" class="mp-gold" disabled="@_busy" @onclick="() => FinishAsync(stage)">إنهاء</button>
+                                <button type="button" class="mp-gold" disabled="@_busy" @onclick="() => FinishAsync(stage)">إنهاء المرحلة</button>
                             }
                             @if (stage.Status == "Done" && stage.QualityStatus != "Approved")
                             {
@@ -97,30 +179,63 @@
 </div>
 
 <style>
-    .mp-page { padding:1.5rem 1.75rem 2.5rem; color:var(--mud-palette-text-primary); }
-    .mp-header { background:linear-gradient(135deg, var(--mud-palette-drawer-background), var(--mud-palette-dark)); border-bottom:3px solid var(--gold, #D4AF37); border-radius:18px; padding:1.3rem 1.5rem; margin-bottom:1rem; display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
-    .mp-header h1 { margin:0; color:#fff; font-size:1.5rem; font-weight:800; }
-    .mp-header p { margin:.35rem 0 0; color:var(--mud-palette-drawer-text); }
-    .mp-stats { display:flex; gap:.55rem; }
-    .mp-stats div { min-width:84px; border-radius:14px; background:rgba(255,255,255,.06); border:1px solid var(--gold-border, rgba(212,175,55,.35)); padding:.55rem .8rem; text-align:center; }
-    .mp-stats span { display:block; color:var(--mud-palette-drawer-text); font-size:.7rem; font-weight:700; }
-    .mp-stats strong { color:var(--gold, #D4AF37); font-size:1.15rem; }
-    .mp-stage { background:var(--mud-palette-surface); border:1px solid var(--mud-palette-divider); border-radius:16px; margin-bottom:.7rem; overflow:hidden; }
-    .mp-stage-head { width:100%; display:flex; align-items:center; gap:.6rem; padding:.85rem 1rem; background:transparent; border:0; cursor:pointer; color:var(--mud-palette-text-primary); text-align:start; }
-    .mp-badge { background:var(--gold-subtle, rgba(212,175,55,.16)); border-radius:999px; padding:.18rem .65rem; font-size:.78rem; font-weight:800; }
-    .mp-dates { color:var(--mud-palette-text-secondary); font-size:.85rem; }
-    .mp-body { padding:0 1rem 1rem; }
+    .mp-page { padding:1.5rem 1.75rem 2.5rem; color:var(--mud-palette-text-primary); font-family:'Tajawal',sans-serif; }
+    .mp-header { background:linear-gradient(135deg, var(--mud-palette-drawer-background), var(--mud-palette-dark)); border-bottom:3px solid var(--gold); border-radius:20px; padding:1.35rem 1.6rem; margin-bottom:1rem; display:flex; justify-content:space-between; gap:1.1rem; flex-wrap:wrap; }
+    .mp-head-main { display:flex; gap:1rem; align-items:flex-start; }
+    .mp-tile { width:58px; height:58px; flex:0 0 58px; border-radius:16px; border:1px solid var(--gold-border); background:var(--gold-subtle); display:grid; place-items:center; color:var(--gold); }
+    .mp-tile .mud-icon-root { font-size:1.75rem; }
+    .mp-header h1 { margin:0; color:var(--mud-palette-drawer-text); font-size:1.6rem; font-weight:900; }
+    .mp-header p { margin:.3rem 0 0; color:var(--mud-palette-drawer-text); opacity:.85; }
+    .mp-chips { display:flex; gap:.5rem; margin-top:.75rem; flex-wrap:wrap; }
+    .mp-chip { border:1px solid var(--gold-border); border-radius:999px; padding:.22rem .8rem; font-size:.8rem; font-weight:800; color:var(--gold-light); }
+    .mp-chip.solid { background:var(--gold); border-color:var(--gold); color:var(--mud-palette-drawer-background); }
+    .mp-stats { display:flex; gap:.6rem; flex-wrap:wrap; }
+    .mp-stats div { min-width:96px; border-radius:14px; background:color-mix(in srgb, var(--mud-palette-drawer-text) 7%, transparent); border:1px solid var(--gold-border); padding:.6rem .85rem; text-align:center; }
+    .mp-stats span { display:block; color:var(--mud-palette-drawer-text); opacity:.85; font-size:.72rem; font-weight:800; }
+    .mp-stats strong { color:var(--gold); font-size:1.5rem; font-weight:900; line-height:1.25; }
+    .mp-stats div.bad strong { color:var(--mud-palette-error); }
+    .mp-journey { background:var(--mud-palette-surface); border:1px solid var(--mud-palette-divider); border-radius:18px; padding:1.6rem 1.6rem 1.1rem; margin-bottom:1rem; display:flex; align-items:center; overflow-x:auto; }
+    .mp-step { display:flex; align-items:center; gap:.75rem; flex:0 0 auto; }
+    .mp-dot { width:44px; height:44px; flex:0 0 44px; border-radius:50%; display:grid; place-items:center; font-weight:900; font-size:1.05rem; background:var(--mud-palette-background); border:2px solid var(--mud-palette-divider); color:var(--mud-palette-text-secondary); }
+    .mp-step.late .mp-dot { background:color-mix(in srgb, var(--mud-palette-error) 10%, transparent); border-color:var(--mud-palette-error); color:var(--mud-palette-error); }
+    .mp-step strong { display:block; font-size:1rem; }
+    .mp-step small { color:var(--mud-palette-text-secondary); font-weight:700; white-space:nowrap; }
+    .mp-step.late small { color:var(--mud-palette-error); }
+    .mp-line { flex:1 1 3rem; min-width:3rem; height:3px; background:var(--mud-palette-divider); margin:0 1.1rem; border-radius:99px; position:relative; }
+    .mp-line em { position:absolute; top:-1.45rem; inset-inline-start:50%; transform:translateX(50%); font-style:normal; font-size:.72rem; font-weight:800; color:var(--mud-palette-text-secondary); white-space:nowrap; }
+    .mp-stage { background:var(--mud-palette-surface); border:1px solid var(--mud-palette-divider); border-radius:18px; margin-bottom:.85rem; overflow:hidden; }
+    .mp-stage.late { border-color:color-mix(in srgb, var(--mud-palette-error) 45%, transparent); }
+    .mp-stage-head { width:100%; display:flex; align-items:center; gap:.85rem; padding:1rem 1.35rem; background:transparent; border:0; cursor:pointer; color:var(--mud-palette-text-primary); text-align:start; font-family:inherit; }
+    .mp-snum { width:40px; height:40px; flex:0 0 40px; border-radius:12px; background:var(--gold-subtle); border:1px solid var(--gold-border); color:var(--gold-dark); display:grid; place-items:center; font-weight:900; font-size:1.05rem; }
+    .mp-stage-title { display:grid; gap:.1rem; min-width:0; }
+    .mp-stage-title strong { font-size:1.2rem; font-weight:900; }
+    .mp-dates { color:var(--mud-palette-text-secondary); font-weight:700; font-size:.85rem; }
+    .mp-badge { margin-inline-start:auto; background:var(--gold-subtle); color:var(--gold-dark); border:1px solid var(--gold-border); border-radius:999px; padding:.3rem .95rem; font-size:.8rem; font-weight:900; white-space:nowrap; }
+    .mp-badge.late { background:color-mix(in srgb, var(--mud-palette-error) 10%, transparent); color:var(--mud-palette-error); border-color:color-mix(in srgb, var(--mud-palette-error) 45%, transparent); }
+    .mp-chev { color:var(--mud-palette-text-secondary); }
+    .mp-body { padding:0 1.35rem 1.15rem; border-top:1px solid var(--mud-palette-divider); padding-top:1.1rem; }
     .mp-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:.75rem; }
-    .mp-grid div { border:1px solid var(--mud-palette-divider); border-radius:12px; padding:.65rem .8rem; background:var(--mud-palette-background); }
+    .mp-grid div { border:1px solid var(--mud-palette-divider); border-radius:12px; padding:.6rem .85rem; background:var(--mud-palette-background); }
     .mp-grid span { display:block; font-size:.72rem; font-weight:800; color:var(--mud-palette-text-secondary); }
-    .mp-approvals { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.75rem; }
-    .mp-approvals span { border:1px solid var(--mud-palette-divider); border-radius:999px; padding:.25rem .75rem; font-weight:700; color:var(--mud-palette-text-secondary); }
-    .mp-approvals span.ok { color:var(--mud-palette-success); border-color:var(--mud-palette-success); }
-    .mp-actions { display:flex; gap:.5rem; flex-wrap:wrap; margin-top:.85rem; }
-    .mp-gold { border:0; border-radius:12px; padding:.65rem 1.2rem; background:var(--gold, #D4AF37); color:var(--mud-palette-drawer-background); font-weight:800; cursor:pointer; }
-    .mp-btn { border:1px solid var(--gold-border, rgba(212,175,55,.55)); border-radius:12px; padding:.65rem 1.1rem; background:transparent; color:var(--gold-dark, #8b6f17); font-weight:800; cursor:pointer; }
+    .mp-grid strong { font-size:.95rem; }
+    .mp-grid strong.none { color:var(--mud-palette-error); }
+    .mp-approvals { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin-top:.85rem; }
+    .mp-approvals .lbl { font-size:.8rem; font-weight:800; color:var(--mud-palette-text-secondary); }
+    .mp-approvals span:not(.lbl) { border:1px solid var(--mud-palette-divider); background:var(--mud-palette-background); border-radius:999px; padding:.22rem .85rem; font-weight:800; font-size:.8rem; color:var(--mud-palette-text-secondary); }
+    .mp-approvals span.ok { color:var(--mud-palette-success); border-color:var(--mud-palette-success); background:color-mix(in srgb, var(--mud-palette-success) 10%, transparent); }
+    .mp-actions { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin-top:1rem; }
+    .mp-gold { height:44px; border:0; border-radius:12px; padding:0 1.85rem; background:linear-gradient(135deg, var(--gold), var(--gold-dark)); color:var(--mud-palette-drawer-background); font-weight:900; font-size:.95rem; font-family:inherit; cursor:pointer; box-shadow:0 6px 16px var(--gold-subtle); }
+    .mp-btn { height:44px; border:1.5px solid var(--gold-border); border-radius:12px; padding:0 1.4rem; background:var(--mud-palette-surface); color:var(--gold-dark); font-weight:900; font-family:inherit; cursor:pointer; }
+    .mp-gold:disabled, .mp-btn:disabled { opacity:.55; cursor:default; }
+    .mp-note { font-size:.8rem; font-weight:700; color:var(--mud-palette-text-secondary); }
+    .mp-gate { align-self:center; color:var(--mud-palette-text-secondary); font-size:.85rem; font-weight:700; }
     .mp-empty { text-align:center; padding:3rem 1rem; color:var(--mud-palette-text-secondary); }
-    @@media (max-width:900px) { .mp-grid { grid-template-columns:1fr 1fr; } }
+    @@media (max-width:900px) {
+        .mp-grid { grid-template-columns:1fr 1fr; }
+        .mp-page { padding:1rem .85rem 2rem; }
+        .mp-stats div { min-width:76px; }
+    }
+    @@media (max-width:560px) { .mp-grid { grid-template-columns:1fr; } }
 </style>
 
 @code {
@@ -156,10 +271,16 @@
         if (!_folded.Remove(stageId)) _folded.Add(stageId);
     }
 
+    // بوابة التسلسل في الواجهة بنفس تعريف الخدمة: لا بدء قبل انتهاء
+    // السابقة واعتمادها بالكامل، والسبب مكتوب بجوار الزر المعطّل.
+    private string? BlockReason(ProductionStage stage) => _view == null ? null
+        : ProductionStageStatusRules.StartBlockReason(stage, _view.Stages, isMaintenance: true);
+
     private static string StatusText(ProductionStage s) => s.Status switch
     {
         "Started" => "بدأت",
-        "Done" => MaintenanceStagePlanService.FullyApproved(s) ? "منتهية معتمدة" : "بانتظار الاعتماد",
+        "Done" => MaintenanceStagePlanService.FullyApproved(s) ? "منتهية معتمدة"
+            : ProductionStageStatusRules.IsAwaitingQuality(s) ? "بانتظار الجودة" : "بانتظار الاعتماد",
         _ => ProductionStageStatusRules.RunningUnrecorded(s.Status, s.PlannedStart, s.ActualStart, s.ActualEnd)
             ? "جارية حسب الخطة" : "لم تبدأ"
     };
@@ -189,4 +310,50 @@
 
     private Task ApproveAsync(ProductionStage s, string kind) =>
         RunAsync(() => Plans.ApproveStageAsync(s.StageId, kind, _userId, _user?.Identity?.Name ?? ""));
+
+    // عرض فقط: التأخر محسوب من التواريخ المخططة القائمة، دون تغيير أي منطق خدمة.
+    private static int LateDays(ProductionStage s) =>
+        s.Status != "Done" && s.PlannedEnd.HasValue && s.PlannedEnd.Value.Date < DateTime.Today
+            ? (DateTime.Today - s.PlannedEnd.Value.Date).Days : 0;
+
+    private static string DaysWord(int n) => n switch
+    {
+        1 => "يوم واحد",
+        2 => "يومان",
+        >= 3 and <= 10 => $"{n} أيام",
+        _ => $"{n} يومًا"
+    };
+
+    private static string LateText(ProductionStage s) =>
+        s.ActualStart.HasValue
+            ? $"متأخرة {DaysWord(LateDays(s))}"
+            : $"متأخرة {DaysWord(LateDays(s))} — لم يُسجَّل بدؤها";
+
+    private static string RemainingText(DateTime due)
+    {
+        var days = (due.Date - DateTime.Today).Days;
+        return days switch
+        {
+            > 0 => $"متبقٍّ {DaysWord(days)}",
+            0 => "التسليم اليوم",
+            _ => $"تأخر التسليم {DaysWord(-days)}"
+        };
+    }
+
+    private static readonly string[] MonthNames =
+        { "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+          "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر" };
+
+    private static string ShortRange(ProductionStage s)
+    {
+        if (!s.PlannedStart.HasValue || !s.PlannedEnd.HasValue) return "بلا تواريخ";
+        var a = s.PlannedStart.Value; var b = s.PlannedEnd.Value;
+        return a.Month == b.Month && a.Year == b.Year
+            ? $"{a.Day} ← {b.Day} {MonthNames[b.Month - 1]}"
+            : $"{a.Day} {MonthNames[a.Month - 1]} ← {b.Day} {MonthNames[b.Month - 1]}";
+    }
+
+    private static string JourneySmall(ProductionStage s) =>
+        LateDays(s) > 0 ? LateText(s) : ShortRange(s);
 }
+

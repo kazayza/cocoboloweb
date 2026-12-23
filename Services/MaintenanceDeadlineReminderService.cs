@@ -103,7 +103,7 @@ public class MaintenanceDeadlineReminderService : BackgroundService
                 {
                     SystemRoles.GeneralManager, SystemRoles.AccountManager,
                     SystemRoles.ProductionManager, SystemRoles.FactoryManager,
-                    SystemRoles.DeliveryOfficer
+                    SystemRoles.DeliveryOfficer, SystemRoles.HrOperation
                 };
             }
             else
@@ -113,7 +113,7 @@ public class MaintenanceDeadlineReminderService : BackgroundService
                 roles = new[]
                 {
                     SystemRoles.ProductionManager, SystemRoles.FactoryManager,
-                    SystemRoles.DeliveryOfficer
+                    SystemRoles.DeliveryOfficer, SystemRoles.HrOperation
                 };
             }
 
