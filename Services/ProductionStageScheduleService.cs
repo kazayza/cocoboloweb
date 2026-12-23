@@ -661,9 +661,19 @@ public class ProductionStageScheduleService
             var warnAt = span.TotalHours < 48 ? (row.PlannedStart ?? row.PlannedEnd).Date : deadline.AddHours(-48);
             var number = $"EXE-{row.OrderId:D5}";
             if (row.WarningAt == null && now >= warnAt)
-                await StampAsync(db, row, "WarningAt", "اقتراب نهاية المرحلة", $"{number}: بقي أقل من 48 ساعة على نهاية مرحلة {row.Name} للعميل {row.Customer}.");
+                await StampAsync(db, row, "WarningAt", "اقتراب نهاية المرحلة",
+                    $"{number}: بقي أقل من 48 ساعة على نهاية مرحلة {row.Name} للعميل {row.Customer}، وآخر موعد للإنهاء {row.PlannedEnd:yyyy/MM/dd}. "
+                    + "إن تعذر التنفيذ، قدّم طلب تعذر قبل نهاية المدة موضحًا السبب؛ طلب التعذر المقبول يوقف جزاء التأخر. "
+                    + "أما انتهاء المدة دون إنهاء ودون طلب تعذر فيعني تطبيق جزاء يوم على مسؤول المرحلة، ثم جزاءات إضافية مع استمرار التأخر. "
+                    + "سُجل هذا التنبيه تكليفًا من النظام في مهام مسؤول المرحلة.");
+            // تكليف النظام في مهام الموظف — مرة واحدة لكل مرحلة، ويشمل
+            // المراحل التي أُرسل تنبيهها قبل هذا التعديل وما زالت مفتوحة.
+            if (now >= warnAt && now < deadline.AddHours(48) && row.ActualEnd == null && row.Status != "Done")
+                await EnsureSystemTaskAsync(db, row, number);
             if (row.ActualEnd == null && row.Status != "Done" && row.DeadlineNoticeAt == null && now >= deadline)
-                await StampAsync(db, row, "DeadlineNoticeAt", "انتهت مدة المرحلة", $"{number}: انتهت مدة مرحلة {row.Name} للعميل {row.Customer}، ولم يُسجل إنهاؤها.");
+                await StampAsync(db, row, "DeadlineNoticeAt", "انتهت مدة المرحلة",
+                    $"{number}: انتهت مدة مرحلة {row.Name} للعميل {row.Customer} في {row.PlannedEnd:yyyy/MM/dd}، ولم يُسجل إنهاؤها ولم يوجد طلب تعذر مقبول قبل نهاية المدة. "
+                    + "يُطبق جزاء يوم على مسؤول المرحلة، وإن استمر عدم التنفيذ 48 ساعة أخرى يُطبق جزاء إضافي على مسؤول المرحلة وجزاء يوم على مدير الإنتاج ومدير المصنع.");
             if (row.Penalty1At == null && now >= deadline && (row.ActualEnd == null || row.ActualEnd.Value >= deadline))
                 await PenalizeAsync(db, row, "Penalty1At", 1m, deadline, onlyOpen: false);
             if (row.ActualEnd == null && row.Status != "Done")
@@ -747,6 +757,78 @@ public class ProductionStageScheduleService
             e.StageId == row.StageId && e.RequestedAt < deadline && e.Status != "Rejected");
     }
 
+    private async Task PenalizeManagersAsync(db24804Context db, DueStage row, string number)
+    {
+        var managers = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Role != null && u.Username != null)
+            .Select(u => new { u.Username, u.Role, u.EmployeeId })
+            .ToListAsync();
+        var targets = managers
+            .Where(u =>
+            {
+                var r = (u.Role ?? string.Empty).Replace(" ", string.Empty);
+                return string.Equals(r, SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(r, SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase);
+            })
+            .GroupBy(u => u.Username!, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToList();
+        foreach (var manager in targets)
+        {
+            var roleName = string.Equals((manager.Role ?? string.Empty).Replace(" ", string.Empty),
+                    SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase)
+                ? "مدير الإنتاج" : "مدير المصنع";
+            var reason = $"استمر عدم تنفيذ مرحلة {row.Name} في أمر {number} للعميل {row.Customer} 48 ساعة بعد انتهاء مدتها في {row.PlannedEnd:yyyy/MM/dd} "
+                + $"دون إنهاء ودون طلب تعذر مقبول. طُبق جزاء يوم واحد من الراتب على {roleName}.";
+            if (manager.EmployeeId is int employeeId)
+                await _penalties.CreateSystemDaysAsync(employeeId, 1m, reason);
+            else
+                reason += " تعذر خصم اليوم لأن حساب المدير غير مربوط بموظف.";
+            await _notify.AddAsync("جزاء تأخر مرحلة — مسؤول", reason, manager.Username!, "system",
+                "factory/production-plans", "ProductionStages", row.StageId);
+            await _notify.NotifyRoleAsync("جزاء تأخر مرحلة — مسؤول", reason, SystemRoles.HrManager, "system",
+                "factory/production-plans", "ProductionStages", row.StageId);
+            // اسم الدور نصيًا حتى يعمل هذا التعديل قبل باتش HrOperation وبعده
+            await _notify.NotifyRoleAsync("جزاء تأخر مرحلة — مسؤول", reason, "HrOperation", "system",
+                "factory/production-plans", "ProductionStages", row.StageId);
+        }
+    }
+
+    // تكليف من النظام في مهام مسؤول المرحلة (التكليفات العامة)، مرة
+    // واحدة لكل مرحلة، بموعد نهاية المرحلة وشرح طلب التعذر والجزاء.
+    private async Task EnsureSystemTaskAsync(db24804Context db, DueStage row, string number)
+    {
+        if (row.WorkerUserId is not int userId) return;
+        var employeeId = await db.Users.AsNoTracking()
+            .Where(u => u.UserId == userId).Select(u => u.EmployeeId).FirstOrDefaultAsync();
+        if (employeeId is not int assignee) return;
+        var exists = await db.CrmTasks.AsNoTracking().AnyAsync(t =>
+            t.IsActive && t.TaskScope == TaskScopes.General
+            && t.LinkedEntityType == "ProductionStage" && t.LinkedEntityId == row.StageId);
+        if (exists) return;
+        db.CrmTasks.Add(new CrmTask
+        {
+            AssignedTo = assignee,
+            TaskDescription = $"تكليف من النظام: إنهاء مرحلة {row.Name} في أمر {number} للعميل {row.Customer} قبل نهاية {row.PlannedEnd:yyyy/MM/dd}. "
+                + "إن تعذر التنفيذ، قدّم طلب تعذر قبل نهاية المدة موضحًا السبب؛ طلب التعذر المقبول يوقف جزاء التأخر. "
+                + "انتهاء المدة دون إنهاء ودون طلب تعذر يعني جزاء يوم على مسؤول المرحلة، وجزاءات إضافية مع استمرار التأخر.",
+            DueDate = row.PlannedEnd.Date,
+            DueTime = new TimeOnly(23, 59),
+            Priority = "High",
+            Status = "Pending",
+            ReminderEnabled = true,
+            IsActive = true,
+            AssignmentSource = "System",
+            TaskScope = TaskScopes.General,
+            LinkedEntityType = "ProductionStage",
+            LinkedEntityId = row.StageId,
+            LinkedEntityTitle = $"{number} — {row.Name} — {row.Customer}",
+            CreatedBy = "system",
+            CreatedAt = DateTime.Now
+        });
+        await db.SaveChangesAsync();
+    }
+
     private async Task StampAsync(db24804Context db, DueStage row, string column, string title, string message)
     {
         var marked = await ExecAsync(db, $@"
@@ -767,7 +849,13 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         var marked = await ExecAsync(db, sql, ("@id", row.StageId), ("@due", dueAt));
         if (marked != 1) return;
         var number = $"EXE-{row.OrderId:D5}";
-        var reason = $"تأخر مرحلة {row.Name} في أمر {number} للعميل {row.Customer} بعد {dueAt:yyyy/MM/dd HH:mm}. جزاء {days:0} يوم من الراتب.";
+        var reason = $"تأخر مرحلة {row.Name} في أمر {number} للعميل {row.Customer} عن موعدها {row.PlannedEnd:yyyy/MM/dd} دون إنهاء ودون طلب تعذر مقبول قبل نهاية المدة. "
+            + $"طُبق جزاء {days:0} يوم من الراتب على مسؤول المرحلة بتاريخ الاستحقاق {dueAt:yyyy/MM/dd}.";
+        // بعد 48 ساعة من انتهاء المدة دون تنفيذ: جزاء يوم على مدير
+        // الإنتاج ومدير المصنع، مرة واحدة لكل مرحلة (مرتبط بختم
+        // Penalty2At نفسه)، وإشعار شخصي لكل من طُبق عليه.
+        if (column == "Penalty2At")
+            await PenalizeManagersAsync(db, row, number);
         var employeeId = row.WorkerUserId is int userId
             ? await db.Users.AsNoTracking().Where(u => u.UserId == userId).Select(u => u.EmployeeId).FirstOrDefaultAsync()
             : null;
@@ -790,6 +878,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         }
         await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
         await _notify.NotifyRoleAsync(title, message, SystemRoles.FactoryManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.HrManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
     }
 
     public async Task<StageFollowSnapshot> LoadFollowAsync()
