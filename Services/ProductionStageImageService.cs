@@ -105,13 +105,15 @@ public class ProductionStageImageService : IProductionStageImageService
             await using var db = await _dbFactory.CreateDbContextAsync();
             var count = await db.Database
                 .SqlQueryRaw<int>(
-                    "SELECT COUNT(*) AS Value FROM INFORMATION_SCHEMA.TABLES "
+                    "SELECT (SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES "
                     + "WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME IN "
-                    + "(N'ProductionStageImages', N'ProductionStageImageNotices')")
+                    + "(N'ProductionStageImages', N'ProductionStageImageNotices')) "
+                    + "+ CASE WHEN COL_LENGTH(N'dbo.ProductionStageImages', N'ImageContent') "
+                    + "IS NULL THEN 0 ELSE 1 END AS Value")
                 .SingleAsync();
-            if (count == 2) _tableReady = true;
+            if (count == 3) _tableReady = true;
             else _logger.LogWarning(
-                "Stage images tables not ready: found {Count}/2 in database {Database}.",
+                "Stage images tables not ready: found {Count}/3 in database {Database}.",
                 count, db.Database.GetDbConnection().Database);
         }
         catch (Exception ex)
@@ -219,16 +221,65 @@ public class ProductionStageImageService : IProductionStageImageService
             }
         }
 
+        if (pieces.Count == 0)
+        {
+            // خطة صيانة بلا أمر تنفيذ: خانة واحدة لمنتج أمر الصيانة،
+            // بنفس تعريف واجهة الموبايل.
+            var stage = await db.ProductionStages.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.StageId == stageId);
+            var plan = stage == null ? null : await db.ProductionPlans.AsNoTracking()
+                .FirstOrDefaultAsync(x => x.PlanId == stage.PlanId);
+            if (plan?.MaintenanceId != null)
+            {
+                var item = await db.DeliveryMaintenanceItems.AsNoTracking()
+                    .Where(m => m.MaintenanceId == plan.MaintenanceId && !m.IsVoided)
+                    .Select(m => new { m.ProductId })
+                    .FirstOrDefaultAsync();
+                if (item?.ProductId > 0)
+                {
+                    var productName = await db.Products.AsNoTracking()
+                        .Where(x => x.ProductId == item.ProductId)
+                        .Select(x => x.ProductName).FirstOrDefaultAsync();
+                    pieces.Add(new StageImagePieceDto
+                    {
+                        ProductId = item.ProductId.Value,
+                        ProductName = string.IsNullOrWhiteSpace(productName) ? "منتج الصيانة" : productName,
+                        ComponentId = null,
+                        ComponentName = "المنتج بالكامل",
+                        Quantity = 1
+                    });
+                }
+            }
+        }
+
         var images = await db.ProductionStageImages.AsNoTracking()
             .Where(i => i.StageId == stageId && i.ImageKind == imageKind)
             .OrderBy(i => i.UploadedAt)
+            .Select(i => new
+            {
+                i.ImageId, i.ProductId, i.ProductName, i.ComponentId, i.ComponentName,
+                i.OriginalFileName, i.FileSize, i.MimeType, i.UploadedBy, i.UploadedAt
+            })
             .ToListAsync();
         foreach (var image in images)
         {
             var piece = pieces.FirstOrDefault(p =>
                 p.ProductId == image.ProductId && p.ComponentId == image.ComponentId)
                 ?? pieces.FirstOrDefault(p => p.ProductId == image.ProductId);
-            piece?.Images.Add(new StageImageDto
+            if (piece == null)
+            {
+                // صورة مسجلة لمنتج لم يعد في بنود الأمر: تبقى ظاهرة بخانتها.
+                piece = new StageImagePieceDto
+                {
+                    ProductId = image.ProductId,
+                    ProductName = image.ProductName,
+                    ComponentId = image.ComponentId,
+                    ComponentName = image.ComponentName,
+                    Quantity = 1
+                };
+                pieces.Add(piece);
+            }
+            piece.Images.Add(new StageImageDto
             {
                 ImageId = image.ImageId,
                 OriginalFileName = image.OriginalFileName,
@@ -278,10 +329,7 @@ public class ProductionStageImageService : IProductionStageImageService
             return (false, $"بلغت المرحلة الحد الأقصى للصور ({MaxImagesPerStage}).");
 
         var storedName = $"{Guid.NewGuid():N}{ext.ToLowerInvariant()}";
-        var folder = FolderFor(stageId);
-        Directory.CreateDirectory(folder);
-        var fullPath = Path.Combine(folder, storedName);
-        await File.WriteAllBytesAsync(fullPath, content);
+        var fullPath = Path.Combine(FolderFor(stageId), storedName);
         try
         {
             db.ProductionStageImages.Add(new ProductionStageImage
@@ -295,6 +343,7 @@ public class ProductionStageImageService : IProductionStageImageService
                 FileName = storedName,
                 OriginalFileName = safeOriginal.Length > 300 ? safeOriginal[..300] : safeOriginal,
                 FileSize = content.Length,
+                ImageContent = content,
                 MimeType = mimeType,
                 UploadedBy = currentUserName,
                 UploadedAt = DateTime.Now
@@ -303,8 +352,18 @@ public class ProductionStageImageService : IProductionStageImageService
         }
         catch
         {
-            try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
             throw;
+        }
+        // نسخة ملف محلية اختيارية للتوافق القديم؛ قاعدة البيانات هي الأصل
+        // المشترك، وفشل القرص المحلي لا يُسقط صورة محفوظة فيها.
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+            await File.WriteAllBytesAsync(fullPath, content);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Stage image local copy failed for stage {StageId}.", stageId);
         }
 
         // صورة رُفعت بعد اكتمال الاعتمادات: الإشعار يخرج الآن، ومرة واحدة.
@@ -340,9 +399,22 @@ public class ProductionStageImageService : IProductionStageImageService
             .FirstOrDefaultAsync(i => i.ImageId == imageId);
         if (image == null) return null;
         if (!await CanViewStageAsync(db, image.StageId)) return null;
+        if (image.ImageContent is { Length: > 0 })
+            return (image.ImageContent, image.MimeType, image.OriginalFileName);
         var fullPath = Path.Combine(FolderFor(image.StageId), image.FileName);
         if (!File.Exists(fullPath)) return null;
         var content = await File.ReadAllBytesAsync(fullPath);
+        // ترحيل صورة قديمة من قرص هذا الخادم إلى قاعدة البيانات المشتركة.
+        try
+        {
+            var tracked = await db.ProductionStageImages.FirstAsync(i => i.ImageId == imageId);
+            tracked.ImageContent = content;
+            await db.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Stage image backfill failed for image {ImageId}.", imageId);
+        }
         return (content, image.MimeType, image.OriginalFileName);
     }
 

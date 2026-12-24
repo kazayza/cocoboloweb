@@ -27,6 +27,9 @@ public class ProductionStageImage
     [MaxLength(300)]
     public string OriginalFileName { get; set; } = "";
     public long FileSize { get; set; }
+    // محتوى الصورة في قاعدة البيانات المشتركة بين الويب وواجهة الموبايل؛
+    // الملف المحلي وحده لا يصل الخادم الآخر. فارغ للصور القديمة حتى تُرحَّل.
+    public byte[]? ImageContent { get; set; }
     [MaxLength(100)]
     public string MimeType { get; set; } = "";
     [MaxLength(100)]
