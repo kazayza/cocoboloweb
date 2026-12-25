@@ -21,6 +21,11 @@ QuestPDF.Settings.License = LicenseType.Community;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// نسخة التجربة لا تشغّل الساعات والتنبيهات والجزاءات ولا ترسل إشعارات هاتف.
+// تُفعَّل تلقائيًا في بيئة Staging، أو صراحةً بـ App:DisableBackgroundServices=true.
+var disableBackgroundServices = builder.Environment.IsStaging()
+    || builder.Configuration.GetValue<bool>("App:DisableBackgroundServices");
+
 builder.Services.AddDataProtection()
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "DataProtection-Keys")))
     .SetApplicationName("COCOBOLOERP");
@@ -187,23 +192,23 @@ builder.Services.AddScoped<ZakiApprovalsService>();
 builder.Services.AddScoped<ZakiHrService>();
 builder.Services.AddScoped<ZakiKnowledgeService>();
 builder.Services.AddScoped<ZakiFinancialStatementsService>();
-builder.Services.AddHostedService<ZakiRetentionService>();
+if (!disableBackgroundServices) builder.Services.AddHostedService<ZakiRetentionService>();
 builder.Services.AddSingleton<ZakiDigestPreferences>();
-builder.Services.AddHostedService<ZakiDailyDigestService>();
-builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه التسليم قبل الموعد بأسبوع (حسب فئة التاريخ)
+if (!disableBackgroundServices) builder.Services.AddHostedService<ZakiDailyDigestService>();
+if (!disableBackgroundServices) builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه التسليم قبل الموعد بأسبوع (حسب فئة التاريخ)
 builder.Services.AddScoped<ExecutionSampleService>();
-builder.Services.AddHostedService<ExecutionSampleClockService>();
+if (!disableBackgroundServices) builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddScoped<FactoryReportsService>();
 builder.Services.AddScoped<PartyStatementService>(); // كشف حساب العملاء والموردين
 builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع
 builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
-builder.Services.AddHostedService<ProductionStageClockService>();
-builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
-builder.Services.AddHostedService<CrmFollowUpReminderService>(); // ⏰ تذكير متابعات CRM (Leads + فرص) المستحقة/المتأخرة + تصعيد لمدير المبيعات بعد ٣ أيام
-builder.Services.AddHostedService<MaintenanceDeadlineReminderService>(); // ⏰ صيانة: تذكير قبل الموعد بيومين + تصعيد عند التجاوز
+if (!disableBackgroundServices) builder.Services.AddHostedService<ProductionStageClockService>();
+if (!disableBackgroundServices) builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام
+if (!disableBackgroundServices) builder.Services.AddHostedService<CrmFollowUpReminderService>(); // ⏰ تذكير متابعات CRM (Leads + فرص) المستحقة/المتأخرة + تصعيد لمدير المبيعات بعد ٣ أيام
+if (!disableBackgroundServices) builder.Services.AddHostedService<MaintenanceDeadlineReminderService>(); // ⏰ صيانة: تذكير قبل الموعد بيومين + تصعيد عند التجاوز
 builder.Services.AddSingleton<NotificationPushQueue>();
-builder.Services.AddHostedService<NotificationPushWorker>(); // 📲 إرسال إشعارات الهاتف في الخلفية بدل مسار طلب المستخدم
+if (!disableBackgroundServices) builder.Services.AddHostedService<NotificationPushWorker>(); // 📲 إرسال إشعارات الهاتف في الخلفية بدل مسار طلب المستخدم
 builder.Services.AddScoped<ZakiUsageReportService>();
 builder.Services.AddScoped<ZakiGoldenSetService>();
 builder.Services.AddScoped<ZakiBalancesService>();
