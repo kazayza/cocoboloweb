@@ -1,8 +1,8 @@
 -- تصنيف صور الجوب أوردر بتصنيف الكتالوج نفسه (قرار المالك 2026-12-26):
--- للمنتج صورة رئيسية (Main) مطلوبة وصور معرض إضافية (Gallery) اختيارية،
+-- للمنتج صورة 3D (Model3D) مطلوبة وصور معرض إضافية (Gallery) اختيارية،
 -- ولكل قطعة رسم 2D (Drawing) وتصميم مصنع (Manufacturing) مطلوبان وصورة
--- نهائية (Final) اختيارية. الأنواع القديمة Model3D/Reference تبقى مقبولة
--- للقراءة: Model3D هي الصورة الرئيسية، وReference صورة معرض.
+-- نهائية (Final) اختيارية. النوعان الوسيطان Main/Reference يبقيان مقبولين
+-- للقراءة: Main هي صورة 3D، وReference صورة معرض.
 -- إضافة فقط وآمن التكرار: لا يعدّل أي صف قائم ولا يمس كتالوج المنتجات.
 -- يُشغَّل مرة واحدة بعد Database/JobOrderEngineerTasks20261225.sql وقبل
 -- نشر نسخة الويب الجديدة؛ قبل تشغيله تُعرض الصور ولا تُكتب الأنواع الجديدة.
@@ -77,7 +77,7 @@ BEGIN
             WHERE ComponentId IS NOT NULL AND Status <> N'Superseded'
               AND ImageKind NOT IN (N'Gallery', N'Reference');
 
-    PRINT 'JobOrderImages kinds: Main/Gallery/Drawing/Manufacturing/Final ready';
+    PRINT 'JobOrderImages kinds: Model3D/Gallery/Drawing/Manufacturing/Final ready';
 END
 GO
 

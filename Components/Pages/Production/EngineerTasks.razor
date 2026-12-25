@@ -71,7 +71,7 @@
                 {
                     <div class="et-statusline warn">
                         <MudIcon Icon="@Icons.Material.Rounded.WarningAmber" />
-                        <span>الصورة الرئيسية والمعرض والصورة النهائية تحتاج تشغيل سكربت Database/JobOrderImagesKinds20261226.sql مرة واحدة. الصور الحالية ظاهرة كما هي.</span>
+                        <span>المعرض والصورة النهائية يحتاجان تشغيل سكربت Database/JobOrderImagesKinds20261226.sql مرة واحدة. الصور الحالية ظاهرة كما هي.</span>
                     </div>
                 }
                 <div class="et-statusline @(ImagesComplete ? "ok" : "warn")">
@@ -79,7 +79,7 @@
                     <span>@(ImagesComplete
                         ? "الصور المطلوبة مكتملة."
                         : $"ينقص {order.MissingCount} من {order.RequiredTotal} صورة مطلوبة.")</span>
-                    <span class="et-muted">المطلوب: الصورة الرئيسية لكل منتج، ورسم 2D وتصميم المصنع لكل قطعة. المعرض والصورة النهائية اختياريان.</span>
+                    <span class="et-muted">المطلوب: صورة 3D لكل منتج، ورسم 2D وتصميم المصنع لكل قطعة. المعرض والصورة النهائية اختياريان.</span>
                     @if (AdoptableCount(null) > 0)
                     {
                         <button type="button" class="et-btn small" disabled="@(_busy == "adopt-all")"
@@ -157,7 +157,7 @@
                                 </div>
 
                                 <div class="et-main-grid">
-                                    @SlotCard(selected.Main)
+                                    @SlotCard(selected.Model3D)
 
                                     <article class="et-slot gallery">
                                         <div class="et-slot-head">
@@ -198,7 +198,7 @@
 
                                         @if (CatalogGalleryOptions(selected).Count > 0)
                                         {
-                                            <span class="et-label">من معرض الكتالوج</span>
+                                            <span class="et-label">من معرض الكتالوج — اختر لصورة 3D أو للمعرض</span>
                                             <div class="et-thumbs">
                                                 @foreach (var catalog in CatalogGalleryOptions(selected))
                                                 {
@@ -206,14 +206,19 @@
                                                     <figure class="et-thumb proposal">
                                                         <img src="@c.Url" alt="صورة من معرض الكتالوج" loading="lazy" />
                                                         <figcaption>
+                                                            @if (CanEditSlot(selected.Model3D))
+                                                            {
+                                                                <button type="button" class="et-btn text" disabled="@(_busy == "catalog-3d-" + c.ProductImageId)"
+                                                                        @onclick="() => AdoptCatalogGalleryAsModel3DAsync(selected, c)">استخدامها صورة 3D</button>
+                                                            }
                                                             @if (c.AlreadyAdopted)
                                                             {
-                                                                <span class="et-badge ok">مستخدمة</span>
+                                                                <span class="et-badge ok">مستخدمة في المعرض</span>
                                                             }
                                                             else if (CanEditGallery)
                                                             {
                                                                 <button type="button" class="et-btn text" disabled="@(_busy == "catalog-" + c.ProductImageId)"
-                                                                        @onclick="() => AdoptGalleryAsync(selected, c)">استخدام صورة الكتالوج لهذا الأمر</button>
+                                                                        @onclick="() => AdoptGalleryAsync(selected, c)">إضافتها إلى المعرض</button>
                                                             }
                                                         </figcaption>
                                                     </figure>
@@ -374,7 +379,7 @@
                         <div class="et-fact"><span>المسؤول عن الخطوة</span><strong>@TextOr(order.NextOwner)</strong></div>
                         <div class="et-fact"><span>الصور المطلوبة</span><strong>@order.RequiredReady من @order.RequiredTotal</strong></div>
                     </div>
-                    <p class="et-muted">تظهر في الورقة الصورة الرئيسية الخاصة بهذا الأمر، ورسم 2D وتصميم المصنع والصورة النهائية لكل قطعة؛ وعند غياب صورة الأمر تبقى صورة الكتالوج.</p>
+                    <p class="et-muted">تظهر في الورقة صورة 3D الخاصة بهذا الأمر، ورسم 2D وتصميم المصنع والصورة النهائية لكل قطعة؛ وعند غياب صورة الأمر تبقى صورة الكتالوج.</p>
                     <div class="et-actions">
                         <a class="et-btn" href="@SheetUrl(order)" target="_blank" rel="noopener">
                             <MudIcon Icon="@Icons.Material.Rounded.Description" /> فتح ورقة الجوب أوردر
@@ -819,7 +824,8 @@
 
     private bool KindsWritable(EngineerTaskSlot slot) =>
         _detail?.KindsReady == true
-        || slot.ImageKind is JobOrderEngineerTaskService.Drawing
+        || slot.ImageKind is JobOrderEngineerTaskService.Model3D
+            or JobOrderEngineerTaskService.Drawing
             or JobOrderEngineerTaskService.Manufacturing;
 
     private bool CanEditSlot(EngineerTaskSlot slot)
@@ -913,7 +919,7 @@
             {
                 <label class="et-btn small ghost et-drop">
                     <MudIcon Icon="@Icons.Material.Rounded.Upload" />
-                    @(slot.ImageKind == JobOrderEngineerTaskService.Main
+                    @(slot.ImageKind == JobOrderEngineerTaskService.Model3D
                         ? (HasImage(slot) ? "استبدال بصورة خاصة بالعميل" : "رفع صورة خاصة بالعميل")
                         : (HasImage(slot) ? "استبدال بصورة لهذا الأمر" : "رفع صورة لهذا الأمر"))
                     <InputFile OnChange="e => UploadSlotAsync(slot, e)"
@@ -937,8 +943,8 @@
                 {
                     <button type="button" class="et-btn text" disabled="@(_busy == SlotKey(slot))"
                             @onclick='() => OpenReason(slot, "na")'>
-                        @(slot.ImageKind == JobOrderEngineerTaskService.Main
-                            ? "لا توجد صورة رئيسية لهذا المنتج"
+                        @(slot.ImageKind == JobOrderEngineerTaskService.Model3D
+                            ? "لا توجد صورة 3D لهذا المنتج"
                             : "لا توجد صورة لهذه القطعة")
                     </button>
                 }
@@ -1041,6 +1047,25 @@
         try
         {
             var (ok, message) = await Tasks.AdoptGalleryAsync(
+                invoiceId, product.DetailId, catalog.ProductImageId, _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر استخدام صورة الكتالوج." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
+
+
+    private async Task AdoptCatalogGalleryAsModel3DAsync(EngineerTaskProduct product, EngineerTaskCatalogImage catalog)
+    {
+        if (InvoiceId is not int invoiceId || invoiceId <= 0) return;
+        _busy = "catalog-3d-" + catalog.ProductImageId;
+        try
+        {
+            var (ok, message) = await Tasks.AdoptCatalogGalleryAsModel3DAsync(
                 invoiceId, product.DetailId, catalog.ProductImageId, _user!);
             Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
             if (ok) await ReloadDetailAsync();
@@ -1210,9 +1235,9 @@
     // ---------- عرض ----------
 
     private RenderFragment KindSummary(EngineerTaskOrder order) => @<div class="et-kind-summary" aria-label="اكتمال الصور حسب النوع">
-        <div class="@(order.MainTotal > order.MainReady ? "missing" : "ready")">
-            <span>الصورة الرئيسية</span><strong>جاهز @order.MainReady من @order.MainTotal</strong>
-            <small>@(order.MainTotal > order.MainReady ? $"ينقص {order.MainTotal - order.MainReady}" : "مكتملة")</small>
+        <div class="@(order.Model3DTotal > order.Model3DReady ? "missing" : "ready")">
+            <span>صورة 3D</span><strong>جاهز @order.Model3DReady من @order.Model3DTotal</strong>
+            <small>@(order.Model3DTotal > order.Model3DReady ? $"ينقص {order.Model3DTotal - order.Model3DReady}" : "مكتملة")</small>
         </div>
         <div class="@(order.DrawingTotal > order.DrawingReady ? "missing" : "ready")">
             <span>رسم 2D</span><strong>جاهز @order.DrawingReady من @order.DrawingTotal</strong>

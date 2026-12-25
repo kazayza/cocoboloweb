@@ -15,38 +15,39 @@ namespace COCOBOLOERPNEW.Services;
 /// الكل، والمبيعات لا تعدّل. صلاحية frm_EngineerTasks:View وحدها عرضٌ
 /// للكل دون تعديل، و:Edit وحدها لا تتجاوز الإسناد. لا أسعار في أي مخرج.
 ///
-/// الصور لكل بند فاتورة بتصنيف الكتالوج نفسه (قرار المالك 2026-12-26):
-/// للمنتج صورة رئيسية مطلوبة وصور معرض إضافية اختيارية، ولكل قطعة
+/// الصور لكل بند فاتورة (تصحيح المالك 2026-12-26):
+/// للمنتج صورة 3D مطلوبة تُقترح من صورته الرئيسية أو معرضه في الكتالوج
+/// وصور معرض إضافية اختيارية، ولكل قطعة
 /// (أو للمنتج بالكامل إن لم تكن له مكونات) رسم 2D وتصميم مصنع مطلوبان
 /// وصورة نهائية اختيارية يقترحها الكتالوج. اكتمال المطلوب بوابة إنهاء
 /// مراجعة مهندس التنفيذ واعتماد أمر التنفيذ. كل خانة بنسخ: الجديد يحل
 /// محل الحيّ (Superseded) دون حذف، وموافقة العميل تجمّد الجاهز معتمدًا
 /// وطلب تعديله يفك التجميد. مقترح الكتالوج يُتبنّى نسخًا إلى خانة
 /// الفاتورة (محتوى الملف نفسه في قاعدة البيانات) دون تغيير الكتالوج.
-/// توافقًا مع ما سُجّل قبل هذا التصنيف: صف Model3D الحيّ هو الصورة
-/// الرئيسية، وصف Reference الحيّ صورة معرض إضافية غير مطلوبة.
+/// توافقًا مع نسخة وسيطة قصيرة: صف Main الحيّ هو صورة 3D نفسها،
+/// وصف Reference الحيّ صورة معرض إضافية غير مطلوبة.
 /// </summary>
 public class JobOrderEngineerTaskService
 {
-    public const string Main = "Main";
+    public const string Model3D = "Model3D";
     public const string Gallery = "Gallery";
     public const string Drawing = "Drawing";
     public const string Manufacturing = "Manufacturing";
     public const string Final = "Final";
-    // أنواع قديمة قبل تصنيف 2026-12-26: تُقرأ فقط ولا تُكتب.
-    public const string Model3D = "Model3D";
+    // أنواع وسيطة/قديمة تُقرأ فقط ولا تُكتب: Main هي 3D، وReference معرض.
+    public const string Main = "Main";
     public const string Reference = "Reference";
 
-    /// <summary>النوع المعتمد لأي صف مخزّن: Model3D رئيسية، وReference معرض.</summary>
+    /// <summary>النوع المعتمد لأي صف مخزّن: Main صورة 3D، وReference معرض.</summary>
     public static string NormalizeKind(string? kind) => (kind ?? "").Trim() switch
     {
-        Model3D => Main,
+        Main => Model3D,
         Reference => Gallery,
         var k => k
     };
 
-    /// <summary>صور المنتج (رئيسية/معرض) للتصميم أو التنفيذ؛ صور القطعة للتنفيذ.</summary>
-    public static bool IsProductKind(string kind) => kind is Main or Gallery;
+    /// <summary>صور المنتج (3D/معرض) للتصميم أو التنفيذ؛ صور القطعة للتنفيذ.</summary>
+    public static bool IsProductKind(string kind) => kind is Model3D or Gallery;
 
     public const string StatusMissing = "Missing";
     public const string StatusReady = "Ready";
@@ -219,7 +220,7 @@ public class JobOrderEngineerTaskService
                 ProductId = detail.ProductId,
                 ProductName = detail.ProductName,
                 Quantity = detail.Quantity,
-                Main = BuildSlot(defs.First(d => d.Kind == Main)),
+                Model3D = BuildSlot(defs.First(d => d.Kind == Model3D)),
                 Gallery = gallery,
                 CatalogGallery = catalogGallery.GetValueOrDefault(detail.ProductId, new List<EngineerTaskCatalogImage>())
                     .Select(c => new EngineerTaskCatalogImage
@@ -229,7 +230,7 @@ public class JobOrderEngineerTaskService
                         IsPrimary = c.IsPrimary,
                         AlreadyAdopted = adoptedCatalogIds.Contains(c.ProductImageId)
                     }).ToList(),
-                Components = defs.Where(d => d.Kind != Main)
+                Components = defs.Where(d => d.Kind != Model3D)
                     .GroupBy(d => d.ComponentId)
                     .Select(g => new EngineerTaskComponent
                     {
@@ -463,6 +464,53 @@ public class JobOrderEngineerTaskService
         return (true, "تم استخدام صورة الكتالوج في معرض هذا الأمر دون تغيير الكتالوج.");
     }
 
+
+    /// <summary>استخدام أي صورة من معرض كتالوج المنتج صورةَ 3D مطلوبة لهذا الأمر.</summary>
+    public async Task<(bool Ok, string Message)> AdoptCatalogGalleryAsModel3DAsync(
+        int invoiceId, int detailId, int productImageId, ClaimsPrincipal user)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await MutationGateAsync(db, invoiceId, detailId, null, Model3D, user, managerOnly: false);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        var detail = gate.Context!.Details.First(d => d.DetailId == detailId);
+        var row = await db.ProductImages.AsNoTracking()
+            .Where(p => p.ProductImagesId == productImageId && p.ProductId == detail.ProductId)
+            .Select(p => new { p.ImagePath, p.ImageProduct, p.IsPrimary })
+            .FirstOrDefaultAsync();
+        if (row == null)
+            return (false, "صورة الكتالوج ليست من صور هذا المنتج.");
+        byte[]? content = null;
+        string? sourcePath = null;
+        string fileName;
+        string? mime;
+        if (row.ImageProduct is { Length: > 0 })
+        {
+            content = row.ImageProduct;
+            mime = DetectMime(content) ?? "image/jpeg";
+            fileName = $"catalog-product-{detail.ProductId}{ExtensionForMime(mime)}";
+        }
+        else if (!string.IsNullOrWhiteSpace(row.ImagePath))
+        {
+            sourcePath = NormalizeStoredPath(row.ImagePath);
+            fileName = SafeFileName(Path.GetFileName(sourcePath));
+            content = await TryCopyCatalogFileAsync(sourcePath);
+            if (content == null)
+                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة 3D خاصة بالعميل بدلًا منها.");
+            mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
+        }
+        else
+        {
+            return (false, "صورة الكتالوج بلا ملف.");
+        }
+        await ReplaceSlotAsync(db, gate.Context!, gate.Def!, StatusReady, SourceCatalogProduct,
+            sourceRefId: productImageId, sourcePath: sourcePath, fileName: fileName,
+            mimeType: mime, content: content,
+            note: row.IsPrimary ? "صورة 3D من الصورة الرئيسية للمنتج في الكتالوج" : "صورة 3D من معرض المنتج في الكتالوج",
+            actor: gate.Actor!.Username, action: "Adopt");
+        return (true, "تم استخدام صورة الكتالوج صورةَ 3D لهذا الأمر دون تغيير الكتالوج.");
+    }
+
     public async Task<(bool Ok, string Message)> RemoveGalleryAsync(int imageId, ClaimsPrincipal user)
     {
         if (imageId <= 0)
@@ -649,7 +697,7 @@ WHERE JobOrderImageId = @id AND Status = @ready",
 
     /// <summary>
     /// بوابة اكتمال الصور المطلوبة لفاتورة بعينها: صورة رئيسية لكل منتج
-    /// (ويكفيها صف Model3D القديم) ورسم 2D وتصميم مصنع لكل قطعة أو
+    /// (ويكفيها صف Main الوسيط) ورسم 2D وتصميم مصنع لكل قطعة أو
     /// للمنتج بالكامل إن لا مكونات؛ المعرض والصورة النهائية اختياريان.
     /// تتحقق الخانة بصورة جاهزة أو معتمدة أو «غير منطبق» بسبب
     /// أو استثناء معتمد من مدير. تُستدعى خادميًا عند إنهاء المراجعة
@@ -1021,8 +1069,8 @@ WHERE TransactionId = @invoice AND Status = @from",
                 ctx.GalleryImages.Add(image);
                 continue;
             }
-            // صف قديم Model3D وصف Main حيّان معًا لا يحدثان إلا قبل ترحيل
-            // الأنواع؛ المعتمد للعرض هو Main إن وُجد، وإلا الأحدث.
+            // صف Model3D وصف Main الوسيط حيّان معًا لا يحدثان إلا قبل ترحيل
+            // الأنواع؛ المعتمد للعرض هو Model3D إن وُجد، وإلا الأحدث.
             var key = SlotKey(image.DetailId, image.ComponentId, image.NormalizedKind);
             if (!ctx.ActiveImages.TryGetValue(key, out var current)
                 || (current.Kind != image.NormalizedKind && image.Kind == image.NormalizedKind)
@@ -1117,14 +1165,14 @@ WHERE TransactionId = @invoice AND Status = @from",
 
     private static List<SlotDef> SlotDefs(OrderContext ctx, DetailRow detail)
     {
-        // تصنيف الكتالوج نفسه: صورة رئيسية مطلوبة للمنتج، ولكل قطعة رسم
+        // صورة 3D مطلوبة للمنتج، ولكل قطعة رسم
         // 2D وتصميم مصنع مطلوبان وصورة نهائية اختيارية. المعرض الإضافي
         // ليس خانة واحدة فلا يدخل هنا؛ صوره في GalleryImages.
         var defs = new List<SlotDef>
         {
             new() { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
                     ComponentName = detail.ProductName,
-                    Quantity = detail.Quantity, Kind = Main, Required = true }
+                    Quantity = detail.Quantity, Kind = Model3D, Required = true }
         };
         var components = ctx.ComponentsByProduct.GetValueOrDefault(detail.ProductId) ?? new List<ComponentRow>();
         if (components.Count == 0)
@@ -1256,8 +1304,8 @@ WHERE TransactionId = @invoice AND Status = @from",
             NextAction = nextAction,
             NextTab = nextTab,
             NextOwner = nextOwner,
-            MainReady = kindTotals.GetValueOrDefault(Main).Ready,
-            MainTotal = kindTotals.GetValueOrDefault(Main).Total,
+            Model3DReady = kindTotals.GetValueOrDefault(Model3D).Ready,
+            Model3DTotal = kindTotals.GetValueOrDefault(Model3D).Total,
             DrawingReady = kindTotals.GetValueOrDefault(Drawing).Ready,
             DrawingTotal = kindTotals.GetValueOrDefault(Drawing).Total,
             ManufacturingReady = kindTotals.GetValueOrDefault(Manufacturing).Ready,
@@ -1299,10 +1347,10 @@ WHERE TransactionId = @invoice AND Status = @from",
                 var primary = group.FirstOrDefault(p => p.HasBlob || !string.IsNullOrWhiteSpace(p.ImagePath));
                 if (primary == null)
                     continue;
-                result[$"p|{group.Key}|{Main}"] = new Proposal
+                result[$"p|{group.Key}|{Model3D}"] = new Proposal
                 {
                     Url = $"/api/product-image-by-id/{primary.ProductImagesId}",
-                    Label = "صورة الكتالوج الرئيسية للمنتج",
+                    Label = "صورة 3D مقترحة من الصورة الرئيسية للمنتج في الكتالوج",
                     SourceRefId = primary.ProductImagesId,
                     ProductImageId = primary.ProductImagesId
                 };
@@ -1355,7 +1403,7 @@ WHERE TransactionId = @invoice AND Status = @from",
             }).ToList());
     }
 
-    /// <summary>هل شُغّل سكربت الأنواع الجديد؟ بدونه لا تُكتب Main/Gallery/Final.</summary>
+    /// <summary>هل شُغّل سكربت الأنواع الجديد؟ بدونه لا تُكتب Gallery/Final؛ أما Model3D فمقبولة أصلًا.</summary>
     private static async Task<bool> KindsMigratedAsync(db24804Context db)
     {
         if (!await ImagesTableReadyAsync(db))
@@ -1364,7 +1412,7 @@ WHERE TransactionId = @invoice AND Status = @from",
 SELECT definition FROM sys.check_constraints
 WHERE name = N'CK_JobOrderImages_Kind'
   AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')");
-        return definition != null && definition.Contains("Main", StringComparison.OrdinalIgnoreCase)
+        return definition != null && definition.Contains("Gallery", StringComparison.OrdinalIgnoreCase)
             && definition.Contains("Final", StringComparison.OrdinalIgnoreCase);
     }
 
@@ -1438,17 +1486,17 @@ ORDER BY EventId DESC";
         ClaimsPrincipal user, bool managerOnly)
     {
         kind = NormalizeKind(kind);
-        if (kind is not (Main or Drawing or Manufacturing or Final))
+        if (kind is not (Model3D or Drawing or Manufacturing or Final))
             return new Gate { Error = "نوع الصورة غير معروف." };
-        if (kind == Main && componentId.HasValue)
-            return new Gate { Error = "الصورة الرئيسية للمنتج بالكامل لا لقطعة." };
+        if (kind == Model3D && componentId.HasValue)
+            return new Gate { Error = "صورة 3D للمنتج بالكامل لا لقطعة." };
         var actor = await ActorAsync(db, user);
         if (!actor.IsInternal)
             return new Gate { Error = "الدخول للمستخدمين الداخليين فقط." };
         if (!await ImagesTableReadyAsync(db))
             return new Gate { Error = $"شغّل سكربت {ScriptName} مرة واحدة." };
-        if (kind is Main or Final && !await KindsMigratedAsync(db))
-            return new Gate { Error = $"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل الصورة الرئيسية والصورة النهائية." };
+        if (kind == Final && !await KindsMigratedAsync(db))
+            return new Gate { Error = $"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل الصورة النهائية." };
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
             return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };
@@ -1470,7 +1518,7 @@ ORDER BY EventId DESC";
                 return new Gate
                 {
                     Error = IsProductKind(kind)
-                        ? "الصورة الرئيسية والمعرض لمهندس التصميم أو التنفيذ المسند أو الإدارة."
+                        ? "صورة 3D والمعرض لمهندس التصميم أو التنفيذ المسند أو الإدارة."
                         : "صور القطعة لمهندس التنفيذ المسند أو الإدارة."
                 };
         }
@@ -1489,7 +1537,7 @@ ORDER BY EventId DESC";
     private static async Task<int> NextVersionAsync(
         db24804Context db, int invoiceId, int detailId, int? componentId, string kind)
     {
-        var variants = kind == Main ? new[] { Main, Model3D } : new[] { kind };
+        var variants = kind == Model3D ? new[] { Model3D, Main } : new[] { kind };
         return await ScalarAsync<int>(db, @"
 SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
 WHERE TransactionId = @invoice AND DetailId = @detail
@@ -1505,7 +1553,7 @@ WHERE TransactionId = @invoice AND DetailId = @detail
         byte[]? content, string? note, string actor, string action, string? approvedBy = null)
     {
         await using var tx = await db.Database.BeginTransactionAsync();
-        // الحيّ السابق قد يكون صفًا قديمًا Model3D للرئيسية؛ يُستبدل كله
+        // الحيّ السابق قد يكون صفًا وسيطًا Main لصورة 3D؛ يُستبدل كله
         // حتى لا يبقى صفان حيّان للخانة نفسها بتصنيفين.
         var previousRows = ctx.AllActiveImages
             .Where(r => r.DetailId == def.DetailId && r.ComponentId == def.ComponentId
@@ -1746,7 +1794,8 @@ ORDER BY ComponentImageId";
 
     public static string KindText(string kind) => NormalizeKind(kind) switch
     {
-        Main => "الصورة الرئيسية",
+        Model3D => "صورة 3D",
+        Main => "صورة 3D",
         Gallery => "صورة معرض إضافية",
         Drawing => "رسم 2D",
         Manufacturing => "تصميم المصنع",
@@ -1934,8 +1983,8 @@ public sealed class EngineerTaskOrder
     public string NextAction { get; set; } = "";
     public string NextTab { get; set; } = "images";
     public string NextOwner { get; set; } = "";
-    public int MainReady { get; set; }
-    public int MainTotal { get; set; }
+    public int Model3DReady { get; set; }
+    public int Model3DTotal { get; set; }
     public int DrawingReady { get; set; }
     public int DrawingTotal { get; set; }
     public int ManufacturingReady { get; set; }
@@ -1970,7 +2019,7 @@ public sealed class EngineerTaskProduct
     public int ProductId { get; set; }
     public string ProductName { get; set; } = "";
     public decimal Quantity { get; set; }
-    public EngineerTaskSlot Main { get; set; } = new();
+    public EngineerTaskSlot Model3D { get; set; } = new();
     public List<EngineerTaskGalleryImage> Gallery { get; set; } = new();
     public List<EngineerTaskCatalogImage> CatalogGallery { get; set; } = new();
     public List<EngineerTaskComponent> Components { get; set; } = new();
@@ -1978,7 +2027,7 @@ public sealed class EngineerTaskProduct
     public int RequiredReady { get; set; }
     public int MissingCount => RequiredTotal - RequiredReady;
     public List<EngineerTaskSlot> AllSlots =>
-        new[] { Main }.Concat(Components.SelectMany(c => c.Slots)).ToList();
+        new[] { Model3D }.Concat(Components.SelectMany(c => c.Slots)).ToList();
 }
 
 public sealed class EngineerTaskComponent

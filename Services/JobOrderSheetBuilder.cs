@@ -352,12 +352,10 @@ public static class JobOrderSheetBuilder
                     new SheetMetaCell { Label = "تاريخ التسليم", Value = model.DeliveryDate ?? "" }
                 }
             };
-            // الصورة الرئيسية: صورة هذا البند الخاصة (Main، أو Model3D قبل
-            // تصنيف 2026-12-26) إن وُجدت جاهزة أو معتمدة، وإلا صورة
-            // المنتج الرئيسية من الكتالوج كما كانت.
+            // صورة 3D: صورة هذا البند الخاصة (Model3D، أو Main الوسيطة)
+            // إن وُجدت جاهزة أو معتمدة، وإلا صورة المنتج الرئيسية من الكتالوج.
             if (detailByProduct.TryGetValue(product.ProductId, out var heroDetailId)
-                && (jobImages.TryGetValue((heroDetailId, 0, "Main"), out var heroJobImageId)
-                    || jobImages.TryGetValue((heroDetailId, 0, "Model3D"), out heroJobImageId)))
+                && jobImages.TryGetValue((heroDetailId, 0, "Model3D"), out var heroJobImageId))
                 page.HeroUrl = "/api/job-order-images/" + heroJobImageId;
             else if (heroByProduct.TryGetValue(product.ProductId, out var heroId))
                 page.HeroUrl = SheetImages.ImageFor(SheetImageKind.Hero, heroId);
@@ -710,9 +708,8 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
     private static string NormalizeJobImageKind(string? kind)
     {
         var text = (kind ?? "").Trim();
-        // تصنيف الكتالوج (2026-12-26): Main هي الرئيسية، وModel3D القديمة
-        // تعنيها؛ المعرض الإضافي لا يُطبع في الورقة كما لم يكن يُطبع المرجع.
-        if (text.Equals("Main", StringComparison.OrdinalIgnoreCase)) return "Main";
+        // Main الوسيطة تعني صورة 3D؛ المعرض الإضافي لا يُطبع في الورقة.
+        if (text.Equals("Main", StringComparison.OrdinalIgnoreCase)) return "Model3D";
         if (text.Equals("Final", StringComparison.OrdinalIgnoreCase)) return "Final";
         if (text.Contains("3D", StringComparison.OrdinalIgnoreCase)
             || text.Contains("Model", StringComparison.OrdinalIgnoreCase)
