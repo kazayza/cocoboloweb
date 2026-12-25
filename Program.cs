@@ -246,6 +246,7 @@ builder.Services.AddScoped<IEmployeePenaltyService, EmployeePenaltyService>();
 builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<JobOrderEngineerService>();
 builder.Services.AddScoped<JobOrderReviewService>();
+builder.Services.AddScoped<JobOrderEngineerTaskService>();
 builder.Services.AddScoped<FactoryCostCatalog>();
 builder.Services.AddScoped<FactoryCostOrderExport>();
 builder.Services.AddSingleton<ShareTokenService>();
@@ -1028,6 +1029,29 @@ app.MapGet("/api/stage-images/{imageId:int}", async (
     var download = http.Request.Query.TryGetValue("download", out var flag)
                    && flag.ToString() == "1";
     http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    http.Response.Headers["Cache-Control"] = "private, no-store";
+    http.Response.Headers["Content-Disposition"] =
+        $"{(download ? "attachment" : "inline")}; filename*=UTF-8''{Uri.EscapeDataString(file.Value.FileName)}";
+    return Results.File(file.Value.Content, file.Value.MimeType);
+}).RequireAuthorization(AppAuthorization.InternalUserPolicy);
+
+// ============================================================
+// 🖼️ صورة جوب أوردر خاصة بفاتورة — مستخدم داخلي، والخدمة تفحص
+//    الإسناد أو الإدارة أو صلاحية العرض قبل تسليم المحتوى.
+// ============================================================
+app.MapGet("/api/job-order-images/{id:int}", async (
+    int id,
+    HttpContext http,
+    JobOrderEngineerTaskService engineerTasks) =>
+{
+    var file = await engineerTasks.GetImageAsync(id, http.User);
+    if (file == null)
+        return Results.NotFound();
+
+    var download = http.Request.Query.TryGetValue("download", out var flag)
+                   && flag.ToString() == "1";
+    http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    http.Response.Headers["Content-Security-Policy"] = "sandbox";
     http.Response.Headers["Cache-Control"] = "private, no-store";
     http.Response.Headers["Content-Disposition"] =
         $"{(download ? "attachment" : "inline")}; filename*=UTF-8''{Uri.EscapeDataString(file.Value.FileName)}";

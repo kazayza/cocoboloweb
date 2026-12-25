@@ -97,7 +97,7 @@ public static class JobOrderSheetBuilder
 
         var rows = await db.TransactionDetails.AsNoTracking()
             .Where(d => d.TransactionId == invoiceId)
-            .Select(d => new { d.ProductId, d.Quantity, d.DeliveryDate, d.DeliveryDateIsCustom, d.SelectedAlternativeId })
+            .Select(d => new { d.DetailId, d.ProductId, d.Quantity, d.DeliveryDate, d.DeliveryDateIsCustom, d.SelectedAlternativeId })
             .ToListAsync();
         var invoiceProductIds = rows.Select(r => r.ProductId).ToHashSet();
         if (ids.Any(id => !invoiceProductIds.Contains(id))) return model;
@@ -263,6 +263,15 @@ public static class JobOrderSheetBuilder
 
         var partImages = await LoadComponentImagesAsync(db, components.Select(c => c.ComponentId).ToList());
 
+        // صور الجوب أوردر لهذه الفاتورة: أحدث صورة جاهزة أو معتمدة لكل خانة
+        // (بند الفاتورة + المكون + النوع) تتقدم على صورة الكتالوج، والكتالوج
+        // يبقى البديل عند غيابها. بلا جدول صور بعد: لا شيء يتغير.
+        var jobImages = await LoadJobOrderImagesAsync(db, invoiceId);
+        var detailByProduct = new Dictionary<int, int>();
+        foreach (var row in rows)
+            if (ids.Contains(row.ProductId) && !detailByProduct.ContainsKey(row.ProductId))
+                detailByProduct[row.ProductId] = row.DetailId;
+
         // ---- names: design/execution seats + the invoice's sales employee ----
         var names = await JobOrderSheetNameSource.ReadAsync(db, partyId);
         model.DesignName = names.Design;
@@ -343,7 +352,12 @@ public static class JobOrderSheetBuilder
                     new SheetMetaCell { Label = "تاريخ التسليم", Value = model.DeliveryDate ?? "" }
                 }
             };
-            if (heroByProduct.TryGetValue(product.ProductId, out var heroId))
+            // الصورة الرئيسية: نموذج 3D الخاص بهذا البند إن وُجد جاهزًا أو
+            // معتمدًا، وإلا صورة المنتج من الكتالوج كما كانت.
+            if (detailByProduct.TryGetValue(product.ProductId, out var heroDetailId)
+                && jobImages.TryGetValue((heroDetailId, 0, "Model3D"), out var heroJobImageId))
+                page.HeroUrl = "/api/job-order-images/" + heroJobImageId;
+            else if (heroByProduct.TryGetValue(product.ProductId, out var heroId))
                 page.HeroUrl = SheetImages.ImageFor(SheetImageKind.Hero, heroId);
 
             if (pieces.Count == 0)
@@ -415,6 +429,19 @@ public static class JobOrderSheetBuilder
                 {
                     new() { ComponentId = 0, ProductId = product.ProductId, Name = product.Name, Quantity = (int)quantity }
                 };
+                var detailId = detailByProduct.TryGetValue(product.ProductId, out var did) ? did : 0;
+                // صورة على مستوى المنتج نفسه (بلا مكون) تسبق صور المكونات.
+                if (pieces.Count > 0 && detailId > 0
+                    && jobImages.TryGetValue((detailId, 0, kind.Item1), out var productJobImageId))
+                {
+                    sections.Add(new SheetDrawingSection
+                    {
+                        No = 0, Name = product.Name,
+                        Qty = FormatQty(quantity) + " قطعة",
+                        Size = ownFacts.Size, Variables = ownFacts.Variables,
+                        ImageUrl = "/api/job-order-images/" + productJobImageId
+                    });
+                }
                 for (var i = 0; i < source.Count; i++)
                 {
                     var piece = source[i];
@@ -423,7 +450,20 @@ public static class JobOrderSheetBuilder
                     var shots = piece.ComponentId > 0 && partImages.TryGetValue(piece.ComponentId, out var list)
                         ? list.Where(x => string.Equals(x.Kind, kind.Item1, StringComparison.OrdinalIgnoreCase)).ToList()
                         : new List<(string Url, string Kind)>();
-                    if (shots.Count == 0)
+                    // صورة الجوب أوردر لهذا المكون في هذا البند تحل محل صور
+                    // الكتالوج لهذا النوع؛ وغيابها يبقي الكتالوج كما هو.
+                    if (detailId > 0
+                        && jobImages.TryGetValue((detailId, piece.ComponentId, kind.Item1), out var jobImageId))
+                    {
+                        sections.Add(new SheetDrawingSection
+                        {
+                            No = i + 1, Name = PieceLabel(piece),
+                            Qty = FormatQty(piece.Quantity) + " قطعة",
+                            Size = facts.Size, Variables = facts.Variables,
+                            ImageUrl = "/api/job-order-images/" + jobImageId
+                        });
+                    }
+                    else if (shots.Count == 0)
                     {
                         sections.Add(new SheetDrawingSection
                         {
@@ -574,6 +614,107 @@ public static class JobOrderSheetBuilder
     {
         var text = (value ?? "").Trim();
         return text.StartsWith("بدون", StringComparison.Ordinal) && text.Length > 4;
+    }
+
+    /// <summary>
+    /// أحدث صورة جوب أوردر جاهزة أو معتمدة لكل خانة في هذه الفاتورة، بمفتاح
+    /// (بند الفاتورة، المكون أو صفر للمنتج نفسه، النوع). الجدول لا يقرأه نموذج
+    /// EF، فيُكتشف اسمه وأعمدته من المخطط نفسه؛ وغيابه أو أي خطأ يعني بلا
+    /// تجاوز، فتبقى صور الكتالوج وحدها كما كانت قبل هذه الميزة.
+    /// </summary>
+    private static async Task<Dictionary<(int DetailId, int ComponentId, string Kind), int>>
+        LoadJobOrderImagesAsync(db24804Context db, int invoiceId)
+    {
+        var result = new Dictionary<(int, int, string), int>();
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != System.Data.ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                string? table = null;
+                await using (var find = conn.CreateCommand())
+                {
+                    find.CommandText = @"
+SELECT TOP 1 TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME LIKE N'%JobOrder%Image%'
+ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME";
+                    table = await find.ExecuteScalarAsync() as string;
+                }
+                if (string.IsNullOrWhiteSpace(table)) return result;
+
+                var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                await using (var cols = conn.CreateCommand())
+                {
+                    cols.CommandText =
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME = @table";
+                    var param = cols.CreateParameter();
+                    param.ParameterName = "@table";
+                    param.Value = table;
+                    cols.Parameters.Add(param);
+                    await using var reader = await cols.ExecuteReaderAsync();
+                    while (await reader.ReadAsync())
+                        if (!reader.IsDBNull(0)) columns.Add(reader.GetString(0));
+                }
+
+                string? Pick(params string[] names) =>
+                    names.FirstOrDefault(n => columns.Contains(n));
+                string Q(string name) => "[" + name.Replace("]", "]]") + "]";
+
+                var idCol = Pick("JobOrderImageId", "ImageId", "Id");
+                var invoiceCol = Pick("TransactionId", "InvoiceId");
+                var kindCol = Pick("ImageKind", "Kind");
+                var statusCol = Pick("Status", "ImageStatus");
+                if (idCol == null || invoiceCol == null || kindCol == null || statusCol == null)
+                    return result;
+                var detailCol = Pick("DetailId", "TransactionDetailId");
+                var componentCol = Pick("ComponentId");
+                var versionCol = Pick("VersionNo", "Version");
+
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    $"SELECT {Q(idCol)}, " +
+                    (detailCol == null ? "0" : Q(detailCol)) + ", " +
+                    (componentCol == null ? "0" : Q(componentCol)) + ", " +
+                    $"{Q(kindCol)} FROM [dbo].{Q(table)} " +
+                    $"WHERE {Q(invoiceCol)} = @invoice AND {Q(statusCol)} IN (N'Ready', N'Approved') " +
+                    "ORDER BY " + (versionCol == null ? "" : Q(versionCol) + " DESC, ") + Q(idCol) + " DESC";
+                var invoiceParam = cmd.CreateParameter();
+                invoiceParam.ParameterName = "@invoice";
+                invoiceParam.Value = invoiceId;
+                cmd.Parameters.Add(invoiceParam);
+
+                await using var rowsReader = await cmd.ExecuteReaderAsync();
+                while (await rowsReader.ReadAsync())
+                {
+                    if (rowsReader.IsDBNull(0) || rowsReader.IsDBNull(3)) continue;
+                    var imageId = Convert.ToInt32(rowsReader.GetValue(0));
+                    var detailId = rowsReader.IsDBNull(1) ? 0 : Convert.ToInt32(rowsReader.GetValue(1));
+                    var componentId = rowsReader.IsDBNull(2) ? 0 : Convert.ToInt32(rowsReader.GetValue(2));
+                    var kind = NormalizeJobImageKind(rowsReader.GetValue(3)?.ToString());
+                    if (imageId <= 0 || kind.Length == 0) continue;
+                    // الأحدث أولًا بترتيب الاستعلام، فأول صورة للخانة هي المعتمدة للعرض.
+                    result.TryAdd((detailId, componentId, kind), imageId);
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
+        return result;
+    }
+
+    private static string NormalizeJobImageKind(string? kind)
+    {
+        var text = (kind ?? "").Trim();
+        if (text.Contains("3D", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Model", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Render", StringComparison.OrdinalIgnoreCase)) return "Model3D";
+        if (text.Contains("Manufactur", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("Factory", StringComparison.OrdinalIgnoreCase)) return "Manufacturing";
+        if (text.Contains("Draw", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("2D", StringComparison.OrdinalIgnoreCase)) return "Drawing";
+        return "";
     }
 
     /// <summary>Piece photos live in a legacy table the model does not map; read them when it exists.</summary>

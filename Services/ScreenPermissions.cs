@@ -19,6 +19,15 @@ public static class ScreenPermissions
     /// <summary>مركز تقارير المصنع — التقارير التشغيلية فقط؛ الربحية والتكلفة والجزاءات وأسعار الخامات لأصحابها.</summary>
     public const string FactoryReportsView = "frm_FactoryReports:View";
 
+    /// <summary>
+    /// مهام مهندسي الجوب أوردر وصوره (2026-12-25): العرض وحده يفتح كل
+    /// الأوامر قراءة فقط، والتعديل وحده لا يتجاوز إسناد المهندس؛ التعديل
+    /// الفعلي للمسند أو مدير المصنع أو مدير الإنتاج أو الأدمن خادميًا.
+    /// لا أسعار في الشاشة بأي صلاحية.
+    /// </summary>
+    public const string EngineerTasksView = "frm_EngineerTasks:View";
+    public const string EngineerTasksEdit = "frm_EngineerTasks:Edit";
+
     public static bool Has(ClaimsPrincipal? user, string claim)
         => user?.Identity?.IsAuthenticated == true && user.HasClaim("Permission", claim);
 }

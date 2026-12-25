@@ -1,0 +1,1556 @@
+using System.Data;
+using System.Data.Common;
+using System.Security.Claims;
+using COCOBOLOERPNEW.DTOs;
+using COCOBOLOERPNEW.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+
+namespace COCOBOLOERPNEW.Services;
+
+/// <summary>
+/// مهام مهندسي الجوب أوردر وصوره الخاصة بكل فاتورة (قرار المالك 2026-12-25):
+/// مهندس التنفيذ ومهندس التصميم يعملان على أوامرهما المسندة فقط (مقعدا
+/// العميل في JobOrderEngineers)، ومدير المصنع ومدير الإنتاج والأدمن على
+/// الكل، والمبيعات لا تعدّل. صلاحية frm_EngineerTasks:View وحدها عرضٌ
+/// للكل دون تعديل، و:Edit وحدها لا تتجاوز الإسناد. لا أسعار في أي مخرج.
+///
+/// الصور لكل بند فاتورة: موديل ثلاثي ومرجع للمنتج بالكامل، ورسم وتصنيع
+/// لكل قطعة (أو للمنتج بالكامل إن لم تكن له مكونات). المرجع اختياري
+/// والباقي مطلوب: اكتماله بوابة إنهاء مراجعة مهندس التنفيذ واعتماد أمر
+/// التنفيذ. كل خانة بنسخ: الجديد يحل محل الحيّ (Superseded) دون حذف،
+/// وموافقة العميل تجمّد الجاهز معتمدًا وطلب تعديله يفك التجميد.
+/// مقترح الكتالوج يُتبنّى نسخًا إلى خانة الفاتورة دون أي تغيير في الكتالوج.
+/// </summary>
+public class JobOrderEngineerTaskService
+{
+    public const string Drawing = "Drawing";
+    public const string Model3D = "Model3D";
+    public const string Manufacturing = "Manufacturing";
+    public const string Reference = "Reference";
+
+    public const string StatusMissing = "Missing";
+    public const string StatusReady = "Ready";
+    public const string StatusApproved = "Approved";
+    public const string StatusNotApplicable = "NotApplicable";
+    public const string StatusExceptionApproved = "ExceptionApproved";
+    public const string StatusSuperseded = "Superseded";
+
+    public const string SourceUpload = "Upload";
+    public const string SourceCatalogProduct = "CatalogProduct";
+    public const string SourceCatalogComponent = "CatalogComponent";
+    public const string SourceNotApplicable = "NotApplicable";
+    public const string SourceException = "Exception";
+
+    private const long MaxUploadBytes = 20L * 1024 * 1024;
+    private const string ScriptName = "Database/JobOrderEngineerTasks20261225.sql";
+
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
+    private readonly IWebHostEnvironment _env;
+
+    public JobOrderEngineerTaskService(IDbContextFactory<db24804Context> dbFactory, IWebHostEnvironment env)
+    {
+        _dbFactory = dbFactory;
+        _env = env;
+    }
+
+    // ---------------------------------------------------------------- list
+
+    public async Task<EngineerTaskList> GetTasksAsync(ClaimsPrincipal user)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        var result = new EngineerTaskList
+        {
+            ActorLabel = actor.Label,
+            IsManager = actor.IsManager
+        };
+        if (!actor.IsInternal)
+        {
+            result.Message = "الدخول للمستخدمين الداخليين فقط.";
+            return result;
+        }
+        if (!await ImagesTableReadyAsync(db))
+        {
+            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مهام المهندسين وصور الجوب أوردر.";
+            return result;
+        }
+        if (!actor.IsManager && !actor.HasView && !actor.IsExecutionRole && !actor.IsDesignRole)
+        {
+            result.Message = "هذه الشاشة لمهندس التنفيذ ومهندس التصميم ومدير المصنع ومدير الإنتاج والأدمن، أو لمن له صلاحية عرضها.";
+            return result;
+        }
+
+        var invoices = await ScopedInvoicesAsync(db, actor);
+        var contexts = await LoadContextsAsync(db, invoices);
+        result.Ready = true;
+        result.Orders = contexts
+            .Select(c => ToOrder(c))
+            .OrderBy(o => o.Closed)
+            .ThenByDescending(o => o.MissingCount)
+            .ThenByDescending(o => o.OpenInquiries)
+            .ThenBy(o => o.DueDate ?? DateTime.MaxValue)
+            .ThenByDescending(o => o.InvoiceId)
+            .ToList();
+        return result;
+    }
+
+    // -------------------------------------------------------------- detail
+
+    public async Task<EngineerTaskDetail> GetDetailAsync(int invoiceId, ClaimsPrincipal user)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        var result = new EngineerTaskDetail { IsManager = actor.IsManager };
+        if (!actor.IsInternal)
+        {
+            result.Message = "الدخول للمستخدمين الداخليين فقط.";
+            return result;
+        }
+        if (!await ImagesTableReadyAsync(db))
+        {
+            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مهام المهندسين وصور الجوب أوردر.";
+            return result;
+        }
+        var invoice = await LoadInvoiceAsync(db, invoiceId);
+        if (invoice == null)
+        {
+            result.Message = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود.";
+            return result;
+        }
+        var contexts = await LoadContextsAsync(db, new List<InvoiceRow> { invoice });
+        var ctx = contexts[0];
+        var access = AccessFor(actor, ctx);
+        if (!access.CanView)
+        {
+            result.Message = "هذا الأمر ليس مسندًا إليك.";
+            return result;
+        }
+
+        var proposals = await LoadProposalsAsync(db, ctx);
+        result.Ready = true;
+        result.Order = ToOrder(ctx);
+        result.IsExecution = access.IsExecution;
+        result.IsDesign = access.IsDesign;
+        result.CanEditImages = !ctx.Closed && access.CanEditExecutionKinds;
+        result.CanEditDesignImages = !ctx.Closed && access.CanEditDesignKinds;
+        result.CanApproveImages = !ctx.Closed && actor.IsManager;
+        result.CanApproveException = !ctx.Closed && actor.IsManager;
+        result.ExecutionOrderId = ctx.ExecutionOrderId;
+        result.PlanId = ctx.PlanId;
+        result.Products = ctx.Details.Select(detail => new EngineerTaskProduct
+        {
+            DetailId = detail.DetailId,
+            ProductId = detail.ProductId,
+            ProductName = detail.ProductName,
+            Quantity = detail.Quantity,
+            Slots = SlotDefs(ctx, detail).Select(def =>
+            {
+                var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+                var proposal = proposals.GetValueOrDefault(ProposalKey(def));
+                var canEditKind = def.Kind is Model3D or Reference
+                    ? access.CanEditDesignKinds
+                    : access.CanEditExecutionKinds;
+                return new EngineerTaskSlot
+                {
+                    DetailId = def.DetailId,
+                    ProductId = def.ProductId,
+                    ComponentId = def.ComponentId,
+                    ComponentName = def.ComponentName,
+                    Quantity = def.Quantity,
+                    ImageKind = def.Kind,
+                    KindText = KindText(def.Kind),
+                    Required = def.Required,
+                    Status = image?.Status ?? StatusMissing,
+                    StatusText = StatusText(image?.Status),
+                    ImageId = image?.Id,
+                    VersionNo = image?.VersionNo ?? 0,
+                    Source = image?.Source ?? "",
+                    UploadedBy = image?.UploadedBy ?? "",
+                    UploadedAt = image?.UploadedAt,
+                    Note = image?.Note ?? "",
+                    ProposalUrl = proposal?.Url,
+                    ProposalLabel = proposal?.Label ?? "",
+                    CanAdopt = !ctx.Closed && canEditKind && proposal != null
+                };
+            }).ToList()
+        }).ToList();
+        return result;
+    }
+
+    // ------------------------------------------------------------ mutations
+
+    public async Task<(bool Ok, string Message)> UploadAsync(
+        int invoiceId, int detailId, int? componentId, string kind,
+        string fileName, string mimeType, byte[] content, ClaimsPrincipal user)
+    {
+        if (content == null || content.Length == 0)
+            return (false, "اختر ملف الصورة أولًا.");
+        if (content.Length > MaxUploadBytes)
+            return (false, "حجم الملف أكبر من 20 ميجابايت.");
+        var mime = NormalizeMime(mimeType, fileName);
+        if (mime == null)
+            return (false, "نوع الملف غير مسموح. الصور وملفات PDF فقط.");
+        var name = SafeFileName(fileName);
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await MutationGateAsync(db, invoiceId, detailId, componentId, kind, user, managerOnly: false);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        var ctx = gate.Context!;
+        var def = gate.Def!;
+        await ReplaceSlotAsync(db, ctx, def, StatusReady, SourceUpload,
+            sourceRefId: null, sourcePath: null, fileName: name, mimeType: mime,
+            content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
+        return (true, $"تم حفظ {KindText(kind)} (نسخة {gate.NextVersion}).");
+    }
+
+    public async Task<(bool Ok, string Message)> AdoptProposalAsync(
+        int invoiceId, int detailId, int? componentId, string kind, ClaimsPrincipal user)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await MutationGateAsync(db, invoiceId, detailId, componentId, kind, user, managerOnly: false);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        var ctx = gate.Context!;
+        var def = gate.Def!;
+        var proposals = await LoadProposalsAsync(db, ctx);
+        if (!proposals.TryGetValue(ProposalKey(def), out var proposal))
+            return (false, "لا يوجد مقترح من الكتالوج لهذه الخانة.");
+
+        byte[]? content = null;
+        string? sourcePath = null;
+        string? fileName = null;
+        string? mime = null;
+        if (proposal.ProductImageId is int productImageId)
+        {
+            var row = await db.ProductImages.AsNoTracking()
+                .Where(p => p.ProductImagesId == productImageId)
+                .Select(p => new { p.ImagePath, p.ImageProduct })
+                .FirstOrDefaultAsync();
+            if (row == null)
+                return (false, "صورة الكتالوج المقترحة لم تعد موجودة.");
+            if (row.ImageProduct is { Length: > 0 })
+            {
+                content = row.ImageProduct;
+                mime = DetectMime(content) ?? "image/jpeg";
+                fileName = $"catalog-product-{def.ProductId}{ExtensionForMime(mime)}";
+            }
+            else if (!string.IsNullOrWhiteSpace(row.ImagePath))
+            {
+                sourcePath = NormalizeStoredPath(row.ImagePath);
+                fileName = SafeFileName(Path.GetFileName(sourcePath));
+                mime = MimeFromExtension(sourcePath);
+            }
+            else
+            {
+                return (false, "صورة الكتالوج المقترحة بلا ملف.");
+            }
+        }
+        else
+        {
+            sourcePath = proposal.StoredPath;
+            if (string.IsNullOrWhiteSpace(sourcePath))
+                return (false, "صورة الكتالوج المقترحة بلا ملف.");
+            fileName = SafeFileName(Path.GetFileName(sourcePath));
+            mime = MimeFromExtension(sourcePath);
+        }
+
+        await ReplaceSlotAsync(db, ctx, def, StatusReady,
+            def.ComponentId.HasValue ? SourceCatalogComponent : SourceCatalogProduct,
+            sourceRefId: proposal.SourceRefId, sourcePath: sourcePath,
+            fileName: fileName, mimeType: mime, content: content,
+            note: proposal.Label, actor: gate.Actor!.Username, action: "Adopt");
+        return (true, $"تم تبنّي مقترح الكتالوج لـ{KindText(kind)} دون تغيير الكتالوج.");
+    }
+
+    public async Task<(bool Ok, string Message)> MarkNotApplicableAsync(
+        int invoiceId, int detailId, int? componentId, string kind, string reason, ClaimsPrincipal user)
+    {
+        var text = (reason ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(text))
+            return (false, "اكتب سبب عدم الانطباق.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await MutationGateAsync(db, invoiceId, detailId, componentId, kind, user, managerOnly: false);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        await ReplaceSlotAsync(db, gate.Context!, gate.Def!, StatusNotApplicable, SourceNotApplicable,
+            sourceRefId: null, sourcePath: null, fileName: null, mimeType: null,
+            content: null, note: Truncate(text, 1000), actor: gate.Actor!.Username, action: "NotApplicable");
+        return (true, $"سُجّل {KindText(kind)} غير منطبق بالسبب المكتوب.");
+    }
+
+    public async Task<(bool Ok, string Message)> ApproveExceptionAsync(
+        int invoiceId, int detailId, int? componentId, string kind, string reason, ClaimsPrincipal user)
+    {
+        var text = (reason ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(text))
+            return (false, "اكتب سبب الاستثناء.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await MutationGateAsync(db, invoiceId, detailId, componentId, kind, user, managerOnly: true);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        await ReplaceSlotAsync(db, gate.Context!, gate.Def!, StatusExceptionApproved, SourceException,
+            sourceRefId: null, sourcePath: null, fileName: null, mimeType: null,
+            content: null, note: Truncate(text, 1000), actor: gate.Actor!.Username, action: "Exception",
+            approvedBy: gate.Actor.Username);
+        return (true, $"اعتُمد استثناء {KindText(kind)} بالسبب المكتوب.");
+    }
+
+    public async Task<(bool Ok, string Message)> ApproveSlotAsync(int imageId, ClaimsPrincipal user)
+    {
+        if (imageId <= 0)
+            return (false, "الصورة غير محددة.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal || !actor.IsManager)
+            return (false, "اعتماد الصورة لمدير المصنع أو مدير الإنتاج أو الأدمن.");
+        if (!await ImagesTableReadyAsync(db))
+            return (false, $"شغّل سكربت {ScriptName} مرة واحدة.");
+        var row = await ReadImageRowAsync(db, imageId);
+        if (row == null)
+            return (false, "الصورة غير موجودة.");
+        if (row.Status == StatusSuperseded)
+            return (false, "هذه نسخة قديمة حلّت محلها نسخة أحدث.");
+        if (row.Status == StatusApproved)
+            return (true, "الصورة معتمدة بالفعل.");
+        if (row.Status != StatusReady)
+            return (false, "لا اعتماد إلا لصورة جاهزة.");
+        var invoice = await LoadInvoiceAsync(db, row.TransactionId);
+        if (invoice == null)
+            return (false, "فاتورة الصورة غير موجودة.");
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        if (ctx.Closed)
+            return (false, "العميل وافق والصور مجمّدة معتمدة.");
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var changed = await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @approved, ApprovedBy = @by, ApprovedAt = GETDATE()
+WHERE JobOrderImageId = @id AND Status = @ready",
+            ("@approved", StatusApproved), ("@by", actor.Username),
+            ("@id", imageId), ("@ready", StatusReady));
+        if (changed != 1)
+        {
+            await tx.RollbackAsync();
+            return (false, "تغيّرت حالة الصورة. حدّث الشاشة وحاول مرة أخرى.");
+        }
+        await InsertEventAsync(db, imageId, ctx, row.DetailId, row.ComponentId, row.Kind,
+            "Approve", StatusReady, StatusApproved, null, actor.Username);
+        await tx.CommitAsync();
+        return (true, "اعتُمدت الصورة.");
+    }
+
+    // ---------------------------------------------------------------- image
+
+    public async Task<(byte[] Content, string MimeType, string FileName)?> GetImageAsync(int imageId, ClaimsPrincipal user)
+    {
+        if (imageId <= 0)
+            return null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal || !await ImagesTableReadyAsync(db))
+            return null;
+        var row = await ReadImageRowAsync(db, imageId, withContent: true);
+        if (row == null)
+            return null;
+        var invoice = await LoadInvoiceAsync(db, row.TransactionId);
+        if (invoice == null)
+            return null;
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        if (!AccessFor(actor, ctx).CanView)
+            return null;
+
+        var fileName = SafeFileName(row.FileName ?? $"job-order-image-{imageId}");
+        if (row.Content is { Length: > 0 })
+            return (row.Content, row.MimeType ?? DetectMime(row.Content) ?? "application/octet-stream", fileName);
+        var fullPath = ResolveWebRootPath(row.SourcePath);
+        if (fullPath == null || !File.Exists(fullPath))
+            return null;
+        var bytes = await File.ReadAllBytesAsync(fullPath);
+        return (bytes, row.MimeType ?? MimeFromExtension(fullPath) ?? DetectMime(bytes) ?? "application/octet-stream", fileName);
+    }
+
+    // ------------------------------------------------------------ gate (static)
+
+    /// <summary>
+    /// بوابة اكتمال الصور المطلوبة لفاتورة بعينها: رسم وتصنيع لكل قطعة
+    /// (أو للمنتج بالكامل إن لا مكونات) وموديل ثلاثي لكل بند؛ المرجع
+    /// اختياري. تتحقق الخانة بصورة جاهزة أو معتمدة أو «غير منطبق» بسبب
+    /// أو استثناء معتمد من مدير. تُستدعى خادميًا عند إنهاء المراجعة
+    /// وعند اعتماد أمر التنفيذ، فلا يكفي إخفاء زر في الشاشة.
+    /// </summary>
+    public static async Task<(bool Ok, string Message)> ValidateImagesAsync(db24804Context db, int partyId, int invoiceId)
+    {
+        if (partyId <= 0 || invoiceId <= 0)
+            return (false, "لا يمكن الإنهاء. الفاتورة أو العميل غير محدد.");
+        if (!await ImagesTableReadyAsync(db))
+            return (false, $"لا يمكن الإنهاء قبل تفعيل صور الجوب أوردر. شغّل سكربت {ScriptName} مرة واحدة.");
+        var invoice = await LoadInvoiceAsync(db, invoiceId);
+        if (invoice == null || invoice.PartyId != partyId)
+            return (false, "لا يمكن الإنهاء. الفاتورة ليست فاتورة بيع قائمة لهذا العميل.");
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        var missing = MissingRequired(ctx);
+        if (missing.Count == 0)
+            return (true, "");
+        var shown = string.Join("، ", missing.Take(6).Select(m =>
+            m.ComponentName.Length > 0
+                ? $"{KindText(m.Kind)} قطعة «{m.ComponentName}» في «{m.ProductName}»"
+                : $"{KindText(m.Kind)} «{m.ProductName}»"));
+        var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
+        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مهام المهندسين أو سجّل عدم الانطباق بسبب أو استثناءً معتمدًا من مدير.");
+    }
+
+    /// <summary>تجميد/فك تجميد صور فاتورة عند موافقة العميل أو طلب تعديله؛ لا شيء إن لم يوجد الجدول بعد.</summary>
+    internal static async Task SetFrozenAsync(db24804Context db, int partyId, int invoiceId, bool frozen, string actor)
+    {
+        if (!await ImagesTableReadyAsync(db))
+            return;
+        var from = frozen ? StatusReady : StatusApproved;
+        var to = frozen ? StatusApproved : StatusReady;
+        var action = frozen ? "Freeze" : "Unfreeze";
+        await ExecAsync(db, @"
+INSERT INTO dbo.JobOrderImageEvents
+    (JobOrderImageId, PartyId, TransactionId, DetailId, ComponentId, ImageKind, Action, FromStatus, ToStatus, CreatedBy)
+SELECT JobOrderImageId, PartyId, TransactionId, DetailId, ComponentId, ImageKind, @action, @from, @to, @by
+FROM dbo.JobOrderImages
+WHERE TransactionId = @invoice AND Status = @from",
+            ("@action", action), ("@from", from), ("@to", to),
+            ("@by", string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim()),
+            ("@invoice", invoiceId));
+        if (frozen)
+        {
+            await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @to, ApprovedBy = COALESCE(ApprovedBy, @by), ApprovedAt = COALESCE(ApprovedAt, GETDATE())
+WHERE TransactionId = @invoice AND Status = @from",
+                ("@to", to), ("@by", string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim()),
+                ("@invoice", invoiceId), ("@from", from));
+        }
+        else
+        {
+            await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @to
+WHERE TransactionId = @invoice AND Status = @from",
+                ("@to", to), ("@invoice", invoiceId), ("@from", from));
+        }
+    }
+
+    // ------------------------------------------------------------- actor/access
+
+    private sealed class Actor
+    {
+        public bool IsInternal { get; init; }
+        public string Username { get; init; } = "";
+        public int? EmployeeId { get; init; }
+        public string Role { get; init; } = "";
+        public bool IsAdmin { get; init; }
+        public bool IsManager { get; init; }
+        public bool IsExecutionRole { get; init; }
+        public bool IsDesignRole { get; init; }
+        public bool HasView { get; init; }
+        public bool HasEdit { get; init; }
+        public string Label { get; init; } = "";
+    }
+
+    private sealed class Access
+    {
+        public bool IsExecution { get; init; }
+        public bool IsDesign { get; init; }
+        public bool CanView { get; init; }
+        public bool CanEditExecutionKinds { get; init; }
+        public bool CanEditDesignKinds { get; init; }
+    }
+
+    private static async Task<Actor> ActorAsync(db24804Context db, ClaimsPrincipal? user)
+    {
+        var username = user?.Identity?.Name?.Trim() ?? "";
+        var isInternal = AppAuthorization.IsInternalUser(user) && username.Length > 0;
+        string? role = null;
+        int? employeeId = null;
+        var fullName = "";
+        if (isInternal)
+        {
+            var row = await db.Users.AsNoTracking()
+                .Where(u => u.Username == username && u.IsActive != false)
+                .Select(u => new { u.Role, u.EmployeeId, u.FullName })
+                .FirstOrDefaultAsync();
+            if (row == null)
+                isInternal = false;
+            else
+            {
+                role = row.Role;
+                employeeId = row.EmployeeId;
+                fullName = row.FullName ?? "";
+            }
+        }
+        var normalized = (role ?? "").Replace(" ", "");
+        bool Is(string wanted) => normalized.Equals(wanted.Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+        var isAdmin = Is(SystemRoles.Admin);
+        var isManager = isAdmin || Is(SystemRoles.FactoryManager) || Is(SystemRoles.ProductionManager);
+        var roleLabel = isAdmin ? "أدمن"
+            : Is(SystemRoles.FactoryManager) ? "مدير المصنع"
+            : Is(SystemRoles.ProductionManager) ? "مدير الإنتاج"
+            : Is(SystemRoles.ExecutionEngineer) ? "مهندس تنفيذ"
+            : Is(SystemRoles.DesignEngineer) ? "مهندس تصميم"
+            : "عرض فقط";
+        return new Actor
+        {
+            IsInternal = isInternal,
+            Username = username,
+            EmployeeId = employeeId,
+            Role = role ?? "",
+            IsAdmin = isAdmin,
+            IsManager = isManager,
+            IsExecutionRole = Is(SystemRoles.ExecutionEngineer),
+            IsDesignRole = Is(SystemRoles.DesignEngineer),
+            HasView = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksView),
+            HasEdit = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksEdit),
+            Label = fullName.Length > 0 ? $"{roleLabel} — {fullName}" : roleLabel
+        };
+    }
+
+    private static Access AccessFor(Actor actor, OrderContext ctx)
+    {
+        var isExecution = actor.IsExecutionRole && actor.EmployeeId.HasValue
+            && actor.EmployeeId == ctx.ExecutionEmployeeId;
+        var isDesign = actor.IsDesignRole && actor.EmployeeId.HasValue
+            && actor.EmployeeId == ctx.DesignEmployeeId;
+        return new Access
+        {
+            IsExecution = isExecution,
+            IsDesign = isDesign,
+            CanView = actor.IsManager || actor.HasView || isExecution || isDesign,
+            // التعديل بالإسناد أو الإدارة فقط: صلاحية :Edit وحدها لا تتجاوز
+            // الإسناد، والمبيعات لا تعدّل ولو حملت صلاحية العرض.
+            CanEditExecutionKinds = actor.IsManager || isExecution,
+            CanEditDesignKinds = actor.IsManager || isExecution || isDesign
+        };
+    }
+
+    // ------------------------------------------------------------- loading
+
+    private sealed class InvoiceRow
+    {
+        public int InvoiceId { get; init; }
+        public int PartyId { get; init; }
+        public string PartyName { get; init; } = "";
+        public string InvoiceNumber { get; init; } = "";
+        public DateTime? DueDate { get; init; }
+    }
+
+    private sealed class DetailRow
+    {
+        public int DetailId { get; init; }
+        public int InvoiceId { get; init; }
+        public int ProductId { get; init; }
+        public string ProductName { get; init; } = "";
+        public decimal Quantity { get; init; }
+    }
+
+    private sealed class ComponentRow
+    {
+        public int ComponentId { get; init; }
+        public int ProductId { get; init; }
+        public string ComponentName { get; init; } = "";
+        public int Quantity { get; init; }
+    }
+
+    private sealed class ImageRow
+    {
+        public int Id { get; init; }
+        public int TransactionId { get; init; }
+        public int DetailId { get; init; }
+        public int? ComponentId { get; init; }
+        public string Kind { get; init; } = "";
+        public string Status { get; init; } = "";
+        public int VersionNo { get; init; }
+        public string Source { get; init; } = "";
+        public string? SourcePath { get; init; }
+        public string? FileName { get; init; }
+        public string? MimeType { get; init; }
+        public string? Note { get; init; }
+        public string UploadedBy { get; init; } = "";
+        public DateTime? UploadedAt { get; init; }
+        public byte[]? Content { get; init; }
+    }
+
+    private sealed class OrderContext
+    {
+        public required InvoiceRow Invoice { get; init; }
+        public List<DetailRow> Details { get; set; } = new();
+        public Dictionary<int, List<ComponentRow>> ComponentsByProduct { get; set; } = new();
+        public Dictionary<string, ImageRow> ActiveImages { get; set; } = new();
+        public int? DesignEmployeeId { get; set; }
+        public int? ExecutionEmployeeId { get; set; }
+        public string DesignName { get; set; } = "";
+        public string ExecutionName { get; set; } = "";
+        public string Phase { get; set; } = JobOrderReviewService.PhaseReviewing;
+        public int RoundNo { get; set; } = 1;
+        public bool Closed { get; set; }
+        public int OpenInquiries { get; set; }
+        public int? ExecutionOrderId { get; set; }
+        public int? PlanId { get; set; }
+        public DateTime? DueDate { get; set; }
+    }
+
+    private sealed class SlotDef
+    {
+        public int DetailId { get; init; }
+        public int ProductId { get; init; }
+        public string ProductName { get; init; } = "";
+        public int? ComponentId { get; init; }
+        public string ComponentName { get; init; } = "";
+        public decimal Quantity { get; init; }
+        public string Kind { get; init; } = "";
+        public bool Required { get; init; }
+    }
+
+    private static string SlotKey(int detailId, int? componentId, string kind)
+        => $"{detailId}|{componentId?.ToString() ?? ""}|{kind}";
+
+    private static async Task<List<InvoiceRow>> ScopedInvoicesAsync(db24804Context db, Actor actor)
+    {
+        // قائمة عمل جارية لا أرشيف كل فواتير البيع: غير المسلّم، أو حديث
+        // التسليم/الإنشاء خلال ستة أشهر حتى يظهر المنتهي القريب للمراجعة.
+        var cutoff = DateTime.Today.AddDays(-180);
+        var query = from t in db.Transactions.AsNoTracking()
+                    join p in db.Parties.AsNoTracking() on t.PartyId equals p.PartyId
+                    where t.TransactionType == TransactionTypes.Sale
+                          && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                          && (t.IsDelivered != true || t.DueDate >= cutoff || t.TransactionDate >= cutoff)
+                          && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+                    select new InvoiceRow
+                    {
+                        InvoiceId = t.TransactionId,
+                        PartyId = t.PartyId,
+                        PartyName = p.PartyName,
+                        InvoiceNumber = t.ReferenceNumber ?? "",
+                        DueDate = t.DueDate
+                    };
+        if (actor.IsManager || actor.HasView)
+            return await query.ToListAsync();
+
+        var partyIds = new HashSet<int>();
+        if (actor.EmployeeId is int employeeId && await TableExistsAsync(db, "JobOrderEngineers"))
+        {
+            if (actor.IsExecutionRole)
+                partyIds.UnionWith(await SeatPartyIdsAsync(db, "ExecutionEmployeeId", employeeId));
+            if (actor.IsDesignRole)
+                partyIds.UnionWith(await SeatPartyIdsAsync(db, "DesignEmployeeId", employeeId));
+        }
+        if (partyIds.Count == 0)
+            return new List<InvoiceRow>();
+        var ids = partyIds.ToList();
+        return await query.Where(i => ids.Contains(i.PartyId)).ToListAsync();
+    }
+
+    private static async Task<InvoiceRow?> LoadInvoiceAsync(db24804Context db, int invoiceId)
+    {
+        if (invoiceId <= 0)
+            return null;
+        return await (from t in db.Transactions.AsNoTracking()
+                      join p in db.Parties.AsNoTracking() on t.PartyId equals p.PartyId
+                      where t.TransactionId == invoiceId
+                            && t.TransactionType == TransactionTypes.Sale
+                            && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                            && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+                      select new InvoiceRow
+                      {
+                          InvoiceId = t.TransactionId,
+                          PartyId = t.PartyId,
+                          PartyName = p.PartyName,
+                          InvoiceNumber = t.ReferenceNumber ?? "",
+                          DueDate = t.DueDate
+                      }).FirstOrDefaultAsync();
+    }
+
+    private static async Task<List<OrderContext>> LoadContextsAsync(db24804Context db, List<InvoiceRow> invoices)
+    {
+        var contexts = invoices.Select(i => new OrderContext { Invoice = i, DueDate = i.DueDate }).ToList();
+        if (contexts.Count == 0)
+            return contexts;
+        var byInvoice = contexts.ToDictionary(c => c.Invoice.InvoiceId);
+        var invoiceIds = byInvoice.Keys.ToList();
+        var partyIds = contexts.Select(c => c.Invoice.PartyId).Distinct().ToList();
+
+        var details = await db.TransactionDetails.AsNoTracking()
+            .Where(d => invoiceIds.Contains(d.TransactionId))
+            .OrderBy(d => d.DetailId)
+            .Select(d => new DetailRow
+            {
+                DetailId = d.DetailId,
+                InvoiceId = d.TransactionId,
+                ProductId = d.ProductId,
+                ProductName = d.Product.ProductName,
+                Quantity = d.Quantity
+            })
+            .ToListAsync();
+        foreach (var detail in details)
+            if (byInvoice.TryGetValue(detail.InvoiceId, out var ctx))
+                ctx.Details.Add(detail);
+
+        var productIds = details.Select(d => d.ProductId).Distinct().ToList();
+        var components = productIds.Count == 0
+            ? new List<ComponentRow>()
+            : await db.ProductComponents.AsNoTracking()
+                .Where(c => productIds.Contains(c.ProductId))
+                .OrderBy(c => c.ComponentId)
+                .Select(c => new ComponentRow
+                {
+                    ComponentId = c.ComponentId,
+                    ProductId = c.ProductId,
+                    ComponentName = c.ComponentName,
+                    Quantity = c.Quantity
+                })
+                .ToListAsync();
+        if (components.Count > 0 && await ColumnExistsAsync(db, "ProductComponents", "ComponentKind"))
+        {
+            // الخامات ليست قطعًا تُرسم أو تُصوَّر؛ ComponentKind غير مربوط
+            // في EF فيُقرأ خامًا لمعرّفات المكونات المحمّلة فقط.
+            var materialIds = new HashSet<int>();
+            await WithConnectionAsync(db, async conn =>
+            {
+                await using var cmd = Command(db, conn);
+                cmd.CommandText = "SELECT ComponentID FROM dbo.ProductComponents "
+                    + "WHERE ComponentKind = @kind AND ComponentID IN ("
+                    + string.Join(",", components.Select(c => c.ComponentId).Distinct()) + ")";
+                Add(cmd, "@kind", ComponentKinds.Material);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    materialIds.Add(reader.GetInt32(0));
+                return true;
+            });
+            if (materialIds.Count > 0)
+                components = components.Where(c => !materialIds.Contains(c.ComponentId)).ToList();
+        }
+        var componentsByProduct = components
+            .GroupBy(c => c.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var ctx in contexts)
+            ctx.ComponentsByProduct = componentsByProduct;
+
+        var images = await ReadActiveImagesAsync(db, invoiceIds);
+        foreach (var image in images)
+            if (byInvoice.TryGetValue(image.TransactionId, out var ctx))
+                ctx.ActiveImages[SlotKey(image.DetailId, image.ComponentId, image.Kind)] = image;
+
+        if (await TableExistsAsync(db, "JobOrderEngineers"))
+        {
+            var seats = await ReadSeatsAsync(db, partyIds);
+            var employeeIds = seats.Values
+                .SelectMany(s => new[] { s.Design, s.Execution })
+                .Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList();
+            var names = employeeIds.Count == 0
+                ? new Dictionary<int, string>()
+                : await db.Employees.AsNoTracking()
+                    .Where(e => employeeIds.Contains(e.EmployeeId))
+                    .GroupBy(e => e.EmployeeId)
+                    .Select(g => new { EmployeeId = g.Key, FullName = g.Select(e => e.FullName).FirstOrDefault() })
+                    .ToDictionaryAsync(e => e.EmployeeId, e => e.FullName ?? "");
+            foreach (var ctx in contexts)
+            {
+                if (!seats.TryGetValue(ctx.Invoice.PartyId, out var seat))
+                    continue;
+                ctx.DesignEmployeeId = seat.Design;
+                ctx.ExecutionEmployeeId = seat.Execution;
+                ctx.DesignName = seat.Design is int d && names.TryGetValue(d, out var dn) ? dn : "";
+                ctx.ExecutionName = seat.Execution is int x && names.TryGetValue(x, out var xn) ? xn : "";
+            }
+        }
+
+        var orders = await db.ExecutionOrders.AsNoTracking()
+            .Where(o => invoiceIds.Contains(o.TransactionId))
+            .OrderByDescending(o => o.Status == "Approved")
+            .ThenByDescending(o => o.CreatedAt)
+            .ThenByDescending(o => o.ExecutionOrderId)
+            .Select(o => new { o.ExecutionOrderId, o.TransactionId, o.Status, o.DueDate })
+            .ToListAsync();
+        var orderIds = orders.Select(o => o.ExecutionOrderId).Distinct().ToList();
+        var plans = orderIds.Count == 0
+            ? new Dictionary<int, int>()
+            : (await db.ProductionPlans.AsNoTracking()
+                .Where(p => orderIds.Contains(p.ExecutionOrderId))
+                .OrderByDescending(p => p.PlanId)
+                .Select(p => new { p.PlanId, p.ExecutionOrderId })
+                .ToListAsync())
+                .GroupBy(p => p.ExecutionOrderId)
+                .ToDictionary(g => g.Key, g => g.First().PlanId);
+        foreach (var group in orders.GroupBy(o => o.TransactionId))
+        {
+            if (!byInvoice.TryGetValue(group.Key, out var ctx))
+                continue;
+            var latest = group.First();
+            ctx.ExecutionOrderId = latest.ExecutionOrderId;
+            ctx.DueDate = latest.DueDate;
+            if (plans.TryGetValue(latest.ExecutionOrderId, out var planId))
+                ctx.PlanId = planId;
+            if (group.Any(o => o.Status == "Approved"))
+                ctx.Closed = true;
+        }
+
+        if (await TableExistsAsync(db, "JobOrderReviewStates")
+            && await ColumnExistsAsync(db, "JobOrderReviewStates", "TransactionId"))
+        {
+            var states = await ReadReviewStatesAsync(db, invoiceIds);
+            foreach (var (invoiceId, state) in states)
+                if (byInvoice.TryGetValue(invoiceId, out var ctx))
+                {
+                    ctx.Phase = state.Phase;
+                    ctx.RoundNo = state.RoundNo;
+                }
+            if (await TableExistsAsync(db, "JobOrderReviews")
+                && await ColumnExistsAsync(db, "JobOrderReviews", "TransactionId"))
+            {
+                var entries = await ReadReviewSignalsAsync(db, invoiceIds);
+                foreach (var ctx in contexts)
+                {
+                    var mine = entries.Where(e => e.InvoiceId == ctx.Invoice.InvoiceId && e.RoundNo == ctx.RoundNo).ToList();
+                    ctx.OpenInquiries = mine.Count(e => e.Kind == JobOrderReviewService.KindInquiry);
+                    var lastClientKind = mine
+                        .Where(e => e.Kind is JobOrderReviewService.KindClientApproved or JobOrderReviewService.KindClientChange)
+                        .OrderByDescending(e => e.ReviewId)
+                        .Select(e => e.Kind)
+                        .FirstOrDefault();
+                    if (lastClientKind == JobOrderReviewService.KindClientApproved)
+                        ctx.Closed = true;
+                }
+            }
+        }
+        return contexts;
+    }
+
+    private static List<SlotDef> SlotDefs(OrderContext ctx, DetailRow detail)
+    {
+        var defs = new List<SlotDef>
+        {
+            new() { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                    Quantity = detail.Quantity, Kind = Model3D, Required = true },
+            new() { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                    Quantity = detail.Quantity, Kind = Reference, Required = false }
+        };
+        var components = ctx.ComponentsByProduct.GetValueOrDefault(detail.ProductId) ?? new List<ComponentRow>();
+        if (components.Count == 0)
+        {
+            defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                Quantity = detail.Quantity, Kind = Drawing, Required = true });
+            defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                Quantity = detail.Quantity, Kind = Manufacturing, Required = true });
+        }
+        else
+        {
+            foreach (var component in components)
+            {
+                var qty = component.Quantity * detail.Quantity;
+                defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                    ComponentId = component.ComponentId, ComponentName = component.ComponentName,
+                    Quantity = qty, Kind = Drawing, Required = true });
+                defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                    ComponentId = component.ComponentId, ComponentName = component.ComponentName,
+                    Quantity = qty, Kind = Manufacturing, Required = true });
+            }
+        }
+        return defs;
+    }
+
+    private static List<SlotDef> MissingRequired(OrderContext ctx)
+    {
+        var missing = new List<SlotDef>();
+        foreach (var detail in ctx.Details)
+            foreach (var def in SlotDefs(ctx, detail).Where(d => d.Required))
+            {
+                var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+                if (image == null || image.Status is not (StatusReady or StatusApproved or StatusNotApplicable or StatusExceptionApproved))
+                    missing.Add(def);
+            }
+        return missing;
+    }
+
+    private static EngineerTaskOrder ToOrder(OrderContext ctx)
+    {
+        var requiredTotal = 0;
+        var requiredReady = 0;
+        var pieceCount = 0;
+        foreach (var detail in ctx.Details)
+        {
+            var components = ctx.ComponentsByProduct.GetValueOrDefault(detail.ProductId);
+            pieceCount += components is { Count: > 0 } ? components.Count : 1;
+            foreach (var def in SlotDefs(ctx, detail).Where(d => d.Required))
+            {
+                requiredTotal++;
+                var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+                if (image != null && image.Status is StatusReady or StatusApproved or StatusNotApplicable or StatusExceptionApproved)
+                    requiredReady++;
+            }
+        }
+        var missing = requiredTotal - requiredReady;
+        string nextAction, nextTab;
+        if (ctx.Closed)
+        {
+            nextAction = "معتمد ومنتهى";
+            nextTab = "done";
+        }
+        else if (missing > 0)
+        {
+            nextAction = $"أكمل الصور المطلوبة الناقصة ({missing})";
+            nextTab = "images";
+        }
+        else if (ctx.OpenInquiries > 0)
+        {
+            nextAction = $"استفسارات مفتوحة ({ctx.OpenInquiries})";
+            nextTab = "inquiries";
+        }
+        else if (ctx.Phase == JobOrderReviewService.PhaseReviewing)
+        {
+            nextAction = "الصور مكتملة — إنهاء المراجعة";
+            nextTab = "review";
+        }
+        else if (ctx.Phase == JobOrderReviewService.PhaseWaiting)
+        {
+            nextAction = "بانتظار مدير المصنع ومدير الإنتاج";
+            nextTab = "review";
+        }
+        else
+        {
+            nextAction = "بانتظار متابعة العميل";
+            nextTab = "review";
+        }
+        return new EngineerTaskOrder
+        {
+            PartyId = ctx.Invoice.PartyId,
+            PartyName = ctx.Invoice.PartyName,
+            InvoiceId = ctx.Invoice.InvoiceId,
+            InvoiceNumber = ctx.Invoice.InvoiceNumber.Length > 0 ? ctx.Invoice.InvoiceNumber : $"#{ctx.Invoice.InvoiceId}",
+            DueDate = ctx.DueDate,
+            ProductCount = ctx.Details.Count,
+            PieceCount = pieceCount,
+            Phase = ctx.Phase,
+            PhaseText = ctx.Closed ? "معتمد ومنتهى" : ctx.Phase switch
+            {
+                JobOrderReviewService.PhaseWaiting => "بانتظار مدير المصنع ومدير الإنتاج",
+                JobOrderReviewService.PhaseFollowUp => "بانتظار متابعة المبيعات والتصميم مع العميل",
+                _ => "بانتظار مراجعة مهندس التنفيذ"
+            },
+            RoundNo = ctx.RoundNo,
+            Closed = ctx.Closed,
+            DesignName = ctx.DesignName,
+            ExecutionName = ctx.ExecutionName,
+            RequiredTotal = requiredTotal,
+            RequiredReady = requiredReady,
+            MissingCount = missing,
+            OpenInquiries = ctx.OpenInquiries,
+            NextAction = nextAction,
+            NextTab = nextTab
+        };
+    }
+
+    // ------------------------------------------------------------- proposals
+
+    private sealed class Proposal
+    {
+        public string Url { get; init; } = "";
+        public string Label { get; init; } = "";
+        public int SourceRefId { get; init; }
+        public int? ProductImageId { get; init; }
+        public string? StoredPath { get; init; }
+    }
+
+    private static string ProposalKey(SlotDef def)
+        => def.ComponentId.HasValue ? $"c|{def.ComponentId}|{def.Kind}" : $"p|{def.ProductId}|{def.Kind}";
+
+    private static async Task<Dictionary<string, Proposal>> LoadProposalsAsync(db24804Context db, OrderContext ctx)
+    {
+        var result = new Dictionary<string, Proposal>();
+        var productIds = ctx.Details.Select(d => d.ProductId).Distinct().ToList();
+        if (productIds.Count > 0)
+        {
+            var primaries = await db.ProductImages.AsNoTracking()
+                .Where(p => productIds.Contains(p.ProductId))
+                .OrderByDescending(p => p.IsPrimary)
+                .ThenByDescending(p => p.CreatedAt)
+                .ThenByDescending(p => p.ProductImagesId)
+                .Select(p => new { p.ProductImagesId, p.ProductId, p.ImagePath, HasBlob = p.ImageProduct != null })
+                .ToListAsync();
+            foreach (var group in primaries.GroupBy(p => p.ProductId))
+            {
+                var primary = group.FirstOrDefault(p => p.HasBlob || !string.IsNullOrWhiteSpace(p.ImagePath));
+                if (primary == null)
+                    continue;
+                foreach (var kind in new[] { Model3D, Reference })
+                    result[$"p|{group.Key}|{kind}"] = new Proposal
+                    {
+                        Url = $"/api/product-image-by-id/{primary.ProductImagesId}",
+                        Label = "مقترح الكتالوج: الصورة الرئيسية للمنتج",
+                        SourceRefId = primary.ProductImagesId,
+                        ProductImageId = primary.ProductImagesId
+                    };
+            }
+        }
+
+        var componentIds = ctx.ComponentsByProduct.Values
+            .SelectMany(list => list.Select(c => c.ComponentId)).Distinct().ToList();
+        if (componentIds.Count > 0 && await TableExistsAsync(db, "ComponentImages"))
+        {
+            var rows = await ReadComponentProposalsAsync(db, componentIds);
+            foreach (var row in rows)
+            {
+                if (row.Kind is not (Drawing or Manufacturing) || string.IsNullOrWhiteSpace(row.Path))
+                    continue;
+                var stored = NormalizeStoredPath(row.Path);
+                result[$"c|{row.ComponentId}|{row.Kind}"] = new Proposal
+                {
+                    Url = "/" + stored,
+                    Label = $"مقترح الكتالوج: {KindText(row.Kind)} القطعة",
+                    SourceRefId = row.ComponentImageId,
+                    StoredPath = stored
+                };
+            }
+        }
+        return result;
+    }
+
+    // ------------------------------------------------------------- mutation core
+
+    private sealed class Gate
+    {
+        public string? Error { get; init; }
+        public Actor? Actor { get; init; }
+        public OrderContext? Context { get; init; }
+        public SlotDef? Def { get; init; }
+        public int NextVersion { get; init; }
+    }
+
+    private async Task<Gate> MutationGateAsync(
+        db24804Context db, int invoiceId, int detailId, int? componentId, string kind,
+        ClaimsPrincipal user, bool managerOnly)
+    {
+        if (kind is not (Drawing or Model3D or Manufacturing or Reference))
+            return new Gate { Error = "نوع الصورة غير معروف." };
+        if (kind is Model3D or Reference && componentId.HasValue)
+            return new Gate { Error = "الموديل والمرجع للمنتج بالكامل لا لقطعة." };
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal)
+            return new Gate { Error = "الدخول للمستخدمين الداخليين فقط." };
+        if (!await ImagesTableReadyAsync(db))
+            return new Gate { Error = $"شغّل سكربت {ScriptName} مرة واحدة." };
+        var invoice = await LoadInvoiceAsync(db, invoiceId);
+        if (invoice == null)
+            return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        if (ctx.Closed)
+            return new Gate { Error = "العميل وافق والصور مجمّدة. التعديل يبدأ بعد طلب تعديل من العميل." };
+        var access = AccessFor(actor, ctx);
+        if (managerOnly)
+        {
+            if (!actor.IsManager)
+                return new Gate { Error = "الاستثناء لمدير المصنع أو مدير الإنتاج أو الأدمن." };
+        }
+        else
+        {
+            var canEdit = kind is Model3D or Reference
+                ? access.CanEditDesignKinds
+                : access.CanEditExecutionKinds;
+            if (!canEdit)
+                return new Gate
+                {
+                    Error = kind is Model3D or Reference
+                        ? "الموديل والمرجع لمهندس التصميم أو التنفيذ المسند أو الإدارة."
+                        : "الرسم والتصنيع لمهندس التنفيذ المسند أو الإدارة."
+                };
+        }
+        var detail = ctx.Details.FirstOrDefault(d => d.DetailId == detailId);
+        if (detail == null)
+            return new Gate { Error = "البند ليس من بنود هذه الفاتورة." };
+        var def = SlotDefs(ctx, detail)
+            .FirstOrDefault(d => d.Kind == kind && d.ComponentId == componentId);
+        if (def == null)
+            return new Gate { Error = "هذه الخانة غير موجودة لهذا البند. الرسم والتصنيع لكل قطعة إن كان للمنتج مكونات." };
+        var nextVersion = await ScalarAsync<int>(db, @"
+SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
+WHERE TransactionId = @invoice AND DetailId = @detail AND ImageKind = @kind
+  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)",
+            ("@invoice", invoiceId), ("@detail", detailId), ("@kind", kind),
+            ("@component", (object?)componentId ?? DBNull.Value));
+        return new Gate { Actor = actor, Context = ctx, Def = def, NextVersion = nextVersion };
+    }
+
+    private static async Task<int> ReplaceSlotAsync(
+        db24804Context db, OrderContext ctx, SlotDef def, string status, string source,
+        int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
+        byte[]? content, string? note, string actor, string action, string? approvedBy = null)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var previous = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+        if (previous != null)
+        {
+            await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @superseded, SupersededAt = GETDATE()
+WHERE JobOrderImageId = @id AND Status <> @superseded",
+                ("@superseded", StatusSuperseded), ("@id", previous.Id));
+            await InsertEventAsync(db, previous.Id, ctx, def.DetailId, def.ComponentId, def.Kind,
+                "Supersede", previous.Status, StatusSuperseded, null, actor);
+        }
+        var version = await ScalarAsync<int>(db, @"
+SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
+WHERE TransactionId = @invoice AND DetailId = @detail AND ImageKind = @kind
+  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)",
+            ("@invoice", ctx.Invoice.InvoiceId), ("@detail", def.DetailId), ("@kind", def.Kind),
+            ("@component", (object?)def.ComponentId ?? DBNull.Value));
+        var newId = await ScalarAsync<int>(db, @"
+INSERT INTO dbo.JobOrderImages
+    (PartyId, TransactionId, DetailId, ProductId, ComponentId, ImageKind, Status, VersionNo,
+     Source, SourceRefId, SourcePath, FileName, MimeType, ImageContent, Note,
+     UploadedBy, ApprovedBy, ApprovedAt)
+OUTPUT INSERTED.JobOrderImageId
+VALUES
+    (@party, @invoice, @detail, @product, @component, @kind, @status, @version,
+     @source, @sourceRef, @sourcePath, @fileName, @mime, @content, @note,
+     @by, @approvedBy, CASE WHEN @approvedBy IS NULL THEN NULL ELSE GETDATE() END)",
+            ("@party", ctx.Invoice.PartyId), ("@invoice", ctx.Invoice.InvoiceId),
+            ("@detail", def.DetailId), ("@product", def.ProductId),
+            ("@component", (object?)def.ComponentId ?? DBNull.Value),
+            ("@kind", def.Kind), ("@status", status), ("@version", version),
+            ("@source", source), ("@sourceRef", (object?)sourceRefId ?? DBNull.Value),
+            ("@sourcePath", (object?)sourcePath ?? DBNull.Value),
+            ("@fileName", (object?)fileName ?? DBNull.Value),
+            ("@mime", (object?)mimeType ?? DBNull.Value),
+            ("@content", (object?)content ?? DBNull.Value),
+            ("@note", (object?)note ?? DBNull.Value),
+            ("@by", actor), ("@approvedBy", (object?)approvedBy ?? DBNull.Value));
+        await InsertEventAsync(db, newId, ctx, def.DetailId, def.ComponentId, def.Kind,
+            action, previous?.Status, status, note, actor);
+        await tx.CommitAsync();
+        return newId;
+    }
+
+    private static async Task InsertEventAsync(
+        db24804Context db, int? imageId, OrderContext ctx, int detailId, int? componentId,
+        string kind, string action, string? fromStatus, string? toStatus, string? note, string actor)
+    {
+        await ExecAsync(db, @"
+INSERT INTO dbo.JobOrderImageEvents
+    (JobOrderImageId, PartyId, TransactionId, DetailId, ComponentId, ImageKind, Action, FromStatus, ToStatus, Note, CreatedBy)
+VALUES (@image, @party, @invoice, @detail, @component, @kind, @action, @from, @to, @note, @by)",
+            ("@image", (object?)imageId ?? DBNull.Value),
+            ("@party", ctx.Invoice.PartyId), ("@invoice", ctx.Invoice.InvoiceId),
+            ("@detail", detailId), ("@component", (object?)componentId ?? DBNull.Value),
+            ("@kind", kind), ("@action", action),
+            ("@from", (object?)fromStatus ?? DBNull.Value),
+            ("@to", (object?)toStatus ?? DBNull.Value),
+            ("@note", (object?)note ?? DBNull.Value), ("@by", actor));
+    }
+
+    // ------------------------------------------------------------- raw readers
+
+    private static async Task<bool> ImagesTableReadyAsync(db24804Context db)
+        => await TableExistsAsync(db, "JobOrderImages") && await TableExistsAsync(db, "JobOrderImageEvents");
+
+    private static async Task<bool> TableExistsAsync(db24804Context db, string name)
+        => await ScalarAsync<int>(db,
+            "SELECT CASE WHEN OBJECT_ID(@name, N'U') IS NULL THEN 0 ELSE 1 END",
+            ("@name", "dbo." + name)) == 1;
+
+    private static async Task<bool> ColumnExistsAsync(db24804Context db, string table, string column)
+        => await ScalarAsync<int>(db,
+            "SELECT CASE WHEN COL_LENGTH(@table, @column) IS NULL THEN 0 ELSE 1 END",
+            ("@table", "dbo." + table), ("@column", column)) == 1;
+
+    private static async Task<List<int>> SeatPartyIdsAsync(db24804Context db, string column, int employeeId)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var ids = new List<int>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $"SELECT PartyId FROM dbo.JobOrderEngineers WHERE {column} = @employee";
+            Add(cmd, "@employee", employeeId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                ids.Add(reader.GetInt32(0));
+            return ids;
+        });
+    }
+
+    private static async Task<Dictionary<int, (int? Design, int? Execution)>> ReadSeatsAsync(
+        db24804Context db, List<int> partyIds)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var result = new Dictionary<int, (int?, int?)>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT PartyId, DesignEmployeeId, ExecutionEmployeeId
+FROM dbo.JobOrderEngineers WHERE PartyId IN ({string.Join(",", partyIds)})";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                result[reader.GetInt32(0)] = (
+                    reader.IsDBNull(1) ? null : reader.GetInt32(1),
+                    reader.IsDBNull(2) ? null : reader.GetInt32(2));
+            return result;
+        });
+    }
+
+    private static async Task<List<ImageRow>> ReadActiveImagesAsync(db24804Context db, List<int> invoiceIds)
+    {
+        if (!await ImagesTableReadyAsync(db))
+            return new List<ImageRow>();
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var rows = new List<ImageRow>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT JobOrderImageId, TransactionId, DetailId, ComponentId, ImageKind, Status, VersionNo,
+       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt
+FROM dbo.JobOrderImages
+WHERE TransactionId IN ({string.Join(",", invoiceIds)}) AND Status <> @superseded
+ORDER BY JobOrderImageId";
+            Add(cmd, "@superseded", StatusSuperseded);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                rows.Add(ReadImageRow(reader, withContent: false));
+            return rows;
+        });
+    }
+
+    private static async Task<ImageRow?> ReadImageRowAsync(db24804Context db, int imageId, bool withContent = false)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT JobOrderImageId, TransactionId, DetailId, ComponentId, ImageKind, Status, VersionNo,
+       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt
+       {(withContent ? ", ImageContent" : "")}
+FROM dbo.JobOrderImages WHERE JobOrderImageId = @id";
+            Add(cmd, "@id", imageId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            return await reader.ReadAsync() ? ReadImageRow(reader, withContent) : null;
+        });
+    }
+
+    private static ImageRow ReadImageRow(DbDataReader reader, bool withContent) => new()
+    {
+        Id = reader.GetInt32(0),
+        TransactionId = reader.GetInt32(1),
+        DetailId = reader.GetInt32(2),
+        ComponentId = reader.IsDBNull(3) ? null : reader.GetInt32(3),
+        Kind = reader.GetString(4),
+        Status = reader.GetString(5),
+        VersionNo = reader.GetInt32(6),
+        Source = reader.GetString(7),
+        SourcePath = reader.IsDBNull(8) ? null : reader.GetString(8),
+        FileName = reader.IsDBNull(9) ? null : reader.GetString(9),
+        MimeType = reader.IsDBNull(10) ? null : reader.GetString(10),
+        Note = reader.IsDBNull(11) ? null : reader.GetString(11),
+        UploadedBy = reader.GetString(12),
+        UploadedAt = reader.IsDBNull(13) ? null : reader.GetDateTime(13),
+        Content = withContent && !reader.IsDBNull(14) ? (byte[])reader.GetValue(14) : null
+    };
+
+    private static async Task<Dictionary<int, (string Phase, int RoundNo)>> ReadReviewStatesAsync(
+        db24804Context db, List<int> invoiceIds)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var result = new Dictionary<int, (string, int)>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT TransactionId, Phase, RoundNo FROM dbo.JobOrderReviewStates
+WHERE TransactionId IN ({string.Join(",", invoiceIds)})";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                if (!reader.IsDBNull(0))
+                    result[reader.GetInt32(0)] = (reader.GetString(1), reader.GetInt32(2));
+            return result;
+        });
+    }
+
+    private static async Task<List<(int InvoiceId, int RoundNo, string Kind, int ReviewId)>> ReadReviewSignalsAsync(
+        db24804Context db, List<int> invoiceIds)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var rows = new List<(int, int, string, int)>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT TransactionId, RoundNo, Kind, ReviewId FROM dbo.JobOrderReviews
+WHERE TransactionId IN ({string.Join(",", invoiceIds)})
+  AND Kind IN (@inquiry, @approved, @change)";
+            Add(cmd, "@inquiry", JobOrderReviewService.KindInquiry);
+            Add(cmd, "@approved", JobOrderReviewService.KindClientApproved);
+            Add(cmd, "@change", JobOrderReviewService.KindClientChange);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                if (!reader.IsDBNull(0))
+                    rows.Add((reader.GetInt32(0), reader.GetInt32(1), reader.GetString(2), reader.GetInt32(3)));
+            return rows;
+        });
+    }
+
+    private static async Task<List<(int ComponentImageId, int ComponentId, string Kind, string Path)>> ReadComponentProposalsAsync(
+        db24804Context db, List<int> componentIds)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var latest = new Dictionary<(int, string), (int, int, string, string)>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = $@"
+SELECT ComponentImageId, ComponentId, ImageKind, ImagePath FROM dbo.ComponentImages
+WHERE ComponentId IN ({string.Join(",", componentIds)})
+  AND ImageKind IN (@drawing, @manufacturing)
+ORDER BY ComponentImageId";
+            Add(cmd, "@drawing", Drawing);
+            Add(cmd, "@manufacturing", Manufacturing);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                if (reader.IsDBNull(3))
+                    continue;
+                var row = (reader.GetInt32(0), reader.GetInt32(1),
+                    reader.IsDBNull(2) ? "" : reader.GetString(2), reader.GetString(3));
+                latest[(row.Item2, row.Item3)] = row;
+            }
+            return latest.Values.ToList();
+        });
+    }
+
+    // ------------------------------------------------------------- text/files
+
+    public static string KindText(string kind) => kind switch
+    {
+        Drawing => "رسم 2D",
+        Model3D => "صورة 3D",
+        Manufacturing => "تصميم المصنع",
+        Reference => "مرجع إضافي",
+        _ => kind
+    };
+
+    public static string StatusText(string? status) => status switch
+    {
+        StatusReady => "جاهزة",
+        StatusApproved => "معتمدة",
+        StatusNotApplicable => "غير منطبق",
+        StatusExceptionApproved => "استثناء معتمد",
+        StatusSuperseded => "نسخة قديمة",
+        _ => "ناقصة"
+    };
+
+    private static string Truncate(string text, int max) => text.Length > max ? text[..max] : text;
+
+    private static string SafeFileName(string? fileName)
+    {
+        var name = Path.GetFileName((fileName ?? "").Trim());
+        foreach (var invalid in Path.GetInvalidFileNameChars())
+            name = name.Replace(invalid, '_');
+        if (name.Length == 0)
+            name = "job-order-image";
+        return Truncate(name, 260);
+    }
+
+    private static string? NormalizeMime(string? mimeType, string? fileName)
+    {
+        var mime = (mimeType ?? "").Trim().ToLowerInvariant();
+        if (mime is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+            or "image/bmp" or "image/svg+xml" or "application/pdf")
+            return mime;
+        return MimeFromExtension(fileName);
+    }
+
+    private static string? MimeFromExtension(string? path) =>
+        Path.GetExtension(path ?? "").ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".webp" => "image/webp",
+            ".gif" => "image/gif",
+            ".bmp" => "image/bmp",
+            ".svg" => "image/svg+xml",
+            ".pdf" => "application/pdf",
+            _ => null
+        };
+
+    private static string ExtensionForMime(string mime) => mime switch
+    {
+        "image/png" => ".png",
+        "image/webp" => ".webp",
+        "image/gif" => ".gif",
+        "image/bmp" => ".bmp",
+        "image/svg+xml" => ".svg",
+        "application/pdf" => ".pdf",
+        _ => ".jpg"
+    };
+
+    private static string? DetectMime(byte[] content)
+    {
+        if (content.Length >= 4 && content[0] == 0x89 && content[1] == 0x50) return "image/png";
+        if (content.Length >= 3 && content[0] == 0xFF && content[1] == 0xD8) return "image/jpeg";
+        if (content.Length >= 4 && content[0] == (byte)'G' && content[1] == (byte)'I') return "image/gif";
+        if (content.Length >= 4 && content[0] == (byte)'%' && content[1] == (byte)'P') return "application/pdf";
+        if (content.Length >= 12 && content[8] == (byte)'W' && content[9] == (byte)'E') return "image/webp";
+        return null;
+    }
+
+    /// <summary>مسار مخزّن من الكتالوج بصورة نسبية نظيفة داخل wwwroot.</summary>
+    private static string NormalizeStoredPath(string path)
+        => path.Trim().Replace('\\', '/').TrimStart('/');
+
+    /// <summary>حلّ مسار مخزّن داخل wwwroot فقط؛ أي خروج منه يُرفض.</summary>
+    private string? ResolveWebRootPath(string? storedPath)
+    {
+        if (string.IsNullOrWhiteSpace(storedPath) || string.IsNullOrWhiteSpace(_env.WebRootPath))
+            return null;
+        var relative = NormalizeStoredPath(storedPath);
+        if (relative.Length == 0 || Path.IsPathRooted(relative))
+            return null;
+        var root = Path.GetFullPath(_env.WebRootPath);
+        var full = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+        return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            ? full
+            : null;
+    }
+
+    // ------------------------------------------------------------- raw SQL core
+
+    private static async Task<T?> ScalarAsync<T>(db24804Context db, string sql, params (string Name, object Value)[] parameters)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = sql;
+            foreach (var parameter in parameters)
+                Add(cmd, parameter.Name, parameter.Value);
+            var value = await cmd.ExecuteScalarAsync();
+            if (value == null || value == DBNull.Value)
+                return default;
+            return (T)Convert.ChangeType(value, Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T));
+        });
+    }
+
+    private static async Task<int> ExecAsync(db24804Context db, string sql, params (string Name, object Value)[] parameters)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = sql;
+            foreach (var parameter in parameters)
+                Add(cmd, parameter.Name, parameter.Value);
+            return await cmd.ExecuteNonQueryAsync();
+        });
+    }
+
+    /// <summary>أمر خام مشارك في معاملة EF الحالية إن وجدت، وإلا رفضه SqlClient.</summary>
+    private static DbCommand Command(db24804Context db, DbConnection connection)
+    {
+        var cmd = connection.CreateCommand();
+        cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+        return cmd;
+    }
+
+    private static void Add(DbCommand cmd, string name, object value)
+    {
+        var parameter = cmd.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value ?? DBNull.Value;
+        cmd.Parameters.Add(parameter);
+    }
+
+    private static async Task<T> WithConnectionAsync<T>(db24804Context db, Func<DbConnection, Task<T>> action)
+    {
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened)
+            await connection.OpenAsync();
+        try
+        {
+            return await action(connection);
+        }
+        finally
+        {
+            if (opened)
+                await connection.CloseAsync();
+        }
+    }
+}
+
+// ------------------------------------------------------------------- DTOs
+
+public sealed class EngineerTaskList
+{
+    public bool Ready { get; set; }
+    public string Message { get; set; } = "";
+    public string ActorLabel { get; set; } = "";
+    public bool IsManager { get; set; }
+    public List<EngineerTaskOrder> Orders { get; set; } = new();
+}
+
+public sealed class EngineerTaskOrder
+{
+    public int PartyId { get; set; }
+    public string PartyName { get; set; } = "";
+    public int InvoiceId { get; set; }
+    public string InvoiceNumber { get; set; } = "";
+    public DateTime? DueDate { get; set; }
+    public int ProductCount { get; set; }
+    public int PieceCount { get; set; }
+    public string Phase { get; set; } = JobOrderReviewService.PhaseReviewing;
+    public string PhaseText { get; set; } = "";
+    public int RoundNo { get; set; } = 1;
+    public bool Closed { get; set; }
+    public string DesignName { get; set; } = "";
+    public string ExecutionName { get; set; } = "";
+    public int RequiredTotal { get; set; }
+    public int RequiredReady { get; set; }
+    public int MissingCount { get; set; }
+    public int OpenInquiries { get; set; }
+    public string NextAction { get; set; } = "";
+    public string NextTab { get; set; } = "images";
+}
+
+public sealed class EngineerTaskDetail
+{
+    public bool Ready { get; set; }
+    public string Message { get; set; } = "";
+    public EngineerTaskOrder? Order { get; set; }
+    public List<EngineerTaskProduct> Products { get; set; } = new();
+    public bool CanEditImages { get; set; }
+    public bool CanEditDesignImages { get; set; }
+    public bool CanApproveImages { get; set; }
+    public bool CanApproveException { get; set; }
+    public bool IsExecution { get; set; }
+    public bool IsDesign { get; set; }
+    public bool IsManager { get; set; }
+    public int? ExecutionOrderId { get; set; }
+    public int? PlanId { get; set; }
+}
+
+public sealed class EngineerTaskProduct
+{
+    public int DetailId { get; set; }
+    public int ProductId { get; set; }
+    public string ProductName { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public List<EngineerTaskSlot> Slots { get; set; } = new();
+}
+
+public sealed class EngineerTaskSlot
+{
+    public int DetailId { get; set; }
+    public int ProductId { get; set; }
+    public int? ComponentId { get; set; }
+    public string ComponentName { get; set; } = "";
+    public decimal Quantity { get; set; }
+    public string ImageKind { get; set; } = "";
+    public string KindText { get; set; } = "";
+    public bool Required { get; set; }
+    public string Status { get; set; } = JobOrderEngineerTaskService.StatusMissing;
+    public string StatusText { get; set; } = "";
+    public int? ImageId { get; set; }
+    public int VersionNo { get; set; }
+    public string Source { get; set; } = "";
+    public string UploadedBy { get; set; } = "";
+    public DateTime? UploadedAt { get; set; }
+    public string Note { get; set; } = "";
+    public string? ProposalUrl { get; set; }
+    public string ProposalLabel { get; set; } = "";
+    public bool CanAdopt { get; set; }
+}

@@ -670,19 +670,25 @@ public static class JobOrderSheetPdfBuilder
             try
             {
                 var file = path!;
-                const string marker = "/api/product-image-by-id/";
+                // صورتان من قاعدة البيانات: صورة كتالوج بمفتاحها الموجب،
+                // وصورة جوب أوردر بمفتاح سالب (-رقمها) حتى لا تختلط بكتالوج.
+                const string catalogMarker = "/api/product-image-by-id/";
+                const string jobMarker = "/api/job-order-images/";
+                var marker = file.Contains(jobMarker, StringComparison.OrdinalIgnoreCase)
+                    ? jobMarker : catalogMarker;
                 var markerAt = file.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
                 if (markerAt >= 0)
                 {
                     var idText = file[(markerAt + marker.Length)..].Trim('/');
                     var query = idText.IndexOf('?');
                     if (query >= 0) idText = idText[..query];
-                    if (int.TryParse(idText, out var imageId) && _productImages != null
-                        && _productImages.TryGetValue(imageId, out var fromDb)
-                        && fromDb.Length > 64 && IsSupported(fromDb))
+                    if (int.TryParse(idText, out var parsedId) && _productImages != null
+                        && _productImages.TryGetValue(
+                            marker == jobMarker ? -parsedId : parsedId, out var imageBytes)
+                        && imageBytes.Length > 64 && IsSupported(imageBytes))
                     {
-                        _cache[path] = fromDb;
-                        return fromDb;
+                        _cache[path] = imageBytes;
+                        return imageBytes;
                     }
                     _cache[path] = null;
                     return null;

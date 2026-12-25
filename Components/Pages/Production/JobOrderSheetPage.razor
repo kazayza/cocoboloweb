@@ -605,21 +605,28 @@ else
     /// <summary>
     /// Product photos are served by the app's own image route, not read from disk, so the PDF needs their
     /// bytes handed to it: read the ids the sheet references from the database, the way the job-spec PDF does.
+    /// صور الجوب أوردر تُحفظ في القاموس نفسه بمفتاح سالب (-رقمها) حتى لا تختلط
+    /// برقم صورة كتالوج مساوٍ، والبانيا PDF وEPUB يقرآن العلامة نفسها.
     /// </summary>
     private async Task<Dictionary<int, byte[]>> LoadSheetProductImagesAsync(SheetModel model)
     {
-        const string marker = "/api/product-image-by-id/";
+        const string catalogMarker = "/api/product-image-by-id/";
+        const string jobMarker = "/api/job-order-images/";
         var ids = new HashSet<int>();
+        var jobIds = new HashSet<int>();
 
         void Scan(string? url)
         {
             if (string.IsNullOrWhiteSpace(url)) return;
+            var isJob = url.Contains(jobMarker, StringComparison.OrdinalIgnoreCase);
+            var marker = isJob ? jobMarker : catalogMarker;
             var at = url.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
             if (at < 0) return;
             var tail = url[(at + marker.Length)..].Trim('/');
             var q = tail.IndexOf('?');
             if (q >= 0) tail = tail[..q];
-            if (int.TryParse(tail, out var id) && id > 0) ids.Add(id);
+            if (int.TryParse(tail, out var id) && id > 0)
+                (isJob ? jobIds : ids).Add(id);
         }
 
         foreach (var page in model.Pages)
@@ -647,9 +654,12 @@ else
         }
 
         var found = new Dictionary<int, byte[]>();
-        if (ids.Count == 0) return found;
+        if (ids.Count == 0 && jobIds.Count == 0) return found;
 
         await using var db = await DbFactory.CreateDbContextAsync();
+        if (jobIds.Count > 0)
+            await LoadJobOrderImageBytesAsync(db, jobIds, found);
+        if (ids.Count == 0) return found;
         var rows = await db.ProductImages.AsNoTracking()
             .Where(i => ids.Contains(i.ProductImagesId))
             .Select(i => new { i.ProductImagesId, i.ImagePath, i.ImageProduct })
@@ -668,6 +678,87 @@ else
             if (bytes != null) found[row.ProductImagesId] = bytes;
         }
         return found;
+    }
+
+    /// <summary>
+    /// بايتات صور الجوب أوردر التي تشير إليها الورقة، بمفتاح سالب لكل صورة.
+    /// الجدول لا يقرأه نموذج EF، فيُكتشف اسمه وأعمدة المحتوى أو المسار من
+    /// المخطط؛ وغيابه يترك الخانة بلا صورة في الملف كما يحدث مع أي صورة مفقودة.
+    /// </summary>
+    private async Task LoadJobOrderImageBytesAsync(
+        db24804Context db, HashSet<int> jobIds, Dictionary<int, byte[]> found)
+    {
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != System.Data.ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                string? table = null;
+                await using (var find = conn.CreateCommand())
+                {
+                    find.CommandText = @"
+SELECT TOP 1 TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME LIKE N'%JobOrder%Image%'
+ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME";
+                    table = await find.ExecuteScalarAsync() as string;
+                }
+                if (string.IsNullOrWhiteSpace(table)) return;
+
+                var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                await using (var cols = conn.CreateCommand())
+                {
+                    cols.CommandText =
+                        "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = N'dbo' AND TABLE_NAME = @table";
+                    var param = cols.CreateParameter();
+                    param.ParameterName = "@table";
+                    param.Value = table;
+                    cols.Parameters.Add(param);
+                    await using var reader = await cols.ExecuteReaderAsync();
+                    while (await reader.ReadAsync())
+                        if (!reader.IsDBNull(0)) columns.Add(reader.GetString(0));
+                }
+
+                string? Pick(params string[] names) =>
+                    names.FirstOrDefault(n => columns.Contains(n));
+                string Q(string name) => "[" + name.Replace("]", "]]") + "]";
+
+                var idCol = Pick("JobOrderImageId", "ImageId", "Id");
+                var contentCol = Pick("ImageContent", "Content", "ImageData", "ImageBytes");
+                var pathCol = Pick("SourcePath", "ImagePath", "FilePath", "Path");
+                if (idCol == null || (contentCol == null && pathCol == null)) return;
+
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    $"SELECT {Q(idCol)}, " +
+                    (contentCol == null ? "NULL" : Q(contentCol)) + ", " +
+                    (pathCol == null ? "NULL" : Q(pathCol)) +
+                    $" FROM [dbo].{Q(table)} WHERE {Q(idCol)} IN (" +
+                    string.Join(",", jobIds.Where(id => id > 0)) + ")";
+                await using var rowsReader = await cmd.ExecuteReaderAsync();
+                while (await rowsReader.ReadAsync())
+                {
+                    if (rowsReader.IsDBNull(0)) continue;
+                    var imageId = Convert.ToInt32(rowsReader.GetValue(0));
+                    byte[]? bytes = rowsReader.IsDBNull(1) ? null : rowsReader.GetValue(1) as byte[];
+                    if ((bytes == null || bytes.Length == 0) && !rowsReader.IsDBNull(2))
+                    {
+                        var imagePath = rowsReader.GetValue(2)?.ToString() ?? "";
+                        if (imagePath.Length > 0 && !imagePath.Contains("://", StringComparison.Ordinal))
+                        {
+                            var file = Path.Combine(Env.WebRootPath ?? "wwwroot",
+                                imagePath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar));
+                            if (File.Exists(file)) bytes = await File.ReadAllBytesAsync(file);
+                        }
+                    }
+                    if (imageId > 0 && bytes is { Length: > 0 })
+                        found[-imageId] = bytes;
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
     }
 
     /// <summary>

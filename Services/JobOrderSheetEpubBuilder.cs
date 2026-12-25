@@ -713,18 +713,25 @@ public static class JobOrderSheetEpubBuilder
     private static bool Img(StringBuilder b, string? url, IReadOnlyDictionary<int, byte[]>? productImages,
         Dictionary<int, string> images, string? caption, bool hero)
     {
-        const string marker = "/api/product-image-by-id/";
+        // صورة الكتالوج بمفتاحها الموجب، وصورة الجوب أوردر بمفتاح سالب
+        // (-رقمها) حتى لا تختلط الصورتان في قاموس واحد.
+        const string catalogMarker = "/api/product-image-by-id/";
+        const string jobMarker = "/api/job-order-images/";
         if (string.IsNullOrWhiteSpace(url) || productImages == null) return false;
+        var marker = url.Contains(jobMarker, StringComparison.OrdinalIgnoreCase)
+            ? jobMarker : catalogMarker;
         var at = url.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
         if (at < 0) return false;
         var tail = url[(at + marker.Length)..].Trim('/');
         var q = tail.IndexOf('?');
         if (q >= 0) tail = tail[..q];
-        if (!int.TryParse(tail, out var id) || !productImages.TryGetValue(id, out var bytes) || bytes.Length == 0)
+        if (!int.TryParse(tail, out var parsedId)) return false;
+        var id = marker == jobMarker ? -parsedId : parsedId;
+        if (!productImages.TryGetValue(id, out var bytes) || bytes.Length == 0)
             return false;
         if (!images.TryGetValue(id, out var file))
         {
-            file = "images/img-" + id + Ext(bytes);
+            file = "images/img-" + (id < 0 ? "job-" + (-id) : id.ToString()) + Ext(bytes);
             images[id] = file;
         }
         var cap = (caption ?? "").Trim();

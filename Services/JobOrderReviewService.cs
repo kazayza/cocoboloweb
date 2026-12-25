@@ -130,6 +130,12 @@ ORDER BY ReviewId DESC",
             ("@approved", KindClientApproved), ("@change", KindClientChange));
         if (!string.Equals(lastClientKind, KindClientApproved, StringComparison.Ordinal))
             return (false, "لا يمكن الاعتماد. موافقة العميل على أمر التشغيل غير مسجلة لهذه الفاتورة بعد.");
+
+        // بوابة الصور المطلوبة (2026-12-25): رسم وتصنيع لكل قطعة وموديل
+        // لكل بند، أو عدم انطباق بسبب أو استثناء معتمد من مدير.
+        var images = await JobOrderEngineerTaskService.ValidateImagesAsync(db, partyId, invoiceId);
+        if (!images.Ok)
+            return (false, images.Message.Replace("لا يمكن الإنهاء", "لا يمكن الاعتماد"));
         return (true, "");
     }
 
@@ -181,6 +187,10 @@ ORDER BY ReviewId DESC",
                     return (false, "إنهاء المراجعة لمهندس التنفيذ.");
                 if (state.Phase != PhaseReviewing)
                     return (false, "المراجعة ليست في دور مهندس التنفيذ.");
+                // بوابة الصور المطلوبة (2026-12-25) قبل تسجيل الإنهاء نفسه.
+                var imagesGate = await JobOrderEngineerTaskService.ValidateImagesAsync(db, partyId, invoiceId);
+                if (!imagesGate.Ok)
+                    return (false, imagesGate.Message);
                 break;
             case KindPreliminary:
             case KindChange:
@@ -207,6 +217,14 @@ ORDER BY ReviewId DESC",
                     return (false, "متابعة العميل تبدأ بعد إغلاق مدير المصنع ومدير الإنتاج.");
                 if (kind == KindClientChange && string.IsNullOrWhiteSpace(body))
                     return (false, "اكتب تعديل العميل المطلوب.");
+                if (kind == KindClientApproved)
+                {
+                    // موافقة العميل تجمّد الصور؛ بوابتها قبل التسجيل حتى لا
+                    // تُقفل خانات ناقصة ثم يتعذر اعتماد أمر التنفيذ.
+                    var clientImagesGate = await JobOrderEngineerTaskService.ValidateImagesAsync(db, partyId, invoiceId);
+                    if (!clientImagesGate.Ok)
+                        return (false, clientImagesGate.Message.Replace("لا يمكن الإنهاء", "لا يمكن تسجيل موافقة العميل"));
+                }
                 break;
             default:
                 return (false, "نوع المراجعة غير معروف.");
@@ -248,6 +266,8 @@ WHERE PartyId = @party AND TransactionId = @invoice AND Phase = @phase AND {colu
 
         if (kind == KindClientApproved)
         {
+            // موافقة العميل تجمّد صور الجوب أوردر الجاهزة معتمدة (إن وجد جدولها).
+            await JobOrderEngineerTaskService.SetFrozenAsync(db, partyId, invoiceId, frozen: true, by);
             var partyName = await PartyNameAsync(db, partyId);
             await NotifyConcernedAsync(db, partyId, invoiceId, "وافق العميل على أمر التشغيل",
                 $"جوب أوردر العميل {partyName}: وافق العميل على أمر التشغيل وسُجّل الاعتماد الفعلي. المراجعة منتهية.", by);
@@ -266,6 +286,8 @@ SET RoundNo = RoundNo + 1,
     FollowUpSentAt = NULL
 WHERE PartyId = @party AND TransactionId = @invoice AND Phase = @follow",
                 ("@phase", PhaseReviewing), ("@party", partyId), ("@invoice", invoiceId), ("@follow", PhaseFollowUp));
+            // طلب تعديل العميل يفك تجميد الصور المعتمدة عائدة جاهزة للاستبدال.
+            await JobOrderEngineerTaskService.SetFrozenAsync(db, partyId, invoiceId, frozen: false, by);
             var partyName = await PartyNameAsync(db, partyId);
             var preview = text.Length > 300 ? text[..300] + "…" : text;
             await NotifyConcernedAsync(db, partyId, invoiceId, "طلب العميل تعديلًا",
@@ -296,6 +318,9 @@ SET RoundNo = RoundNo + 1,
     FollowUpSentAt = NULL
 WHERE PartyId = @party AND TransactionId = @invoice AND Phase = @follow",
             ("@phase", PhaseReviewing), ("@party", partyId), ("@invoice", invoiceId), ("@follow", PhaseFollowUp));
+        if (count == 1)
+            await JobOrderEngineerTaskService.SetFrozenAsync(db, partyId, invoiceId, frozen: false,
+                string.IsNullOrWhiteSpace(username) ? "System" : username.Trim());
         return count == 1
             ? (true, "عادت المراجعة إلى مهندس التنفيذ.")
             : (false, "لا توجد متابعة مغلقة لإعادة فتحها.");

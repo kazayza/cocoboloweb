@@ -1,0 +1,1071 @@
+@page "/factory/engineer-tasks"
+@page "/factory/engineer-tasks/{InvoiceId:int}"
+@using System.Security.Claims
+@using COCOBOLOERPNEW.Services
+@inject JobOrderEngineerTaskService Tasks
+@inject JobOrderReviewService Reviews
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+
+<PageTitle>مهامي — مهندس التنفيذ</PageTitle>
+
+<div class="et-root" dir="rtl">
+    @if (_loading)
+    {
+        <div class="et-loading"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /></div>
+    }
+    else if (InvoiceId is int detailInvoiceId && detailInvoiceId > 0)
+    {
+        @* ===================== تفاصيل أمر واحد ===================== *@
+        @if (_detail == null || !_detail.Ready || _detail.Order == null)
+        {
+            <div class="et-empty">
+                <MudIcon Icon="@Icons.Material.Rounded.Lock" Size="Size.Large" />
+                <h2>تعذر فتح هذه المهمة</h2>
+                <p>@(string.IsNullOrWhiteSpace(_detail?.Message) ? "هذه المهمة غير متاحة لحسابك، أو لم تعد قائمة." : _detail!.Message)</p>
+                <a class="et-btn ghost" href="/factory/engineer-tasks">عودة إلى مهامي</a>
+            </div>
+        }
+        else
+        {
+            var order = _detail.Order;
+            <header class="et-hero">
+                <div class="et-hero-main">
+                    <div class="et-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.Engineering" /></div>
+                    <div>
+                        <h1>@order.PartyName</h1>
+                        <p>@order.InvoiceNumber · الجولة @order.RoundNo · @order.PhaseText</p>
+                        <p class="et-hero-next">@order.NextAction</p>
+                    </div>
+                </div>
+                <div class="et-hero-side">
+                    <div class="et-stats">
+                        <div class="et-stat"><span>المنتجات</span><strong>@order.ProductCount</strong></div>
+                        <div class="et-stat"><span>القطع</span><strong>@order.PieceCount</strong></div>
+                        <div class="et-stat"><span>صور جاهزة</span><strong>@order.RequiredReady / @order.RequiredTotal</strong></div>
+                        <div class="et-stat"><span>ناقص</span><strong>@order.MissingCount</strong></div>
+                        <div class="et-stat"><span>استفسارات مفتوحة</span><strong>@order.OpenInquiries</strong></div>
+                    </div>
+                    <a class="et-btn ghost light" href="/factory/engineer-tasks">
+                        <MudIcon Icon="@Icons.Material.Rounded.ArrowForward" /> كل مهامي
+                    </a>
+                </div>
+            </header>
+
+            <nav class="et-tabs" role="tablist">
+                @for (var i = 0; i < TabNames.Length; i++)
+                {
+                    var tab = i;
+                    <button type="button" role="tab" class="et-tab @(_tab == tab ? "on" : "")"
+                            @onclick="() => _tab = tab">@TabNames[tab]</button>
+                }
+            </nav>
+
+            @if (_tab == 0)
+            {
+                <section class="et-card">
+                    <h2>نظرة عامة</h2>
+                    <div class="et-facts">
+                        <div class="et-fact"><span>العميل</span><strong>@order.PartyName</strong></div>
+                        <div class="et-fact"><span>الفاتورة</span><strong>@order.InvoiceNumber</strong></div>
+                        <div class="et-fact"><span>موعد التسليم</span><strong>@DueText(order)</strong></div>
+                        <div class="et-fact"><span>المرحلة</span><strong>@order.PhaseText</strong></div>
+                        <div class="et-fact"><span>الجولة الحالية</span><strong>@order.RoundNo</strong></div>
+                        <div class="et-fact"><span>مهندس التصميم</span><strong>@TextOr(order.DesignName)</strong></div>
+                        <div class="et-fact"><span>مهندس التنفيذ</span><strong>@TextOr(order.ExecutionName)</strong></div>
+                        <div class="et-fact"><span>المطلوب الآن</span><strong>@TextOr(order.NextAction)</strong></div>
+                    </div>
+
+                    @ReadinessPanel
+
+                    <div class="et-actions">
+                        <button type="button" class="et-btn" @onclick="() => _tab = 1">
+                            <MudIcon Icon="@Icons.Material.Rounded.PhotoLibrary" /> المنتجات والصور
+                        </button>
+                        <button type="button" class="et-btn ghost" @onclick="() => _tab = 2">
+                            <MudIcon Icon="@Icons.Material.Rounded.RateReview" /> المراجعة والاستفسارات
+                        </button>
+                        <a class="et-btn ghost" href="@SheetUrl(order)" target="_blank" rel="noopener">
+                            <MudIcon Icon="@Icons.Material.Rounded.Description" /> ورقة الجوب أوردر
+                        </a>
+                        <a class="et-btn ghost" href="@JobSpecUrl(order)">
+                            <MudIcon Icon="@Icons.Material.Rounded.Assignment" /> الجوب أوردر
+                        </a>
+                        @if (PlanRouteId is int planId && planId > 0)
+                        {
+                            <a class="et-btn ghost" href="/factory/production-plans/@planId">
+                                <MudIcon Icon="@Icons.Material.Rounded.AccountTree" /> خطة الإنتاج
+                            </a>
+                        }
+                    </div>
+                </section>
+            }
+            else if (_tab == 1)
+            {
+                @ReadinessPanel
+
+                @if (_detail.Products.Count == 0)
+                {
+                    <div class="et-empty">
+                        <MudIcon Icon="@Icons.Material.Rounded.Inventory2" Size="Size.Large" />
+                        <h2>لا توجد منتجات على هذه الفاتورة</h2>
+                        <p>عند إضافة منتجات إلى الفاتورة ستظهر هنا خانات صورها المطلوبة.</p>
+                    </div>
+                }
+                @foreach (var product in _detail.Products)
+                {
+                    <section class="et-card">
+                        <div class="et-card-head">
+                            <h2>@product.ProductName</h2>
+                            <span class="et-chip">الكمية: @product.Quantity.ToString("0.###")</span>
+                        </div>
+                        @if (product.Slots.Count == 0)
+                        {
+                            <p class="et-muted">لا توجد صور مطلوبة لهذا المنتج.</p>
+                        }
+                        <div class="et-slots">
+                            @foreach (var slot in product.Slots)
+                            {
+                                var s = slot;
+                                var key = SlotKey(s);
+                                <article class="et-slot @(SlotMissing(s) ? "missing" : "ready")">
+                                    <div class="et-slot-head">
+                                        <div>
+                                            <strong>@s.ComponentName</strong>
+                                            <span>@s.KindText · الكمية: @s.Quantity.ToString("0.###")</span>
+                                        </div>
+                                        <span class="et-badge @(SlotMissing(s) ? "bad" : "ok")">@s.StatusText@(s.Required ? "" : " · اختيارية")</span>
+                                    </div>
+
+                                    @if (HasImage(s) && s.ImageId is int imageId && imageId > 0)
+                                    {
+                                        <a class="et-slot-img" href="/api/job-order-images/@imageId" target="_blank" rel="noopener">
+                                            <img src="/api/job-order-images/@imageId?v=@s.VersionNo" alt="@s.ComponentName — @s.KindText" loading="lazy" />
+                                        </a>
+                                        <div class="et-slot-meta">
+                                            <span>الإصدار @s.VersionNo</span>
+                                            @if (!string.IsNullOrWhiteSpace(s.Source)) { <span>@SourceText(s.Source)</span> }
+                                            @if (!string.IsNullOrWhiteSpace(s.UploadedBy)) { <span>@s.UploadedBy</span> }
+                                            @if (s.UploadedAt.HasValue) { <span>@s.UploadedAt.Value.ToString("yyyy/MM/dd HH:mm")</span> }
+                                        </div>
+                                    }
+                                    else if (SlotMissing(s) && !string.IsNullOrWhiteSpace(s.ProposalUrl))
+                                    {
+                                        <a class="et-slot-img proposal" href="@s.ProposalUrl" target="_blank" rel="noopener">
+                                            <img src="@s.ProposalUrl" alt="@s.ComponentName — @s.KindText" loading="lazy" />
+                                        </a>
+                                        <div class="et-slot-meta">
+                                            <span>@(string.IsNullOrWhiteSpace(s.ProposalLabel) ? "صورة مقترحة من الكتالوج" : s.ProposalLabel)</span>
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <div class="et-slot-none">
+                                            <MudIcon Icon="@Icons.Material.Rounded.ImageNotSupported" Size="Size.Large" />
+                                            <span>لا توجد صورة بعد</span>
+                                        </div>
+                                    }
+
+                                    @if (!string.IsNullOrWhiteSpace(s.Note))
+                                    {
+                                        <p class="et-slot-note">@s.Note</p>
+                                    }
+
+                                    <div class="et-slot-actions">
+                                        @if (CanUpload(s))
+                                        {
+                                            <label class="et-btn small">
+                                                <MudIcon Icon="@Icons.Material.Rounded.Upload" />
+                                                @(HasImage(s) ? "استبدال الصورة" : "رفع صورة")
+                                                <InputFile OnChange="e => UploadSlotAsync(s, e)"
+                                                           accept="image/jpeg,image/png,image/webp" class="et-file" />
+                                            </label>
+                                        }
+                                        @if (s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl))
+                                        {
+                                            <button type="button" class="et-btn small ghost" disabled="@(_busy == key)"
+                                                    @onclick="() => AdoptAsync(s)">
+                                                <MudIcon Icon="@Icons.Material.Rounded.LibraryAddCheck" /> اعتماد المقترحة
+                                            </button>
+                                        }
+                                        @if (_detail.CanApproveImages && s.ImageId is int approveId && approveId > 0
+                                             && s.Status == JobOrderEngineerTaskService.StatusReady)
+                                        {
+                                            <button type="button" class="et-btn small success" disabled="@(_busy == key)"
+                                                    @onclick="() => ApproveSlotAsync(s, approveId)">
+                                                <MudIcon Icon="@Icons.Material.Rounded.Verified" /> اعتماد الصورة
+                                            </button>
+                                        }
+                                        @if (CanUpload(s) && s.Required && SlotMissing(s))
+                                        {
+                                            <button type="button" class="et-btn small ghost" disabled="@(_busy == key)"
+                                                    @onclick='() => OpenReason(s, "na")'>لا ينطبق</button>
+                                        }
+                                        @if (_detail.CanApproveException && SlotMissing(s))
+                                        {
+                                            <button type="button" class="et-btn small ghost" disabled="@(_busy == key)"
+                                                    @onclick='() => OpenReason(s, "exception")'>اعتماد استثناء</button>
+                                        }
+                                    </div>
+
+                                    @if (_reasonKey == key)
+                                    {
+                                        <div class="et-reason">
+                                            <label class="et-label" for="et-reason-@key">
+                                                @(_reasonMode == "exception" ? "سبب الاستثناء" : "سبب عدم الانطباق")
+                                            </label>
+                                            <div class="et-field-box area">
+                                                <MudIcon Icon="@Icons.Material.Rounded.EditNote" Class="et-field-icon" />
+                                                <textarea id="et-reason-@key" rows="3" @bind="_reasonText"
+                                                          placeholder="اكتب السبب بوضوح، وسيُحفظ مع الخانة"></textarea>
+                                            </div>
+                                            <div class="et-slot-actions">
+                                                <button type="button" class="et-btn small" disabled="@(_busy == key)"
+                                                        @onclick="() => SubmitReasonAsync(s)">حفظ السبب</button>
+                                                <button type="button" class="et-btn small ghost" @onclick="CloseReason">إلغاء</button>
+                                            </div>
+                                        </div>
+                                    }
+                                </article>
+                            }
+                        </div>
+                    </section>
+                }
+            }
+            else if (_tab == 2)
+            {
+                <section class="et-card">
+                    <div class="et-card-head">
+                        <h2>المراجعة والاستفسارات</h2>
+                        <span class="et-chip">@_review.PhaseText · الجولة @_review.RoundNo</span>
+                    </div>
+
+                    @ReadinessPanel
+
+                    @if (!_review.Ready)
+                    {
+                        <p class="et-muted">المراجعة غير مفعلة لهذه الفاتورة بعد.</p>
+                    }
+                    else
+                    {
+                        @if (AnyReviewAction)
+                        {
+                            <label class="et-label" for="et-review-text">نص المراجعة</label>
+                            <div class="et-field-box area">
+                                <MudIcon Icon="@Icons.Material.Rounded.EditNote" Class="et-field-icon" />
+                                <textarea id="et-review-text" rows="5" @bind="_reviewText"
+                                          placeholder="@(_review.CanClientApprove ? "اكتب تعديل العميل المطلوب، أو اتركه فارغًا عند موافقته" : "اكتب الاستفسار أو الملاحظة أو طلب التعديل")"></textarea>
+                            </div>
+                            @if (_review.CanCloseFactory || _review.CanCloseProduction)
+                            {
+                                <label class="et-check">
+                                    <input type="checkbox" @bind="_reviewAffectsCost" />
+                                    طلب التعديل له أثر على التكلفة. السعر لا يتغير من هنا، ويصل علم للمصنع بلا مبلغ.
+                                </label>
+                            }
+                        }
+
+                        <div class="et-actions">
+                            @if (_review.CanFinish)
+                            {
+                                <button type="button" class="et-btn" disabled="@(_reviewSaving || !ImagesComplete)"
+                                        title="@(ImagesComplete ? "" : "أكمل الصور المطلوبة أولًا")"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindFinish, null, null)'>
+                                    <MudIcon Icon="@Icons.Material.Rounded.TaskAlt" /> إنهاء المراجعة
+                                </button>
+                                @if (!ImagesComplete)
+                                {
+                                    <span class="et-muted">إنهاء المراجعة متوقف حتى تكتمل الصور المطلوبة.</span>
+                                }
+                            }
+                            @if (_review.CanCloseFactory)
+                            {
+                                <button type="button" class="et-btn" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindPreliminary, null, JobOrderReviewService.SeatFactory)'>اعتماد مبدئي للمصنع</button>
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindChange, null, JobOrderReviewService.SeatFactory)'>طلب تعديل من المصنع</button>
+                            }
+                            @if (_review.CanCloseProduction)
+                            {
+                                <button type="button" class="et-btn" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindPreliminary, null, JobOrderReviewService.SeatProduction)'>اعتماد مبدئي للإنتاج</button>
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindChange, null, JobOrderReviewService.SeatProduction)'>طلب تعديل من الإنتاج</button>
+                            }
+                            @if (_review.CanInquire)
+                            {
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindInquiry, JobOrderReviewService.TargetSales, null)'>استفسار للمبيعات</button>
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindInquiry, JobOrderReviewService.TargetDesign, null)'>استفسار للتصميم</button>
+                            }
+                            @if (_review.CanNote)
+                            {
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindNote, null, null)'>ملاحظة</button>
+                            }
+                            @if (_review.CanComment)
+                            {
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindComment, null, null)'>تعليق</button>
+                            }
+                            @if (_review.CanClientApprove)
+                            {
+                                <button type="button" class="et-btn" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindClientApproved, null, null)'>وافق العميل</button>
+                                <button type="button" class="et-btn ghost" disabled="@_reviewSaving"
+                                        @onclick='() => SendReviewAsync(JobOrderReviewService.KindClientChange, null, null)'>طلب العميل تعديلًا</button>
+                            }
+                            @if (_review.CanReopen)
+                            {
+                                <button type="button" class="et-btn" disabled="@_reviewSaving" @onclick="ReopenReviewAsync">
+                                    إعادة المراجعة لمهندس التنفيذ
+                                </button>
+                            }
+                        </div>
+
+                        @EntriesLog(false)
+                    }
+                </section>
+            }
+            else if (_tab == 3)
+            {
+                <section class="et-card">
+                    <div class="et-card-head">
+                        <h2>ورقة الجوب أوردر</h2>
+                        <a class="et-btn small" href="@SheetUrl(order)" target="_blank" rel="noopener">
+                            <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح الورقة كاملة
+                        </a>
+                    </div>
+                    <p class="et-muted">تظهر في الورقة أحدث صورة جاهزة أو معتمدة لكل خانة، وتبقى صورة الكتالوج عند غيابها.</p>
+                    <iframe class="et-frame" src="@SheetUrl(order)" title="ورقة الجوب أوردر"></iframe>
+                </section>
+            }
+            else if (_tab == 4)
+            {
+                <section class="et-card">
+                    <div class="et-card-head">
+                        <h2>خطة الإنتاج</h2>
+                        @if (PlanRouteId is int planId2 && planId2 > 0)
+                        {
+                            <a class="et-btn small" href="/factory/production-plans/@planId2" target="_blank" rel="noopener">
+                                <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح الخطة كاملة
+                            </a>
+                        }
+                    </div>
+                    @if (PlanRouteId is int planId3 && planId3 > 0)
+                    {
+                        <iframe class="et-frame" src="/factory/production-plans/@planId3" title="خطة الإنتاج"></iframe>
+                    }
+                    else
+                    {
+                        <div class="et-empty flat">
+                            <MudIcon Icon="@Icons.Material.Rounded.AccountTree" Size="Size.Large" />
+                            <h2>لا توجد خطة إنتاج بعد</h2>
+                            <p>تُنشأ الخطة بعد اعتماد أمر التنفيذ واكتمال مراجعة الجوب أوردر.</p>
+                            @if (_detail.ExecutionOrderId is int executionOrderId && executionOrderId > 0)
+                            {
+                                <span class="et-chip">أمر التنفيذ: @executionOrderId</span>
+                            }
+                        </div>
+                    }
+                </section>
+            }
+            else
+            {
+                <section class="et-card">
+                    <h2>السجل</h2>
+                    @if (_review.Entries.Count == 0)
+                    {
+                        <p class="et-muted">لا توجد حركات مسجلة بعد. كل استفسار أو ملاحظة أو طلب تعديل سيظهر هنا بتوقيته وصاحبه.</p>
+                    }
+                    else
+                    {
+                        @EntriesLog(true)
+                    }
+
+                    <h3 class="et-subhead">حالة خانات الصور</h3>
+                    <div class="et-log-slots">
+                        @foreach (var product in _detail.Products)
+                        {
+                            @foreach (var slot in product.Slots)
+                            {
+                                <div class="et-log-slot">
+                                    <strong>@product.ProductName — @slot.ComponentName</strong>
+                                    <span>@slot.KindText · @slot.StatusText</span>
+                                    @if (!string.IsNullOrWhiteSpace(slot.UploadedBy) || slot.UploadedAt.HasValue)
+                                    {
+                                        <small>
+                                            @slot.UploadedBy
+                                            @(slot.UploadedAt.HasValue ? " · " + slot.UploadedAt.Value.ToString("yyyy/MM/dd HH:mm") : "")
+                                            @(slot.VersionNo > 0 ? " · الإصدار " + slot.VersionNo : "")
+                                        </small>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(slot.Note))
+                                    {
+                                        <small>@slot.Note</small>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                </section>
+            }
+        }
+    }
+    else
+    {
+        @* ===================== قائمة المهام ===================== *@
+        <header class="et-hero">
+            <div class="et-hero-main">
+                <div class="et-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.Engineering" /></div>
+                <div>
+                    <h1>مهامي — مهندس التنفيذ</h1>
+                    <p>مراجعة الجوب أوردر وصوره المطلوبة لكل فاتورة، من الاستفسار حتى اعتماد العميل.</p>
+                </div>
+            </div>
+            <div class="et-stats">
+                <div class="et-stat"><span>الأوامر</span><strong>@_orders.Count</strong></div>
+                <div class="et-stat"><span>صور ناقصة</span><strong>@_orders.Sum(o => o.MissingCount)</strong></div>
+                <div class="et-stat"><span>استفسارات مفتوحة</span><strong>@_orders.Sum(o => o.OpenInquiries)</strong></div>
+                <div class="et-stat"><span>جاهزة للإنهاء</span><strong>@_orders.Count(o => !o.Closed && o.MissingCount == 0)</strong></div>
+            </div>
+        </header>
+
+        <section class="et-filter">
+            <div class="et-field">
+                <label class="et-label" for="et-search">البحث</label>
+                <div class="et-field-box">
+                    <MudIcon Icon="@Icons.Material.Rounded.Search" Class="et-field-icon" />
+                    <input id="et-search" @bind="_search" @bind:event="oninput"
+                           placeholder="اسم العميل أو رقم الفاتورة أو المهندس" />
+                </div>
+            </div>
+            <div class="et-field">
+                <span class="et-label">المرحلة</span>
+                <div class="et-segmented">
+                    @foreach (var option in FilterOptions)
+                    {
+                        var value = option.Value;
+                        <button type="button" class="@(_filter == value ? "on" : "")"
+                                @onclick="() => _filter = value">@option.Label</button>
+                    }
+                </div>
+            </div>
+        </section>
+
+        @if (FilteredOrders.Count == 0)
+        {
+            <div class="et-empty">
+                <MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" Size="Size.Large" />
+                <h2>لا توجد مهام مطابقة</h2>
+                <p>@(_orders.Count == 0
+                    ? (string.IsNullOrWhiteSpace(_listMessage) ? "لا توجد أوامر مسندة إليك الآن." : _listMessage)
+                    : "غيّر كلمة البحث أو المرحلة لعرض بقية المهام.")</p>
+            </div>
+        }
+        else
+        {
+            <div class="et-orders">
+                @foreach (var order in FilteredOrders)
+                {
+                    <article class="et-order">
+                        <div class="et-order-head">
+                            <div>
+                                <h2>@order.PartyName</h2>
+                                <span>@order.InvoiceNumber · تسليم @DueText(order) · الجولة @order.RoundNo</span>
+                            </div>
+                            <span class="et-badge @(order.Closed ? "ok" : "warn")">@order.PhaseText</span>
+                        </div>
+
+                        <div class="et-order-facts">
+                            <span><MudIcon Icon="@Icons.Material.Rounded.Inventory2" /> @order.ProductCount منتج</span>
+                            <span><MudIcon Icon="@Icons.Material.Rounded.Extension" /> @order.PieceCount قطعة</span>
+                            <span>التصميم: @TextOr(order.DesignName)</span>
+                            <span>التنفيذ: @TextOr(order.ExecutionName)</span>
+                        </div>
+
+                        <div class="et-progress-row">
+                            <span>الصور المطلوبة</span>
+                            <strong>@order.RequiredReady / @order.RequiredTotal</strong>
+                        </div>
+                        <div class="et-progress" role="progressbar" aria-valuenow="@ProgressPercent(order)"
+                             aria-valuemin="0" aria-valuemax="100">
+                            <span style="width:@(ProgressPercent(order))%"></span>
+                        </div>
+
+                        <div class="et-order-chips">
+                            @if (order.MissingCount > 0)
+                            {
+                                <span class="et-badge bad">@order.MissingCount صورة ناقصة</span>
+                            }
+                            else
+                            {
+                                <span class="et-badge ok">الصور مكتملة</span>
+                            }
+                            @if (order.OpenInquiries > 0)
+                            {
+                                <span class="et-badge warn">@order.OpenInquiries استفسار مفتوح</span>
+                            }
+                        </div>
+
+                        <p class="et-next"><strong>المطلوب الآن:</strong> @TextOr(order.NextAction)</p>
+
+                        <a class="et-btn" href="/factory/engineer-tasks/@order.InvoiceId">
+                            <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح المهمة
+                        </a>
+                    </article>
+                }
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public int? InvoiceId { get; set; }
+
+    private static readonly string[] TabNames =
+    {
+        "نظرة عامة", "المنتجات والصور", "المراجعة والاستفسارات",
+        "ورقة الجوب أوردر", "خطة الإنتاج", "السجل"
+    };
+
+    private static readonly (string Value, string Label)[] FilterOptions =
+    {
+        ("all", "الكل"),
+        ("reviewing", "بانتظار التنفيذ"),
+        ("waiting", "بانتظار المديرين"),
+        ("followup", "متابعة العميل"),
+        ("closed", "منتهية")
+    };
+
+    private const long MaxImageBytes = 10 * 1024 * 1024;
+
+    private ClaimsPrincipal? _user;
+    private string _userName = "";
+    private bool _loading = true;
+    private int? _loadedInvoiceId;
+    private bool _listLoaded;
+
+    private List<EngineerTaskOrder> _orders = new();
+    private string _listMessage = "";
+    private EngineerTaskDetail? _detail;
+    private JobOrderReviewView _review = new();
+
+    private string _search = "";
+    private string _filter = "all";
+    private int _tab;
+    private bool _tabChosen;
+
+    private string _busy = "";
+    private string _reasonKey = "";
+    private string _reasonMode = "";
+    private string _reasonText = "";
+
+    private string _reviewText = "";
+    private bool _reviewAffectsCost;
+    private bool _reviewSaving;
+
+    private List<EngineerTaskOrder> FilteredOrders => _orders
+        .Where(o => _filter switch
+        {
+            "closed" => o.Closed,
+            "waiting" => !o.Closed && PhaseHas(o, "Waiting"),
+            "followup" => !o.Closed && PhaseHas(o, "FollowUp"),
+            "reviewing" => !o.Closed && !PhaseHas(o, "Waiting") && !PhaseHas(o, "FollowUp"),
+            _ => true
+        })
+        .Where(o => string.IsNullOrWhiteSpace(_search)
+            || Contains(o.PartyName) || Contains(o.InvoiceNumber)
+            || Contains(o.DesignName) || Contains(o.ExecutionName)
+            || Contains(o.PhaseText) || Contains(o.NextAction))
+        .ToList();
+
+    private bool Contains(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static bool PhaseHas(EngineerTaskOrder order, string text) =>
+        (order.Phase ?? "").Contains(text, StringComparison.OrdinalIgnoreCase);
+
+    private List<EngineerTaskSlot> MissingSlots => _detail == null
+        ? new List<EngineerTaskSlot>()
+        : _detail.Products.SelectMany(p => p.Slots).Where(SlotMissing).ToList();
+
+    private bool ImagesComplete =>
+        _detail?.Order != null && _detail.Order.MissingCount == 0 && MissingSlots.Count == 0;
+
+    private bool AnyReviewAction =>
+        _review.CanInquire || _review.CanNote || _review.CanComment || _review.CanFinish
+        || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanClientApprove;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        _user = auth.User;
+        if (_user.Identity?.IsAuthenticated != true)
+        {
+            Navigation.NavigateTo(
+                $"/login?ReturnUrl={Uri.EscapeDataString(Navigation.ToBaseRelativePath(Navigation.Uri))}",
+                replace: false);
+            return;
+        }
+        _userName = _user.Identity.Name ?? "";
+
+        if (InvoiceId is int invoiceId && invoiceId > 0)
+        {
+            if (_loadedInvoiceId == invoiceId && _detail != null) return;
+            _loadedInvoiceId = invoiceId;
+            _tabChosen = false;
+            _tab = 0;
+            await LoadDetailAsync(invoiceId);
+        }
+        else
+        {
+            if (_listLoaded) return;
+            _listLoaded = true;
+            _loadedInvoiceId = null;
+            await LoadListAsync();
+        }
+    }
+
+    private async Task LoadListAsync()
+    {
+        _loading = true;
+        try
+        {
+            var list = await Tasks.GetTasksAsync(_user!);
+            _orders = list?.Orders ?? new List<EngineerTaskOrder>();
+            _listMessage = list?.Ready == true ? "" : list?.Message ?? "";
+        }
+        catch (Exception ex)
+        {
+            _orders = new List<EngineerTaskOrder>();
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل المهام." : ex.Message, Severity.Error);
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task LoadDetailAsync(int invoiceId)
+    {
+        _loading = true;
+        try
+        {
+            _detail = await Tasks.GetDetailAsync(invoiceId, _user!);
+            if (_detail?.Ready == true && _detail.Order != null)
+            {
+                _review = await Reviews.GetAsync(_detail.Order.PartyId, invoiceId, _userName);
+                if (!_tabChosen)
+                {
+                    _tab = TabFromNext(_detail.Order.NextTab);
+                    _tabChosen = true;
+                }
+            }
+            else
+            {
+                _review = new JobOrderReviewView();
+            }
+        }
+        catch (Exception ex)
+        {
+            _detail = null;
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل المهمة." : ex.Message, Severity.Error);
+        }
+        finally { _loading = false; }
+    }
+
+    private async Task ReloadDetailAsync()
+    {
+        if (InvoiceId is int invoiceId && invoiceId > 0)
+            await LoadDetailAsync(invoiceId);
+    }
+
+    private static int TabFromNext(string? nextTab) => (nextTab ?? "").Trim().ToLowerInvariant() switch
+    {
+        "images" => 1,
+        "inquiries" or "review" => 2,
+        "sheet" => 3,
+        "plan" => 4,
+        "log" => 5,
+        _ => 0
+    };
+
+    // مسار خطة الإنتاج القائم يأخذ رقم أمر التنفيذ، ورقم الخطة وحده يثبت وجودها.
+    private int? PlanRouteId =>
+        _detail?.PlanId is int planId && planId > 0
+            ? _detail.ExecutionOrderId ?? planId
+            : null;
+
+    // ---------- خانات الصور ----------
+
+    private static string SlotKey(EngineerTaskSlot slot) =>
+        $"{slot.DetailId}:{slot.ComponentId}:{slot.ImageKind}";
+
+    private static bool StatusHas(EngineerTaskSlot slot, string text) =>
+        (slot.Status ?? "").Contains(text, StringComparison.OrdinalIgnoreCase);
+
+    private static bool SlotMissing(EngineerTaskSlot slot) =>
+        slot.Required
+        && !(slot.ImageId is int id && id > 0)
+        && !StatusHas(slot, "NotApplicable")
+        && !StatusHas(slot, "Exception")
+        && !StatusHas(slot, "Ready")
+        && !StatusHas(slot, "Approved");
+
+    private static bool IsDesignKind(EngineerTaskSlot slot)
+    {
+        var kind = slot.ImageKind ?? "";
+        return kind == JobOrderEngineerTaskService.Model3D
+            || kind == JobOrderEngineerTaskService.Reference;
+    }
+
+    private static bool HasImage(EngineerTaskSlot slot) =>
+        slot.ImageId is int id && id > 0
+        && slot.Status is JobOrderEngineerTaskService.StatusReady
+            or JobOrderEngineerTaskService.StatusApproved;
+
+    private static string SourceText(string? source) => source switch
+    {
+        JobOrderEngineerTaskService.SourceUpload => "رفع مباشر",
+        JobOrderEngineerTaskService.SourceCatalogProduct => "من كتالوج المنتج",
+        JobOrderEngineerTaskService.SourceCatalogComponent => "من كتالوج القطعة",
+        JobOrderEngineerTaskService.SourceNotApplicable => "غير منطبق",
+        JobOrderEngineerTaskService.SourceException => "استثناء معتمد",
+        _ => source ?? ""
+    };
+
+    private bool CanUpload(EngineerTaskSlot slot)
+    {
+        if (_detail == null || _detail.Order?.Closed == true) return false;
+        return IsDesignKind(slot) ? _detail.CanEditDesignImages : _detail.CanEditImages;
+    }
+
+    private async Task UploadSlotAsync(EngineerTaskSlot slot, InputFileChangeEventArgs e)
+    {
+        if (InvoiceId is not int invoiceId || invoiceId <= 0) return;
+        var file = e.File;
+        var mime = (file.ContentType ?? "").ToLowerInvariant();
+        var extension = System.IO.Path.GetExtension(file.Name ?? "").ToLowerInvariant();
+        var allowed = mime is "image/jpeg" or "image/png" or "image/webp"
+            || extension is ".jpg" or ".jpeg" or ".png" or ".webp";
+        if (!allowed)
+        {
+            Snackbar.Add("الصورة يجب أن تكون بصيغة JPG أو PNG أو WebP.", Severity.Warning);
+            return;
+        }
+        if (file.Size > MaxImageBytes)
+        {
+            Snackbar.Add("حجم الصورة أكبر من 10 ميجابايت.", Severity.Warning);
+            return;
+        }
+
+        var key = SlotKey(slot);
+        _busy = key;
+        try
+        {
+            using var stream = file.OpenReadStream(MaxImageBytes);
+            using var memory = new System.IO.MemoryStream();
+            await stream.CopyToAsync(memory);
+            var (ok, message) = await Tasks.UploadAsync(
+                invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind,
+                file.Name, mime, memory.ToArray(), _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر رفع الصورة." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
+
+    private async Task AdoptAsync(EngineerTaskSlot slot)
+    {
+        if (InvoiceId is not int invoiceId || invoiceId <= 0) return;
+        _busy = SlotKey(slot);
+        try
+        {
+            var (ok, message) = await Tasks.AdoptProposalAsync(
+                invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind, _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر اعتماد الصورة المقترحة." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
+
+    private async Task ApproveSlotAsync(EngineerTaskSlot slot, int imageId)
+    {
+        _busy = SlotKey(slot);
+        try
+        {
+            var (ok, message) = await Tasks.ApproveSlotAsync(imageId, _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر اعتماد الصورة." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
+
+    private void OpenReason(EngineerTaskSlot slot, string mode)
+    {
+        _reasonKey = SlotKey(slot);
+        _reasonMode = mode;
+        _reasonText = "";
+    }
+
+    private void CloseReason()
+    {
+        _reasonKey = "";
+        _reasonMode = "";
+        _reasonText = "";
+    }
+
+    private async Task SubmitReasonAsync(EngineerTaskSlot slot)
+    {
+        if (string.IsNullOrWhiteSpace(_reasonText))
+        {
+            Snackbar.Add("اكتب السبب أولًا.", Severity.Warning);
+            return;
+        }
+        _busy = SlotKey(slot);
+        try
+        {
+            if (InvoiceId is not int invoiceId || invoiceId <= 0) return;
+            var (ok, message) = _reasonMode == "exception"
+                ? await Tasks.ApproveExceptionAsync(
+                    invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind, _reasonText.Trim(), _user!)
+                : await Tasks.MarkNotApplicableAsync(
+                    invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind, _reasonText.Trim(), _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok)
+            {
+                CloseReason();
+                await ReloadDetailAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر حفظ السبب." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
+
+    // ---------- المراجعة ----------
+
+    private async Task SendReviewAsync(string kind, string? target, string? seat)
+    {
+        if (_reviewSaving || _detail?.Order == null || InvoiceId is not int invoiceId) return;
+        if (kind == JobOrderReviewService.KindFinish && !ImagesComplete)
+        {
+            Snackbar.Add("أكمل الصور المطلوبة قبل إنهاء المراجعة.", Severity.Warning);
+            return;
+        }
+        _reviewSaving = true;
+        try
+        {
+            var (ok, message) = await Reviews.AddAsync(
+                _detail.Order.PartyId, invoiceId, kind, _reviewText, target, seat,
+                _reviewAffectsCost, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok)
+            {
+                _reviewText = "";
+                _reviewAffectsCost = false;
+                await ReloadDetailAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إرسال المراجعة." : ex.Message, Severity.Error);
+        }
+        finally { _reviewSaving = false; }
+    }
+
+    private async Task ReopenReviewAsync()
+    {
+        if (_reviewSaving || _detail?.Order == null || InvoiceId is not int invoiceId) return;
+        _reviewSaving = true;
+        try
+        {
+            var (ok, message) = await Reviews.ReopenAsync(_detail.Order.PartyId, invoiceId, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        finally { _reviewSaving = false; }
+    }
+
+    // ---------- عرض ----------
+
+    private RenderFragment ReadinessPanel => @<div class="et-readiness @(ImagesComplete ? "ok" : "missing")">
+        @if (ImagesComplete)
+        {
+            <MudIcon Icon="@Icons.Material.Rounded.TaskAlt" />
+            <div>
+                <strong>الصور المطلوبة مكتملة</strong>
+                <span>يمكن إنهاء المراجعة متى اكتملت بقية خطواتها.</span>
+            </div>
+        }
+        else
+        {
+            <MudIcon Icon="@Icons.Material.Rounded.WarningAmber" />
+            <div>
+                <strong>صور مطلوبة ناقصة: @(_detail?.Order?.MissingCount ?? MissingSlots.Count)</strong>
+                @if (MissingSlots.Count > 0)
+                {
+                    <span>@string.Join("، ", MissingSlots.Select(s => s.ComponentName + " — " + s.KindText))</span>
+                }
+                else
+                {
+                    <span>افتح تبويب المنتجات والصور لاستكمال الخانات الناقصة.</span>
+                }
+            </div>
+            <button type="button" class="et-btn small ghost" @onclick="() => _tab = 1">استكمال الصور</button>
+        }
+    </div>;
+
+    private RenderFragment EntriesLog(bool newestFirst) => @<ul class="et-log">
+        @foreach (var entry in newestFirst ? _review.Entries.AsEnumerable().Reverse() : _review.Entries)
+        {
+            <li>
+                <div class="et-log-head">
+                    <strong>@entry.KindText</strong>
+                    <span>الجولة @entry.RoundNo · @entry.CreatedBy · @entry.CreatedAt.ToString("yyyy/MM/dd HH:mm")</span>
+                </div>
+                <p>@entry.Body</p>
+                @if (entry.AffectsCost)
+                {
+                    <span class="et-badge warn">له أثر على التكلفة</span>
+                }
+            </li>
+        }
+    </ul>;
+
+    private static string TextOr(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "غير محدد" : value.Trim();
+
+    private static string DueText(EngineerTaskOrder order) =>
+        order.DueDate.HasValue ? order.DueDate.Value.ToString("yyyy/MM/dd") : "غير محدد";
+
+    private static int ProgressPercent(EngineerTaskOrder order) =>
+        order.RequiredTotal <= 0 ? 100
+        : (int)Math.Round(100.0 * Math.Clamp(order.RequiredReady, 0, order.RequiredTotal) / order.RequiredTotal);
+
+    private static string SheetUrl(EngineerTaskOrder order) =>
+        $"/production/job-order-sheet?invoice={order.InvoiceId}&party={order.PartyId}";
+
+    private static string JobSpecUrl(EngineerTaskOrder order) =>
+        $"/customers/{order.PartyId}/job-spec?invoice={order.InvoiceId}";
+}
+
+<style>
+    .et-root { display: flex; flex-direction: column; gap: 1rem; padding: 1rem; font-family: inherit; color: var(--mud-palette-text-primary); }
+    .et-loading { display: flex; justify-content: center; padding: 3rem; }
+    .et-hero { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); border: 1px solid var(--gold-border); border-radius: var(--radius-lg, 16px); padding: 1.1rem 1.25rem; }
+    .et-hero-main { display: flex; align-items: center; gap: 1rem; min-width: min(420px, 100%); }
+    .et-hero-icon { width: 58px; height: 58px; flex: none; display: flex; align-items: center; justify-content: center; border: 1px solid var(--gold-border); border-radius: var(--radius-lg, 16px); color: var(--gold); background: var(--gold-subtle); }
+    .et-hero h1 { margin: 0; font-size: 1.45rem; font-weight: 900; }
+    .et-hero p { margin: .25rem 0 0; opacity: .82; line-height: 1.7; }
+    .et-hero-next { color: var(--gold-light); opacity: 1 !important; font-weight: 700; }
+    .et-hero-side { display: flex; flex-direction: column; align-items: flex-end; gap: .7rem; }
+    .et-stats { display: flex; gap: .5rem; flex-wrap: wrap; }
+    .et-stat { min-width: 92px; border: 1px solid var(--gold-border); border-radius: var(--radius-md, 12px); padding: .5rem .7rem; background: var(--gold-subtle); }
+    .et-stat span { display: block; font-size: .68rem; font-weight: 700; opacity: .8; }
+    .et-stat strong { display: block; margin-top: .15rem; color: var(--gold); font-size: 1.15rem; font-weight: 900; }
+    .et-btn { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 42px; padding: .6rem 1.2rem; border: 0; border-radius: var(--radius-md, 12px); background: linear-gradient(135deg, var(--gold), var(--gold-dark)); color: var(--mud-palette-drawer-background); font-family: inherit; font-size: .9rem; font-weight: 800; cursor: pointer; text-decoration: none; box-shadow: 0 6px 16px var(--gold-subtle); transition: var(--transition); }
+    .et-btn:hover { background: linear-gradient(135deg, var(--gold-light), var(--gold)); }
+    .et-btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
+    .et-btn.ghost { background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); border: 1px solid var(--mud-palette-divider); box-shadow: none; }
+    .et-btn.ghost:hover { border-color: var(--gold); background: var(--gold-subtle); }
+    .et-btn.ghost.light { background: transparent; color: var(--mud-palette-drawer-text); border-color: var(--gold-border); }
+    .et-btn.success { background: var(--mud-palette-success); color: var(--mud-palette-surface); }
+    .et-btn.small { min-height: 40px; padding: .45rem .9rem; font-size: .84rem; }
+    .et-filter { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr); gap: 1rem; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1rem 1.25rem; }
+    .et-field { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+    .et-label { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .et-field-box { display: flex; align-items: center; gap: .55rem; min-height: 48px; padding: .35rem .8rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); transition: var(--transition); }
+    .et-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .et-field-box input, .et-field-box textarea { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--mud-palette-text-primary); font-family: inherit; font-size: .92rem; resize: vertical; }
+    .et-field-box.area { align-items: flex-start; }
+    .et-field-icon { color: var(--gold) !important; flex: none; }
+    .et-segmented { display: flex; gap: 4px; min-height: 48px; padding: 4px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); overflow-x: auto; }
+    .et-segmented button { flex: 1 0 auto; border: 0; border-radius: calc(var(--radius-md, 12px) - 4px); background: transparent; color: var(--mud-palette-text-secondary); font-family: inherit; font-weight: 800; font-size: .86rem; padding: .45rem .8rem; cursor: pointer; white-space: nowrap; }
+    .et-segmented button.on { background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); }
+    .et-orders { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 1rem; }
+    .et-order, .et-card { background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1.25rem; }
+    .et-order { display: flex; flex-direction: column; gap: .8rem; }
+    .et-order-head, .et-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .8rem; flex-wrap: wrap; }
+    .et-order h2, .et-card h2 { margin: 0; font-size: 1.12rem; font-weight: 900; }
+    .et-order-head span, .et-muted { color: var(--mud-palette-text-secondary); font-size: .86rem; line-height: 1.7; }
+    .et-card-head { border-bottom: 1px solid var(--mud-palette-divider); padding-bottom: .8rem; margin-bottom: 1rem; }
+    .et-badge, .et-chip { display: inline-flex; align-items: center; gap: .3rem; border-radius: 999px; padding: .25rem .7rem; font-size: .76rem; font-weight: 800; background: var(--gold-subtle); color: var(--mud-palette-text-primary); border: 1px solid var(--gold-border); white-space: nowrap; }
+    .et-badge.ok { background: var(--mud-palette-success); border-color: var(--mud-palette-success); color: var(--mud-palette-surface); }
+    .et-badge.bad { background: var(--mud-palette-error); border-color: var(--mud-palette-error); color: var(--mud-palette-surface); }
+    .et-badge.warn { background: var(--mud-palette-warning); border-color: var(--mud-palette-warning); color: var(--mud-palette-drawer-background); }
+    .et-order-facts { display: flex; flex-wrap: wrap; gap: .45rem 1rem; color: var(--mud-palette-text-secondary); font-size: .86rem; }
+    .et-order-facts span { display: inline-flex; align-items: center; gap: .3rem; }
+    .et-progress-row { display: flex; justify-content: space-between; font-size: .86rem; font-weight: 800; }
+    .et-progress { height: 10px; border-radius: 999px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); overflow: hidden; }
+    .et-progress span { display: block; height: 100%; background: linear-gradient(90deg, var(--gold-dark), var(--gold-light)); transition: var(--transition); }
+    .et-order-chips { display: flex; gap: .45rem; flex-wrap: wrap; }
+    .et-next { margin: 0; line-height: 1.8; color: var(--mud-palette-text-secondary); }
+    .et-next strong { color: var(--mud-palette-text-primary); }
+    .et-order .et-btn { margin-top: auto; }
+    .et-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; min-height: 240px; text-align: center; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 2rem 1rem; color: var(--mud-palette-text-secondary); }
+    .et-empty.flat { border: 0; }
+    .et-empty h2 { margin: 0; color: var(--mud-palette-text-primary); font-size: 1.1rem; font-weight: 900; }
+    .et-empty p { margin: 0; line-height: 1.8; }
+    .et-tabs { display: flex; gap: .45rem; overflow-x: auto; padding-bottom: .2rem; }
+    .et-tab { flex: 1 0 auto; min-height: 44px; padding: .55rem 1rem; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); background: var(--mud-palette-surface); color: var(--mud-palette-text-secondary); font-family: inherit; font-weight: 800; font-size: .88rem; cursor: pointer; white-space: nowrap; }
+    .et-tab.on { background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); border-color: var(--gold-border); box-shadow: inset 0 -3px 0 var(--gold); }
+    .et-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin-bottom: 1rem; }
+    .et-fact { background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); padding: .55rem .7rem; }
+    .et-fact span { display: block; font-size: .72rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .et-fact strong { display: block; margin-top: .2rem; line-height: 1.6; overflow-wrap: anywhere; }
+    .et-readiness { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; border: 1px solid var(--gold-border); border-radius: var(--radius-md, 12px); padding: .85rem 1rem; margin-bottom: 1rem; background: var(--gold-subtle); }
+    .et-readiness.ok { border-color: var(--mud-palette-success); }
+    .et-readiness.missing { border-color: var(--mud-palette-warning); }
+    .et-readiness div { flex: 1; min-width: min(320px, 100%); display: flex; flex-direction: column; gap: .15rem; }
+    .et-readiness span { color: var(--mud-palette-text-secondary); font-size: .86rem; line-height: 1.7; }
+    .et-actions { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap; margin-top: 1rem; }
+    .et-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 1rem; }
+    .et-slot { display: flex; flex-direction: column; gap: .7rem; border: 1px solid var(--mud-palette-divider); border-top: 3px solid var(--gold); border-radius: var(--radius-md, 12px); padding: .9rem; background: var(--mud-palette-background); }
+    .et-slot.missing { border-top-color: var(--mud-palette-warning); }
+    .et-slot.ready { border-top-color: var(--mud-palette-success); }
+    .et-slot-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem; }
+    .et-slot-head strong { display: block; line-height: 1.6; }
+    .et-slot-head span { color: var(--mud-palette-text-secondary); font-size: .82rem; }
+    .et-slot-img { display: block; border-radius: var(--radius-md, 12px); overflow: hidden; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); }
+    .et-slot-img.proposal { border-style: dashed; border-color: var(--gold-border); }
+    .et-slot-img img { display: block; width: 100%; height: 210px; object-fit: contain; }
+    .et-slot-none { height: 210px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; border: 1px dashed var(--mud-palette-divider); border-radius: var(--radius-md, 12px); color: var(--mud-palette-text-secondary); background: var(--mud-palette-surface); }
+    .et-slot-meta { display: flex; flex-wrap: wrap; gap: .3rem .8rem; color: var(--mud-palette-text-secondary); font-size: .8rem; }
+    .et-slot-note { margin: 0; border: 1px dashed var(--gold-border); border-radius: var(--radius-md, 12px); padding: .55rem .7rem; line-height: 1.7; font-size: .86rem; background: var(--gold-subtle); }
+    .et-slot-actions { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: auto; }
+    .et-file { display: none; }
+    .et-reason { display: flex; flex-direction: column; gap: .45rem; }
+    .et-check { display: flex; align-items: flex-start; gap: .5rem; margin-top: .7rem; line-height: 1.7; color: var(--mud-palette-text-secondary); font-size: .88rem; cursor: pointer; }
+    .et-frame { width: 100%; height: 75vh; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); background: var(--mud-palette-surface); }
+    .et-log { list-style: none; margin: 1rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .6rem; }
+    .et-log li { border: 1px solid var(--mud-palette-divider); border-inline-start: 3px solid var(--gold); border-radius: var(--radius-md, 12px); padding: .75rem .9rem; background: var(--mud-palette-background); }
+    .et-log-head { display: flex; justify-content: space-between; gap: .7rem; flex-wrap: wrap; }
+    .et-log-head span { color: var(--mud-palette-text-secondary); font-size: .8rem; }
+    .et-log p { margin: .4rem 0 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .et-subhead { margin: 1.4rem 0 .7rem; font-size: 1rem; font-weight: 900; }
+    .et-log-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: .6rem; }
+    .et-log-slot { display: flex; flex-direction: column; gap: .15rem; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); padding: .7rem .85rem; background: var(--mud-palette-background); }
+    .et-log-slot span, .et-log-slot small { color: var(--mud-palette-text-secondary); line-height: 1.6; }
+    @@media (max-width: 900px) {
+        .et-filter { grid-template-columns: minmax(0, 1fr); }
+        .et-facts { grid-template-columns: minmax(0, 1fr); }
+        .et-hero-side { align-items: stretch; width: 100%; }
+        .et-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+    }
+</style>
