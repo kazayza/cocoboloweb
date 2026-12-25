@@ -1,7 +1,9 @@
 /*
   إسناد مهندس التصميم الحالي (مايا) إلى عملاء أوامر التشغيل المفتوحة.
-  لا يوجد رقم أو اسم مثبت في كود التطبيق؛ يُبحث عن مستخدمة نشطة واحدة
-  بدور DesignEngineer واسم مايا أحمد محمود، ويتوقف السكربت إن لم تكن واحدة.
+  النسخة المصححة v2: المطابقة الدقيقة على حساب المستخدم نفسه كما هو مسجل:
+  Username = maya، UserID = 8، employeeID = 8، Role = DesignEngineer،
+  والاسم «مايا احمد محمود» بلا همزة. يتوقف السكربت إن لم يطابق صف واحد
+  بالضبط أو لم يوجد الموظف رقم 8، فلا يحدّث أي بيانات.
   النطاق: عملاء لهم فاتورة بيع قائمة غير ملغية وغير مسلّمة وبها بنود.
   آمن لإعادة التشغيل: لا يكتب سجل تحويل إلا عند تغيير فعلي.
 */
@@ -21,20 +23,25 @@ BEGIN TRY
     DECLARE @MayaMatches int;
 
     SELECT
-        @MayaMatches = COUNT(DISTINCT e.EmployeeID),
-        @MayaEmployeeId = MIN(e.EmployeeID),
-        @MayaName = MIN(e.FullName)
+        @MayaMatches = COUNT(*),
+        @MayaEmployeeId = MIN(u.employeeID),
+        @MayaName = MIN(u.FullName)
     FROM dbo.Users AS u
-    INNER JOIN dbo.Employees AS e
-        ON e.EmployeeID = u.employeeID
-    WHERE ISNULL(u.IsActive, 1) = 1
-      AND REPLACE(ISNULL(u.Role, N''), N' ', N'') = N'DesignEngineer'
-      AND e.FullName LIKE N'%مايا%'
-      AND e.FullName LIKE N'%احمد%'
-      AND e.FullName LIKE N'%محمود%';
+    WHERE u.UserID = 8
+      AND u.Username = N'maya'
+      AND u.employeeID = 8
+      AND u.Role = N'DesignEngineer'
+      AND u.FullName LIKE N'%مايا%'
+      AND u.FullName LIKE N'%احمد%'
+      AND u.FullName LIKE N'%محمود%'
+      AND EXISTS (
+            SELECT 1
+            FROM dbo.Employees AS e
+            WHERE e.EmployeeID = 8
+          );
 
-    IF ISNULL(@MayaMatches, 0) <> 1 OR @MayaEmployeeId IS NULL
-        THROW 51003, N'لم يتم العثور على مهندس تصميم واحد مطابق لمايا أحمد محمود. لم يتم تحديث أي بيانات.', 1;
+    IF ISNULL(@MayaMatches, 0) <> 1 OR @MayaEmployeeId <> 8
+        THROW 51003, N'لم يتم العثور على حساب مايا احمد محمود المطابق (maya / UserID 8 / employeeID 8 / DesignEngineer). لم يتم تحديث أي بيانات.', 1;
 
     DECLARE @OpenParties TABLE (PartyId int NOT NULL PRIMARY KEY);
 
