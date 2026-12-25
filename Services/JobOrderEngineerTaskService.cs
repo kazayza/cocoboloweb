@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace COCOBOLOERPNEW.Services;
 
 /// <summary>
-/// مهام مهندسي الجوب أوردر وصوره الخاصة بكل فاتورة (قرار المالك 2026-12-25):
+/// مركز مراجعة أوامر التشغيل وصور الجوب أوردر الخاصة بكل فاتورة (قرار المالك 2026-12-25):
 /// مهندس التنفيذ ومهندس التصميم يعملان على أوامرهما المسندة فقط (مقعدا
 /// العميل في JobOrderEngineers)، ومدير المصنع ومدير الإنتاج والأدمن على
 /// الكل، والمبيعات لا تعدّل. صلاحية frm_EngineerTasks:View وحدها عرضٌ
@@ -72,7 +72,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مهام المهندسين وصور الجوب أوردر.";
+            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مركز مراجعة أوامر التشغيل وصور الجوب أوردر.";
             return result;
         }
         if (!actor.IsManager && !actor.HasView && !actor.IsExecutionRole && !actor.IsDesignRole)
@@ -109,7 +109,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مهام المهندسين وصور الجوب أوردر.";
+            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مركز مراجعة أوامر التشغيل وصور الجوب أوردر.";
             return result;
         }
         var invoice = await LoadInvoiceAsync(db, invoiceId);
@@ -264,6 +264,32 @@ public class JobOrderEngineerTaskService
         return (true, $"تم تبنّي مقترح الكتالوج لـ{KindText(kind)} دون تغيير الكتالوج.");
     }
 
+    public async Task<(bool Ok, string Message)> AdoptAllProposalsAsync(int invoiceId, int? detailId, ClaimsPrincipal user)
+    {
+        var detail = await GetDetailAsync(invoiceId, user);
+        if (!detail.Ready)
+            return (false, detail.Message);
+        var slots = detail.Products
+            .Where(p => !detailId.HasValue || p.DetailId == detailId.Value)
+            .SelectMany(p => p.Slots)
+            .Where(s => s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl)
+                        && !(s.ImageId is int id && id > 0))
+            .ToList();
+        if (slots.Count == 0)
+            return (false, "لا توجد صور مقترحة قابلة للاعتماد في هذا النطاق.");
+        var adopted = 0;
+        var failed = new List<string>();
+        foreach (var slot in slots)
+        {
+            var (ok, message) = await AdoptProposalAsync(invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind, user);
+            if (ok) adopted++;
+            else failed.Add($"{slot.ComponentName} — {slot.KindText}: {message}");
+        }
+        return failed.Count == 0
+            ? (true, $"تم اعتماد {adopted} صورة مقترحة لهذا الأمر دون تغيير الكتالوج.")
+            : (adopted > 0, $"تم اعتماد {adopted} من {slots.Count}. تعذر اعتماد: {string.Join("؛ ", failed.Take(3))}");
+    }
+
     public async Task<(bool Ok, string Message)> MarkNotApplicableAsync(
         int invoiceId, int detailId, int? componentId, string kind, string reason, ClaimsPrincipal user)
     {
@@ -397,7 +423,7 @@ WHERE JobOrderImageId = @id AND Status = @ready",
                 ? $"{KindText(m.Kind)} قطعة «{m.ComponentName}» في «{m.ProductName}»"
                 : $"{KindText(m.Kind)} «{m.ProductName}»"));
         var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
-        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مهام المهندسين أو سجّل عدم الانطباق بسبب أو استثناءً معتمدًا من مدير.");
+        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مركز مراجعة أوامر التشغيل أو سجّل عدم الانطباق بسبب أو استثناءً معتمدًا من مدير.");
     }
 
     /// <summary>تجميد/فك تجميد صور فاتورة عند موافقة العميل أو طلب تعديله؛ لا شيء إن لم يوجد الجدول بعد.</summary>
@@ -871,6 +897,7 @@ WHERE TransactionId = @invoice AND Status = @from",
         var requiredTotal = 0;
         var requiredReady = 0;
         var pieceCount = 0;
+        var kindTotals = new Dictionary<string, (int Ready, int Total)>();
         foreach (var detail in ctx.Details)
         {
             var components = ctx.ComponentsByProduct.GetValueOrDefault(detail.ProductId);
@@ -879,41 +906,50 @@ WHERE TransactionId = @invoice AND Status = @from",
             {
                 requiredTotal++;
                 var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
-                if (image != null && image.Status is StatusReady or StatusApproved or StatusNotApplicable or StatusExceptionApproved)
+                var ready = image != null && image.Status is StatusReady or StatusApproved or StatusNotApplicable or StatusExceptionApproved;
+                if (ready)
                     requiredReady++;
+                var current = kindTotals.GetValueOrDefault(def.Kind);
+                kindTotals[def.Kind] = (current.Ready + (ready ? 1 : 0), current.Total + 1);
             }
         }
         var missing = requiredTotal - requiredReady;
-        string nextAction, nextTab;
+        string nextAction, nextTab, nextOwner;
         if (ctx.Closed)
         {
             nextAction = "معتمد ومنتهى";
             nextTab = "done";
+            nextOwner = "لا أحد — الأمر منتهٍ";
         }
         else if (missing > 0)
         {
             nextAction = $"أكمل الصور المطلوبة الناقصة ({missing})";
             nextTab = "images";
+            nextOwner = "مهندس التنفيذ" + (ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : "");
         }
         else if (ctx.OpenInquiries > 0)
         {
             nextAction = $"استفسارات مفتوحة ({ctx.OpenInquiries})";
             nextTab = "inquiries";
+            nextOwner = "صاحب الاستفسار المفتوح";
         }
         else if (ctx.Phase == JobOrderReviewService.PhaseReviewing)
         {
             nextAction = "الصور مكتملة — إنهاء المراجعة";
             nextTab = "review";
+            nextOwner = "مهندس التنفيذ" + (ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : "");
         }
         else if (ctx.Phase == JobOrderReviewService.PhaseWaiting)
         {
             nextAction = "بانتظار مدير المصنع ومدير الإنتاج";
             nextTab = "review";
+            nextOwner = "مدير المصنع ومدير الإنتاج";
         }
         else
         {
             nextAction = "بانتظار متابعة العميل";
             nextTab = "review";
+            nextOwner = "المبيعات ومهندس التصميم" + (ctx.DesignName.Length > 0 ? $" — {ctx.DesignName}" : "");
         }
         return new EngineerTaskOrder
         {
@@ -940,7 +976,14 @@ WHERE TransactionId = @invoice AND Status = @from",
             MissingCount = missing,
             OpenInquiries = ctx.OpenInquiries,
             NextAction = nextAction,
-            NextTab = nextTab
+            NextTab = nextTab,
+            NextOwner = nextOwner,
+            DrawingReady = kindTotals.GetValueOrDefault(Drawing).Ready,
+            DrawingTotal = kindTotals.GetValueOrDefault(Drawing).Total,
+            Model3DReady = kindTotals.GetValueOrDefault(Model3D).Ready,
+            Model3DTotal = kindTotals.GetValueOrDefault(Model3D).Total,
+            ManufacturingReady = kindTotals.GetValueOrDefault(Manufacturing).Ready,
+            ManufacturingTotal = kindTotals.GetValueOrDefault(Manufacturing).Total
         };
     }
 
@@ -1504,6 +1547,13 @@ public sealed class EngineerTaskOrder
     public int OpenInquiries { get; set; }
     public string NextAction { get; set; } = "";
     public string NextTab { get; set; } = "images";
+    public string NextOwner { get; set; } = "";
+    public int DrawingReady { get; set; }
+    public int DrawingTotal { get; set; }
+    public int Model3DReady { get; set; }
+    public int Model3DTotal { get; set; }
+    public int ManufacturingReady { get; set; }
+    public int ManufacturingTotal { get; set; }
 }
 
 public sealed class EngineerTaskDetail

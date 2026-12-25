@@ -1,3 +1,5 @@
+@page "/factory/job-order-review-center"
+@page "/factory/job-order-review-center/{InvoiceId:int}"
 @page "/factory/engineer-tasks"
 @page "/factory/engineer-tasks/{InvoiceId:int}"
 @using System.Security.Claims
@@ -8,7 +10,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 
-<PageTitle>مهامي — مهندس التنفيذ</PageTitle>
+<PageTitle>مركز مراجعة أوامر التشغيل</PageTitle>
 
 <div class="et-root" dir="rtl">
     @if (_loading)
@@ -22,9 +24,9 @@
         {
             <div class="et-empty">
                 <MudIcon Icon="@Icons.Material.Rounded.Lock" Size="Size.Large" />
-                <h2>تعذر فتح هذه المهمة</h2>
-                <p>@(string.IsNullOrWhiteSpace(_detail?.Message) ? "هذه المهمة غير متاحة لحسابك، أو لم تعد قائمة." : _detail!.Message)</p>
-                <a class="et-btn ghost" href="/factory/engineer-tasks">عودة إلى مهامي</a>
+                <h2>تعذر فتح أمر التشغيل</h2>
+                <p>@(string.IsNullOrWhiteSpace(_detail?.Message) ? "هذا الأمر غير متاح لحسابك، أو لم تعد قائمة." : _detail!.Message)</p>
+                <a class="et-btn ghost" href="/factory/job-order-review-center">عودة إلى مركز المراجعة</a>
             </div>
         }
         else
@@ -43,12 +45,12 @@
                     <div class="et-stats">
                         <div class="et-stat"><span>المنتجات</span><strong>@order.ProductCount</strong></div>
                         <div class="et-stat"><span>القطع</span><strong>@order.PieceCount</strong></div>
-                        <div class="et-stat"><span>صور جاهزة</span><strong>@order.RequiredReady / @order.RequiredTotal</strong></div>
+                        <div class="et-stat"><span>اكتمال الصور</span><strong>@ProgressPercent(order)%</strong></div>
                         <div class="et-stat"><span>ناقص</span><strong>@order.MissingCount</strong></div>
                         <div class="et-stat"><span>استفسارات مفتوحة</span><strong>@order.OpenInquiries</strong></div>
                     </div>
-                    <a class="et-btn ghost light" href="/factory/engineer-tasks">
-                        <MudIcon Icon="@Icons.Material.Rounded.ArrowForward" /> كل مهامي
+                    <a class="et-btn ghost light" href="/factory/job-order-review-center">
+                        <MudIcon Icon="@Icons.Material.Rounded.ArrowForward" /> كل الأوامر
                     </a>
                 </div>
             </header>
@@ -75,6 +77,7 @@
                         <div class="et-fact"><span>مهندس التصميم</span><strong>@TextOr(order.DesignName)</strong></div>
                         <div class="et-fact"><span>مهندس التنفيذ</span><strong>@TextOr(order.ExecutionName)</strong></div>
                         <div class="et-fact"><span>المطلوب الآن</span><strong>@TextOr(order.NextAction)</strong></div>
+                        <div class="et-fact"><span>المسؤول عن الخطوة</span><strong>@TextOr(order.NextOwner)</strong></div>
                     </div>
 
                     @ReadinessPanel
@@ -104,6 +107,31 @@
             else if (_tab == 1)
             {
                 @ReadinessPanel
+                <section class="et-card et-gallery-tools">
+                    <div class="et-card-head">
+                        <div>
+                            <h2>معرض صور الجوب أوردر</h2>
+                            <p class="et-muted">الصورة المعتمدة لهذا الأمر هي الأساس. صورة الكتالوج مقترح فقط، ولا تتغير باعتمادها هنا.</p>
+                        </div>
+                        @if (AdoptableCount(null) > 0)
+                        {
+                            <button type="button" class="et-btn small" disabled="@(_busy == "adopt-all")"
+                                    @onclick="() => AdoptAllAsync(null)">
+                                <MudIcon Icon="@Icons.Material.Rounded.LibraryAddCheck" />
+                                اعتماد @AdoptableCount(null) مقترحة للأمر
+                            </button>
+                        }
+                    </div>
+                    @KindSummary(order)
+                    <div class="et-field">
+                        <span class="et-label">عرض الخانات</span>
+                        <div class="et-segmented">
+                            <button type="button" class="@(!_missingSlotsOnly ? "on" : "")" @onclick="() => _missingSlotsOnly = false">كل الصور</button>
+                            <button type="button" class="@(_missingSlotsOnly ? "on" : "")" @onclick="() => _missingSlotsOnly = true">الناقص فقط</button>
+                        </div>
+                        <span class="et-help">الناقص فقط يخفي الخانات المكتملة والمنتجات المكتملة لتسريع الاستكمال.</span>
+                    </div>
+                </section>
 
                 @if (_detail.Products.Count == 0)
                 {
@@ -113,19 +141,35 @@
                         <p>عند إضافة منتجات إلى الفاتورة ستظهر هنا خانات صورها المطلوبة.</p>
                     </div>
                 }
-                @foreach (var product in _detail.Products)
+                @foreach (var product in VisibleProducts)
                 {
-                    <section class="et-card">
+                    <section class="et-card et-product @(ProductComplete(product) ? "complete" : "")">
                         <div class="et-card-head">
                             <h2>@product.ProductName</h2>
                             <span class="et-chip">الكمية: @product.Quantity.ToString("0.###")</span>
+                            <span class="et-badge @(ProductComplete(product) ? "ok" : "warn")">@ProductSummary(product)</span>
+                            @if (AdoptableCount(product.DetailId) > 0)
+                            {
+                                <button type="button" class="et-btn small ghost" disabled="@(_busy == "adopt-" + product.DetailId)"
+                                        @onclick="() => AdoptAllAsync(product.DetailId)">
+                                    اعتماد @AdoptableCount(product.DetailId) مقترحة للمنتج
+                                </button>
+                            }
+                            @if (ProductComplete(product))
+                            {
+                                <button type="button" class="et-btn small ghost" @onclick="() => ToggleProduct(product.DetailId)">
+                                    @(_expandedProducts.Contains(product.DetailId) ? "طي المنتج" : "عرض الصور")
+                                </button>
+                            }
                         </div>
                         @if (product.Slots.Count == 0)
                         {
                             <p class="et-muted">لا توجد صور مطلوبة لهذا المنتج.</p>
                         }
+                        @if (!ProductComplete(product) || _expandedProducts.Contains(product.DetailId))
+                        {
                         <div class="et-slots">
-                            @foreach (var slot in product.Slots)
+                            @foreach (var slot in VisibleSlots(product))
                             {
                                 var s = slot;
                                 var key = SlotKey(s);
@@ -140,9 +184,11 @@
 
                                     @if (HasImage(s) && s.ImageId is int imageId && imageId > 0)
                                     {
-                                        <a class="et-slot-img" href="/api/job-order-images/@imageId" target="_blank" rel="noopener">
+                                        <button type="button" class="et-slot-img" @onclick="() => OpenPreview(s)"
+                                                aria-label="معاينة @s.KindText مكبرة">
                                             <img src="/api/job-order-images/@imageId?v=@s.VersionNo" alt="@s.ComponentName — @s.KindText" loading="lazy" />
-                                        </a>
+                                            <span class="et-img-caption">صورة الأمر الحالية · اضغط للمعاينة والمقارنة</span>
+                                        </button>
                                         <div class="et-slot-meta">
                                             <span>الإصدار @s.VersionNo</span>
                                             @if (!string.IsNullOrWhiteSpace(s.Source)) { <span>@SourceText(s.Source)</span> }
@@ -152,9 +198,11 @@
                                     }
                                     else if (SlotMissing(s) && !string.IsNullOrWhiteSpace(s.ProposalUrl))
                                     {
-                                        <a class="et-slot-img proposal" href="@s.ProposalUrl" target="_blank" rel="noopener">
+                                        <button type="button" class="et-slot-img proposal" @onclick="() => OpenPreview(s)"
+                                                aria-label="معاينة مقترح @s.KindText مكبرًا">
                                             <img src="@s.ProposalUrl" alt="@s.ComponentName — @s.KindText" loading="lazy" />
-                                        </a>
+                                            <span class="et-img-caption">مقترح الكتالوج · لم يُعتمد لهذا الأمر بعد</span>
+                                        </button>
                                         <div class="et-slot-meta">
                                             <span>@(string.IsNullOrWhiteSpace(s.ProposalLabel) ? "صورة مقترحة من الكتالوج" : s.ProposalLabel)</span>
                                         </div>
@@ -175,7 +223,7 @@
                                     <div class="et-slot-actions">
                                         @if (CanUpload(s))
                                         {
-                                            <label class="et-btn small">
+                                            <label class="et-btn small et-drop">
                                                 <MudIcon Icon="@Icons.Material.Rounded.Upload" />
                                                 @(HasImage(s) ? "استبدال الصورة" : "رفع صورة")
                                                 <InputFile OnChange="e => UploadSlotAsync(s, e)"
@@ -230,6 +278,7 @@
                                 </article>
                             }
                         </div>
+                        }
                     </section>
                 }
             }
@@ -421,13 +470,13 @@
             <div class="et-hero-main">
                 <div class="et-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.Engineering" /></div>
                 <div>
-                    <h1>مهامي — مهندس التنفيذ</h1>
-                    <p>مراجعة الجوب أوردر وصوره المطلوبة لكل فاتورة، من الاستفسار حتى اعتماد العميل.</p>
+                    <h1>مركز مراجعة أوامر التشغيل</h1>
+                    <p>داخل موديول التصنيع: مراجعة الجوب أوردر وصوره لكل فاتورة، من الاستفسار حتى اعتماد العميل.</p>
                 </div>
             </div>
             <div class="et-stats">
                 <div class="et-stat"><span>الأوامر</span><strong>@_orders.Count</strong></div>
-                <div class="et-stat"><span>صور ناقصة</span><strong>@_orders.Sum(o => o.MissingCount)</strong></div>
+                <div class="et-stat"><span>أوامر بها نقص</span><strong>@_orders.Count(o => !o.Closed && o.MissingCount > 0)</strong></div>
                 <div class="et-stat"><span>استفسارات مفتوحة</span><strong>@_orders.Sum(o => o.OpenInquiries)</strong></div>
                 <div class="et-stat"><span>جاهزة للإنهاء</span><strong>@_orders.Count(o => !o.Closed && o.MissingCount == 0)</strong></div>
             </div>
@@ -441,6 +490,7 @@
                     <input id="et-search" @bind="_search" @bind:event="oninput"
                            placeholder="اسم العميل أو رقم الفاتورة أو المهندس" />
                 </div>
+                <span class="et-help">ابحث باسم العميل أو الفاتورة أو مهندس التصميم أو التنفيذ.</span>
             </div>
             <div class="et-field">
                 <span class="et-label">المرحلة</span>
@@ -453,16 +503,24 @@
                     }
                 </div>
             </div>
+            <div class="et-field">
+                <span class="et-label">اكتمال الصور</span>
+                <div class="et-segmented">
+                    <button type="button" class="@(!_missingOnly ? "on" : "")" @onclick="() => _missingOnly = false">كل الأوامر</button>
+                    <button type="button" class="@(_missingOnly ? "on" : "")" @onclick="() => _missingOnly = true">بها صور ناقصة</button>
+                </div>
+                <span class="et-help">يعرض فقط الأوامر التي تحتاج استكمال صورة مطلوبة.</span>
+            </div>
         </section>
 
         @if (FilteredOrders.Count == 0)
         {
             <div class="et-empty">
                 <MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" Size="Size.Large" />
-                <h2>لا توجد مهام مطابقة</h2>
+                <h2>لا توجد أوامر مطابقة</h2>
                 <p>@(_orders.Count == 0
                     ? (string.IsNullOrWhiteSpace(_listMessage) ? "لا توجد أوامر مسندة إليك الآن." : _listMessage)
-                    : "غيّر كلمة البحث أو المرحلة لعرض بقية المهام.")</p>
+                    : "غيّر كلمة البحث أو المرحلة لعرض بقية الأوامر.")</p>
             </div>
         }
         else
@@ -486,34 +544,25 @@
                             <span>التنفيذ: @TextOr(order.ExecutionName)</span>
                         </div>
 
-                        <div class="et-progress-row">
-                            <span>الصور المطلوبة</span>
-                            <strong>@order.RequiredReady / @order.RequiredTotal</strong>
-                        </div>
+                        @KindSummary(order)
                         <div class="et-progress" role="progressbar" aria-valuenow="@ProgressPercent(order)"
-                             aria-valuemin="0" aria-valuemax="100">
+                             aria-valuemin="0" aria-valuemax="100" aria-label="اكتمال الصور المطلوبة">
                             <span style="width:@(ProgressPercent(order))%"></span>
                         </div>
-
                         <div class="et-order-chips">
-                            @if (order.MissingCount > 0)
-                            {
-                                <span class="et-badge bad">@order.MissingCount صورة ناقصة</span>
-                            }
-                            else
-                            {
-                                <span class="et-badge ok">الصور مكتملة</span>
-                            }
+                            <span class="et-badge @(order.MissingCount > 0 ? "bad" : "ok")">
+                                @(order.MissingCount > 0 ? $"ينقص {order.MissingCount} من {order.RequiredTotal}" : "الصور المطلوبة مكتملة")
+                            </span>
                             @if (order.OpenInquiries > 0)
                             {
                                 <span class="et-badge warn">@order.OpenInquiries استفسار مفتوح</span>
                             }
                         </div>
 
-                        <p class="et-next"><strong>المطلوب الآن:</strong> @TextOr(order.NextAction)</p>
+                        <p class="et-next"><strong>المطلوب الآن:</strong> @TextOr(order.NextAction)<br /><strong>المسؤول عن الخطوة:</strong> @TextOr(order.NextOwner)</p>
 
-                        <a class="et-btn" href="/factory/engineer-tasks/@order.InvoiceId">
-                            <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح المهمة
+                        <a class="et-btn" href="/factory/job-order-review-center/@order.InvoiceId">
+                            <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح الأمر
                         </a>
                     </article>
                 }
@@ -521,6 +570,47 @@
         }
     }
 </div>
+
+@if (_previewSlot != null)
+{
+    <div class="et-preview-backdrop" role="dialog" aria-modal="true" aria-label="معاينة الصورة">
+        <section class="et-preview">
+            <div class="et-card-head">
+                <div>
+                    <h2>@_previewSlot.ComponentName — @_previewSlot.KindText</h2>
+                    <p class="et-muted">@_previewSlot.StatusText · الإصدار @_previewSlot.VersionNo</p>
+                </div>
+                <button type="button" class="et-btn small ghost" @onclick="() => _previewSlot = null">
+                    <MudIcon Icon="@Icons.Material.Rounded.Close" /> إغلاق
+                </button>
+            </div>
+            <div class="et-compare">
+                <figure>
+                    <figcaption>صورة الأمر الحالية</figcaption>
+                    @if (_previewSlot.ImageId is int previewId && previewId > 0)
+                    {
+                        <img src="/api/job-order-images/@previewId?v=@_previewSlot.VersionNo" alt="صورة الأمر الحالية" />
+                    }
+                    else
+                    {
+                        <div class="et-slot-none"><span>لا توجد صورة معتمدة للأمر بعد</span></div>
+                    }
+                </figure>
+                <figure>
+                    <figcaption>مقترح الكتالوج</figcaption>
+                    @if (!string.IsNullOrWhiteSpace(_previewSlot.ProposalUrl))
+                    {
+                        <img src="@_previewSlot.ProposalUrl" alt="مقترح الكتالوج" />
+                    }
+                    else
+                    {
+                        <div class="et-slot-none"><span>لا يوجد مقترح من الكتالوج</span></div>
+                    }
+                </figure>
+            </div>
+        </section>
+    </div>
+}
 
 @code {
     [Parameter] public int? InvoiceId { get; set; }
@@ -555,6 +645,10 @@
 
     private string _search = "";
     private string _filter = "all";
+    private bool _missingOnly;
+    private bool _missingSlotsOnly;
+    private HashSet<int> _expandedProducts = new();
+    private EngineerTaskSlot? _previewSlot;
     private int _tab;
     private bool _tabChosen;
 
@@ -576,6 +670,7 @@
             "reviewing" => !o.Closed && !PhaseHas(o, "Waiting") && !PhaseHas(o, "FollowUp"),
             _ => true
         })
+        .Where(o => !_missingOnly || (!o.Closed && o.MissingCount > 0))
         .Where(o => string.IsNullOrWhiteSpace(_search)
             || Contains(o.PartyName) || Contains(o.InvoiceNumber)
             || Contains(o.DesignName) || Contains(o.ExecutionName)
@@ -588,6 +683,60 @@
 
     private static bool PhaseHas(EngineerTaskOrder order, string text) =>
         (order.Phase ?? "").Contains(text, StringComparison.OrdinalIgnoreCase);
+
+
+    private List<EngineerTaskProduct> VisibleProducts => _detail == null
+        ? new List<EngineerTaskProduct>()
+        : _detail.Products.Where(p => !_missingSlotsOnly || p.Slots.Any(SlotMissing)).ToList();
+
+    private IEnumerable<EngineerTaskSlot> VisibleSlots(EngineerTaskProduct product) =>
+        _missingSlotsOnly ? product.Slots.Where(SlotMissing) : product.Slots;
+
+    private static bool ProductComplete(EngineerTaskProduct product) =>
+        product.Slots.Where(s => s.Required).All(s => !SlotMissing(s));
+
+    private static string ProductSummary(EngineerTaskProduct product)
+    {
+        var required = product.Slots.Where(s => s.Required).ToList();
+        var ready = required.Count(s => !SlotMissing(s));
+        return required.Count == 0 ? "لا صور مطلوبة" : $"جاهز {ready} من {required.Count} — ينقص {required.Count - ready}";
+    }
+
+    private int AdoptableCount(int? detailId) => _detail == null ? 0 : _detail.Products
+        .Where(p => !detailId.HasValue || p.DetailId == detailId.Value)
+        .SelectMany(p => p.Slots)
+        .Count(s => s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl) && !(s.ImageId is int id && id > 0));
+
+    private void ToggleProduct(int detailId)
+    {
+        if (!_expandedProducts.Add(detailId))
+            _expandedProducts.Remove(detailId);
+    }
+
+    private void GoFirstMissing()
+    {
+        _missingSlotsOnly = true;
+        _tab = 1;
+    }
+
+    private void OpenPreview(EngineerTaskSlot slot) => _previewSlot = slot;
+
+    private async Task AdoptAllAsync(int? detailId)
+    {
+        if (InvoiceId is not int invoiceId || invoiceId <= 0) return;
+        _busy = detailId.HasValue ? $"adopt-{detailId.Value}" : "adopt-all";
+        try
+        {
+            var (ok, message) = await Tasks.AdoptAllProposalsAsync(invoiceId, detailId, _user!);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (ok) await ReloadDetailAsync();
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر اعتماد الصور المقترحة." : ex.Message, Severity.Error);
+        }
+        finally { _busy = ""; }
+    }
 
     private List<EngineerTaskSlot> MissingSlots => _detail == null
         ? new List<EngineerTaskSlot>()
@@ -642,7 +791,7 @@
         catch (Exception ex)
         {
             _orders = new List<EngineerTaskOrder>();
-            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل المهام." : ex.Message, Severity.Error);
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل الأوامر." : ex.Message, Severity.Error);
         }
         finally { _loading = false; }
     }
@@ -670,7 +819,7 @@
         catch (Exception ex)
         {
             _detail = null;
-            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل المهمة." : ex.Message, Severity.Error);
+            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل الأمر." : ex.Message, Severity.Error);
         }
         finally { _loading = false; }
     }
@@ -904,6 +1053,21 @@
 
     // ---------- عرض ----------
 
+    private RenderFragment KindSummary(EngineerTaskOrder order) => @<div class="et-kind-summary" aria-label="اكتمال الصور حسب النوع">
+        <div class="@(order.DrawingTotal > order.DrawingReady ? "missing" : "ready")">
+            <span>رسم 2D</span><strong>جاهز @order.DrawingReady من @order.DrawingTotal</strong>
+            <small>@(order.DrawingTotal > order.DrawingReady ? $"ينقص {order.DrawingTotal - order.DrawingReady}" : "مكتمل")</small>
+        </div>
+        <div class="@(order.Model3DTotal > order.Model3DReady ? "missing" : "ready")">
+            <span>صورة 3D</span><strong>جاهز @order.Model3DReady من @order.Model3DTotal</strong>
+            <small>@(order.Model3DTotal > order.Model3DReady ? $"ينقص {order.Model3DTotal - order.Model3DReady}" : "مكتمل")</small>
+        </div>
+        <div class="@(order.ManufacturingTotal > order.ManufacturingReady ? "missing" : "ready")">
+            <span>تصميم المصنع</span><strong>جاهز @order.ManufacturingReady من @order.ManufacturingTotal</strong>
+            <small>@(order.ManufacturingTotal > order.ManufacturingReady ? $"ينقص {order.ManufacturingTotal - order.ManufacturingReady}" : "مكتمل")</small>
+        </div>
+    </div>;
+
     private RenderFragment ReadinessPanel => @<div class="et-readiness @(ImagesComplete ? "ok" : "missing")">
         @if (ImagesComplete)
         {
@@ -917,7 +1081,7 @@
         {
             <MudIcon Icon="@Icons.Material.Rounded.WarningAmber" />
             <div>
-                <strong>صور مطلوبة ناقصة: @(_detail?.Order?.MissingCount ?? MissingSlots.Count)</strong>
+                <strong>ينقص @(_detail?.Order?.MissingCount ?? MissingSlots.Count) من @(_detail?.Order?.RequiredTotal ?? 0) صورة مطلوبة</strong>
                 @if (MissingSlots.Count > 0)
                 {
                     <span>@string.Join("، ", MissingSlots.Select(s => s.ComponentName + " — " + s.KindText))</span>
@@ -927,7 +1091,7 @@
                     <span>افتح تبويب المنتجات والصور لاستكمال الخانات الناقصة.</span>
                 }
             </div>
-            <button type="button" class="et-btn small ghost" @onclick="() => _tab = 1">استكمال الصور</button>
+            <button type="button" class="et-btn small ghost" @onclick="GoFirstMissing">الانتقال إلى أول صورة ناقصة</button>
         }
     </div>;
 
@@ -987,7 +1151,7 @@
     .et-btn.ghost.light { background: transparent; color: var(--mud-palette-drawer-text); border-color: var(--gold-border); }
     .et-btn.success { background: var(--mud-palette-success); color: var(--mud-palette-surface); }
     .et-btn.small { min-height: 40px; padding: .45rem .9rem; font-size: .84rem; }
-    .et-filter { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 2fr); gap: 1rem; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1rem 1.25rem; }
+    .et-filter { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.8fr) minmax(0, 1fr); gap: 1rem; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1rem 1.25rem; }
     .et-field { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
     .et-label { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
     .et-field-box { display: flex; align-items: center; gap: .55rem; min-height: 48px; padding: .35rem .8rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); transition: var(--transition); }
@@ -1042,10 +1206,10 @@
     .et-slot-head { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem; }
     .et-slot-head strong { display: block; line-height: 1.6; }
     .et-slot-head span { color: var(--mud-palette-text-secondary); font-size: .82rem; }
-    .et-slot-img { display: block; border-radius: var(--radius-md, 12px); overflow: hidden; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); }
+    .et-slot-img { display: block; width: 100%; padding: 0; font-family: inherit; cursor: zoom-in; border-radius: var(--radius-md, 12px); overflow: hidden; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); }
     .et-slot-img.proposal { border-style: dashed; border-color: var(--gold-border); }
-    .et-slot-img img { display: block; width: 100%; height: 210px; object-fit: contain; }
-    .et-slot-none { height: 210px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; border: 1px dashed var(--mud-palette-divider); border-radius: var(--radius-md, 12px); color: var(--mud-palette-text-secondary); background: var(--mud-palette-surface); }
+    .et-slot-img img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: var(--mud-palette-background); }
+    .et-slot-none { min-height: 210px; aspect-ratio: 4 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; border: 1px dashed var(--mud-palette-divider); border-radius: var(--radius-md, 12px); color: var(--mud-palette-text-secondary); background: var(--mud-palette-surface); }
     .et-slot-meta { display: flex; flex-wrap: wrap; gap: .3rem .8rem; color: var(--mud-palette-text-secondary); font-size: .8rem; }
     .et-slot-note { margin: 0; border: 1px dashed var(--gold-border); border-radius: var(--radius-md, 12px); padding: .55rem .7rem; line-height: 1.7; font-size: .86rem; background: var(--gold-subtle); }
     .et-slot-actions { display: flex; gap: .45rem; flex-wrap: wrap; margin-top: auto; }
@@ -1062,8 +1226,29 @@
     .et-log-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: .6rem; }
     .et-log-slot { display: flex; flex-direction: column; gap: .15rem; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); padding: .7rem .85rem; background: var(--mud-palette-background); }
     .et-log-slot span, .et-log-slot small { color: var(--mud-palette-text-secondary); line-height: 1.6; }
+
+    .et-help { color: var(--mud-palette-text-secondary); font-size: .78rem; line-height: 1.6; }
+    .et-kind-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; width: 100%; }
+    .et-kind-summary > div { border: 1px solid var(--mud-palette-divider); border-top: 3px solid var(--mud-palette-success); border-radius: var(--radius-md, 12px); background: var(--mud-palette-background); padding: .6rem .7rem; }
+    .et-kind-summary > div.missing { border-top-color: var(--mud-palette-warning); }
+    .et-kind-summary span, .et-kind-summary small { display: block; color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 800; }
+    .et-kind-summary strong { display: block; margin: .15rem 0; }
+    .et-gallery-tools { position: sticky; top: .75rem; z-index: 5; box-shadow: 0 10px 28px var(--gold-subtle); }
+    .et-gallery-tools .et-field { margin-top: 1rem; }
+    .et-product.complete { border-top: 3px solid var(--mud-palette-success); }
+    .et-img-caption { display: block; padding: .45rem .65rem; background: var(--mud-palette-surface); color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 800; text-align: start; }
+    .et-drop { border: 1px dashed var(--gold-border); }
+    .et-preview-backdrop { position: fixed; inset: 0; z-index: 1400; display: flex; align-items: center; justify-content: center; padding: 1rem; background: var(--mud-palette-overlay-dark, var(--mud-palette-drawer-background)); }
+    .et-preview { width: min(1180px, 98vw); max-height: 94vh; overflow: auto; background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1.25rem; }
+    .et-preview h2 { margin: 0; }
+    .et-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+    .et-compare figure { margin: 0; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); overflow: hidden; background: var(--mud-palette-background); }
+    .et-compare figcaption { padding: .65rem .8rem; font-weight: 900; border-bottom: 1px solid var(--mud-palette-divider); }
+    .et-compare img { display: block; width: 100%; max-height: 68vh; object-fit: contain; }
     @@media (max-width: 900px) {
         .et-filter { grid-template-columns: minmax(0, 1fr); }
+        .et-kind-summary, .et-compare { grid-template-columns: minmax(0, 1fr); }
+        .et-gallery-tools { position: static; }
         .et-facts { grid-template-columns: minmax(0, 1fr); }
         .et-hero-side { align-items: stretch; width: 100%; }
         .et-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
