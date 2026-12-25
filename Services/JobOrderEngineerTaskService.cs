@@ -15,19 +15,38 @@ namespace COCOBOLOERPNEW.Services;
 /// الكل، والمبيعات لا تعدّل. صلاحية frm_EngineerTasks:View وحدها عرضٌ
 /// للكل دون تعديل، و:Edit وحدها لا تتجاوز الإسناد. لا أسعار في أي مخرج.
 ///
-/// الصور لكل بند فاتورة: موديل ثلاثي ومرجع للمنتج بالكامل، ورسم وتصنيع
-/// لكل قطعة (أو للمنتج بالكامل إن لم تكن له مكونات). المرجع اختياري
-/// والباقي مطلوب: اكتماله بوابة إنهاء مراجعة مهندس التنفيذ واعتماد أمر
-/// التنفيذ. كل خانة بنسخ: الجديد يحل محل الحيّ (Superseded) دون حذف،
-/// وموافقة العميل تجمّد الجاهز معتمدًا وطلب تعديله يفك التجميد.
-/// مقترح الكتالوج يُتبنّى نسخًا إلى خانة الفاتورة دون أي تغيير في الكتالوج.
+/// الصور لكل بند فاتورة بتصنيف الكتالوج نفسه (قرار المالك 2026-12-26):
+/// للمنتج صورة رئيسية مطلوبة وصور معرض إضافية اختيارية، ولكل قطعة
+/// (أو للمنتج بالكامل إن لم تكن له مكونات) رسم 2D وتصميم مصنع مطلوبان
+/// وصورة نهائية اختيارية يقترحها الكتالوج. اكتمال المطلوب بوابة إنهاء
+/// مراجعة مهندس التنفيذ واعتماد أمر التنفيذ. كل خانة بنسخ: الجديد يحل
+/// محل الحيّ (Superseded) دون حذف، وموافقة العميل تجمّد الجاهز معتمدًا
+/// وطلب تعديله يفك التجميد. مقترح الكتالوج يُتبنّى نسخًا إلى خانة
+/// الفاتورة (محتوى الملف نفسه في قاعدة البيانات) دون تغيير الكتالوج.
+/// توافقًا مع ما سُجّل قبل هذا التصنيف: صف Model3D الحيّ هو الصورة
+/// الرئيسية، وصف Reference الحيّ صورة معرض إضافية غير مطلوبة.
 /// </summary>
 public class JobOrderEngineerTaskService
 {
+    public const string Main = "Main";
+    public const string Gallery = "Gallery";
     public const string Drawing = "Drawing";
-    public const string Model3D = "Model3D";
     public const string Manufacturing = "Manufacturing";
+    public const string Final = "Final";
+    // أنواع قديمة قبل تصنيف 2026-12-26: تُقرأ فقط ولا تُكتب.
+    public const string Model3D = "Model3D";
     public const string Reference = "Reference";
+
+    /// <summary>النوع المعتمد لأي صف مخزّن: Model3D رئيسية، وReference معرض.</summary>
+    public static string NormalizeKind(string? kind) => (kind ?? "").Trim() switch
+    {
+        Model3D => Main,
+        Reference => Gallery,
+        var k => k
+    };
+
+    /// <summary>صور المنتج (رئيسية/معرض) للتصميم أو التنفيذ؛ صور القطعة للتنفيذ.</summary>
+    public static bool IsProductKind(string kind) => kind is Main or Gallery;
 
     public const string StatusMissing = "Missing";
     public const string StatusReady = "Ready";
@@ -44,6 +63,7 @@ public class JobOrderEngineerTaskService
 
     private const long MaxUploadBytes = 20L * 1024 * 1024;
     private const string ScriptName = "Database/JobOrderEngineerTasks20261225.sql";
+    private const string KindsScriptName = "Database/JobOrderImagesKinds20261226.sql";
 
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IWebHostEnvironment _env;
@@ -128,6 +148,7 @@ public class JobOrderEngineerTaskService
         }
 
         var proposals = await LoadProposalsAsync(db, ctx);
+        var catalogGallery = await LoadCatalogGalleryAsync(db, ctx);
         result.Ready = true;
         result.Order = ToOrder(ctx);
         result.IsExecution = access.IsExecution;
@@ -136,47 +157,98 @@ public class JobOrderEngineerTaskService
         result.CanEditDesignImages = !ctx.Closed && access.CanEditDesignKinds;
         result.CanApproveImages = !ctx.Closed && actor.IsManager;
         result.CanApproveException = !ctx.Closed && actor.IsManager;
+        result.KindsReady = await KindsMigratedAsync(db);
         result.ExecutionOrderId = ctx.ExecutionOrderId;
         result.PlanId = ctx.PlanId;
-        result.Products = ctx.Details.Select(detail => new EngineerTaskProduct
+        result.Events = await LoadEventsAsync(db, invoiceId, ctx);
+
+        EngineerTaskSlot BuildSlot(SlotDef def)
         {
-            DetailId = detail.DetailId,
-            ProductId = detail.ProductId,
-            ProductName = detail.ProductName,
-            Quantity = detail.Quantity,
-            Slots = SlotDefs(ctx, detail).Select(def =>
+            var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+            var proposal = proposals.GetValueOrDefault(ProposalKey(def));
+            var canEditKind = IsProductKind(def.Kind)
+                ? access.CanEditDesignKinds
+                : access.CanEditExecutionKinds;
+            return new EngineerTaskSlot
             {
-                var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
-                var proposal = proposals.GetValueOrDefault(ProposalKey(def));
-                var canEditKind = def.Kind is Model3D or Reference
-                    ? access.CanEditDesignKinds
-                    : access.CanEditExecutionKinds;
-                return new EngineerTaskSlot
+                DetailId = def.DetailId,
+                ProductId = def.ProductId,
+                ComponentId = def.ComponentId,
+                ComponentName = def.ComponentName,
+                Quantity = def.Quantity,
+                ImageKind = def.Kind,
+                KindText = KindText(def.Kind),
+                Required = def.Required,
+                Status = image?.Status ?? StatusMissing,
+                StatusText = StatusText(image?.Status),
+                ImageId = image?.Id,
+                VersionNo = image?.VersionNo ?? 0,
+                Source = image?.Source ?? "",
+                UploadedBy = image?.UploadedBy ?? "",
+                UploadedAt = image?.UploadedAt,
+                Note = image?.Note ?? "",
+                ProposalUrl = proposal?.Url,
+                ProposalLabel = proposal?.Label ?? "",
+                CanAdopt = !ctx.Closed && canEditKind && proposal != null
+            };
+        }
+
+        result.Products = ctx.Details.Select(detail =>
+        {
+            var defs = SlotDefs(ctx, detail);
+            var gallery = ctx.GalleryImages
+                .Where(g => g.DetailId == detail.DetailId)
+                .OrderBy(g => g.Id)
+                .Select(g => new EngineerTaskGalleryImage
                 {
-                    DetailId = def.DetailId,
-                    ProductId = def.ProductId,
-                    ComponentId = def.ComponentId,
-                    ComponentName = def.ComponentName,
-                    Quantity = def.Quantity,
-                    ImageKind = def.Kind,
-                    KindText = KindText(def.Kind),
-                    Required = def.Required,
-                    Status = image?.Status ?? StatusMissing,
-                    StatusText = StatusText(image?.Status),
-                    ImageId = image?.Id,
-                    VersionNo = image?.VersionNo ?? 0,
-                    Source = image?.Source ?? "",
-                    UploadedBy = image?.UploadedBy ?? "",
-                    UploadedAt = image?.UploadedAt,
-                    Note = image?.Note ?? "",
-                    ProposalUrl = proposal?.Url,
-                    ProposalLabel = proposal?.Label ?? "",
-                    CanAdopt = !ctx.Closed && canEditKind && proposal != null
-                };
-            }).ToList()
+                    ImageId = g.Id,
+                    DetailId = g.DetailId,
+                    VersionNo = g.VersionNo,
+                    Status = g.Status,
+                    StatusText = StatusText(g.Status),
+                    Source = g.Source,
+                    UploadedBy = g.UploadedBy,
+                    UploadedAt = g.UploadedAt
+                }).ToList();
+            var adoptedCatalogIds = ctx.GalleryImages
+                .Where(g => g.DetailId == detail.DetailId && g.SourceRefId is > 0)
+                .Select(g => g.SourceRefId!.Value).ToHashSet();
+            var product = new EngineerTaskProduct
+            {
+                DetailId = detail.DetailId,
+                ProductId = detail.ProductId,
+                ProductName = detail.ProductName,
+                Quantity = detail.Quantity,
+                Main = BuildSlot(defs.First(d => d.Kind == Main)),
+                Gallery = gallery,
+                CatalogGallery = catalogGallery.GetValueOrDefault(detail.ProductId, new List<EngineerTaskCatalogImage>())
+                    .Select(c => new EngineerTaskCatalogImage
+                    {
+                        ProductImageId = c.ProductImageId,
+                        Url = c.Url,
+                        IsPrimary = c.IsPrimary,
+                        AlreadyAdopted = adoptedCatalogIds.Contains(c.ProductImageId)
+                    }).ToList(),
+                Components = defs.Where(d => d.Kind != Main)
+                    .GroupBy(d => d.ComponentId)
+                    .Select(g => new EngineerTaskComponent
+                    {
+                        ComponentId = g.Key,
+                        ComponentName = g.First().ComponentName,
+                        Quantity = g.First().Quantity,
+                        Slots = g.Select(BuildSlot).ToList()
+                    }).ToList()
+            };
+            var required = product.AllSlots.Where(x => x.Required).ToList();
+            product.RequiredTotal = required.Count;
+            product.RequiredReady = required.Count(x => !IsMissing(x));
+            return product;
         }).ToList();
         return result;
     }
+
+    private static bool IsMissing(EngineerTaskSlot slot) =>
+        slot.Required && slot.Status is not (StatusReady or StatusApproved or StatusNotApplicable or StatusExceptionApproved);
 
     // ------------------------------------------------------------ mutations
 
@@ -202,7 +274,7 @@ public class JobOrderEngineerTaskService
         await ReplaceSlotAsync(db, ctx, def, StatusReady, SourceUpload,
             sourceRefId: null, sourcePath: null, fileName: name, mimeType: mime,
             content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
-        return (true, $"تم حفظ {KindText(kind)} (نسخة {gate.NextVersion}).");
+        return (true, $"تم حفظ {KindText(NormalizeKind(kind))} (نسخة {gate.NextVersion}).");
     }
 
     public async Task<(bool Ok, string Message)> AdoptProposalAsync(
@@ -240,7 +312,10 @@ public class JobOrderEngineerTaskService
             {
                 sourcePath = NormalizeStoredPath(row.ImagePath);
                 fileName = SafeFileName(Path.GetFileName(sourcePath));
-                mime = MimeFromExtension(sourcePath);
+                content = await TryCopyCatalogFileAsync(sourcePath);
+                if (content == null)
+                    return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
+                mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
             }
             else
             {
@@ -253,7 +328,10 @@ public class JobOrderEngineerTaskService
             if (string.IsNullOrWhiteSpace(sourcePath))
                 return (false, "صورة الكتالوج المقترحة بلا ملف.");
             fileName = SafeFileName(Path.GetFileName(sourcePath));
-            mime = MimeFromExtension(sourcePath);
+            content = await TryCopyCatalogFileAsync(sourcePath);
+            if (content == null)
+                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
+            mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
         }
 
         await ReplaceSlotAsync(db, ctx, def, StatusReady,
@@ -261,7 +339,7 @@ public class JobOrderEngineerTaskService
             sourceRefId: proposal.SourceRefId, sourcePath: sourcePath,
             fileName: fileName, mimeType: mime, content: content,
             note: proposal.Label, actor: gate.Actor!.Username, action: "Adopt");
-        return (true, $"تم تبنّي مقترح الكتالوج لـ{KindText(kind)} دون تغيير الكتالوج.");
+        return (true, $"تم استخدام صورة الكتالوج لهذا الأمر ({KindText(NormalizeKind(kind))}) دون تغيير الكتالوج.");
     }
 
     public async Task<(bool Ok, string Message)> AdoptAllProposalsAsync(int invoiceId, int? detailId, ClaimsPrincipal user)
@@ -271,12 +349,12 @@ public class JobOrderEngineerTaskService
             return (false, detail.Message);
         var slots = detail.Products
             .Where(p => !detailId.HasValue || p.DetailId == detailId.Value)
-            .SelectMany(p => p.Slots)
+            .SelectMany(p => p.AllSlots)
             .Where(s => s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl)
                         && !(s.ImageId is int id && id > 0))
             .ToList();
         if (slots.Count == 0)
-            return (false, "لا توجد صور مقترحة قابلة للاعتماد في هذا النطاق.");
+            return (false, "لا توجد صور كتالوج قابلة للاستخدام في هذا النطاق.");
         var adopted = 0;
         var failed = new List<string>();
         foreach (var slot in slots)
@@ -286,8 +364,179 @@ public class JobOrderEngineerTaskService
             else failed.Add($"{slot.ComponentName} — {slot.KindText}: {message}");
         }
         return failed.Count == 0
-            ? (true, $"تم اعتماد {adopted} صورة مقترحة لهذا الأمر دون تغيير الكتالوج.")
-            : (adopted > 0, $"تم اعتماد {adopted} من {slots.Count}. تعذر اعتماد: {string.Join("؛ ", failed.Take(3))}");
+            ? (true, $"تم استخدام {adopted} صورة من الكتالوج لهذا الأمر دون تغيير الكتالوج.")
+            : (adopted > 0, $"تم استخدام {adopted} من {slots.Count}. تعذر: {string.Join("؛ ", failed.Take(3))}");
+    }
+
+    // ------------------------------------------------------------ gallery
+
+    /// <summary>بوابة صور المعرض: بند من الفاتورة، تصميم/تنفيذ مسند أو إدارة، لا تجميد.</summary>
+    private async Task<(string? Error, Actor? Actor, OrderContext? Context, DetailRow? Detail)>
+        GalleryGateAsync(db24804Context db, int invoiceId, int detailId, ClaimsPrincipal user)
+    {
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal)
+            return ("الدخول للمستخدمين الداخليين فقط.", null, null, null);
+        if (!await ImagesTableReadyAsync(db))
+            return ($"شغّل سكربت {ScriptName} مرة واحدة.", null, null, null);
+        if (!await KindsMigratedAsync(db))
+            return ($"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل صور المعرض.", null, null, null);
+        var invoice = await LoadInvoiceAsync(db, invoiceId);
+        if (invoice == null)
+            return ("الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود.", null, null, null);
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        if (ctx.Closed)
+            return ("العميل وافق والصور مجمّدة. التعديل يبدأ بعد طلب تعديل من العميل.", null, null, null);
+        if (!AccessFor(actor, ctx).CanEditDesignKinds)
+            return ("صور المعرض لمهندس التصميم أو التنفيذ المسند أو الإدارة.", null, null, null);
+        var detail = ctx.Details.FirstOrDefault(d => d.DetailId == detailId);
+        if (detail == null)
+            return ("البند ليس من بنود هذه الفاتورة.", null, null, null);
+        return (null, actor, ctx, detail);
+    }
+
+    public async Task<(bool Ok, string Message)> UploadGalleryAsync(
+        int invoiceId, int detailId, string fileName, string mimeType, byte[] content, ClaimsPrincipal user)
+    {
+        if (content == null || content.Length == 0)
+            return (false, "اختر ملف الصورة أولًا.");
+        if (content.Length > MaxUploadBytes)
+            return (false, "حجم الملف أكبر من 20 ميجابايت.");
+        var mime = NormalizeMime(mimeType, fileName);
+        if (mime == null)
+            return (false, "نوع الملف غير مسموح. الصور وملفات PDF فقط.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await GalleryGateAsync(db, invoiceId, detailId, user);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        await InsertGalleryAsync(db, gate.Context!, gate.Detail!, SourceUpload,
+            sourceRefId: null, sourcePath: null, fileName: SafeFileName(fileName),
+            mimeType: mime, content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
+        return (true, "تمت إضافة الصورة إلى معرض هذا الأمر.");
+    }
+
+    /// <summary>استخدام صورة معرض من كتالوج المنتج لهذا الأمر، نسخًا في قاعدة البيانات.</summary>
+    public async Task<(bool Ok, string Message)> AdoptGalleryAsync(
+        int invoiceId, int detailId, int productImageId, ClaimsPrincipal user)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var gate = await GalleryGateAsync(db, invoiceId, detailId, user);
+        if (gate.Error != null)
+            return (false, gate.Error);
+        var detail = gate.Detail!;
+        var row = await db.ProductImages.AsNoTracking()
+            .Where(p => p.ProductImagesId == productImageId && p.ProductId == detail.ProductId)
+            .Select(p => new { p.ImagePath, p.ImageProduct })
+            .FirstOrDefaultAsync();
+        if (row == null)
+            return (false, "صورة الكتالوج ليست من صور هذا المنتج.");
+        if (gate.Context!.GalleryImages.Any(g => g.DetailId == detailId && g.SourceRefId == productImageId))
+            return (false, "هذه الصورة مستخدمة بالفعل في معرض هذا الأمر.");
+
+        byte[]? content = null;
+        string? sourcePath = null;
+        string fileName;
+        string? mime;
+        if (row.ImageProduct is { Length: > 0 })
+        {
+            content = row.ImageProduct;
+            mime = DetectMime(content) ?? "image/jpeg";
+            fileName = $"catalog-product-{detail.ProductId}{ExtensionForMime(mime)}";
+        }
+        else if (!string.IsNullOrWhiteSpace(row.ImagePath))
+        {
+            sourcePath = NormalizeStoredPath(row.ImagePath);
+            fileName = SafeFileName(Path.GetFileName(sourcePath));
+            content = await TryCopyCatalogFileAsync(sourcePath);
+            if (content == null)
+                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بالعميل بدلًا منها.");
+            mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
+        }
+        else
+        {
+            return (false, "صورة الكتالوج بلا ملف.");
+        }
+        await InsertGalleryAsync(db, gate.Context!, detail, SourceCatalogProduct,
+            sourceRefId: productImageId, sourcePath: sourcePath, fileName: fileName,
+            mimeType: mime, content: content, note: "صورة معرض من كتالوج المنتج",
+            actor: gate.Actor!.Username, action: "Adopt");
+        return (true, "تم استخدام صورة الكتالوج في معرض هذا الأمر دون تغيير الكتالوج.");
+    }
+
+    public async Task<(bool Ok, string Message)> RemoveGalleryAsync(int imageId, ClaimsPrincipal user)
+    {
+        if (imageId <= 0)
+            return (false, "الصورة غير محددة.");
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal || !await ImagesTableReadyAsync(db))
+            return (false, "الدخول للمستخدمين الداخليين فقط.");
+        var row = await ReadImageRowAsync(db, imageId);
+        if (row == null || row.NormalizedKind != Gallery || row.Status == StatusSuperseded)
+            return (false, "صورة المعرض غير موجودة.");
+        var invoice = await LoadInvoiceAsync(db, row.TransactionId);
+        if (invoice == null)
+            return (false, "فاتورة الصورة غير موجودة.");
+        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+        if (ctx.Closed)
+            return (false, "العميل وافق والصور مجمّدة.");
+        if (!AccessFor(actor, ctx).CanEditDesignKinds)
+            return (false, "صور المعرض لمهندس التصميم أو التنفيذ المسند أو الإدارة.");
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @superseded, SupersededAt = GETDATE()
+WHERE JobOrderImageId = @id AND Status <> @superseded",
+            ("@superseded", StatusSuperseded), ("@id", imageId));
+        await InsertEventAsync(db, imageId, ctx, row.DetailId, null, Gallery,
+            "Remove", row.Status, StatusSuperseded, null, actor.Username);
+        await tx.CommitAsync();
+        return (true, "حُذفت صورة المعرض من هذا الأمر.");
+    }
+
+    private static async Task InsertGalleryAsync(
+        db24804Context db, OrderContext ctx, DetailRow detail, string source,
+        int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
+        byte[]? content, string? note, string actor, string action)
+    {
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var version = await ScalarAsync<int>(db, @"
+SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
+WHERE TransactionId = @invoice AND DetailId = @detail AND ComponentId IS NULL
+  AND ImageKind IN (N'Gallery', N'Reference')",
+            ("@invoice", ctx.Invoice.InvoiceId), ("@detail", detail.DetailId));
+        var newId = await ScalarAsync<int>(db, @"
+INSERT INTO dbo.JobOrderImages
+    (PartyId, TransactionId, DetailId, ProductId, ComponentId, ImageKind, Status, VersionNo,
+     Source, SourceRefId, SourcePath, FileName, MimeType, ImageContent, Note,
+     UploadedBy, ApprovedBy, ApprovedAt)
+OUTPUT INSERTED.JobOrderImageId
+VALUES
+    (@party, @invoice, @detail, @product, NULL, @kind, @status, @version,
+     @source, @sourceRef, @sourcePath, @fileName, @mime, @content, @note,
+     @by, NULL, NULL)",
+            ("@party", ctx.Invoice.PartyId), ("@invoice", ctx.Invoice.InvoiceId),
+            ("@detail", detail.DetailId), ("@product", detail.ProductId),
+            ("@kind", Gallery), ("@status", StatusReady), ("@version", version),
+            ("@source", source), ("@sourceRef", (object?)sourceRefId ?? DBNull.Value),
+            ("@sourcePath", (object?)sourcePath ?? DBNull.Value),
+            ("@fileName", (object?)fileName ?? DBNull.Value),
+            ("@mime", (object?)mimeType ?? DBNull.Value),
+            ("@content", (object?)content ?? DBNull.Value),
+            ("@note", (object?)note ?? DBNull.Value), ("@by", actor));
+        await InsertEventAsync(db, newId, ctx, detail.DetailId, null, Gallery,
+            action, null, StatusReady, note, actor);
+        await tx.CommitAsync();
+    }
+
+    /// <summary>نسخ ملف صورة كتالوج من wwwroot إلى محتوى قاعدة البيانات؛ null إن غاب الملف.</summary>
+    private async Task<byte[]?> TryCopyCatalogFileAsync(string storedPath)
+    {
+        var fullPath = ResolveWebRootPath(storedPath);
+        if (fullPath == null || !File.Exists(fullPath))
+            return null;
+        var bytes = await File.ReadAllBytesAsync(fullPath);
+        return bytes.Length > 0 && bytes.Length <= MaxUploadBytes ? bytes : null;
     }
 
     public async Task<(bool Ok, string Message)> MarkNotApplicableAsync(
@@ -303,7 +552,7 @@ public class JobOrderEngineerTaskService
         await ReplaceSlotAsync(db, gate.Context!, gate.Def!, StatusNotApplicable, SourceNotApplicable,
             sourceRefId: null, sourcePath: null, fileName: null, mimeType: null,
             content: null, note: Truncate(text, 1000), actor: gate.Actor!.Username, action: "NotApplicable");
-        return (true, $"سُجّل {KindText(kind)} غير منطبق بالسبب المكتوب.");
+        return (true, $"سُجّل أنه لا توجد صورة ({KindText(NormalizeKind(kind))}) بالسبب المكتوب.");
     }
 
     public async Task<(bool Ok, string Message)> ApproveExceptionAsync(
@@ -320,7 +569,7 @@ public class JobOrderEngineerTaskService
             sourceRefId: null, sourcePath: null, fileName: null, mimeType: null,
             content: null, note: Truncate(text, 1000), actor: gate.Actor!.Username, action: "Exception",
             approvedBy: gate.Actor.Username);
-        return (true, $"اعتُمد استثناء {KindText(kind)} بالسبب المكتوب.");
+        return (true, $"اعتُمد إعفاء المدير ({KindText(NormalizeKind(kind))}) بالسبب المكتوب.");
     }
 
     public async Task<(bool Ok, string Message)> ApproveSlotAsync(int imageId, ClaimsPrincipal user)
@@ -399,9 +648,10 @@ WHERE JobOrderImageId = @id AND Status = @ready",
     // ------------------------------------------------------------ gate (static)
 
     /// <summary>
-    /// بوابة اكتمال الصور المطلوبة لفاتورة بعينها: رسم وتصنيع لكل قطعة
-    /// (أو للمنتج بالكامل إن لا مكونات) وموديل ثلاثي لكل بند؛ المرجع
-    /// اختياري. تتحقق الخانة بصورة جاهزة أو معتمدة أو «غير منطبق» بسبب
+    /// بوابة اكتمال الصور المطلوبة لفاتورة بعينها: صورة رئيسية لكل منتج
+    /// (ويكفيها صف Model3D القديم) ورسم 2D وتصميم مصنع لكل قطعة أو
+    /// للمنتج بالكامل إن لا مكونات؛ المعرض والصورة النهائية اختياريان.
+    /// تتحقق الخانة بصورة جاهزة أو معتمدة أو «غير منطبق» بسبب
     /// أو استثناء معتمد من مدير. تُستدعى خادميًا عند إنهاء المراجعة
     /// وعند اعتماد أمر التنفيذ، فلا يكفي إخفاء زر في الشاشة.
     /// </summary>
@@ -419,11 +669,11 @@ WHERE JobOrderImageId = @id AND Status = @ready",
         if (missing.Count == 0)
             return (true, "");
         var shown = string.Join("، ", missing.Take(6).Select(m =>
-            m.ComponentName.Length > 0
+            m.ComponentId.HasValue
                 ? $"{KindText(m.Kind)} قطعة «{m.ComponentName}» في «{m.ProductName}»"
-                : $"{KindText(m.Kind)} «{m.ProductName}»"));
+                : $"{KindText(m.Kind)} لمنتج «{m.ProductName}»"));
         var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
-        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مركز مراجعة أوامر التشغيل أو سجّل عدم الانطباق بسبب أو استثناءً معتمدًا من مدير.");
+        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مركز مراجعة أوامر التشغيل أو سجّل أنه لا توجد صورة بسبب أو إعفاءً من مدير.");
     }
 
     /// <summary>تجميد/فك تجميد صور فاتورة عند موافقة العميل أو طلب تعديله؛ لا شيء إن لم يوجد الجدول بعد.</summary>
@@ -592,7 +842,9 @@ WHERE TransactionId = @invoice AND Status = @from",
         public string Status { get; init; } = "";
         public int VersionNo { get; init; }
         public string Source { get; init; } = "";
+        public int? SourceRefId { get; init; }
         public string? SourcePath { get; init; }
+        public string NormalizedKind => NormalizeKind(Kind);
         public string? FileName { get; init; }
         public string? MimeType { get; init; }
         public string? Note { get; init; }
@@ -607,6 +859,8 @@ WHERE TransactionId = @invoice AND Status = @from",
         public List<DetailRow> Details { get; set; } = new();
         public Dictionary<int, List<ComponentRow>> ComponentsByProduct { get; set; } = new();
         public Dictionary<string, ImageRow> ActiveImages { get; set; } = new();
+        public List<ImageRow> AllActiveImages { get; set; } = new();
+        public List<ImageRow> GalleryImages { get; set; } = new();
         public int? DesignEmployeeId { get; set; }
         public int? ExecutionEmployeeId { get; set; }
         public string DesignName { get; set; } = "";
@@ -758,8 +1012,23 @@ WHERE TransactionId = @invoice AND Status = @from",
 
         var images = await ReadActiveImagesAsync(db, invoiceIds);
         foreach (var image in images)
-            if (byInvoice.TryGetValue(image.TransactionId, out var ctx))
-                ctx.ActiveImages[SlotKey(image.DetailId, image.ComponentId, image.Kind)] = image;
+        {
+            if (!byInvoice.TryGetValue(image.TransactionId, out var ctx))
+                continue;
+            ctx.AllActiveImages.Add(image);
+            if (image.NormalizedKind == Gallery)
+            {
+                ctx.GalleryImages.Add(image);
+                continue;
+            }
+            // صف قديم Model3D وصف Main حيّان معًا لا يحدثان إلا قبل ترحيل
+            // الأنواع؛ المعتمد للعرض هو Main إن وُجد، وإلا الأحدث.
+            var key = SlotKey(image.DetailId, image.ComponentId, image.NormalizedKind);
+            if (!ctx.ActiveImages.TryGetValue(key, out var current)
+                || (current.Kind != image.NormalizedKind && image.Kind == image.NormalizedKind)
+                || (current.Kind == image.Kind && image.Id > current.Id))
+                ctx.ActiveImages[key] = image;
+        }
 
         if (await TableExistsAsync(db, "JobOrderEngineers"))
         {
@@ -848,32 +1117,32 @@ WHERE TransactionId = @invoice AND Status = @from",
 
     private static List<SlotDef> SlotDefs(OrderContext ctx, DetailRow detail)
     {
+        // تصنيف الكتالوج نفسه: صورة رئيسية مطلوبة للمنتج، ولكل قطعة رسم
+        // 2D وتصميم مصنع مطلوبان وصورة نهائية اختيارية. المعرض الإضافي
+        // ليس خانة واحدة فلا يدخل هنا؛ صوره في GalleryImages.
         var defs = new List<SlotDef>
         {
             new() { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                    Quantity = detail.Quantity, Kind = Model3D, Required = true },
-            new() { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                    Quantity = detail.Quantity, Kind = Reference, Required = false }
+                    ComponentName = detail.ProductName,
+                    Quantity = detail.Quantity, Kind = Main, Required = true }
         };
         var components = ctx.ComponentsByProduct.GetValueOrDefault(detail.ProductId) ?? new List<ComponentRow>();
         if (components.Count == 0)
         {
-            defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                Quantity = detail.Quantity, Kind = Drawing, Required = true });
-            defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                Quantity = detail.Quantity, Kind = Manufacturing, Required = true });
+            foreach (var (kind, required) in new[] { (Drawing, true), (Manufacturing, true), (Final, false) })
+                defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                    ComponentName = detail.ProductName,
+                    Quantity = detail.Quantity, Kind = kind, Required = required });
         }
         else
         {
             foreach (var component in components)
             {
                 var qty = component.Quantity * detail.Quantity;
-                defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                    ComponentId = component.ComponentId, ComponentName = component.ComponentName,
-                    Quantity = qty, Kind = Drawing, Required = true });
-                defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
-                    ComponentId = component.ComponentId, ComponentName = component.ComponentName,
-                    Quantity = qty, Kind = Manufacturing, Required = true });
+                foreach (var (kind, required) in new[] { (Drawing, true), (Manufacturing, true), (Final, false) })
+                    defs.Add(new SlotDef { DetailId = detail.DetailId, ProductId = detail.ProductId, ProductName = detail.ProductName,
+                        ComponentId = component.ComponentId, ComponentName = component.ComponentName,
+                        Quantity = qty, Kind = kind, Required = required });
             }
         }
         return defs;
@@ -913,12 +1182,21 @@ WHERE TransactionId = @invoice AND Status = @from",
                 kindTotals[def.Kind] = (current.Ready + (ready ? 1 : 0), current.Total + 1);
             }
         }
+        var finalTotals = (Ready: 0, Total: 0);
+        foreach (var detail in ctx.Details)
+            foreach (var def in SlotDefs(ctx, detail).Where(d => d.Kind == Final))
+            {
+                finalTotals.Total++;
+                var image = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
+                if (image != null && image.Status is StatusReady or StatusApproved)
+                    finalTotals.Ready++;
+            }
         var missing = requiredTotal - requiredReady;
         string nextAction, nextTab, nextOwner;
         if (ctx.Closed)
         {
             nextAction = "معتمد ومنتهى";
-            nextTab = "done";
+            nextTab = "sheet";
             nextOwner = "لا أحد — الأمر منتهٍ";
         }
         else if (missing > 0)
@@ -978,12 +1256,14 @@ WHERE TransactionId = @invoice AND Status = @from",
             NextAction = nextAction,
             NextTab = nextTab,
             NextOwner = nextOwner,
+            MainReady = kindTotals.GetValueOrDefault(Main).Ready,
+            MainTotal = kindTotals.GetValueOrDefault(Main).Total,
             DrawingReady = kindTotals.GetValueOrDefault(Drawing).Ready,
             DrawingTotal = kindTotals.GetValueOrDefault(Drawing).Total,
-            Model3DReady = kindTotals.GetValueOrDefault(Model3D).Ready,
-            Model3DTotal = kindTotals.GetValueOrDefault(Model3D).Total,
             ManufacturingReady = kindTotals.GetValueOrDefault(Manufacturing).Ready,
-            ManufacturingTotal = kindTotals.GetValueOrDefault(Manufacturing).Total
+            ManufacturingTotal = kindTotals.GetValueOrDefault(Manufacturing).Total,
+            FinalReady = finalTotals.Ready,
+            FinalTotal = finalTotals.Total
         };
     }
 
@@ -1019,14 +1299,13 @@ WHERE TransactionId = @invoice AND Status = @from",
                 var primary = group.FirstOrDefault(p => p.HasBlob || !string.IsNullOrWhiteSpace(p.ImagePath));
                 if (primary == null)
                     continue;
-                foreach (var kind in new[] { Model3D, Reference })
-                    result[$"p|{group.Key}|{kind}"] = new Proposal
-                    {
-                        Url = $"/api/product-image-by-id/{primary.ProductImagesId}",
-                        Label = "مقترح الكتالوج: الصورة الرئيسية للمنتج",
-                        SourceRefId = primary.ProductImagesId,
-                        ProductImageId = primary.ProductImagesId
-                    };
+                result[$"p|{group.Key}|{Main}"] = new Proposal
+                {
+                    Url = $"/api/product-image-by-id/{primary.ProductImagesId}",
+                    Label = "صورة الكتالوج الرئيسية للمنتج",
+                    SourceRefId = primary.ProductImagesId,
+                    ProductImageId = primary.ProductImagesId
+                };
             }
         }
 
@@ -1037,13 +1316,13 @@ WHERE TransactionId = @invoice AND Status = @from",
             var rows = await ReadComponentProposalsAsync(db, componentIds);
             foreach (var row in rows)
             {
-                if (row.Kind is not (Drawing or Manufacturing) || string.IsNullOrWhiteSpace(row.Path))
+                if (row.Kind is not (Drawing or Manufacturing or Final) || string.IsNullOrWhiteSpace(row.Path))
                     continue;
                 var stored = NormalizeStoredPath(row.Path);
                 result[$"c|{row.ComponentId}|{row.Kind}"] = new Proposal
                 {
                     Url = "/" + stored,
-                    Label = $"مقترح الكتالوج: {KindText(row.Kind)} القطعة",
+                    Label = $"صورة الكتالوج: {KindText(row.Kind)} القطعة",
                     SourceRefId = row.ComponentImageId,
                     StoredPath = stored
                 };
@@ -1051,6 +1330,97 @@ WHERE TransactionId = @invoice AND Status = @from",
         }
         return result;
     }
+
+    /// <summary>كل صور معرض المنتج في الكتالوج (الرئيسية أولًا) لاختيار إضافية منها لهذا الأمر.</summary>
+    private static async Task<Dictionary<int, List<EngineerTaskCatalogImage>>> LoadCatalogGalleryAsync(
+        db24804Context db, OrderContext ctx)
+    {
+        var productIds = ctx.Details.Select(d => d.ProductId).Distinct().ToList();
+        if (productIds.Count == 0)
+            return new Dictionary<int, List<EngineerTaskCatalogImage>>();
+        var rows = await db.ProductImages.AsNoTracking()
+            .Where(p => productIds.Contains(p.ProductId))
+            .OrderByDescending(p => p.IsPrimary)
+            .ThenBy(p => p.ProductImagesId)
+            .Select(p => new { p.ProductImagesId, p.ProductId, p.IsPrimary, p.ImagePath, HasBlob = p.ImageProduct != null })
+            .ToListAsync();
+        return rows
+            .Where(r => r.HasBlob || !string.IsNullOrWhiteSpace(r.ImagePath))
+            .GroupBy(r => r.ProductId)
+            .ToDictionary(g => g.Key, g => g.Select(r => new EngineerTaskCatalogImage
+            {
+                ProductImageId = r.ProductImagesId,
+                Url = $"/api/product-image-by-id/{r.ProductImagesId}",
+                IsPrimary = r.IsPrimary
+            }).ToList());
+    }
+
+    /// <summary>هل شُغّل سكربت الأنواع الجديد؟ بدونه لا تُكتب Main/Gallery/Final.</summary>
+    private static async Task<bool> KindsMigratedAsync(db24804Context db)
+    {
+        if (!await ImagesTableReadyAsync(db))
+            return false;
+        var definition = await ScalarAsync<string>(db, @"
+SELECT definition FROM sys.check_constraints
+WHERE name = N'CK_JobOrderImages_Kind'
+  AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')");
+        return definition != null && definition.Contains("Main", StringComparison.OrdinalIgnoreCase)
+            && definition.Contains("Final", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>آخر أحداث صور هذه الفاتورة لتبويب السجل، الأحدث أولًا.</summary>
+    private static async Task<List<EngineerTaskEvent>> LoadEventsAsync(db24804Context db, int invoiceId, OrderContext ctx)
+    {
+        var productByDetail = ctx.Details.ToDictionary(d => d.DetailId, d => d.ProductName);
+        var componentNames = ctx.ComponentsByProduct.Values
+            .SelectMany(list => list)
+            .GroupBy(c => c.ComponentId)
+            .ToDictionary(g => g.Key, g => g.First().ComponentName);
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var rows = new List<EngineerTaskEvent>();
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = @"
+SELECT TOP 100 DetailId, ComponentId, ImageKind, Action, Note, CreatedBy, CreatedAt
+FROM dbo.JobOrderImageEvents
+WHERE TransactionId = @invoice
+ORDER BY EventId DESC";
+            Add(cmd, "@invoice", invoiceId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var detailId = reader.GetInt32(0);
+                var componentId = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                var kind = NormalizeKind(reader.GetString(2));
+                var action = reader.GetString(3);
+                rows.Add(new EngineerTaskEvent
+                {
+                    ProductName = productByDetail.GetValueOrDefault(detailId, ""),
+                    ComponentName = componentId is int cid ? componentNames.GetValueOrDefault(cid, "") : "",
+                    KindText = KindText(kind),
+                    ActionText = ActionText(action),
+                    Note = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    CreatedBy = reader.GetString(5),
+                    CreatedAt = reader.GetDateTime(6)
+                });
+            }
+            return rows;
+        });
+    }
+
+    private static string ActionText(string action) => action switch
+    {
+        "Upload" => "رفع صورة",
+        "Adopt" => "استخدام صورة الكتالوج",
+        "NotApplicable" => "لا توجد صورة",
+        "Exception" => "إعفاء المدير",
+        "Approve" => "اعتماد الصورة",
+        "Supersede" => "استبدال نسخة سابقة",
+        "Remove" => "حذف صورة معرض",
+        "Freeze" => "تجميد عند موافقة العميل",
+        "Unfreeze" => "فك التجميد لطلب تعديل",
+        _ => action
+    };
 
     // ------------------------------------------------------------- mutation core
 
@@ -1067,15 +1437,18 @@ WHERE TransactionId = @invoice AND Status = @from",
         db24804Context db, int invoiceId, int detailId, int? componentId, string kind,
         ClaimsPrincipal user, bool managerOnly)
     {
-        if (kind is not (Drawing or Model3D or Manufacturing or Reference))
+        kind = NormalizeKind(kind);
+        if (kind is not (Main or Drawing or Manufacturing or Final))
             return new Gate { Error = "نوع الصورة غير معروف." };
-        if (kind is Model3D or Reference && componentId.HasValue)
-            return new Gate { Error = "الموديل والمرجع للمنتج بالكامل لا لقطعة." };
+        if (kind == Main && componentId.HasValue)
+            return new Gate { Error = "الصورة الرئيسية للمنتج بالكامل لا لقطعة." };
         var actor = await ActorAsync(db, user);
         if (!actor.IsInternal)
             return new Gate { Error = "الدخول للمستخدمين الداخليين فقط." };
         if (!await ImagesTableReadyAsync(db))
             return new Gate { Error = $"شغّل سكربت {ScriptName} مرة واحدة." };
+        if (kind is Main or Final && !await KindsMigratedAsync(db))
+            return new Gate { Error = $"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل الصورة الرئيسية والصورة النهائية." };
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
             return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };
@@ -1090,15 +1463,15 @@ WHERE TransactionId = @invoice AND Status = @from",
         }
         else
         {
-            var canEdit = kind is Model3D or Reference
+            var canEdit = IsProductKind(kind)
                 ? access.CanEditDesignKinds
                 : access.CanEditExecutionKinds;
             if (!canEdit)
                 return new Gate
                 {
-                    Error = kind is Model3D or Reference
-                        ? "الموديل والمرجع لمهندس التصميم أو التنفيذ المسند أو الإدارة."
-                        : "الرسم والتصنيع لمهندس التنفيذ المسند أو الإدارة."
+                    Error = IsProductKind(kind)
+                        ? "الصورة الرئيسية والمعرض لمهندس التصميم أو التنفيذ المسند أو الإدارة."
+                        : "صور القطعة لمهندس التنفيذ المسند أو الإدارة."
                 };
         }
         var detail = ctx.Details.FirstOrDefault(d => d.DetailId == detailId);
@@ -1107,14 +1480,23 @@ WHERE TransactionId = @invoice AND Status = @from",
         var def = SlotDefs(ctx, detail)
             .FirstOrDefault(d => d.Kind == kind && d.ComponentId == componentId);
         if (def == null)
-            return new Gate { Error = "هذه الخانة غير موجودة لهذا البند. الرسم والتصنيع لكل قطعة إن كان للمنتج مكونات." };
-        var nextVersion = await ScalarAsync<int>(db, @"
-SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
-WHERE TransactionId = @invoice AND DetailId = @detail AND ImageKind = @kind
-  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)",
-            ("@invoice", invoiceId), ("@detail", detailId), ("@kind", kind),
-            ("@component", (object?)componentId ?? DBNull.Value));
+            return new Gate { Error = "هذه الخانة غير موجودة لهذا البند. صور القطعة لكل قطعة إن كان للمنتج مكونات." };
+        var nextVersion = await NextVersionAsync(db, invoiceId, detailId, componentId, kind);
         return new Gate { Actor = actor, Context = ctx, Def = def, NextVersion = nextVersion };
+    }
+
+    /// <summary>النسخة التالية للخانة عبر تصنيفها الجديد والقديم معًا.</summary>
+    private static async Task<int> NextVersionAsync(
+        db24804Context db, int invoiceId, int detailId, int? componentId, string kind)
+    {
+        var variants = kind == Main ? new[] { Main, Model3D } : new[] { kind };
+        return await ScalarAsync<int>(db, @"
+SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
+WHERE TransactionId = @invoice AND DetailId = @detail
+  AND ImageKind IN (" + string.Join(",", variants.Select(v => $"N'{v}'")) + @")
+  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)",
+            ("@invoice", invoiceId), ("@detail", detailId),
+            ("@component", (object?)componentId ?? DBNull.Value));
     }
 
     private static async Task<int> ReplaceSlotAsync(
@@ -1123,23 +1505,24 @@ WHERE TransactionId = @invoice AND DetailId = @detail AND ImageKind = @kind
         byte[]? content, string? note, string actor, string action, string? approvedBy = null)
     {
         await using var tx = await db.Database.BeginTransactionAsync();
+        // الحيّ السابق قد يكون صفًا قديمًا Model3D للرئيسية؛ يُستبدل كله
+        // حتى لا يبقى صفان حيّان للخانة نفسها بتصنيفين.
+        var previousRows = ctx.AllActiveImages
+            .Where(r => r.DetailId == def.DetailId && r.ComponentId == def.ComponentId
+                        && r.NormalizedKind == def.Kind)
+            .ToList();
         var previous = ctx.ActiveImages.GetValueOrDefault(SlotKey(def.DetailId, def.ComponentId, def.Kind));
-        if (previous != null)
+        foreach (var row in previousRows)
         {
             await ExecAsync(db, @"
 UPDATE dbo.JobOrderImages
 SET Status = @superseded, SupersededAt = GETDATE()
 WHERE JobOrderImageId = @id AND Status <> @superseded",
-                ("@superseded", StatusSuperseded), ("@id", previous.Id));
-            await InsertEventAsync(db, previous.Id, ctx, def.DetailId, def.ComponentId, def.Kind,
-                "Supersede", previous.Status, StatusSuperseded, null, actor);
+                ("@superseded", StatusSuperseded), ("@id", row.Id));
+            await InsertEventAsync(db, row.Id, ctx, def.DetailId, def.ComponentId, def.Kind,
+                "Supersede", row.Status, StatusSuperseded, null, actor);
         }
-        var version = await ScalarAsync<int>(db, @"
-SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
-WHERE TransactionId = @invoice AND DetailId = @detail AND ImageKind = @kind
-  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)",
-            ("@invoice", ctx.Invoice.InvoiceId), ("@detail", def.DetailId), ("@kind", def.Kind),
-            ("@component", (object?)def.ComponentId ?? DBNull.Value));
+        var version = await NextVersionAsync(db, ctx.Invoice.InvoiceId, def.DetailId, def.ComponentId, def.Kind);
         var newId = await ScalarAsync<int>(db, @"
 INSERT INTO dbo.JobOrderImages
     (PartyId, TransactionId, DetailId, ProductId, ComponentId, ImageKind, Status, VersionNo,
@@ -1243,7 +1626,7 @@ FROM dbo.JobOrderEngineers WHERE PartyId IN ({string.Join(",", partyIds)})";
             await using var cmd = Command(db, conn);
             cmd.CommandText = $@"
 SELECT JobOrderImageId, TransactionId, DetailId, ComponentId, ImageKind, Status, VersionNo,
-       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt
+       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt, SourceRefId
 FROM dbo.JobOrderImages
 WHERE TransactionId IN ({string.Join(",", invoiceIds)}) AND Status <> @superseded
 ORDER BY JobOrderImageId";
@@ -1262,7 +1645,7 @@ ORDER BY JobOrderImageId";
             await using var cmd = Command(db, conn);
             cmd.CommandText = $@"
 SELECT JobOrderImageId, TransactionId, DetailId, ComponentId, ImageKind, Status, VersionNo,
-       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt
+       Source, SourcePath, FileName, MimeType, Note, UploadedBy, UploadedAt, SourceRefId
        {(withContent ? ", ImageContent" : "")}
 FROM dbo.JobOrderImages WHERE JobOrderImageId = @id";
             Add(cmd, "@id", imageId);
@@ -1287,7 +1670,8 @@ FROM dbo.JobOrderImages WHERE JobOrderImageId = @id";
         Note = reader.IsDBNull(11) ? null : reader.GetString(11),
         UploadedBy = reader.GetString(12),
         UploadedAt = reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-        Content = withContent && !reader.IsDBNull(14) ? (byte[])reader.GetValue(14) : null
+        SourceRefId = reader.IsDBNull(14) ? null : reader.GetInt32(14),
+        Content = withContent && !reader.IsDBNull(15) ? (byte[])reader.GetValue(15) : null
     };
 
     private static async Task<Dictionary<int, (string Phase, int RoundNo)>> ReadReviewStatesAsync(
@@ -1340,10 +1724,11 @@ WHERE TransactionId IN ({string.Join(",", invoiceIds)})
             cmd.CommandText = $@"
 SELECT ComponentImageId, ComponentId, ImageKind, ImagePath FROM dbo.ComponentImages
 WHERE ComponentId IN ({string.Join(",", componentIds)})
-  AND ImageKind IN (@drawing, @manufacturing)
+  AND ImageKind IN (@drawing, @manufacturing, @final)
 ORDER BY ComponentImageId";
             Add(cmd, "@drawing", Drawing);
             Add(cmd, "@manufacturing", Manufacturing);
+            Add(cmd, "@final", Final);
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
             {
@@ -1359,12 +1744,13 @@ ORDER BY ComponentImageId";
 
     // ------------------------------------------------------------- text/files
 
-    public static string KindText(string kind) => kind switch
+    public static string KindText(string kind) => NormalizeKind(kind) switch
     {
+        Main => "الصورة الرئيسية",
+        Gallery => "صورة معرض إضافية",
         Drawing => "رسم 2D",
-        Model3D => "صورة 3D",
         Manufacturing => "تصميم المصنع",
-        Reference => "مرجع إضافي",
+        Final => "الصورة النهائية",
         _ => kind
     };
 
@@ -1548,12 +1934,14 @@ public sealed class EngineerTaskOrder
     public string NextAction { get; set; } = "";
     public string NextTab { get; set; } = "images";
     public string NextOwner { get; set; } = "";
+    public int MainReady { get; set; }
+    public int MainTotal { get; set; }
     public int DrawingReady { get; set; }
     public int DrawingTotal { get; set; }
-    public int Model3DReady { get; set; }
-    public int Model3DTotal { get; set; }
     public int ManufacturingReady { get; set; }
     public int ManufacturingTotal { get; set; }
+    public int FinalReady { get; set; }
+    public int FinalTotal { get; set; }
 }
 
 public sealed class EngineerTaskDetail
@@ -1562,6 +1950,7 @@ public sealed class EngineerTaskDetail
     public string Message { get; set; } = "";
     public EngineerTaskOrder? Order { get; set; }
     public List<EngineerTaskProduct> Products { get; set; } = new();
+    public List<EngineerTaskEvent> Events { get; set; } = new();
     public bool CanEditImages { get; set; }
     public bool CanEditDesignImages { get; set; }
     public bool CanApproveImages { get; set; }
@@ -1569,6 +1958,8 @@ public sealed class EngineerTaskDetail
     public bool IsExecution { get; set; }
     public bool IsDesign { get; set; }
     public bool IsManager { get; set; }
+    /// <summary>هل شُغّل سكربت الأنواع الجديد؟ بدونه تُعرض الصور ولا تُكتب الأنواع الجديدة.</summary>
+    public bool KindsReady { get; set; }
     public int? ExecutionOrderId { get; set; }
     public int? PlanId { get; set; }
 }
@@ -1579,7 +1970,54 @@ public sealed class EngineerTaskProduct
     public int ProductId { get; set; }
     public string ProductName { get; set; } = "";
     public decimal Quantity { get; set; }
+    public EngineerTaskSlot Main { get; set; } = new();
+    public List<EngineerTaskGalleryImage> Gallery { get; set; } = new();
+    public List<EngineerTaskCatalogImage> CatalogGallery { get; set; } = new();
+    public List<EngineerTaskComponent> Components { get; set; } = new();
+    public int RequiredTotal { get; set; }
+    public int RequiredReady { get; set; }
+    public int MissingCount => RequiredTotal - RequiredReady;
+    public List<EngineerTaskSlot> AllSlots =>
+        new[] { Main }.Concat(Components.SelectMany(c => c.Slots)).ToList();
+}
+
+public sealed class EngineerTaskComponent
+{
+    public int? ComponentId { get; set; }
+    public string ComponentName { get; set; } = "";
+    public decimal Quantity { get; set; }
     public List<EngineerTaskSlot> Slots { get; set; } = new();
+}
+
+public sealed class EngineerTaskGalleryImage
+{
+    public int ImageId { get; set; }
+    public int DetailId { get; set; }
+    public int VersionNo { get; set; }
+    public string Status { get; set; } = "";
+    public string StatusText { get; set; } = "";
+    public string Source { get; set; } = "";
+    public string UploadedBy { get; set; } = "";
+    public DateTime? UploadedAt { get; set; }
+}
+
+public sealed class EngineerTaskCatalogImage
+{
+    public int ProductImageId { get; set; }
+    public string Url { get; set; } = "";
+    public bool IsPrimary { get; set; }
+    public bool AlreadyAdopted { get; set; }
+}
+
+public sealed class EngineerTaskEvent
+{
+    public string ProductName { get; set; } = "";
+    public string ComponentName { get; set; } = "";
+    public string KindText { get; set; } = "";
+    public string ActionText { get; set; } = "";
+    public string Note { get; set; } = "";
+    public string CreatedBy { get; set; } = "";
+    public DateTime CreatedAt { get; set; }
 }
 
 public sealed class EngineerTaskSlot

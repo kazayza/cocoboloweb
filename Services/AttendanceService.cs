@@ -2109,7 +2109,7 @@ public class AttendanceService : IAttendanceService
             e.ExemptionDate.Date == dto.ExemptionDate.Date &&
             e.Status != ExemptionStatus.Rejected);
         if (exists)
-            return (false, "يوجد استثناء مسجل بالفعل لهذا الموظف في هذا اليوم.");
+            return (false, "يوجد طلب مسجل بالفعل لهذا الموظف في هذا اليوم.");
 
         // التحقق من أن اليوم ليس راحة للموظف
         var shift = await _db.EmployeeShifts.AsNoTracking()
@@ -2124,14 +2124,14 @@ public class AttendanceService : IAttendanceService
         if (shift?.OffDay1 != null) offDays.Add((DayOfWeek)shift.OffDay1.Value);
         if (shift?.OffDay2 != null) offDays.Add((DayOfWeek)shift.OffDay2.Value);
         if (offDays.Contains(dto.ExemptionDate.DayOfWeek))
-            return (false, "هذا اليوم هو راحة أسبوعية للموظف - لا حاجة لاستثناء.");
+            return (false, "هذا اليوم هو راحة أسبوعية للموظف - لا حاجة لطلب إذن أو إجازة.");
 
         // تحديد IsDeducted
         var isDeducted = dto.IsDeducted ?? ExemptionReasonCodes.DefaultIsDeducted(dto.ReasonCode);
 
         // التحقق من Hours لو مش يوم كامل
         if (!dto.IsFullDay && (!dto.Hours.HasValue || dto.Hours.Value <= 0))
-            return (false, "يرجى تحديد عدد الساعات للاستثناء الجزئي.");
+            return (false, "يرجى تحديد عدد الساعات للطلب الجزئي.");
 
         // ✅ Admin + AccountManager + HrManager → معتمد مباشرة
         // غير كده → Pending (قيد الاعتماد)
@@ -2181,8 +2181,8 @@ public class AttendanceService : IAttendanceService
             await NotifyAutoApprovedExemptionAsync(exemption, employee.FullName, currentUserName);
 
         return (true, status == ExemptionStatus.Approved
-            ? " تم تسجيل الاستثناء واعتماده بنجاح."
-            : " تم تسجيل الاستثناء وهو قيد الاعتماد من المدير.");
+            ? " تم تسجيل الطلب واعتماده بنجاح."
+            : " تم تسجيل الطلب وهو قيد الاعتماد من المدير.");
     }
 
     // ════════════════════════════════════════════════════════════
@@ -2194,17 +2194,17 @@ public class AttendanceService : IAttendanceService
         var approver = await _db.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.Username == currentUserName);
         if (!IsExemptionManagerRole(approver?.Role))
-            return (false, "ليس لديك صلاحية اعتماد الاستثناءات.");
+            return (false, "ليس لديك صلاحية اعتماد الطلبات.");
 
         var exemption = await _db.DailyExemptions.FindAsync(exemptionId);
         if (exemption == null)
-            return (false, "الاستثناء غير موجود.");
+            return (false, "الطلب غير موجود.");
 
         if (exemption.Status == ExemptionStatus.Approved)
-            return (false, "الاستثناء معتمد بالفعل.");
+            return (false, "الطلب معتمد بالفعل.");
 
         if (exemption.Status == ExemptionStatus.Rejected)
-            return (false, "لا يمكن اعتماد استثناء مرفوض.");
+            return (false, "لا يمكن اعتماد طلب مرفوض.");
 
         exemption.Status = ExemptionStatus.Approved;
         exemption.ApprovedBy = currentUserName;
@@ -2222,7 +2222,7 @@ public class AttendanceService : IAttendanceService
         var employeeName = await GetEmployeeNameForExemptionAsync(exemption);
         await NotifyExemptionDecisionAsync(exemption, employeeName, true, currentUserName);
 
-        return (true, "تم اعتماد الاستثناء بنجاح.");
+        return (true, "تم اعتماد الطلب بنجاح.");
     }
 
     // ════════════════════════════════════════════════════════════
@@ -2234,17 +2234,17 @@ public class AttendanceService : IAttendanceService
         var approver = await _db.Users.AsNoTracking()
             .FirstOrDefaultAsync(u => u.Username == currentUserName);
         if (!IsExemptionManagerRole(approver?.Role))
-            return (false, "ليس لديك صلاحية رفض الاستثناءات.");
+            return (false, "ليس لديك صلاحية رفض الطلبات.");
 
         var exemption = await _db.DailyExemptions.FindAsync(exemptionId);
         if (exemption == null)
-            return (false, "الاستثناء غير موجود.");
+            return (false, "الطلب غير موجود.");
 
         if (exemption.Status == ExemptionStatus.Rejected)
-            return (false, "الاستثناء مرفوض بالفعل.");
+            return (false, "الطلب مرفوض بالفعل.");
 
         if (exemption.Status == ExemptionStatus.Approved)
-            return (false, "لا يمكن رفض استثناء معتمد. احذفه بدلاً من ذلك.");
+            return (false, "لا يمكن رفض طلب معتمد. احذفه بدلاً من ذلك.");
 
         exemption.Status = ExemptionStatus.Rejected;
         // صاحب القرار (اعتماد أو رفض) يتسجل في نفس الحقل ApprovedBy
@@ -2266,7 +2266,7 @@ public class AttendanceService : IAttendanceService
         var employeeName = await GetEmployeeNameForExemptionAsync(exemption);
         await NotifyExemptionDecisionAsync(exemption, employeeName, false, currentUserName, reason);
 
-        return (true, "تم رفض الاستثناء.");
+        return (true, "تم رفض الطلب.");
     }
 
     public async Task<(bool Success, string Message)> DeleteExemptionAsync(
@@ -2274,7 +2274,7 @@ public class AttendanceService : IAttendanceService
     {
         var exemption = await _db.DailyExemptions.FindAsync(exemptionId);
         if (exemption == null)
-            return (false, "الاستثناء غير موجود.");
+            return (false, "الطلب غير موجود.");
 
         // لو معتمد، شيل سجل الحضور المرتبط بيه
         var normalizedStatus = ExemptionStatus.InferStatus(exemption.Status, exemption.ApprovedBy);
@@ -2299,7 +2299,7 @@ public class AttendanceService : IAttendanceService
             new { exemption.BioEmployeeId, exemption.ExemptionDate, exemption.ReasonCode, exemption.Status }, null,
             currentUserName);
 
-        return (true, "✅ تم حذف الاستثناء.");
+        return (true, "✅ تم حذف الطلب.");
     }
 
     // ════════════════════════════════════════════════════════════
@@ -2463,8 +2463,8 @@ public class AttendanceService : IAttendanceService
 
     private async Task NotifyPendingExemptionAsync(DailyExemption exemption, string employeeName, string actor)
     {
-        var title = "📝 استثناء جديد قيد الاعتماد";
-        var message = $"تم تسجيل استثناء جديد للموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
+        var title = "📝 طلب إذن/إجازة جديد قيد الاعتماد";
+        var message = $"تم تسجيل طلب جديد للموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
                       $"بسبب ({exemption.ReasonCode}) وهو الآن قيد الاعتماد.";
 
         await NotifyExemptionManagersAsync(title, message, actor, exemption.ExemptionId);
@@ -2472,8 +2472,8 @@ public class AttendanceService : IAttendanceService
 
     private async Task NotifyAutoApprovedExemptionAsync(DailyExemption exemption, string employeeName, string actor)
     {
-        var title = "✅ تم اعتماد استثناء مباشرة";
-        var message = $"تم تسجيل واعتماد استثناء للموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
+        var title = "✅ تم اعتماد الطلب مباشرة";
+        var message = $"تم تسجيل واعتماد طلب للموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
                       $"بسبب ({exemption.ReasonCode}) بواسطة {actor}.";
 
         await NotifyExemptionManagersAsync(title, message, actor, exemption.ExemptionId);
@@ -2484,11 +2484,11 @@ public class AttendanceService : IAttendanceService
         if (string.IsNullOrWhiteSpace(exemption.CreatedBy))
             return;
 
-        var title = isApproved ? "✅ تم اعتماد الاستثناء" : "❌ تم رفض الاستثناء";
+        var title = isApproved ? "✅ تم اعتماد الطلب" : "❌ تم رفض الطلب";
         var message = isApproved
-            ? $"تم اعتماد الاستثناء الخاص بالموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
+            ? $"تم اعتماد الطلب الخاص بالموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
               $"بسبب ({exemption.ReasonCode}) بواسطة {actor}."
-            : $"تم رفض الاستثناء الخاص بالموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
+            : $"تم رفض الطلب الخاص بالموظف {employeeName} بتاريخ {exemption.ExemptionDate:yyyy/MM/dd} " +
               $"بسبب ({exemption.ReasonCode}) بواسطة {actor}." +
               (!string.IsNullOrWhiteSpace(reason) ? $" سبب الرفض: {reason}" : string.Empty);
 
