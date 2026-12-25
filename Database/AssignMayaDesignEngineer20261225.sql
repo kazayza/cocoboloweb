@@ -1,8 +1,9 @@
 /*
   إسناد مهندس التصميم الحالي (مايا) إلى عملاء أوامر التشغيل المفتوحة.
-  النسخة المصححة v2: المطابقة الدقيقة على حساب المستخدم نفسه كما هو مسجل:
+  النسخة المصححة v3: المطابقة الدقيقة على حساب المستخدم نفسه كما هو مسجل:
   Username = maya، UserID = 8، employeeID = 8، Role = DesignEngineer،
-  والاسم «مايا احمد محمود» بلا همزة. يتوقف السكربت إن لم يطابق صف واحد
+  مع وجود الموظف رقم 8. اسم المستخدم المسجل بالإنجليزية (Eng.Maya Ahmed)
+  فلا مطابقة على الاسم العربي. يتوقف السكربت إن لم يطابق صف واحد
   بالضبط أو لم يوجد الموظف رقم 8، فلا يحدّث أي بيانات.
   النطاق: عملاء لهم فاتورة بيع قائمة غير ملغية وغير مسلّمة وبها بنود.
   آمن لإعادة التشغيل: لا يكتب سجل تحويل إلا عند تغيير فعلي.
@@ -31,9 +32,6 @@ BEGIN TRY
       AND u.Username = N'maya'
       AND u.employeeID = 8
       AND u.Role = N'DesignEngineer'
-      AND u.FullName LIKE N'%مايا%'
-      AND u.FullName LIKE N'%احمد%'
-      AND u.FullName LIKE N'%محمود%'
       AND EXISTS (
             SELECT 1
             FROM dbo.Employees AS e
@@ -41,7 +39,7 @@ BEGIN TRY
           );
 
     IF ISNULL(@MayaMatches, 0) <> 1 OR @MayaEmployeeId <> 8
-        THROW 51003, N'لم يتم العثور على حساب مايا احمد محمود المطابق (maya / UserID 8 / employeeID 8 / DesignEngineer). لم يتم تحديث أي بيانات.', 1;
+        THROW 51003, N'لم يتم العثور على حساب مايا المطابق (maya / UserID 8 / employeeID 8 / DesignEngineer). لم يتم تحديث أي بيانات.', 1;
 
     DECLARE @OpenParties TABLE (PartyId int NOT NULL PRIMARY KEY);
 
