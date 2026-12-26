@@ -944,6 +944,42 @@ else
                        OnClick="@(() => IncreaseAllPrices(_priceIncreasePercentage))">
                 زيادة كل المنتجات
             </MudButton>
+            @if (_isAdmin || _isAccountManager)
+            {
+                <MudMenu Label="تسعير تجاري"
+                         Variant="Variant.Filled"
+                         Color="Color.Primary"
+                         StartIcon="@Icons.Material.Filled.Percent"
+                         Disabled="@(!_form.Items.Any())">
+                    @foreach (var percent in CommercialPricingPercents)
+                    {
+                        <MudMenuItem OnClick="@(() => ApplyCommercialPricing(percent))">@($"{percent:N0}%")</MudMenuItem>
+                    }
+                    <MudDivider />
+                    <div class="commercial-manual">
+                        <MudNumericField @bind-Value="_commercialManualPercent"
+                                         T="decimal"
+                                         Label="نسبة يدوية"
+                                         Variant="Variant.Outlined"
+                                         Margin="Margin.Dense"
+                                         Min="0m"
+                                         Max="1000m"
+                                         Step="1m"
+                                         Adornment="Adornment.End"
+                                         AdornmentText="%" />
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" FullWidth="true"
+                                   OnClick="@(() => ApplyCommercialPricing(_commercialManualPercent))">
+                            تطبيق النسبة اليدوية
+                        </MudButton>
+                    </div>
+                </MudMenu>
+                @if (_form.CommercialPricingPercent.HasValue)
+                {
+                    <MudChip T="string" Color="Color.Primary" Variant="Variant.Outlined">
+                        تسعير تجاري: @($"{_form.CommercialPricingPercent.Value:N2}%")
+                    </MudChip>
+                }
+            }
         </div>
     </div>
 }
@@ -2476,6 +2512,14 @@ else
     width: 150px;
 }
 
+.commercial-manual {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+    min-width: 220px;
+}
+
 @@media (max-width: 700px) {
     .price-adjust-toolbar {
         flex-direction: column;
@@ -3236,6 +3280,8 @@ else
 
 // نسبة زيادة السعر الافتراضية
     private decimal _priceIncreasePercentage = 10m;
+    private decimal _commercialManualPercent = 10m;
+    private static readonly decimal[] CommercialPricingPercents = { 10m, 15m, 20m, 25m, 30m, 35m };
 
     // ⭐ وضع المصنع: مسودة تعديلات التكلفة لكل صنف + حالة الحفظ
     private readonly Dictionary<QuotationItemDto, decimal> _itemCostDrafts = new();
@@ -3268,7 +3314,7 @@ else
             // ⭐ التعديل الفعلي للتكلفة من صلاحية دور المصنع فقط (مدير الإنتاج يقرأ فقط)
             _isFactoryEditor = user.IsInRole("factory") && !user.IsInRole(SystemRoles.Admin);
             _canViewCost = _isAdmin || _isAccountManager || _isRestrictedViewer;
-            _canOverrideBasePrice = _isAdmin;
+            _canOverrideBasePrice = _isAdmin || _isAccountManager;
 
             _warehouses = await InvoiceService.GetWarehousesForUserAsync(_currentUserName!) ?? new();
             _cashBoxes = await InvoiceService.GetCashBoxesAsync() ?? new();
@@ -3663,6 +3709,7 @@ else
         }
 
         item.UnitPrice = GetPriceByTier(item, item.PricingTier);
+        ReapplyCommercialPricingIfSet();
 
         RecalculateTotals();
     }
@@ -3909,6 +3956,7 @@ else
         }
 
         _form.PricingType = normalizedMode;
+        ReapplyCommercialPricingIfSet();
         RecalculateTotals();
         SyncPricingTypeFromItems();
     }
@@ -3929,6 +3977,7 @@ else
         item.PricingTier = effectiveTier;
         if (item.ProductId > 0)
             item.UnitPrice = GetPriceByTier(item, effectiveTier);
+        ReapplyCommercialPricingIfSet();
 
         RecalculateTotals();
         SyncPricingTypeFromItems();
@@ -4282,6 +4331,59 @@ private void OnUnitPriceChanged(QuotationItemDto item, decimal newPrice)
     RecalculateTotals();
 }
 /// <summary>
+/// التسعير التجاري (Admin/AccountManager فقط): سعر البيع = تكلفة الباقة المختارة
+/// + التكلفة × النسبة، مع التقريب لأقرب 100. الخادم يعيد الحساب من قاعدة البيانات عند الحفظ.
+/// </summary>
+private void ApplyCommercialPricing(decimal percent)
+{
+    if (!_isAdmin && !_isAccountManager)
+    {
+        Snackbar.Add("التسعير التجاري من صلاحية مدير الحسابات أو الأدمن فقط.", Severity.Warning);
+        return;
+    }
+    if (!_form.Items.Any())
+    {
+        Snackbar.Add("لا توجد منتجات في عرض السعر.", Severity.Warning);
+        return;
+    }
+    if (percent < 0m || percent > 1000m)
+    {
+        Snackbar.Add("نسبة التسعير التجاري غير صحيحة.", Severity.Warning);
+        return;
+    }
+
+    var missing = _form.Items.FirstOrDefault(i => GetUnitCost(i) <= 0m);
+    if (missing != null)
+    {
+        Snackbar.Add($"لا توجد تكلفة مسجلة لباقة «{missing.ProductName}» المختارة، فلا يمكن تطبيق التسعير التجاري عليه.", Severity.Warning);
+        return;
+    }
+
+    _form.CommercialPricingPercent = percent;
+    foreach (var item in _form.Items)
+    {
+        var cost = GetUnitCost(item);
+        item.UnitPrice = RoundPriceToNearest100(cost + (cost * percent / 100m));
+    }
+    RecalculateTotals();
+    Snackbar.Add($"تم تطبيق التسعير التجاري بنسبة {percent:N2}% على كل منتجات عرض السعر.", Severity.Success);
+}
+
+private void ReapplyCommercialPricingIfSet()
+{
+    if (_form.CommercialPricingPercent.HasValue && (_isAdmin || _isAccountManager)
+        && _form.Items.Any() && _form.Items.All(i => GetUnitCost(i) > 0m))
+    {
+        var percent = _form.CommercialPricingPercent.Value;
+        foreach (var item in _form.Items)
+        {
+            var cost = GetUnitCost(item);
+            item.UnitPrice = RoundPriceToNearest100(cost + (cost * percent / 100m));
+        }
+    }
+}
+
+/// <summary>
 /// زيادة سعر منتج واحد بنسبة معينة على السعر الحالي داخل عرض السعر.
 /// </summary>
 private void IncreaseItemPrice(int index, decimal percentage)
@@ -4405,6 +4507,7 @@ item.UnitPrice = NormalizeSalePrice(item, newPrice);
 
         newItem.UnitPrice = GetPriceByTier(newItem, effectiveTier);
         _form.Items.Add(newItem);
+        ReapplyCommercialPricingIfSet();
         RecalculateTotals();
         SyncPricingTypeFromItems();
     }

@@ -738,6 +738,19 @@ if (canViewCost && quoteIds.Any())
             Items = items
         };
 
+        if (!CanViewQuotationCost())
+        {
+            foreach (var item in dto.Items)
+            {
+                item.PurchasePriceCClass = null;
+                item.PurchasePricePremium = null;
+                item.PurchasePriceElite = null;
+                item.AlternativePurchasePriceCClass = null;
+                item.AlternativePurchasePricePremium = null;
+                item.AlternativePurchasePriceElite = null;
+            }
+        }
+
         // ⭐ قناع أسعار البيع لمشاهد التكلفة المقيّد (يبقى يرى التكاليف في الأصناف فقط)
         if (IsRestrictedCostViewer())
         {
@@ -980,8 +993,14 @@ if (canViewCost && quoteIds.Any())
     // ⭐ (دفعة 2 — 2-5) أسعار القاعدة من قاعدة البيانات قبل حساب سقف الخصم
     await RefreshBasePricesFromDbAsync(dto);
 
-    var alternativePriceValidation = ValidateSelectedAlternativeSalePrices(dto.Items);
-    if (!alternativePriceValidation.IsValid) return (false, alternativePriceValidation.Message, null);
+    var commercialValidation = await ApplyCommercialPricingAsync(dto);
+    if (!commercialValidation.IsValid) return (false, commercialValidation.Message, null);
+
+    if (!dto.CommercialPricingPercent.HasValue)
+    {
+        var alternativePriceValidation = ValidateSelectedAlternativeSalePrices(dto.Items);
+        if (!alternativePriceValidation.IsValid) return (false, alternativePriceValidation.Message, null);
+    }
 
     var discountValidation = ValidateDiscountPermission(dto);
     if (!discountValidation.IsValid) return (false, discountValidation.Message, null);
@@ -1127,8 +1146,14 @@ if (canViewCost && quoteIds.Any())
         // ⭐ (دفعة 2 — 2-5) أسعار القاعدة من قاعدة البيانات قبل حساب سقف الخصم
         await RefreshBasePricesFromDbAsync(dto);
 
-        var alternativePriceValidation = ValidateSelectedAlternativeSalePrices(dto.Items);
-        if (!alternativePriceValidation.IsValid) return (false, alternativePriceValidation.Message);
+        var commercialValidation = await ApplyCommercialPricingAsync(dto);
+        if (!commercialValidation.IsValid) return (false, commercialValidation.Message);
+
+        if (!dto.CommercialPricingPercent.HasValue)
+        {
+            var alternativePriceValidation = ValidateSelectedAlternativeSalePrices(dto.Items);
+            if (!alternativePriceValidation.IsValid) return (false, alternativePriceValidation.Message);
+        }
 
         var discountValidation = ValidateDiscountPermission(dto, existingDiscountAmount, oldTotalAmount);
         if (!discountValidation.IsValid) return (false, discountValidation.Message);
@@ -2358,6 +2383,82 @@ public async Task<QuotationFormDto?> GetQuotationPublicAsync(int quotationId)
     //    المختار إلى AlternativeSalePrice* — بنفس دلالات الحقول الحالية تمامًا —
     //    بدل الثقة بالأسعار المحمولة في الـ DTO. منتج/بديل غير موجود في القاعدة
     //    تُترك قيمه كما هي (تكشفه تحققات الحفظ الأخرى).
+    /// <summary>
+    /// التسعير التجاري: Admin/AccountManager فقط. يعيد الخادم حساب سعر البيع
+    /// من تكلفة الباقة المختارة في قاعدة البيانات: التكلفة + التكلفة × النسبة،
+    /// مع تقريب عرض السعر لأقرب 100. لا يثق بأي تكلفة أو سعر قادم من الشاشة.
+    /// </summary>
+    private async Task<(bool IsValid, string Message)> ApplyCommercialPricingAsync(QuotationFormDto dto)
+    {
+        if (!dto.CommercialPricingPercent.HasValue)
+            return (true, "");
+
+        var user = CurrentUser;
+        if (user?.IsInRole(SystemRoles.Admin) != true
+            && user?.IsInRole(SystemRoles.AccountManager) != true)
+            return (false, "التسعير التجاري من صلاحية مدير الحسابات أو الأدمن فقط.");
+
+        var percent = dto.CommercialPricingPercent.Value;
+        if (percent < 0m || percent > 1000m)
+            return (false, "نسبة التسعير التجاري غير صحيحة.");
+
+        var productIds = dto.Items.Select(i => i.ProductId).Distinct().ToList();
+        var alternativeIds = dto.Items.Where(i => i.SelectedAlternativeId.HasValue)
+            .Select(i => i.SelectedAlternativeId!.Value).Distinct().ToList();
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var productCosts = await db.Products.AsNoTracking()
+            .Where(p => productIds.Contains(p.ProductId))
+            .Select(p => new { p.ProductId, p.PurchasePriceCClass, p.PurchasePrice, p.PurchasePriceElite })
+            .ToDictionaryAsync(p => p.ProductId);
+        var alternativeCosts = alternativeIds.Any()
+            ? await db.ProductFactoryAlternatives.AsNoTracking()
+                .Where(a => alternativeIds.Contains(a.AlternativeId))
+                .Select(a => new { a.AlternativeId, a.PurchasePriceCClass, a.PurchasePricePremium, a.PurchasePriceElite })
+                .ToDictionaryAsync(a => a.AlternativeId)
+            : new();
+
+        foreach (var item in dto.Items)
+        {
+            var tier = NormalizePricingTier(item.PricingTier, item.Notes);
+            decimal? cost;
+            if (item.SelectedAlternativeId.HasValue
+                && alternativeCosts.TryGetValue(item.SelectedAlternativeId.Value, out var alt))
+            {
+                cost = tier switch
+                {
+                    var t when t == PricingTiers.CClass => alt.PurchasePriceCClass,
+                    var t when t == PricingTiers.Elite => alt.PurchasePriceElite ?? alt.PurchasePricePremium,
+                    _ => alt.PurchasePricePremium
+                };
+            }
+            else if (productCosts.TryGetValue(item.ProductId, out var prod))
+            {
+                cost = tier switch
+                {
+                    var t when t == PricingTiers.CClass => prod.PurchasePriceCClass,
+                    var t when t == PricingTiers.Elite => prod.PurchasePriceElite ?? prod.PurchasePrice,
+                    _ => prod.PurchasePrice
+                };
+            }
+            else
+            {
+                cost = null;
+            }
+
+            if (!cost.HasValue || cost.Value <= 0m)
+            {
+                var name = string.IsNullOrWhiteSpace(item.ProductName) ? "أحد المنتجات" : item.ProductName.Trim();
+                return (false, $"لا توجد تكلفة مسجلة لباقة «{name}» المختارة، فلا يمكن تطبيق التسعير التجاري عليه.");
+            }
+
+            var rawPrice = cost.Value + (cost.Value * percent / 100m);
+            item.UnitPrice = Math.Round(rawPrice / 100m, 0, MidpointRounding.AwayFromZero) * 100m;
+        }
+
+        return (true, "");
+    }
+
     private async Task RefreshBasePricesFromDbAsync(QuotationFormDto dto)
     {
         var productIds = dto.Items.Select(i => i.ProductId).Distinct().ToList();
