@@ -45,6 +45,8 @@ public class JobOrderEngineerService
             ClientApproved = clientApproved,
             IsAssignedDesign = actor.HasDesign && actor.EmployeeId.HasValue
                 && actor.EmployeeId == row.DesignEmployeeId,
+            IsAssignedExecution = actor.HasExecution && actor.EmployeeId.HasValue
+                && actor.EmployeeId == row.ExecutionEmployeeId,
             CanTransferDesign = CanTransfer(actor, DesignSeat, row, clientApproved),
             CanTransferExecution = CanTransfer(actor, ExecutionSeat, row, clientApproved)
         };
@@ -768,6 +770,7 @@ public sealed class JobEngineerView
     public int? ExecutionEmployeeId { get; init; }
     public bool ClientApproved { get; init; }
     public bool IsAssignedDesign { get; init; }
+    public bool IsAssignedExecution { get; init; }
     public bool CanTransferDesign { get; init; }
     public bool CanTransferExecution { get; init; }
 }
