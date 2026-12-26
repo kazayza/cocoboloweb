@@ -50,7 +50,7 @@ public static class SystemTasksEndpoints
                     isOverdue = t.IsOverdue,
                     isDueToday = t.IsDueToday,
                     branchId = t.BranchId,
-                    branchName = t.BranchName,
+                    branchName = t.BranchName, branchIds = t.BranchIds, documentBranchId = t.DocumentBranchId, documentBranchName = t.DocumentBranchName,
                     isCompleted = t.IsCompleted,
                     route = t.Route
                 })

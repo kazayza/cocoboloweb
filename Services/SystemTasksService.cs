@@ -108,8 +108,7 @@ public class SystemTasksService
             SystemTaskScope.Team => t.EmployeeIds.Any(id => ctx.TeamIds.Contains(id)),
             SystemTaskScope.Branch => ctx.IsAdmin || ctx.IsGeneralManager
                 || t.EmployeeIds.Any(id => ctx.BranchEmployeeIds.Contains(id))
-                || (t.BranchId is int b && ctx.ManagedBranchIds.Contains(b)
-                    && (t.EmployeeIds.Count == 0 || t.Kind == "general")),
+                || t.BranchIds.Any(b => ctx.ManagedBranchIds.Contains(b)),
             SystemTaskScope.All => true,
             _ => Mine()
         };
@@ -1083,6 +1082,7 @@ public class SystemTasksService
                 DueDate = t.DueTime.HasValue ? t.DueDate.Date.Add(t.DueTime.Value.ToTimeSpan()) : t.DueDate,
                 Route = $"/my-tasks?tab=general&taskId={t.TaskId}",
                 BranchId = branchId,
+                BranchIds = branchId is int b0 ? new List<int> { b0 } : new(),
                 BranchName = branchId is int bid && ctx.BranchNames.TryGetValue(bid, out var bn) ? bn : "",
                 EmployeeIds = t.AssignedTo > 0 ? new List<int> { t.AssignedTo } : new(),
                 UserIds = userIds.Distinct().ToList(),
@@ -1130,9 +1130,12 @@ public class SystemTasksService
             2 => string.Join("، ", names),
             _ => $"{names[0]} و{names.Count - 1} آخرون"
         };
-        var branch = branchId
-            ?? empIds.Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.BranchId : null)
-                .FirstOrDefault(b => b != null);
+        // فرع المهمة هو فرع الموظف المسؤول عنها، لا فرع الفاتورة أو المستند.
+        // عند تعدد المسؤولين تُحفظ فروعهم كلها للعرض والفلترة والنطاق.
+        var branchIds = empIds
+            .Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.BranchId : null)
+            .Where(b => b != null).Select(b => b!.Value).Distinct().ToList();
+        var branch = branchIds.FirstOrDefault();
 
         all.Add(new SystemTaskItem
         {
@@ -1143,8 +1146,13 @@ public class SystemTasksService
             Detail = detail ?? "",
             DueDate = due,
             Route = route,
-            BranchId = branch,
-            BranchName = branch is int bid && ctx.BranchNames.TryGetValue(bid, out var bn) ? bn : "",
+            BranchId = branchIds.Count == 1 ? branch : null,
+            BranchIds = branchIds,
+            BranchName = string.Join("، ", branchIds
+                .Select(id => ctx.BranchNames.TryGetValue(id, out var bn) ? bn : "")
+                .Where(n => !string.IsNullOrWhiteSpace(n))),
+            DocumentBranchId = branchId,
+            DocumentBranchName = branchId is int dbid && ctx.BranchNames.TryGetValue(dbid, out var dbn) ? dbn : "",
             EmployeeIds = empIds,
             UserIds = userIds,
             RoleKey = roleKey,
@@ -1262,6 +1270,9 @@ public sealed class SystemTaskItem
     public DateTime? DueDate { get; set; }
     public string Route { get; set; } = "/";
     public int? BranchId { get; set; }
+    public List<int> BranchIds { get; set; } = new();
+    public int? DocumentBranchId { get; set; }
+    public string DocumentBranchName { get; set; } = "";
     public List<int> EmployeeIds { get; set; } = new();
     public List<int> UserIds { get; set; } = new();
     public string? RoleKey { get; set; }
