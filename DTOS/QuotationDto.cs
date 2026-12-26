@@ -78,7 +78,8 @@ public class QuotationFormDto
 
     public string PricingType { get; set; } = PricingTiers.Premium;
 
-    // نسبة التسعير التجاري المطلوب تطبيقها عند الحفظ (Admin/AccountManager فقط، يعيد الخادم حسابها من التكلفة)
+    // نسبة التسعير التجاري المحفوظة على عرض السعر نفسه فقط — لا تُكتب في جدول المنتجات
+    // ولا في نسبة ربح المنتج. تظهر للأدمن ومدير الحسابات فقط، ويعيد الخادم حساب الأسعار من التكلفة عند الحفظ.
     public decimal? CommercialPricingPercent { get; set; }
 
     public decimal TotalAmount { get; set; }

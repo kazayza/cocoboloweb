@@ -1,8 +1,11 @@
-﻿using System.Security.Claims;
+﻿using System.Data;
+using System.Data.Common;
+using System.Security.Claims;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using static COCOBOLOERPNEW.Services.StringExtensions;
 
@@ -104,6 +107,14 @@ public class QuotationService : IQuotationService
     return user.IsInRole(SystemRoles.Admin)
         || user.IsInRole(SystemRoles.AccountManager);
 }
+
+    /// <summary>التسعير التجاري ونسبته: الأدمن ومدير الحسابات فقط (لا تظهر لغيرهما).</summary>
+    private bool IsCommercialPricingUser()
+    {
+        var user = CurrentUser;
+        if (user?.Identity?.IsAuthenticated != true) return false;
+        return user.IsInRole(SystemRoles.Admin) || user.IsInRole(SystemRoles.AccountManager);
+    }
 
     // ============================================================
     //  ⭐ قائمة عروض الأسعار - بدون JOINs (الحل النهائي v5)
@@ -738,6 +749,13 @@ if (canViewCost && quoteIds.Any())
             Items = items
         };
 
+        // ⭐ نسبة التسعير التجاري المحفوظة على عرض السعر نفسه (لا على المنتج):
+        //    تظهر عند إعادة الفتح للأدمن ومدير الحسابات فقط، وتُحجب عن غيرهما
+        //    حتى لا تتسرب نسبة الربح ولا يرفض الحفظ من مستخدم آخر.
+        dto.CommercialPricingPercent = IsCommercialPricingUser()
+            ? await ReadCommercialPricingPercentAsync(qid)
+            : null;
+
         if (!CanViewQuotationCost())
         {
             foreach (var item in dto.Items)
@@ -1073,6 +1091,9 @@ if (canViewCost && quoteIds.Any())
             }
         }
 
+        // ⭐ حفظ نسبة التسعير التجاري على عرض السعر فقط — جدول المنتجات لا يُمس.
+        await PersistCommercialPricingPercentAsync(quotation.QuotationId, dto.CommercialPricingPercent);
+
         await tx.CommitAsync();
 
         // ⭐ (12-ح8) snapshot بدل الكيان كامل — أساسيات + عدد البنود
@@ -1284,6 +1305,12 @@ if (canViewCost && quoteIds.Any())
             }
 
             await _db.SaveChangesAsync();
+
+            // ⭐ نسبة التسعير التجاري على عرض السعر فقط: الأدمن/مدير الحسابات
+            //    يثبتها أو يلغيها، وحفظ أي مستخدم آخر لا يمسحها ولا يغيّرها.
+            if (IsCommercialPricingUser())
+                await PersistCommercialPricingPercentAsync(quotation.QuotationId, dto.CommercialPricingPercent);
+
             await tx.CommitAsync();
 
             // ⭐ (12-ح8) snapshot بدل الكيان كامل
@@ -2402,6 +2429,9 @@ public async Task<QuotationFormDto?> GetQuotationPublicAsync(int quotationId)
         if (percent < 0m || percent > 1000m)
             return (false, "نسبة التسعير التجاري غير صحيحة.");
 
+        if (!await CommercialPricingColumnExistsAsync())
+            return (false, "التسعير التجاري غير متاح حاليًا. تواصل مع مدير النظام.");
+
         var productIds = dto.Items.Select(i => i.ProductId).Distinct().ToList();
         var alternativeIds = dto.Items.Where(i => i.SelectedAlternativeId.HasValue)
             .Select(i => i.SelectedAlternativeId!.Value).Distinct().ToList();
@@ -2457,6 +2487,83 @@ public async Task<QuotationFormDto?> GetQuotationPublicAsync(int quotationId)
         }
 
         return (true, "");
+    }
+
+    // ============================================================
+    //  نسبة التسعير التجاري — تُحفظ على عرض السعر فقط (Quotations)
+    //  ولا تُكتب أبدًا في جدول المنتجات أو نسب ربحه. العمود يُضاف
+    //  بسكربت Database/QuotationCommercialPricing20261226.sql،
+    //  والقراءة/الكتابة هنا محروسة بوجوده حتى لا تنكسر الشاشة قبله.
+    // ============================================================
+    private async Task<bool> CommercialPricingColumnExistsAsync()
+    {
+        var value = await CommercialScalarAsync<int>(
+            "SELECT CASE WHEN COL_LENGTH('dbo.Quotations', 'CommercialPricingPercent') IS NULL THEN 0 ELSE 1 END");
+        return value == 1;
+    }
+
+    private async Task<decimal?> ReadCommercialPricingPercentAsync(int quotationId)
+    {
+        if (!await CommercialPricingColumnExistsAsync()) return null;
+        return await CommercialScalarAsync<decimal?>(
+            "SELECT CommercialPricingPercent FROM dbo.Quotations WHERE QuotationID = @id",
+            ("@id", quotationId));
+    }
+
+    private async Task PersistCommercialPricingPercentAsync(int quotationId, decimal? percent)
+    {
+        if (!await CommercialPricingColumnExistsAsync()) return;
+        await CommercialExecAsync(
+            "UPDATE dbo.Quotations SET CommercialPricingPercent = @percent WHERE QuotationID = @id",
+            ("@percent", (object?)percent ?? DBNull.Value), ("@id", quotationId));
+    }
+
+    private async Task<T?> CommercialScalarAsync<T>(string sql, params (string Name, object Value)[] parameters)
+    {
+        var connection = _db.Database.GetDbConnection();
+        var wasClosed = connection.State != ConnectionState.Open;
+        if (wasClosed) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Transaction = _db.Database.CurrentTransaction?.GetDbTransaction();
+            foreach (var parameter in parameters) AddCommercialParameter(cmd, parameter.Name, parameter.Value);
+            var value = await cmd.ExecuteScalarAsync();
+            if (value == null || value == DBNull.Value) return default;
+            return (T)Convert.ChangeType(value, Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T));
+        }
+        finally
+        {
+            if (wasClosed) await connection.CloseAsync();
+        }
+    }
+
+    private async Task CommercialExecAsync(string sql, params (string Name, object Value)[] parameters)
+    {
+        var connection = _db.Database.GetDbConnection();
+        var wasClosed = connection.State != ConnectionState.Open;
+        if (wasClosed) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Transaction = _db.Database.CurrentTransaction?.GetDbTransaction();
+            foreach (var parameter in parameters) AddCommercialParameter(cmd, parameter.Name, parameter.Value);
+            await cmd.ExecuteNonQueryAsync();
+        }
+        finally
+        {
+            if (wasClosed) await connection.CloseAsync();
+        }
+    }
+
+    private static void AddCommercialParameter(DbCommand cmd, string name, object value)
+    {
+        var parameter = cmd.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value ?? DBNull.Value;
+        cmd.Parameters.Add(parameter);
     }
 
     private async Task RefreshBasePricesFromDbAsync(QuotationFormDto dto)
