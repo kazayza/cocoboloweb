@@ -372,7 +372,7 @@ else
     </DialogActions>
 </MudDialog>
 
-<MudDialog @bind-Visible="_showPrintDialog">
+<MudDialog @bind-Visible="_showPrintDialog" Options="@(new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true })" Class="jo-print-dialog">
     <TitleContent>
         <div style="display:flex;align-items:center;gap:.6rem;">
             <MudIcon Icon="@Icons.Material.Filled.Print" Color="Color.Primary" />
@@ -383,7 +383,7 @@ else
         @if (_printStep == 1)
         {
             <div style="display:flex;gap:.5rem;align-items:center;margin-bottom:.6rem;">
-                <MudTextField T="string" @bind-Value="_invoiceSearch" Label="بحث برقم الفاتورة أو اسم العميل"
+                <MudTextField T="string" @bind-Value="_invoiceSearch" Label="بحث بالفاتورة أو العميل أو الهاتف أو المنتج أو كوده"
                               Variant="Variant.Outlined" Margin="Margin.Dense" Style="flex:1;"
                               Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="LoadPrintInvoicesAsync" Disabled="@_loadingInvoices">بحث</MudButton>
@@ -403,7 +403,7 @@ else
                     {
                         <button type="button" class="jo-pick-invoice" @onclick="() => PickInvoice(inv)">
                             <strong>@inv.ReferenceNumber</strong>
-                            <span>@inv.PartyName</span>
+                            <span>@inv.PartyName@(string.IsNullOrWhiteSpace(inv.Phone) ? "" : $" · {inv.Phone}")</span>
                             <span class="jo-pick-date">@inv.TransactionDate.ToString("yyyy/MM/dd")</span>
                             @if (inv.HasApprovedOrder)
                             {
@@ -461,6 +461,9 @@ else
 
 <style>
     .job-orders-page { padding: 0 1rem 2rem; }
+.jo-print-dialog { max-height: calc(100dvh - 2rem); }
+    .jo-print-dialog .mud-dialog-content { overflow-y: auto; }
+    @@media (max-width: 600px) { .jo-print-dialog { max-height: calc(100dvh - 1rem); margin: .5rem; } }
     .jo-pick-invoice { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; width:100%; text-align:start; padding:.55rem .7rem; border:1px solid #e2e8f0; border-radius:10px; background:#fff; cursor:pointer; font-family:inherit; font-size:.85rem; }
     .jo-pick-invoice:hover { border-color:#1e3a8a; background:#f8fafc; }
     .jo-pick-invoice strong { color:#1e3a8a; }
@@ -1263,6 +1266,7 @@ else
         public int TransactionId { get; set; }
         public string ReferenceNumber { get; set; } = "";
         public string PartyName { get; set; } = "";
+        public string Phone { get; set; } = "";
         public DateTime TransactionDate { get; set; }
         public bool HasApprovedOrder { get; set; }
     }
@@ -1308,11 +1312,23 @@ else
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
+            var term = _invoiceSearch.Trim();
+            var productCode = int.TryParse(term, out var parsedCode) ? parsedCode : -1;
             var rows = await db.Transactions.AsNoTracking()
                 .Where(t => t.TransactionType == TransactionTypes.Sale
                     && t.InvoiceStatus != InvoiceStatuses.Cancelled
                     && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
-                    && (_printPartyId == null || t.PartyId == _printPartyId))
+                    && (_printPartyId == null || t.PartyId == _printPartyId)
+                    && (term.Length == 0
+                        || (t.ReferenceNumber ?? "").Contains(term)
+                        || db.Parties.Any(x => x.PartyId == t.PartyId
+                            && ((x.PartyName ?? "").Contains(term)
+                                || (x.Phone ?? "").Contains(term)
+                                || (x.Phone2 ?? "").Contains(term)))
+                        || db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId
+                            && db.Products.Any(pr => pr.ProductId == d.ProductId
+                                && ((pr.ProductName ?? "").Contains(term)
+                                    || pr.ProductId == productCode)))))
                 .OrderByDescending(t => t.TransactionDate)
                 .Take(300)
                 .Select(t => new PrintInvoiceVm
@@ -1320,16 +1336,11 @@ else
                     TransactionId = t.TransactionId,
                     ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
                     PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
+                    Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault() ?? "",
                     TransactionDate = t.TransactionDate,
                     HasApprovedOrder = db.ExecutionOrders.Any(o => o.TransactionId == t.TransactionId && o.Status == "Approved")
                 })
                 .ToListAsync();
-            var term = _invoiceSearch.Trim();
-            if (term.Length > 0)
-                rows = rows.Where(x =>
-                        x.ReferenceNumber.ContainsArabic(term)
-                        || x.PartyName.ContainsArabic(term))
-                    .ToList();
             _printInvoices = rows
                 .OrderByDescending(x => x.HasApprovedOrder)
                 .ThenByDescending(x => x.TransactionDate)
