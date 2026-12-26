@@ -4,7 +4,7 @@ using COCOBOLOERPNEW.Services;
 namespace COCOBOLOERPNEW.Endpoints;
 
 /// <summary>
-/// «مهامي من النظام» كبيانات: نفس تجميع الشاشة ونفس النطاق الخادمي،
+/// «مهامي» المدمجة كبيانات: نفس تجميع الشاشة ونفس النطاق الخادمي،
 /// لمن يحتاج القائمة خارج صفحة الويب. الدخول بجلسة الويب الحالية؛
 /// تطبيق الهاتف له خدمته الخاصة ويحتاج نقطة مقابلة فيها بنفس النطاق.
 ///   GET /api/system-tasks?scope=mine|team|branch|all
@@ -36,6 +36,8 @@ public static class SystemTasksEndpoints
                 canAll = view.CanAll,
                 tasks = view.Tasks.Select(t => new
                 {
+                    kind = t.Kind,
+                    generalTaskId = t.GeneralTaskId,
                     source = t.SourceKey,
                     sourceLabel = t.SourceLabel,
                     title = t.Title,
@@ -47,6 +49,9 @@ public static class SystemTasksEndpoints
                     isApproval = t.IsApproval,
                     isOverdue = t.IsOverdue,
                     isDueToday = t.IsDueToday,
+                    branchId = t.BranchId,
+                    branchName = t.BranchName,
+                    isCompleted = t.IsCompleted,
                     route = t.Route
                 })
             });

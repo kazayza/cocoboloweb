@@ -1542,6 +1542,24 @@ public class TaskService : ITaskService
         var empId = await ResolveEmployeeIdAsync(userName);
         if (!empId.HasValue) return false;
         if (empId.Value == task.AssignedTo) return true;
+        // المدير المباشر (ومن فوقه) ومدير فرع المكلَّف فقط — لا مدير فرع آخر.
+        var employees = await _db.Employees.AsNoTracking()
+            .Select(e => new { e.EmployeeId, e.BranchId, e.DirectManagerId }).ToListAsync();
+        var byId = employees.GroupBy(e => e.EmployeeId).ToDictionary(g => g.Key, g => g.First());
+        if (byId.TryGetValue(task.AssignedTo, out var assignee))
+        {
+            var seen = new HashSet<int>();
+            var managerId = assignee.DirectManagerId;
+            while (managerId is int mid && seen.Add(mid))
+            {
+                if (mid == empId.Value) return true;
+                managerId = byId.TryGetValue(mid, out var mgr) ? mgr.DirectManagerId : null;
+            }
+            if (assignee.BranchId is int branchId
+                && await _db.Branches.AsNoTracking().AnyAsync(b =>
+                    b.BranchId == branchId && b.IsActive && b.ManagerEmployeeId == empId.Value))
+                return true;
+        }
         try
         {
             return await _db.TaskCommentMentions.AsNoTracking()
@@ -1558,6 +1576,10 @@ public class TaskService : ITaskService
             .Include(t => t.TaskType)
             .Where(t => t.IsActive && t.TaskId == taskId))).FirstOrDefault();
         if (taskDto is null) return null;
+        var taskEntity = await _db.CrmTasks.AsNoTracking()
+            .FirstOrDefaultAsync(t => t.IsActive && t.TaskId == taskId);
+        if (taskEntity is null || !await IsTaskParticipantAsync(taskEntity, userName))
+            return null;
 
         var detail = new TaskDetailDto { Task = taskDto };
         var empId = await ResolveEmployeeIdAsync(userName);

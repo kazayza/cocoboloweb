@@ -47,9 +47,15 @@ public class SystemTasksService
         }
 
         view.CanTeam = ctx.TeamIds.Count > 0;
-        view.CanBranch = ctx.ManagedBranchIds.Count > 0;
         view.CanAll = ctx.IsAdmin || ctx.IsGeneralManager;
+        // مدير الفرع يرى فرعه المسجل فقط؛ الأدمن والمدير العام يريان كل الفروع.
+        view.CanBranch = ctx.ManagedBranchIds.Count > 0 || view.CanAll;
         view.EmployeeName = ctx.EmployeeName;
+        view.EmployeeId = ctx.EmployeeId;
+        view.AllowedBranches = ctx.BranchNames
+            .Where(b => view.CanAll || ctx.ManagedBranchIds.Contains(b.Key))
+            .OrderBy(b => b.Value)
+            .Select(b => new SystemTaskBranch(b.Key, b.Value)).ToList();
 
         var scope = requested switch
         {
@@ -63,14 +69,20 @@ public class SystemTasksService
         var all = new List<SystemTaskItem>();
         await CollectAsync(db, ctx, all);
 
-        view.Tasks = all
-            .Where(t => Visible(ctx, scope, t))
-            .OrderByDescending(t => t.IsOverdue)
+        List<SystemTaskItem> ForScope(SystemTaskScope sc) => all
+            .Where(t => Visible(ctx, sc, t))
+            .OrderBy(t => t.IsCompleted || t.IsCancelled)
+            .ThenByDescending(t => t.IsOverdue)
             .ThenByDescending(t => t.IsDueToday)
             .ThenByDescending(t => t.IsApproval)
             .ThenBy(t => t.DueDate ?? DateTime.MaxValue)
             .ThenBy(t => t.ClientName)
             .ToList();
+        view.Tasks = ForScope(scope);
+        view.ScopeTasks[SystemTaskScope.Mine] = ForScope(SystemTaskScope.Mine);
+        if (view.CanTeam) view.ScopeTasks[SystemTaskScope.Team] = ForScope(SystemTaskScope.Team);
+        if (view.CanBranch) view.ScopeTasks[SystemTaskScope.Branch] = ForScope(SystemTaskScope.Branch);
+        if (view.CanAll) view.ScopeTasks[SystemTaskScope.All] = ForScope(SystemTaskScope.All);
         view.Ready = true;
         return view;
     }
@@ -94,10 +106,10 @@ public class SystemTasksService
         {
             SystemTaskScope.Mine => Mine(),
             SystemTaskScope.Team => t.EmployeeIds.Any(id => ctx.TeamIds.Contains(id)),
-            SystemTaskScope.Branch =>
-                t.EmployeeIds.Any(id => ctx.BranchEmployeeIds.Contains(id))
-                || (t.EmployeeIds.Count == 0 && t.BranchId is int b
-                    && ctx.ManagedBranchIds.Contains(b)),
+            SystemTaskScope.Branch => ctx.IsAdmin || ctx.IsGeneralManager
+                || t.EmployeeIds.Any(id => ctx.BranchEmployeeIds.Contains(id))
+                || (t.BranchId is int b && ctx.ManagedBranchIds.Contains(b)
+                    && (t.EmployeeIds.Count == 0 || t.Kind == "general")),
             SystemTaskScope.All => true,
             _ => Mine()
         };
@@ -125,6 +137,7 @@ public class SystemTasksService
         public Dictionary<int, UserRow> UsersById = new();
         public Dictionary<string, UserRow> UsersByName = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<int, string> PartyNames = new();
+        public Dictionary<int, string> BranchNames = new();
         public Dictionary<string, List<UserRow>> RoleHolders = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<int, (int? Design, int? Execution)> Seats = new();
         public Dictionary<int, OrderRow> Orders = new();
@@ -163,7 +176,11 @@ public class SystemTasksService
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase),
             PartyNames = (await db.Parties.AsNoTracking()
                     .Select(p => new { p.PartyId, p.PartyName }).ToListAsync())
-                .GroupBy(p => p.PartyId).ToDictionary(g => g.Key, g => g.First().PartyName)
+                .GroupBy(p => p.PartyId).ToDictionary(g => g.Key, g => g.First().PartyName),
+            BranchNames = (await db.Branches.AsNoTracking()
+                    .Where(b => b.IsActive)
+                    .Select(b => new { b.BranchId, BranchName = b.BranchNameAr }).ToListAsync())
+                .GroupBy(b => b.BranchId).ToDictionary(g => g.Key, g => g.First().BranchName)
         };
         foreach (var u in users.Where(u => !string.IsNullOrWhiteSpace(u.Role)))
         {
@@ -274,6 +291,7 @@ public class SystemTasksService
         await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all));
         await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all));
         await TryAsync(() => CrmTasksAsync(db, ctx, all));
+        await TryAsync(() => GeneralTasksAsync(db, ctx, all));
     }
 
     /// <summary>مصدر يتعذر قراءته لا يُسقط الشاشة كلها.</summary>
@@ -1002,6 +1020,82 @@ public class SystemTasksService
                 roleInTask: "مسؤول المتابعة");
     }
 
+
+    // ---- التكليفات العامة (مدمجة في «مهامي») ----
+
+    private async Task GeneralTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var mentionedIds = new HashSet<int>();
+        if (ctx.EmployeeId is int me)
+        {
+            await TryAsync(async () =>
+            {
+                mentionedIds = (await db.TaskCommentMentions.AsNoTracking()
+                    .Where(m => m.MentionedEmployeeId == me
+                                && m.Comment.Task.TaskScope == TaskScopes.General)
+                    .Select(m => m.Comment.TaskId).Distinct().ToListAsync()).ToHashSet();
+            });
+        }
+
+        var tasks = await db.CrmTasks.AsNoTracking()
+            .Where(t => t.IsActive && t.TaskScope == TaskScopes.General)
+            .Select(t => new
+            {
+                t.TaskId, t.AssignedTo, t.DueDate, t.DueTime, t.TaskDescription,
+                t.Status, t.Priority, t.CreatedBy, t.PartyId,
+                t.LinkedEntityTitle,
+                TypeName = t.TaskType != null ? (t.TaskType.TaskTypeNameAr ?? t.TaskType.TaskTypeName) : null
+            }).ToListAsync();
+
+        foreach (var t in tasks)
+        {
+            var creator = !string.IsNullOrWhiteSpace(t.CreatedBy)
+                && ctx.UsersByName.TryGetValue(t.CreatedBy, out var cu) ? cu : null;
+            var userIds = new List<int>();
+            if (creator != null) userIds.Add(creator.Id);
+            var mentioned = mentionedIds.Contains(t.TaskId);
+            if (mentioned && ctx.UserId > 0) userIds.Add(ctx.UserId);
+            var assignedName = ctx.Employees.TryGetValue(t.AssignedTo, out var emp)
+                ? emp.Name : "غير محدد";
+            var branchId = emp?.BranchId;
+            var relation = ctx.EmployeeId == t.AssignedTo ? "مكلف بالتنفيذ"
+                : creator?.Id == ctx.UserId ? "أنشأته"
+                : mentioned ? "ذُكرت في تعليق"
+                : "تكليف عام";
+            var detailParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(t.TypeName)) detailParts.Add(t.TypeName!);
+            if (!string.IsNullOrWhiteSpace(t.LinkedEntityTitle)) detailParts.Add(t.LinkedEntityTitle!);
+            if (!string.IsNullOrWhiteSpace(t.CreatedBy)) detailParts.Add($"من: {t.CreatedBy}");
+            if (mentioned) detailParts.Add("ذُكرت في تعليق");
+            all.Add(new SystemTaskItem
+            {
+                Kind = "general",
+                GeneralTaskId = t.TaskId,
+                GeneralStatus = t.Status,
+                Priority = t.Priority,
+                CreatedByName = t.CreatedBy ?? "",
+                SourceKey = "general",
+                SourceLabel = "تكليف عام",
+                Title = string.IsNullOrWhiteSpace(t.TaskDescription) ? "تكليف عام" : t.TaskDescription,
+                ClientName = !string.IsNullOrWhiteSpace(t.LinkedEntityTitle) ? t.LinkedEntityTitle!
+                    : t.PartyId is int pid ? ClientName(ctx, pid) : "تكليف عام",
+                Detail = string.Join(" — ", detailParts),
+                DueDate = t.DueTime.HasValue ? t.DueDate.Date.Add(t.DueTime.Value.ToTimeSpan()) : t.DueDate,
+                Route = $"/my-tasks?tab=general&taskId={t.TaskId}",
+                BranchId = branchId,
+                BranchName = branchId is int bid && ctx.BranchNames.TryGetValue(bid, out var bn) ? bn : "",
+                EmployeeIds = t.AssignedTo > 0 ? new List<int> { t.AssignedTo } : new(),
+                UserIds = userIds.Distinct().ToList(),
+                EmployeeName = assignedName,
+                EmployeeNames = t.AssignedTo > 0
+                    ? new Dictionary<int, string> { [t.AssignedTo] = assignedName } : new(),
+                RoleInTask = relation,
+                IsCompleted = t.Status == "Completed",
+                IsCancelled = t.Status == "Cancelled"
+            });
+        }
+    }
+
     // ------------------------------------------------------------ أدوات
 
     private static void Add(List<SystemTaskItem> all, Viewer ctx,
@@ -1050,6 +1144,7 @@ public class SystemTasksService
             DueDate = due,
             Route = route,
             BranchId = branch,
+            BranchName = branch is int bid && ctx.BranchNames.TryGetValue(bid, out var bn) ? bn : "",
             EmployeeIds = empIds,
             UserIds = userIds,
             RoleKey = roleKey,
@@ -1141,11 +1236,24 @@ public sealed class SystemTasksView
     public bool CanBranch { get; set; }
     public bool CanAll { get; set; }
     public string EmployeeName { get; set; } = "";
+    public int? EmployeeId { get; set; }
+    public List<SystemTaskBranch> AllowedBranches { get; set; } = new();
     public List<SystemTaskItem> Tasks { get; set; } = new();
+    public Dictionary<SystemTaskScope, List<SystemTaskItem>> ScopeTasks { get; set; } = new();
 }
+
+public sealed record SystemTaskBranch(int Id, string Name);
 
 public sealed class SystemTaskItem
 {
+    public string Kind { get; set; } = "system";
+    public int? GeneralTaskId { get; set; }
+    public string GeneralStatus { get; set; } = "";
+    public string Priority { get; set; } = "";
+    public string CreatedByName { get; set; } = "";
+    public bool IsCompleted { get; set; }
+    public bool IsCancelled { get; set; }
+    public string BranchName { get; set; } = "";
     public string SourceKey { get; set; } = "";
     public string SourceLabel { get; set; } = "";
     public string Title { get; set; } = "";
@@ -1163,6 +1271,8 @@ public sealed class SystemTaskItem
     public bool IsApproval { get; set; }
     public string? Restriction { get; set; }
 
-    public bool IsOverdue => DueDate.HasValue && DueDate.Value.Date < DateTime.Today;
-    public bool IsDueToday => DueDate.HasValue && DueDate.Value.Date == DateTime.Today;
+    public bool IsOverdue => !IsCompleted && !IsCancelled
+        && DueDate.HasValue && DueDate.Value.Date < DateTime.Today;
+    public bool IsDueToday => !IsCompleted && !IsCancelled
+        && DueDate.HasValue && DueDate.Value.Date == DateTime.Today;
 }

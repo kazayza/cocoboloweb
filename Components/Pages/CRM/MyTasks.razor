@@ -1,385 +1,564 @@
 @page "/my-tasks"
-@using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
-@using MudColor = MudBlazor.Color
-@using MudVariant = MudBlazor.Variant
 
 @attribute [Authorize]
 
+@inject SystemTasksService TasksService
 @inject ITaskService TaskService
 @inject AuthenticationStateProvider AuthProvider
-@inject ISnackbar Snackbar
 @inject NavigationManager Nav
 @inject IDialogService DialogService
+@inject ISnackbar Snackbar
 
 <PageTitle>مهامي</PageTitle>
 
-<style>
-    /* هوية المشروع: كحلي #1B2A4A + ذهبي #D4A853 + أبيض */
-    .mt-hero {
-        background: linear-gradient(135deg, #0F1D36 0%, #1B2A4A 55%, #2D4A7A 100%) !important;
-        border: none !important; border-bottom: 3px solid #D4A853 !important; border-radius: 18px;
-    }
-    .mt-hero .mud-typography { color: #fff !important; }
-    .mt-hero .mud-typography-body2 { color: rgba(255,255,255,.75) !important; }
-    .mt-tab-active { box-shadow: inset 0 -3px 0 #D4A853 !important; border-radius: 8px 8px 0 0; }
-    .mt-card {
-        background: #fff; transition: transform .25s ease, box-shadow .25s ease, border-color .25s ease;
-        animation: mtFadeUp .45s ease both;
-    }
-    .mt-card:hover { transform: translateY(-4px); box-shadow: 0 12px 28px rgba(15,29,54,.14); border-color: #D4A853 !important; }
-    .mt-link-chip {
-        background: #FEFBF3 !important; color: #B8912A !important;
-        border: 1px solid #D4A853 !important; cursor: pointer; font-weight: 700;
-    }
-    .mt-link-chip:hover { background: #F0DBA8 !important; }
-    .mt-overdue-pulse { animation: mtPulse 1.8s ease-in-out infinite; }
-    @@keyframes mtFadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
-    @@keyframes mtPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(220,38,38,.35); } 50% { box-shadow: 0 0 0 6px rgba(220,38,38,0); } }
-    @@media (prefers-reduced-motion: reduce) {
-        .mt-card { animation: none; transition: none; }
-        .mt-card:hover { transform: none; }
-        .mt-overdue-pulse { animation: none; }
-    }
-</style>
+<div class="mt-page" dir="rtl">
+    <header class="mt-hero">
+        <div class="mt-hero-main">
+            <div class="mt-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" /></div>
+            <div>
+                <h1>مهامي</h1>
+                <p>مهام النظام والتكليفات العامة في مكان واحد. اضغط أي مهمة لفتح شاشتها أو تفاصيلها مباشرة.</p>
+            </div>
+        </div>
+        <div class="mt-hero-actions">
+            @if (_canCreate)
+            {
+                <button type="button" class="mt-hero-btn gold" @onclick="OpenCreateDialogAsync">
+                    <MudIcon Icon="@Icons.Material.Rounded.AddTask" /> تكليف جديد
+                </button>
+            }
+            <button type="button" class="mt-hero-btn" @onclick="LoadAsync" disabled="@_loading">
+                <MudIcon Icon="@Icons.Material.Rounded.Refresh" /> تحديث
+            </button>
+        </div>
+        <div class="mt-stats">
+            <button type="button" class="mt-stat @(_status == All ? "active" : "")" @onclick="() => _status = All">
+                <span>مفتوحة</span><strong>@TabTasks.Count(t => !t.IsCompleted && !t.IsCancelled)</strong>
+            </button>
+            <button type="button" class="mt-stat danger @(_status == Overdue ? "active" : "")" @onclick="() => _status = Overdue">
+                <span>متأخرة</span><strong>@TabTasks.Count(t => t.IsOverdue)</strong>
+            </button>
+            <button type="button" class="mt-stat @(_status == Today ? "active" : "")" @onclick="() => _status = Today">
+                <span>مستحقة اليوم</span><strong>@TabTasks.Count(t => t.IsDueToday)</strong>
+            </button>
+            <button type="button" class="mt-stat @(_status == Approval ? "active" : "")" @onclick="() => _status = Approval">
+                <span>بانتظار الاعتماد</span><strong>@TabTasks.Count(t => t.IsApproval && !t.IsCompleted)</strong>
+            </button>
+        </div>
+    </header>
 
-@if (_loading)
-{
-    <MudPaper Class="pa-6 ma-4" Elevation="0">
-        <MudStack AlignItems="AlignItems.Center" Spacing="2">
-            <MudProgressCircular Indeterminate="true" Color="MudColor.Primary" />
-            <MudText Typo="Typo.h6">جاري تحميل مهامك...</MudText>
-        </MudStack>
-    </MudPaper>
-}
-else
-{
-    <MudContainer MaxWidth="MaxWidth.False" Class="pa-4" Style="direction:rtl;">
-        <MudStack Spacing="3">
-            <MudPaper Class="pa-4 mt-hero" Elevation="0">
-                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Wrap="Wrap.Wrap" Spacing="2">
-                    <div>
-                        <MudText Typo="Typo.h4" Style="font-weight:800;">مهامي</MudText>
-                        <MudText Typo="Typo.body2" Class="mt-1">صندوقك الموحد: كل التكليفات الواردة إليك أو الصادرة منك، أيًا كان مصدرها في النظام.</MudText>
+    <nav class="mt-tabs" aria-label="تبويبات المهام">
+        <button type="button" class="mt-tab @TabClass("all")" @onclick='() => SetTab("all")'>الكل <span>@OpenCount(MineTasks)</span></button>
+        <button type="button" class="mt-tab @TabClass("system")" @onclick='() => SetTab("system")'>مهام النظام <span>@OpenCount(MineTasks.Where(t => t.Kind == "system"))</span></button>
+        <button type="button" class="mt-tab @TabClass("general")" @onclick='() => SetTab("general")'>التكليفات العامة <span>@OpenCount(MineTasks.Where(t => t.Kind == "general"))</span></button>
+        @if (_view?.CanTeam == true)
+        {
+            <button type="button" class="mt-tab @TabClass("team")" @onclick='() => SetTab("team")'>فريقي <span>@OpenCount(ScopeTasks(SystemTaskScope.Team))</span></button>
+        }
+        @if (_view?.CanBranch == true)
+        {
+            <button type="button" class="mt-tab @TabClass("branch")" @onclick='() => SetTab("branch")'>فرعي <span>@OpenCount(ScopeTasks(SystemTaskScope.Branch))</span></button>
+        }
+    </nav>
+
+    <section class="mt-filter-panel">
+        <div class="mt-filter-grid">
+            <div class="mt-field mt-search">
+                <span class="mt-label">بحث</span>
+                <div class="mt-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Search" Class="mt-field-icon" />
+                    <MudTextField T="string" Value="_search" ValueChanged="v => _search = v ?? string.Empty"
+                                  Immediate="true" DebounceInterval="250"
+                                  Placeholder="اسم العميل أو المهمة أو الموظف"
+                                  Variant="Variant.Text" Margin="Margin.Dense" Class="mt-bare" />
+                </div>
+                <small>ابحث بالعميل أو عنوان المهمة أو المسؤول.</small>
+            </div>
+            <div class="mt-field">
+                <span class="mt-label">المصدر</span>
+                <div class="mt-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Category" Class="mt-field-icon" />
+                    <MudSelect T="string" Value="_source" ValueChanged="v => _source = v ?? string.Empty"
+                               Placeholder="كل المصادر" Variant="Variant.Text" Margin="Margin.Dense"
+                               Clearable="true" Class="mt-bare">
+                        @foreach (var source in SourceOptions)
+                        {
+                            <MudSelectItem T="string" Value="@source.Key">@source.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                </div>
+                <small>الشاشة أو نوع العمل.</small>
+            </div>
+            <div class="mt-field">
+                <span class="mt-label">الحالة</span>
+                <div class="mt-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Flag" Class="mt-field-icon" />
+                    <MudSelect T="string" Value="_status" ValueChanged="v => _status = v ?? All"
+                               Variant="Variant.Text" Margin="Margin.Dense" Class="mt-bare">
+                        <MudSelectItem T="string" Value="@All">كل المفتوحة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@OpenStatus">مفتوحة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Overdue">متأخرة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Today">مستحقة اليوم</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Approval">بانتظار الاعتماد</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Completed">مكتملة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Cancelled">ملغية</MudSelectItem>
+                    </MudSelect>
+                </div>
+                <small>حالة تنفيذ المهمة.</small>
+            </div>
+            @if (_tab is "team" or "branch")
+            {
+                <div class="mt-field">
+                    <span class="mt-label">الموظف</span>
+                    <div class="mt-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Person" Class="mt-field-icon" />
+                        <MudSelect T="int?" Value="_employeeId" ValueChanged="v => _employeeId = v"
+                                   Placeholder="كل الموظفين" Variant="Variant.Text" Margin="Margin.Dense"
+                                   Clearable="true" Class="mt-bare">
+                            @foreach (var employee in EmployeeOptions)
+                            {
+                                <MudSelectItem T="int?" Value="@employee.Id">@employee.Name</MudSelectItem>
+                            }
+                        </MudSelect>
                     </div>
-                    @if (_canCreate)
-                    {
-                        <MudButton Variant="MudVariant.Filled" Style="background:linear-gradient(135deg,#D4A853,#B8912A);color:#0F1D36;font-weight:800;" StartIcon="@Icons.Material.Rounded.AddTask" OnClick="OpenCreateDialogAsync">
-                            تكليف جديد
-                        </MudButton>
-                    }
-                </MudStack>
-                <MudStack Row="true" Class="mt-4" Spacing="2" Wrap="Wrap.Wrap">
-                    <MudChip T="string" Style="background:rgba(212,168,83,.2);color:#F0DBA8;border:1px solid rgba(212,168,83,.5);">وارد مفتوح: @OpenAssigned.Count()</MudChip>
-                    <MudChip T="string" Color="MudColor.Error" Variant="Variant.Filled" Class="@(OverdueAssigned.Any() ? "mt-overdue-pulse" : "")">متأخرة: @OverdueAssigned.Count()</MudChip>
-                    <MudChip T="string" Style="background:rgba(255,255,255,.12);color:#fff;">صادر مفتوح: @OpenCreated.Count()</MudChip>
-                </MudStack>
-            </MudPaper>
-
-            <MudPaper Class="pa-4" Elevation="0" Style="border:1px solid #e5e7eb;border-radius:18px;">
-                <MudStack Row="true" Spacing="2" Wrap="Wrap.Wrap" AlignItems="AlignItems.Center">
-                    <MudButton Variant="@(IsTab("inbox") ? MudVariant.Filled : MudVariant.Outlined)" Color="MudColor.Warning" Class="@(IsTab("inbox") ? "mt-tab-active" : "")" OnClick='() => SetTab("inbox")'>وارد (@OpenAssigned.Count())</MudButton>
-                    <MudButton Variant="@(IsTab("overdue") ? MudVariant.Filled : MudVariant.Outlined)" Color="MudColor.Error" Class="@(IsTab("overdue") ? "mt-tab-active" : "")" OnClick='() => SetTab("overdue")'>متأخرة (@OverdueAssigned.Count())</MudButton>
-                    <MudButton Variant="@(IsTab("sent") ? MudVariant.Filled : MudVariant.Outlined)" Color="MudColor.Info" Class="@(IsTab("sent") ? "mt-tab-active" : "")" OnClick='() => SetTab("sent")'>صادر (@OpenCreated.Count())</MudButton>
-                    <MudButton Variant="@(IsTab("completed") ? MudVariant.Filled : MudVariant.Outlined)" Color="MudColor.Success" Class="@(IsTab("completed") ? "mt-tab-active" : "")" OnClick='() => SetTab("completed")'>مكتملة (@CompletedMine.Count())</MudButton>
-                    <MudButton Variant="@(IsTab("mentions") ? MudVariant.Filled : MudVariant.Outlined)" Color="MudColor.Secondary" Class="@(IsTab("mentions") ? "mt-tab-active" : "")" OnClick='() => SetTab("mentions")'>إشاراتي (@_data.Mentioned.Count)</MudButton>
-                    <MudSpacer />
-                    <MudTextField T="string" Label="بحث" Variant="MudVariant.Outlined" Dense="true" Style="min-width:220px" @bind-Value="_searchText" />
-                </MudStack>
-            </MudPaper>
-
-            @{ var list = CurrentList.ToList(); }
-            @if (!list.Any())
-            {
-                <MudPaper Class="pa-6" Elevation="0" Style="border:1px dashed #cbd5e1;border-radius:18px;text-align:center;">
-                    <MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" Size="MudBlazor.Size.Large" Color="MudColor.Success" />
-                    <MudText Typo="Typo.h6" Class="mt-2">@(IsTab("completed") ? "لا توجد تكليفات مكتملة بعد" : "لا توجد مهام هنا — صندوقك نظيف")</MudText>
-                </MudPaper>
+                    <small>المسؤول عن التنفيذ.</small>
+                </div>
             }
-            else
+            @if (_tab == "branch")
             {
-                <MudGrid Spacing="2">
-                    @for (var idx = 0; idx < list.Count; idx++)
-                    {
-                        var task = list[idx];
-                        <MudItem xs="12" md="6" lg="4">
-                            <MudPaper Class="pa-4 mt-card" Elevation="0" Style="@($"height:100%;border:1px solid #e5e7eb;border-radius:18px;animation-delay:{Math.Min(idx, 12) * 45}ms;")">
-                                <MudStack Spacing="2">
-                                    <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Start">
-                                        <MudText Typo="Typo.h6" Style="font-weight:800;line-height:1.5;">@(string.IsNullOrWhiteSpace(task.TaskDescription) ? "مهمة" : task.TaskDescription)</MudText>
-                                        <MudChip T="string" Color="@GetStatusColor(task)" Variant="Variant.Filled">@GetStatusText(task.Status)</MudChip>
-                                    </MudStack>
+                <div class="mt-field">
+                    <span class="mt-label">الفرع</span>
+                    <div class="mt-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Store" Class="mt-field-icon" />
+                        <MudSelect T="int?" Value="_branchId" ValueChanged="v => _branchId = v"
+                                   Placeholder="@BranchPlaceholder" Variant="Variant.Text" Margin="Margin.Dense"
+                                   Clearable="@(_view?.CanAll == true)" Class="mt-bare">
+                            @foreach (var branch in _view?.AllowedBranches ?? new())
+                            {
+                                <MudSelectItem T="int?" Value="@branch.Id">@branch.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                    <small>@(_view?.CanAll == true ? "كل الفروع متاحة لك." : "فرعك المسجل فقط.")</small>
+                </div>
+            }
+            <div class="mt-field mt-view-field">
+                <span class="mt-label">طريقة العرض</span>
+                <div class="mt-view-switch" role="group" aria-label="طريقة العرض">
+                    <button type="button" class="@(_viewMode == "table" ? "active" : "")" @onclick='() => _viewMode = "table"'>
+                        <MudIcon Icon="@Icons.Material.Rounded.TableRows" /> جدول
+                    </button>
+                    <button type="button" class="@(_viewMode == "cards" ? "active" : "")" @onclick='() => _viewMode = "cards"'>
+                        <MudIcon Icon="@Icons.Material.Rounded.GridView" /> بطاقات
+                    </button>
+                </div>
+                <small>الجدول هو العرض الافتراضي.</small>
+            </div>
+        </div>
+        @if (HasFilters)
+        {
+            <div class="mt-chips">
+                @if (!string.IsNullOrWhiteSpace(_search)) { <span class="mt-chip">بحث: @_search <button type="button" @onclick='() => _search = ""'>×</button></span> }
+                @if (!string.IsNullOrWhiteSpace(_source)) { <span class="mt-chip">المصدر: @SourceLabel(_source) <button type="button" @onclick='() => _source = ""'>×</button></span> }
+                @if (_status != All) { <span class="mt-chip">الحالة: @StatusFilterLabel <button type="button" @onclick="() => _status = All">×</button></span> }
+                @if (_employeeId is int) { <span class="mt-chip">الموظف: @EmployeeLabel <button type="button" @onclick="() => _employeeId = null">×</button></span> }
+                @if (_branchId is int) { <span class="mt-chip">الفرع: @BranchLabel <button type="button" @onclick="() => _branchId = null">×</button></span> }
+                <button type="button" class="mt-clear" @onclick="ClearFilters">مسح الكل</button>
+            </div>
+        }
+    </section>
 
-                                    <MudStack Row="true" Spacing="1" Wrap="Wrap.Wrap">
-                                        <MudChip T="string" Size="Size.Small" Color="@GetPriorityColor(task.Priority)" Variant="Variant.Outlined">@GetPriorityText(task.Priority)</MudChip>
-                                        <MudChip T="string" Size="Size.Small" Color="MudColor.Secondary" Variant="Variant.Outlined">@GetScopeText(task)</MudChip>
-                                        @if (!string.IsNullOrWhiteSpace(task.TaskTypeNameAr) || !string.IsNullOrWhiteSpace(task.TaskTypeName))
-                                        {
-                                            <MudChip T="string" Size="Size.Small" Color="MudColor.Info" Variant="Variant.Outlined">@(task.TaskTypeNameAr ?? task.TaskTypeName)</MudChip>
-                                        }
-                                    </MudStack>
-
-                                    @if (!string.IsNullOrWhiteSpace(task.LinkedEntityTitle))
+    @if (_loading)
+    {
+        <div class="mt-state"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /><h3>جارٍ جمع مهامك...</h3></div>
+    }
+    else if (_view is { Ready: false })
+    {
+        <div class="mt-state"><MudIcon Icon="@Icons.Material.Outlined.Lock" Class="mt-state-icon" /><h3>@_view.Message</h3></div>
+    }
+    else if (Filtered.Count == 0)
+    {
+        <div class="mt-state">
+            <MudIcon Icon="@Icons.Material.Outlined.TaskAlt" Class="mt-state-icon" />
+            <h3>@(TabTasks.Count == 0 ? "لا مهام هنا" : "لا نتائج مطابقة للتصفية")</h3>
+            <p>@(TabTasks.Count == 0 ? "حين تصلك مهمة جديدة ستظهر هنا." : "غيّر البحث أو امسح المرشحات.")</p>
+            @if (HasFilters) { <button type="button" class="mt-outline" @onclick="ClearFilters">مسح المرشحات</button> }
+        </div>
+    }
+    else if (_viewMode == "table")
+    {
+        <section class="mt-table-wrap" aria-label="جدول المهام">
+            <table class="mt-table">
+                <thead><tr>
+                    <th>الحالة</th><th>المهمة</th><th>العميل / المرجع</th><th>المصدر</th>
+                    <th>المسؤول</th><th>الفرع</th><th>الموعد</th><th>إجراء</th>
+                </tr></thead>
+                <tbody>
+                @foreach (var task in Filtered)
+                {
+                    <tr class="@RowClass(task)" @onclick="() => OpenTaskAsync(task)" tabindex="0"
+                        @onkeydown="e => OnKey(e, task)" title="افتح المهمة">
+                        <td><span class="mt-status @StatusClass(task)">@StatusLabel(task)</span></td>
+                        <td class="mt-title-cell"><strong>@task.Title</strong>@if (!string.IsNullOrWhiteSpace(task.Detail)) { <small>@task.Detail</small> }</td>
+                        <td>@task.ClientName</td>
+                        <td><span class="mt-source">@task.SourceLabel</span></td>
+                        <td><strong>@task.EmployeeName</strong>@if (!string.IsNullOrWhiteSpace(task.RoleInTask)) { <small class="mt-sub">@task.RoleInTask</small> }</td>
+                        <td>@(string.IsNullOrWhiteSpace(task.BranchName) ? "—" : task.BranchName)</td>
+                        <td class="@(task.IsOverdue ? "mt-late" : "")">
+                            @(task.DueDate.HasValue ? task.DueDate.Value.ToString("yyyy/MM/dd") : "بلا موعد")
+                            @if (task.IsOverdue) { <small class="mt-sub mt-late">متأخرة @LateDays(task) يوم</small> }
+                        </td>
+                        <td @onclick:stopPropagation="true">
+                            <div class="mt-row-actions">
+                                <button type="button" class="mt-action" @onclick="() => OpenTaskAsync(task)">
+                                    <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح
+                                </button>
+                                @if (CanAct(task))
+                                {
+                                    @if (task.GeneralStatus == "Pending")
                                     {
-                                        <MudStack Row="true" Spacing="1">
-                                            <MudChip T="string" Size="Size.Small" Class="mt-link-chip" Icon="@Icons.Material.Rounded.Link"
-                                                     OnClick="@(() => OpenLinked(task))">@task.LinkedEntityTitle</MudChip>
-                                        </MudStack>
+                                        <button type="button" class="mt-action" @onclick="() => OpenAction(task, false)">بدء</button>
                                     }
-
-                                    <MudDivider />
-
-                                    <MudText Typo="Typo.body2"><b>المكلف:</b> @(task.AssignedToName ?? "غير محدد")</MudText>
-                                    <MudText Typo="Typo.body2"><b>من:</b> @(task.CreatedBy ?? "—")</MudText>
-                                    <MudText Typo="Typo.body2"><b>التنفيذ خلال:</b> @task.DueDate.ToString("yyyy/MM/dd") @if (task.DueTime.HasValue) { <span>— @task.DueTime.Value.ToString("HH:mm")</span> }</MudText>
-
-                                    <MudStack Row="true" Spacing="1" Justify="Justify.SpaceBetween">
-                                        <MudButton Variant="MudVariant.Text" Color="MudColor.Warning" StartIcon="@Icons.Material.Filled.Forum" OnClick="@(() => OpenTaskDetailAsync(task.TaskId))">التفاصيل والنقاش</MudButton>
-                                        @if (IsTab("inbox") || IsTab("overdue"))
-                                        {
-                                            <MudStack Row="true" Spacing="1">
-                                                @if (task.Status == "Pending")
-                                                {
-                                                    <MudButton Variant="MudVariant.Outlined" Color="MudColor.Info" OnClick="@(() => OpenActionDialog(task.TaskId, false))">بدء التنفيذ</MudButton>
-                                                }
-                                                @if (task.Status == "Pending" || task.Status == "In Progress")
-                                                {
-                                                    <MudButton Variant="MudVariant.Filled" Color="MudColor.Success" OnClick="@(() => OpenActionDialog(task.TaskId, true))">تم التنفيذ</MudButton>
-                                                }
-                                            </MudStack>
-                                        }
-                                    </MudStack>
-                                </MudStack>
-                            </MudPaper>
-                        </MudItem>
-                    }
-                </MudGrid>
-            }
-        </MudStack>
-    </MudContainer>
-}
-
-<MudDialog @bind-Visible="_showActionDialog"
-           Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
-    <TitleContent>
-        <MudText Typo="Typo.h6">@(_actionIsComplete ? "إتمام تنفيذ المهمة" : "بدء تنفيذ المهمة")</MudText>
-    </TitleContent>
-    <DialogContent>
-        <div dir="rtl" style="display:flex;flex-direction:column;gap:1rem;">
-            <MudTextField T="string"
-                          Label="@(_actionIsComplete ? "اكتب ما الذي تم تنفيذه *" : "اكتب ماذا ستبدأ تنفيذه *")"
-                          Variant="MudVariant.Outlined"
-                          @bind-Value="_actionNotes"
-                          Dense="true"
-                          Lines="4" />
-            @if (_actionIsComplete)
+                                    <button type="button" class="mt-action success" @onclick="() => OpenAction(task, true)">تم</button>
+                                }
+                            </div>
+                        </td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+        </section>
+    }
+    else
+    {
+        <div class="mt-grid">
+            @foreach (var task in Filtered)
             {
-                <MudTextField T="string" Label="رابط دليل الإتمام (اختياري)" Variant="MudVariant.Outlined" @bind-Value="_actionLink" Dense="true" />
+                <article class="mt-card @RowClass(task)" @onclick="() => OpenTaskAsync(task)" role="button" tabindex="0" @onkeydown="e => OnKey(e, task)">
+                    <div class="mt-card-top"><span class="mt-source">@task.SourceLabel</span><span class="mt-status @StatusClass(task)">@StatusLabel(task)</span></div>
+                    <h2>@task.Title</h2>
+                    <div class="mt-client"><MudIcon Icon="@Icons.Material.Outlined.Person" /><span>@task.ClientName</span></div>
+                    @if (!string.IsNullOrWhiteSpace(task.Detail)) { <p>@task.Detail</p> }
+                    <div class="mt-facts">
+                        <div><span>المسؤول</span><strong>@task.EmployeeName</strong><small>@task.RoleInTask</small></div>
+                        <div><span>الموعد</span><strong class="@(task.IsOverdue ? "mt-late" : "")">@(task.DueDate.HasValue ? task.DueDate.Value.ToString("yyyy/MM/dd") : "بلا موعد")</strong><small>@task.BranchName</small></div>
+                    </div>
+                    <div class="mt-open"><span>@(task.Kind == "general" ? "التفاصيل والنقاش" : "فتح الشاشة")</span><MudIcon Icon="@Icons.Material.Rounded.ArrowBack" /></div>
+                </article>
+            }
+        </div>
+    }
+</div>
+
+<MudDialog @bind-Visible="_showAction" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
+    <TitleContent><MudText Typo="Typo.h6">@(_actionComplete ? "إتمام تنفيذ المهمة" : "بدء تنفيذ المهمة")</MudText></TitleContent>
+    <DialogContent>
+        <div dir="rtl" class="mt-dialog-fields">
+            <div class="mt-field">
+                <span class="mt-label">@(_actionComplete ? "ما الذي تم تنفيذه؟" : "ماذا ستبدأ تنفيذه؟")</span>
+                <div class="mt-box mt-box-area">
+                    <MudTextField T="string" @bind-Value="_actionNotes" Variant="Variant.Text" Margin="Margin.Dense" Lines="4" Class="mt-bare" />
+                </div>
+                <small>اكتب ملخصًا واضحًا قبل الحفظ.</small>
+            </div>
+            @if (_actionComplete)
+            {
+                <div class="mt-field">
+                    <span class="mt-label">رابط دليل الإتمام</span>
+                    <div class="mt-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Link" Class="mt-field-icon" />
+                        <MudTextField T="string" @bind-Value="_actionLink" Variant="Variant.Text" Margin="Margin.Dense" Class="mt-bare" />
+                    </div>
+                    <small>اختياري.</small>
+                </div>
             }
         </div>
     </DialogContent>
     <DialogActions>
-        <MudButton Variant="MudVariant.Text" OnClick="() => _showActionDialog = false">إلغاء</MudButton>
-        <MudButton Variant="MudVariant.Filled" Color="@(_actionIsComplete ? MudColor.Success : MudColor.Info)" OnClick="SubmitActionAsync">حفظ</MudButton>
+        <MudButton Variant="Variant.Text" OnClick="() => _showAction = false">إلغاء</MudButton>
+        <MudButton Variant="Variant.Filled" Color="@(_actionComplete ? Color.Success : Color.Info)" OnClick="SubmitActionAsync">حفظ</MudButton>
     </DialogActions>
 </MudDialog>
 
+<style>
+    .mt-page{padding:1rem;display:flex;flex-direction:column;gap:1rem}
+    .mt-hero{background:var(--mud-palette-drawer-background);border-radius:var(--radius-xl,16px);border-bottom:3px solid var(--gold);padding:1.25rem;display:flex;flex-wrap:wrap;align-items:center;gap:1rem;color:#fff}
+    .mt-hero-main{display:flex;align-items:center;gap:1rem;flex:1 1 340px;min-width:0}
+    .mt-hero-icon{width:58px;height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:center;border:1px solid var(--gold-border);border-radius:var(--radius-lg,14px);color:var(--gold)}
+    .mt-hero-icon .mud-icon-root{font-size:1.9rem}.mt-hero h1{margin:0;font-size:1.55rem;font-weight:800;color:#fff}
+    .mt-hero p{margin:.35rem 0 0;color:rgba(255,255,255,.78);line-height:1.7;max-width:680px}
+    .mt-hero-actions{display:flex;gap:.6rem;flex-wrap:wrap}
+    .mt-hero-btn{height:42px;padding:0 1rem;display:inline-flex;align-items:center;gap:.45rem;background:transparent;color:#fff;font-weight:800;cursor:pointer;border:1px solid rgba(255,255,255,.4);border-radius:var(--radius-md,12px)}
+    .mt-hero-btn.gold{border-color:var(--gold);color:var(--gold-light)}.mt-hero-btn:hover:not(:disabled){border-color:var(--gold);color:var(--gold-light)}
+    .mt-hero-btn:disabled{opacity:.55}.mt-hero-btn .mud-icon-root{font-size:1.1rem}
+    .mt-stats{display:flex;flex-wrap:wrap;gap:.6rem;flex-basis:100%}
+    .mt-stat{min-width:132px;padding:.55rem .9rem;text-align:start;cursor:pointer;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);border-radius:var(--radius-md,12px);color:#fff;display:flex;flex-direction:column}
+    .mt-stat span{font-size:.68rem;font-weight:800;color:rgba(255,255,255,.75)}.mt-stat strong{font-size:1.15rem;color:var(--gold-light)}
+    .mt-stat.active{border-color:var(--gold);background:var(--gold-subtle)}.mt-stat.danger strong{color:var(--mud-palette-error)}
+    .mt-tabs{display:flex;gap:4px;padding:4px;overflow-x:auto;background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px)}
+    .mt-tab{flex:1 0 auto;height:44px;padding:0 1.1rem;border:0;cursor:pointer;background:transparent;color:var(--mud-palette-text-secondary);font-weight:800;border-radius:var(--radius-sm,10px);white-space:nowrap}
+    .mt-tab span{display:inline-flex;min-width:1.55rem;justify-content:center;margin-inline-start:.35rem;padding:.05rem .4rem;border-radius:999px;background:var(--gold-subtle);color:var(--mud-palette-text-primary);font-size:.75rem}
+    .mt-tab:hover{background:var(--gold-subtle);color:var(--mud-palette-text-primary)}
+    .mt-tab.active{background:var(--mud-palette-drawer-background);color:#fff;box-shadow:inset 0 -3px 0 var(--gold)}
+    .mt-tab.active span{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .mt-filter-panel{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-lg,14px);padding:1rem}
+    .mt-filter-grid{display:grid;gap:.85rem;align-items:end;grid-template-columns:minmax(240px,1.6fr) repeat(auto-fit,minmax(190px,1fr))}
+    .mt-label{display:block;margin:0 .15rem .4rem;color:var(--mud-palette-text-secondary);font-size:.75rem;font-weight:800}
+    .mt-field small{display:block;margin:.35rem .15rem 0;color:var(--mud-palette-text-secondary);font-size:.72rem}
+    .mt-box{height:48px;display:flex;align-items:center;gap:.35rem;padding:0 .75rem;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px);transition:border-color var(--transition,.15s),box-shadow var(--transition,.15s),background var(--transition,.15s)}
+    .mt-box:focus-within{background:var(--mud-palette-surface);border-color:var(--gold);box-shadow:0 0 0 3px var(--gold-subtle)}
+    .mt-box-area{height:auto;min-height:112px;align-items:stretch;padding:.5rem .75rem}
+    .mt-field-icon{color:var(--gold);font-size:1.15rem}
+    ::deep .mt-bare{flex:1;min-width:0}::deep .mt-bare .mud-input-control{margin:0}
+    ::deep .mt-bare .mud-input-slot{padding:0;min-height:46px}
+    ::deep .mt-bare .mud-input{color:var(--mud-palette-text-primary);font-weight:600}
+    ::deep .mt-bare .mud-input-underline:before,::deep .mt-bare .mud-input-underline:after{display:none}
+    .mt-view-switch{height:48px;display:flex;gap:4px;padding:4px;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px)}
+    .mt-view-switch button{flex:1;border:0;border-radius:var(--radius-sm,10px);background:transparent;color:var(--mud-palette-text-secondary);font-weight:800;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:.35rem}
+    .mt-view-switch button.active{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .mt-view-switch .mud-icon-root{font-size:1.05rem}
+    .mt-chips{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.85rem}
+    .mt-chip{display:inline-flex;align-items:center;gap:.4rem;background:var(--gold-subtle);color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:999px;padding:.25rem .7rem;font-size:.8rem;font-weight:700}
+    .mt-chip button{border:0;background:transparent;cursor:pointer;color:var(--mud-palette-text-secondary);font-size:1rem;line-height:1;padding:0}
+    .mt-clear{border:0;background:transparent;cursor:pointer;font-weight:800;color:var(--mud-palette-error)}
+    .mt-table-wrap{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-lg,16px);overflow:auto}
+    .mt-table{width:100%;min-width:1040px;border-collapse:collapse;color:var(--mud-palette-text-primary)}
+    .mt-table th{font-size:.72rem;font-weight:800;color:var(--mud-palette-text-secondary);background:var(--mud-palette-background-grey,var(--mud-palette-background));border-bottom:2px solid var(--mud-palette-divider);padding:.8rem;text-align:start;white-space:nowrap}
+    .mt-table td{padding:.75rem .8rem;border-bottom:1px solid var(--mud-palette-divider);vertical-align:middle;line-height:1.55}
+    .mt-table tbody tr{cursor:pointer}.mt-table tbody tr:hover,.mt-table tbody tr:focus-visible{background:var(--gold-subtle);outline:none}
+    .mt-table tr.overdue{box-shadow:inset -4px 0 0 var(--mud-palette-error)}
+    .mt-table tr.today{box-shadow:inset -4px 0 0 var(--mud-palette-warning)}
+    .mt-table tr.approval{box-shadow:inset -4px 0 0 var(--gold)}
+    .mt-title-cell{min-width:240px}.mt-title-cell strong{display:block}.mt-title-cell small,.mt-sub{display:block;color:var(--mud-palette-text-secondary);margin-top:.15rem}
+    .mt-source{background:var(--gold-subtle);color:var(--mud-palette-text-primary);border-radius:999px;padding:.18rem .65rem;font-size:.72rem;font-weight:800;white-space:nowrap}
+    .mt-status{border-radius:999px;padding:.18rem .65rem;font-size:.72rem;font-weight:800;white-space:nowrap}
+    .mt-status.open{background:var(--mud-palette-background);color:var(--mud-palette-text-secondary);border:1px solid var(--mud-palette-divider)}
+    .mt-status.overdue{background:var(--mud-palette-error);color:#fff}
+    .mt-status.today{background:var(--mud-palette-warning);color:var(--mud-palette-drawer-background)}
+    .mt-status.approval{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .mt-status.completed{background:var(--mud-palette-success);color:#fff}
+    .mt-status.cancelled{background:var(--mud-palette-background);color:var(--mud-palette-text-secondary)}
+    .mt-late{color:var(--mud-palette-error)!important;font-weight:800}
+    .mt-row-actions{display:flex;gap:.4rem;flex-wrap:nowrap}
+    .mt-action{height:36px;padding:0 .7rem;display:inline-flex;align-items:center;gap:.3rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-sm,10px);font-weight:800;cursor:pointer;white-space:nowrap}
+    .mt-action:hover{background:var(--gold-subtle)}.mt-action.success{border-color:var(--mud-palette-success);color:var(--mud-palette-success)}
+    .mt-action .mud-icon-root{font-size:1rem}
+    .mt-grid{display:grid;gap:1rem;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr))}
+    .mt-card{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-top:3px solid var(--gold);border-radius:var(--radius-lg,14px);padding:1rem;cursor:pointer;display:flex;flex-direction:column;gap:.55rem}
+    .mt-card:hover,.mt-card:focus-visible{border-color:var(--gold-border);box-shadow:0 10px 26px var(--gold-subtle);outline:none}
+    .mt-card.overdue{border-top-color:var(--mud-palette-error)}.mt-card.today{border-top-color:var(--mud-palette-warning)}
+    .mt-card-top{display:flex;justify-content:space-between;gap:.5rem}.mt-card h2{margin:0;font-size:1.05rem;line-height:1.55;color:var(--mud-palette-text-primary)}
+    .mt-client{display:flex;align-items:center;gap:.4rem;font-weight:800;color:var(--gold-dark)}.mt-client .mud-icon-root{color:var(--gold);font-size:1.1rem}
+    .mt-card p{margin:0;color:var(--mud-palette-text-secondary);line-height:1.7;font-size:.9rem;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+    .mt-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem;margin-top:auto}
+    .mt-facts>div{background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px);padding:.5rem .65rem;display:flex;flex-direction:column;min-width:0}
+    .mt-facts span{font-size:.68rem;font-weight:800;color:var(--mud-palette-text-secondary)}.mt-facts small{color:var(--mud-palette-text-secondary)}
+    .mt-open{display:flex;justify-content:space-between;color:var(--gold-dark);font-weight:800;border-top:1px solid var(--mud-palette-divider);padding-top:.6rem}
+    .mt-state{min-height:240px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.6rem;text-align:center;background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-lg,14px);padding:2rem 1rem}
+    .mt-state h3{margin:0;color:var(--mud-palette-text-primary)}.mt-state p{margin:0;color:var(--mud-palette-text-secondary)}
+    .mt-state-icon{font-size:3rem;color:var(--gold);opacity:.55}
+    .mt-outline{height:42px;padding:0 1.1rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);font-weight:800;cursor:pointer}
+    .mt-dialog-fields{display:flex;flex-direction:column;gap:1rem}
+    @@media(max-width:640px){.mt-page{padding:.65rem}.mt-facts{grid-template-columns:1fr}.mt-stat{flex:1 1 42%;min-width:0}.mt-hero-actions{width:100%}.mt-hero-btn{flex:1;justify-content:center}}
+</style>
+
 @code {
-    // رابط عميق: /my-tasks?taskId=123 — يفتح حوار التكليف تلقائيًا (نفس معاملة صفحة التكليفات العامة)
+    private const string All = "all", OpenStatus = "open", Overdue = "overdue",
+        Today = "today", Approval = "approval", Completed = "completed", Cancelled = "cancelled";
+
+    [Parameter][SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
     [Parameter][SupplyParameterFromQuery(Name = "taskId")] public int? TaskIdFromQuery { get; set; }
-    private bool _deepLinkHandled;
 
-    private bool _loading = true;
-    private bool _canCreate;
-    private string _userName = "system";
-    private string _activeTab = "inbox";
-    private string _searchText = string.Empty;
-    private MyTasksDto _data = new();
-    private bool _showActionDialog;
-    private bool _actionIsComplete;
+    private bool _loading = true, _canCreate, _deepLinkHandled;
+    private string _userName = "", _tab = "all", _viewMode = "table";
+    private string _search = "", _source = "", _status = All;
+    private int? _employeeId, _branchId;
+    private SystemTasksView? _view;
+    private bool _showAction, _actionComplete;
     private int _actionTaskId;
-    private string _actionNotes = string.Empty;
-    private string _actionLink = string.Empty;
+    private string _actionNotes = "", _actionLink = "";
 
-    private IEnumerable<TaskListDto> OpenAssigned => _data.Assigned.Where(t => t.Status != "Completed" && t.Status != "Cancelled");
-    private IEnumerable<TaskListDto> OverdueAssigned => OpenAssigned.Where(t => t.DueDate.Date < DateTime.Today);
-    private IEnumerable<TaskListDto> OpenCreated => _data.Created.Where(t => t.Status != "Completed" && t.Status != "Cancelled");
-
-    // «مكتملة»: وارد ∪ صادر المكتمل، بلا تكرار، الأحدث إتمامًا أولًا
-    private IEnumerable<TaskListDto> CompletedMine => _data.Assigned.Concat(_data.Created)
-        .Where(t => t.Status == "Completed")
-        .GroupBy(t => t.TaskId)
-        .Select(g => g.First())
-        .OrderByDescending(t => t.CompletedDate ?? t.CreatedAt);
-
-    private IEnumerable<TaskListDto> CurrentList
+    private List<SystemTaskItem> ScopeTasks(SystemTaskScope scope)
+        => _view != null && _view.ScopeTasks.TryGetValue(scope, out var tasks) ? tasks : new();
+    private List<SystemTaskItem> MineTasks => ScopeTasks(SystemTaskScope.Mine);
+    private List<SystemTaskItem> TabTasks => _tab switch
     {
-        get
-        {
-            IEnumerable<TaskListDto> query = _activeTab switch
-            {
-                "overdue" => OverdueAssigned,
-                "sent" => OpenCreated,
-                "completed" => CompletedMine,
-                "mentions" => _data.Mentioned,
-                _ => OpenAssigned
-            };
-
-            if (!string.IsNullOrWhiteSpace(_searchText))
-            {
-                var s = _searchText.Trim();
-                query = query.Where(t =>
-                    (t.TaskDescription?.ContainsArabic(s) ?? false) ||
-                    (t.AssignedToName?.ContainsArabic(s) ?? false) ||
-                    (t.CreatedBy?.ContainsArabic(s) ?? false) ||
-                    (t.LinkedEntityTitle?.ContainsArabic(s) ?? false));
-            }
-
-            // «إشاراتي» تحتفظ بترتيب الخدمة (الأحدث ذكرًا أولًا) و«مكتملة» بترتيب الأحدث إتمامًا
-            return _activeTab is "mentions" or "completed"
-                ? query
-                : query.OrderBy(t => t.DueDate).ThenBy(t => t.DueTime ?? new TimeOnly(23, 59));
-        }
-    }
+        "system" => MineTasks.Where(t => t.Kind == "system").ToList(),
+        "general" => MineTasks.Where(t => t.Kind == "general").ToList(),
+        "team" => ScopeTasks(SystemTaskScope.Team),
+        "branch" => ScopeTasks(SystemTaskScope.Branch),
+        _ => MineTasks
+    };
+    private static int OpenCount(IEnumerable<SystemTaskItem> tasks)
+        => tasks.Count(t => !t.IsCompleted && !t.IsCancelled);
+    private string BranchPlaceholder => _view?.CanAll == true ? "كل الفروع" : "فرعي";
+    private string TabClass(string tab) => _tab == tab ? "active" : "";
 
     protected override async Task OnInitializedAsync()
     {
+        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch")
+            _tab = TabFromQuery;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
         try
         {
             var auth = await AuthProvider.GetAuthenticationStateAsync();
-            _userName = auth.User.Identity?.Name ?? "system";
+            _userName = auth.User.Identity?.Name ?? "";
             _canCreate = GeneralTaskPermissions.CanCreate(auth.User);
-            await LoadAsync();
+            _view = await TasksService.GetAsync(auth.User, SystemTaskScope.Mine);
+            if ((_tab == "team" && !_view.CanTeam) || (_tab == "branch" && !_view.CanBranch))
+                _tab = "all";
         }
-        catch (Exception ex)
-        {
-            Snackbar.Add("خطأ: " + ex.Message, Severity.Error);
-        }
-        finally
-        {
-            _loading = false;
-        }
+        finally { _loading = false; }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _deepLinkHandled) return;
+        if (!firstRender || _deepLinkHandled || TaskIdFromQuery is not int id || id <= 0) return;
         _deepLinkHandled = true;
-
-        if (!TaskIdFromQuery.HasValue || TaskIdFromQuery.Value <= 0) return;
-
-        var exists = _data.Assigned.Concat(_data.Created).Concat(_data.Mentioned)
-            .Any(t => t.TaskId == TaskIdFromQuery.Value);
+        var exists = (_view?.ScopeTasks.Values.SelectMany(t => t) ?? Enumerable.Empty<SystemTaskItem>())
+            .Any(t => t.GeneralTaskId == id);
         if (!exists)
         {
             Snackbar.Add("التكليف غير موجود أو لا تملك صلاحية عرضه", Severity.Warning);
             return;
         }
-
-        await OpenTaskDetailAsync(TaskIdFromQuery.Value);
+        _tab = "general";
+        StateHasChanged();
+        await OpenGeneralDetailAsync(id);
     }
 
-    private async Task LoadAsync() => _data = await TaskService.GetMyTasksAsync(_userName);
+    private void SetTab(string tab)
+    {
+        _tab = tab;
+        _source = "";
+        _employeeId = null;
+        if (tab != "branch") _branchId = null;
+    }
 
-    private async Task OpenTaskDetailAsync(int taskId)
+    private List<(string Key, string Label)> SourceOptions => TabTasks
+        .GroupBy(t => t.SourceKey).Select(g => (g.Key, g.First().SourceLabel))
+        .OrderBy(s => s.Item2).ToList();
+    private List<(int Id, string Name)> EmployeeOptions => TabTasks
+        .SelectMany(t => t.EmployeeNames).GroupBy(e => e.Key)
+        .Select(g => (g.Key, g.First().Value)).OrderBy(e => e.Item2).ToList();
+    private bool HasFilters => !string.IsNullOrWhiteSpace(_search)
+        || !string.IsNullOrWhiteSpace(_source) || _status != All
+        || _employeeId is int || _branchId is int;
+    private string EmployeeLabel => _employeeId is int id
+        ? EmployeeOptions.FirstOrDefault(e => e.Id == id).Name ?? "موظف" : "";
+    private string BranchLabel => _branchId is int id
+        ? _view?.AllowedBranches.FirstOrDefault(b => b.Id == id)?.Name ?? "فرع" : "";
+    private string StatusFilterLabel => _status switch
+    {
+        OpenStatus => "مفتوحة", Overdue => "متأخرة", Today => "مستحقة اليوم",
+        Approval => "بانتظار الاعتماد", Completed => "مكتملة", Cancelled => "ملغية",
+        _ => "كل المفتوحة"
+    };
+    private string SourceLabel(string key)
+        => SourceOptions.FirstOrDefault(s => s.Key == key).Label ?? key;
+
+    private List<SystemTaskItem> Filtered => TabTasks.Where(t =>
+        (string.IsNullOrWhiteSpace(_source) || t.SourceKey == _source)
+        && (_employeeId is not int eid || t.EmployeeIds.Contains(eid))
+        && (_branchId is not int bid || t.BranchId == bid)
+        && _status switch
+        {
+            Overdue => t.IsOverdue,
+            Today => t.IsDueToday,
+            Approval => t.IsApproval && !t.IsCompleted && !t.IsCancelled,
+            Completed => t.IsCompleted,
+            Cancelled => t.IsCancelled,
+            OpenStatus => !t.IsCompleted && !t.IsCancelled && !t.IsOverdue && !t.IsDueToday && !t.IsApproval,
+            _ => !t.IsCompleted && !t.IsCancelled
+        }
+        && (string.IsNullOrWhiteSpace(_search)
+            || t.ClientName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || t.Title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || t.EmployeeName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || t.Detail.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || t.SourceLabel.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+            || t.BranchName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
+    private void ClearFilters()
+    {
+        _search = ""; _source = ""; _status = All; _employeeId = null; _branchId = null;
+    }
+
+    private async Task OpenTaskAsync(SystemTaskItem task)
+    {
+        if (task.Kind == "general" && task.GeneralTaskId is int id)
+            await OpenGeneralDetailAsync(id);
+        else
+            Nav.NavigateTo(task.Route);
+    }
+
+    private async Task OpenGeneralDetailAsync(int taskId)
     {
         var parameters = new DialogParameters { ["TaskId"] = taskId };
         var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
         var dialog = await DialogService.ShowAsync<GeneralTaskDetailDialog>("تفاصيل التكليف", parameters, options);
-        var result = await dialog.Result;
-        if (result is not null) await LoadAsync();
+        if (await dialog.Result is not null) await LoadAsync();
     }
-
-    private void SetTab(string key) => _activeTab = key;
-    private bool IsTab(string key) => string.Equals(_activeTab, key, StringComparison.OrdinalIgnoreCase);
 
     private async Task OpenCreateDialogAsync()
     {
         var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
         var dialog = await DialogService.ShowAsync<CreateGeneralTaskDialog>("تكليف جديد", options);
         var result = await dialog.Result;
-        if (result is not null && !result.Canceled)
-            await LoadAsync();
+        if (result is not null && !result.Canceled) await LoadAsync();
     }
 
-    private void OpenLinked(TaskListDto task)
-    {
-        var route = GeneralTaskLinks.RouteFor(task.LinkedEntityType, task.LinkedEntityId);
-        if (!string.IsNullOrWhiteSpace(route))
-            Nav.NavigateTo(route);
-    }
+    private bool CanAct(SystemTaskItem task)
+        => task.Kind == "general" && !task.IsCompleted && !task.IsCancelled
+           && _view?.EmployeeId is int me && task.EmployeeIds.Contains(me);
 
-    private void OpenActionDialog(int taskId, bool isComplete)
+    private void OpenAction(SystemTaskItem task, bool complete)
     {
-        _actionTaskId = taskId;
-        _actionIsComplete = isComplete;
-        _actionNotes = string.Empty;
-        _actionLink = string.Empty;
-        _showActionDialog = true;
+        if (task.GeneralTaskId is not int id) return;
+        _actionTaskId = id; _actionComplete = complete;
+        _actionNotes = ""; _actionLink = ""; _showAction = true;
     }
 
     private async Task SubmitActionAsync()
     {
         if (string.IsNullOrWhiteSpace(_actionNotes))
         {
-            Snackbar.Add(_actionIsComplete ? "اكتب ما الذي تم تنفيذه" : "اكتب ماذا ستبدأ تنفيذه", Severity.Warning);
+            Snackbar.Add(_actionComplete ? "اكتب ما الذي تم تنفيذه" : "اكتب ماذا ستبدأ تنفيذه", Severity.Warning);
             return;
         }
-
-        var (ok, msg) = _actionIsComplete
-            ? await TaskService.CompleteAsync(_actionTaskId, _actionNotes, _userName, string.IsNullOrWhiteSpace(_actionLink) ? null : _actionLink)
+        var (ok, msg) = _actionComplete
+            ? await TaskService.CompleteAsync(_actionTaskId, _actionNotes, _userName,
+                string.IsNullOrWhiteSpace(_actionLink) ? null : _actionLink)
             : await TaskService.StartAsync(_actionTaskId, _actionNotes, _userName);
-
         Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
-        if (ok)
-        {
-            _showActionDialog = false;
-            await LoadAsync();
-        }
+        if (ok) { _showAction = false; await LoadAsync(); }
     }
 
-    private static MudColor GetStatusColor(TaskListDto task) => task.Status switch
+    private async Task OnKey(KeyboardEventArgs e, SystemTaskItem task)
     {
-        "Completed" => MudColor.Success,
-        "In Progress" => MudColor.Info,
-        _ when task.DueDate.Date < DateTime.Today => MudColor.Error,
-        _ => MudColor.Warning
-    };
-
-    private static string GetStatusText(string? status) => status switch
-    {
-        "Completed" => "مكتملة",
-        "In Progress" => "جاري التنفيذ",
-        "Cancelled" => "ملغية",
-        _ => "معلقة"
-    };
-
-    private static MudColor GetPriorityColor(string? priority) => priority switch
-    {
-        "High" => MudColor.Error,
-        "Low" => MudColor.Info,
-        _ => MudColor.Warning
-    };
-
-    private static string GetPriorityText(string? priority) => priority switch
-    {
-        "High" => "عاجلة",
-        "Low" => "منخفضة",
-        _ => "متوسطة"
-    };
-
-    private static string GetScopeText(TaskListDto task)
-    {
-        if (!string.IsNullOrWhiteSpace(task.LinkedEntityType))
-            return GeneralTaskLinks.LabelFor(task.LinkedEntityType);
-        return task.TaskScope switch
-        {
-            TaskScopes.General => "تكليف عام",
-            TaskScopes.Lead => "ليد",
-            TaskScopes.Opportunity => "فرصة بيعية",
-            _ => "مهمة"
-        };
+        if (e.Key is "Enter" or " ") await OpenTaskAsync(task);
     }
+
+    private static int LateDays(SystemTaskItem task)
+        => task.DueDate.HasValue ? Math.Max(1, (DateTime.Today - task.DueDate.Value.Date).Days) : 0;
+    private static string RowClass(SystemTaskItem task)
+        => task.IsOverdue ? "overdue" : task.IsDueToday ? "today" : task.IsApproval ? "approval" : "";
+    private static string StatusLabel(SystemTaskItem task)
+        => task.IsCompleted ? "مكتملة" : task.IsCancelled ? "ملغية"
+            : task.IsOverdue ? "متأخرة" : task.IsDueToday ? "مستحقة اليوم"
+            : task.IsApproval ? "بانتظار الاعتماد"
+            : task.GeneralStatus == "In Progress" ? "جاري التنفيذ" : "مفتوحة";
+    private static string StatusClass(SystemTaskItem task)
+        => task.IsCompleted ? "completed" : task.IsCancelled ? "cancelled"
+            : task.IsOverdue ? "overdue" : task.IsDueToday ? "today"
+            : task.IsApproval ? "approval" : "open";
 }
