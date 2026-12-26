@@ -98,7 +98,7 @@ public class JobOrderReviewService
         if (!await TablesReadyAsync(db))
             return (false, "لا يمكن الاعتماد قبل تفعيل مراجعة الجوب أوردر. شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
         if (!await EnsureStateAsync(db, partyId, invoiceId))
-            return (false, "لا يمكن الاعتماد. شغّل سكربت Database/JobOrderReviewMultiInvoiceFix.sql مرة واحدة حتى تعمل مراجعة كل فاتورة على حدة.");
+            return (false, "لا يمكن الاعتماد. مراجعة هذه الفاتورة غير متاحة حاليًا.");
 
         var state = await ReadStateAsync(db, partyId, invoiceId);
         if (state.Phase == PhaseReviewing)
@@ -159,7 +159,7 @@ ORDER BY ReviewId DESC",
             return (false, "شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
 
         if (!await EnsureStateAsync(db, partyId, invoiceId))
-            return (false, "شغّل سكربت Database/JobOrderReviewMultiInvoiceFix.sql مرة واحدة حتى تعمل مراجعة كل فاتورة على حدة.");
+            return (false, "مراجعة هذه الفاتورة غير متاحة حاليًا.");
         var state = await ReadStateAsync(db, partyId, invoiceId);
         var actor = await ActorAsync(db, username, partyId);
         var by = string.IsNullOrWhiteSpace(username) ? "System" : username.Trim();
