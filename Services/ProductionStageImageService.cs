@@ -298,7 +298,7 @@ public class ProductionStageImageService : IProductionStageImageService
         string originalFileName, byte[] content, string currentUserName)
     {
         if (!await TableReadyAsync())
-            return (false, "شغّل سكربت ProductionStageImages.sql مرة واحدة على قاعدة البيانات.");
+            return (false, "صور المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (imageKind is not (CarpentryKind or FinalKind or StageKind))
             return (false, "نوع صور المرحلة غير معروف.");
         if (content == null || content.Length == 0)
@@ -374,7 +374,7 @@ public class ProductionStageImageService : IProductionStageImageService
     public async Task<(bool Success, string Message)> DeleteAsync(int imageId)
     {
         if (!await TableReadyAsync())
-            return (false, "شغّل سكربت ProductionStageImages.sql مرة واحدة على قاعدة البيانات.");
+            return (false, "صور المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         var image = await db.ProductionStageImages
             .FirstOrDefaultAsync(i => i.ImageId == imageId);

@@ -2161,8 +2161,8 @@ else
     private bool _assignedViewer;
     private bool _denied;
     private bool _missing;
-    private bool _needsScript;
-    private bool _needsMeetingScript;
+    private bool _featureUnavailable;
+    private bool _meetingUnavailable;
     private bool _needsExtraScript;
     private bool _saved;
     private int _seen = -1;
@@ -2175,7 +2175,7 @@ else
     private bool _stageNamesLoaded;
     private bool _carpentryOpen;
     private bool _timelineOpen = true;
-    private string? _meetingScriptHint;
+    private string? _meetingHint;
     private bool? _step1Open;
     private bool? _step2Open;
     private bool? _step3Open;
@@ -2260,8 +2260,8 @@ else
                     : "المطلوب الآن الموافقة أو الرفض. لا يُطلب التخطيط ولا تحديد المواعيد قبل ذلك.";
             if (MyInvite?.Status == "Rejected" && !_canPlan)
                 return "تم تسجيل الرفض. يمكن تغيير القرار بالضغط على موافقة. لن تُطلب المدد قبل الموافقة.";
-            if (_needsMeetingScript)
-                return _meetingScriptHint ?? "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع؛ راجع سكربتات قاعدة البيانات ثم أعد فتح الصفحة.";
+            if (_meetingUnavailable)
+                return _meetingHint ?? "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع. تواصل مع مدير النظام.";
             if (_canInvite && _attendees.Count == 0)
                 return "الخطوة الحالية: اختيار الموظف وإرسال الدعوة. لا تُحدد مواعيد المراحل قبل موافقة جميع المدعوين.";
             if (!MeetingApproved)
@@ -2478,10 +2478,10 @@ else
         _missing = false;
         _denied = false;
         _assignedViewer = false;
-        _needsScript = false;
+        _featureUnavailable = false;
         _needsScheduleScript = false;
         _needsExtraScript = false;
-        _needsMeetingScript = false;
+        _meetingUnavailable = false;
         _orders = new();
         _stages = new();
         _sampleBatches = new();
@@ -2613,7 +2613,7 @@ else
             else if (MissingExtra(ex))
                 _needsExtraScript = true;
             else
-                _needsScript = true;
+                _featureUnavailable = true;
         }
     }
 
@@ -2883,7 +2883,7 @@ else
         }
         catch
         {
-            _needsScript = true;
+            _featureUnavailable = true;
         }
         var rows = new List<OrderRow>();
         foreach (var row in raw)
@@ -3235,7 +3235,7 @@ else
                     sequenceReady = false;
             }
             if (!sequenceReady)
-                Snackbar.Add("شغّل سكربت ProductionStageStartMode.sql لتفعيل التسلسل التلقائي بين المراحل.", Severity.Warning);
+                Snackbar.Add("التسلسل التلقائي بين المراحل غير متاح حاليًا. تواصل مع مدير النظام.", Severity.Warning);
             // إن كانت النجارة مؤرخة تولّدت تواريخ المتسلسلة فورًا.
             await CascadeDependentsAsync(plan.PlanId);
             if (addedStages.Count == 0)
@@ -3265,7 +3265,7 @@ else
             }
             else
             {
-                _needsScript = true;
+                _featureUnavailable = true;
                 Snackbar.Add("تعذر تنزيل المراحل.", Severity.Error);
             }
         }
@@ -4094,8 +4094,8 @@ else
     {
         try
         {
-            _needsMeetingScript = false;
-            _meetingScriptHint = null;
+            _meetingUnavailable = false;
+            _meetingHint = null;
             _meeting = await Db.ProductionPlanMeetings.AsNoTracking().FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
             _attendees = _meeting == null ? new() : await Db.ProductionPlanAttendees.AsNoTracking().Where(a => a.MeetingId == _meeting.MeetingId).ToListAsync();
             _materials = _meeting == null ? new() : await Db.ProductionPlanMaterialRequests.AsNoTracking().Where(m => m.MeetingId == _meeting.MeetingId).ToListAsync();
@@ -4113,8 +4113,8 @@ else
         {
             // دعوة غير مرسلة أو جدول اجتماع ناقص الأعمدة يقرأ حالة فارغة
             // مع تسمية السكربت الناقص، لا خطأ «أعد فتح الصفحة» الدائم.
-            _needsMeetingScript = true;
-            _meetingScriptHint = MeetingScriptHint(ex);
+            _meetingUnavailable = true;
+            _meetingHint = MeetingHint(ex);
             _meeting = null;
             _attendees = new();
             _materials = new();
@@ -4407,7 +4407,7 @@ else
         if ((!fromStages && _saving) || _meeting == null || !_canEditPlan) return;
         if (!await Schedule.MaterialStagesReadyAsync())
         {
-            Snackbar.Add("شغّل سكربت ProductionMaterialStages.sql مرة واحدة قبل التوليد.", Severity.Warning);
+            Snackbar.Add("توليد الخامات للمراحل غير متاح حاليًا. تواصل مع مدير النظام.", Severity.Warning);
             return;
         }
         if (!fromStages) _saving = true;
@@ -5018,7 +5018,7 @@ else
             await using var check = conn.CreateCommand();
             check.CommandText = "SELECT COL_LENGTH('dbo.ProductionPlanSampleBatches', 'VeneerImagePath')";
             if (await check.ExecuteScalarAsync() is null or DBNull)
-                throw new InvalidOperationException("شغّل سكربت صور عينتي القشرة والدهان مرة واحدة.");
+                throw new InvalidOperationException("حفظ صور عينتي القشرة والدهان غير متاح حاليًا. تواصل مع مدير النظام.");
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "UPDATE dbo.ProductionPlanSampleBatches SET VeneerImagePath = @veneer, PaintImagePath = @paint WHERE BatchId = @id";
             var veneer = cmd.CreateParameter();
@@ -5637,21 +5637,21 @@ else
     private static bool AwaitingApproval(ProductionStage stage) =>
         ProductionStageStatusRules.IsAwaitingApproval(stage);
 
-    private static string MeetingScriptHint(Exception ex)
+    private static string MeetingHint(Exception ex)
     {
         var text = ex.ToString();
         if (text.Contains("PostponeNote", StringComparison.OrdinalIgnoreCase)
             || text.Contains("PostponeAt", StringComparison.OrdinalIgnoreCase))
-            return "الدعوة غير مرسلة بعد. لقراءة بيانات الاجتماع يلزم تشغيل سكربت ProductionMeetingPostpone.sql مرة واحدة على قاعدة البيانات.";
+            return "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع. تواصل مع مدير النظام.";
         if (text.Contains("MaterialId", StringComparison.OrdinalIgnoreCase)
             || text.Contains("SourceKey", StringComparison.OrdinalIgnoreCase)
             || text.Contains("ProductionPlanMaterialRequests", StringComparison.OrdinalIgnoreCase))
-            return "الدعوة غير مرسلة بعد. لقراءة بيانات الاجتماع والخامات يلزم تشغيل سكربت ProductionMaterialStages.sql مرة واحدة على قاعدة البيانات.";
+            return "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع والخامات. تواصل مع مدير النظام.";
         if (text.Contains("ProductionPlanMeetings", StringComparison.OrdinalIgnoreCase)
             || text.Contains("ProductionPlanAttendees", StringComparison.OrdinalIgnoreCase)
             || text.Contains("MeetingAt", StringComparison.OrdinalIgnoreCase))
-            return "الدعوة غير مرسلة بعد. جدول اجتماع الخطة غير مكتمل في قاعدة البيانات؛ راجع سكربتات خطة الإنتاج ثم أعد فتح الصفحة.";
-        return "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع؛ راجع سكربتات قاعدة البيانات ثم أعد فتح الصفحة.";
+            return "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع. تواصل مع مدير النظام.";
+        return "الدعوة غير مرسلة بعد. تعذر قراءة بيانات الاجتماع. تواصل مع مدير النظام.";
     }
 
     private static bool ScheduleMissing(Exception ex) =>

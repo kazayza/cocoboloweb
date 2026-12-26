@@ -96,7 +96,7 @@ public class JobOrderReviewService
             || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
             return (false, "لا يمكن الاعتماد. الفاتورة ليست فاتورة بيع قائمة لهذا العميل.");
         if (!await TablesReadyAsync(db))
-            return (false, "لا يمكن الاعتماد قبل تفعيل مراجعة الجوب أوردر. شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
+            return (false, "لا يمكن الاعتماد. مراجعة الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await EnsureStateAsync(db, partyId, invoiceId))
             return (false, "لا يمكن الاعتماد. مراجعة هذه الفاتورة غير متاحة حاليًا.");
 
@@ -156,7 +156,7 @@ ORDER BY ReviewId DESC",
 
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TablesReadyAsync(db))
-            return (false, "شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
+            return (false, "مراجعة الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
 
         if (!await EnsureStateAsync(db, partyId, invoiceId))
             return (false, "مراجعة هذه الفاتورة غير متاحة حاليًا.");
@@ -302,7 +302,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND Phase = @follow",
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TablesReadyAsync(db))
-            return (false, "شغّل سكربت Database/JobOrderReviewInvoiceScope.sql مرة واحدة.");
+            return (false, "مراجعة الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
         var actor = await ActorAsync(db, username, partyId);
         if (!actor.CanFinish)
             return (false, "إعادة الفتح لمهندس التنفيذ.");
@@ -602,7 +602,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         if (partyId <= 0 || employeeId <= 0) return (false, "اختر مهندس التنفيذ.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableExistsAsync(db, "JobOrderEngineers"))
-            return (false, "شغّل سكربت مهندسي الجوب أوردر مرة واحدة.");
+            return (false, "بيانات مهندسي الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
         var holder = await db.Users.AsNoTracking()
             .Where(u => u.EmployeeId == employeeId && u.IsActive != false)
             .Select(u => u.Role)

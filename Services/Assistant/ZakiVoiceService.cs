@@ -37,7 +37,7 @@ public class ZakiVoiceService
         byte[] audio, string fileName, string contentType, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_opt.GroqApiKey))
-            return new ZakiVoiceResult(false, "", "مفتاح الذكاء الاصطناعي غير مضبوط على السيرفر.");
+            return new ZakiVoiceResult(false, "", "خدمة الذكاء الاصطناعي غير متاحة حاليًا. تواصل مع مدير النظام.");
 
         if (audio.Length == 0)
             return new ZakiVoiceResult(false, "", "ماتسجلش أي صوت، حاول تاني.");

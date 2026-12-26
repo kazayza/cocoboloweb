@@ -55,9 +55,9 @@ FROM dbo.JobOrderEngineers WHERE PartyId = @party";
         if (text.Length > 500) text = text[..500];
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnsReadyAsync(db, "JobOrderEngineers", "SampleRequired"))
-            return (false, "شغّل سكربت ExecutionSample.sql مرة واحدة.");
+            return (false, "عينة التنفيذ غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await TableExistsAsync(db, "JobOrderEngineers"))
-            return (false, "شغّل سكربت مهندسي الجوب أوردر ثم سكربت العينة.");
+            return (false, "عينة التنفيذ غير متاحة حاليًا. تواصل مع مدير النظام.");
         var by = string.IsNullOrWhiteSpace(username) ? "System" : username.Trim();
         await ExecAsync(db, @"
 IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
@@ -81,7 +81,7 @@ WHERE PartyId = @party",
             return (false, "أرفق صورة العينة.", null);
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnsReadyAsync(db, "ExecutionOrders", "SampleImagePath"))
-            return (false, "شغّل سكربت صورة العينة مرة واحدة.", null);
+            return (false, "صورة العينة غير متاحة حاليًا. تواصل مع مدير النظام.", null);
         var engineerId = await ScalarAsync<int?>(db, @"
 SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
         if (engineerId is not int id || id <= 0)
@@ -197,7 +197,7 @@ WHERE o.TransactionId IN ({string.Join(",", names)})";
         if (!allowed) return (false, "تسليم العينة لمسئولها أو لمدير الإنتاج أو مدير المصنع أو الأدمن.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnsReadyAsync(db, "ExecutionOrders", "SampleDeliveredAt"))
-            return (false, "شغّل سكربت ExecutionSample.sql مرة واحدة.");
+            return (false, "عينة التنفيذ غير متاحة حاليًا. تواصل مع مدير النظام.");
         var count = await ExecAsync(db, @"
 UPDATE dbo.ExecutionOrders
 SET SampleDeliveredAt = GETDATE()

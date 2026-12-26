@@ -213,7 +213,7 @@ public class MaintenanceStagePlanService
 
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnsReadyAsync(db))
-            return (false, "شغّل سكربت maintenance-stage-plan-20261221.sql مرة واحدة أولًا.", null);
+            return (false, "خطة مراحل الصيانة غير متاحة حاليًا. تواصل مع مدير النظام.", null);
         var order = await db.DeliveryMaintenanceItems
             .FirstOrDefaultAsync(m => m.MaintenanceId == maintenanceId && !m.IsVoided);
         if (order == null) return (false, "أمر الصيانة غير موجود.", null);

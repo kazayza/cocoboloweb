@@ -627,7 +627,7 @@ public static class JobOrderSheetPdfBuilder
             };
             var chosen = regular.FirstOrDefault(File.Exists);
             if (chosen == null)
-                throw new InvalidOperationException("تعذر إنشاء ملف PDF لأن خط Arial غير موجود على السيرفر.");
+                throw new InvalidOperationException("تعذر إنشاء ملف PDF حاليًا. تواصل مع مدير النظام.");
 
             Register(chosen);
             var boldFile = bold.FirstOrDefault(File.Exists);

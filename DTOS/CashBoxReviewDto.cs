@@ -95,7 +95,7 @@ public class CashBoxReviewDto
     public CashBoxReviewStampDto Stamp { get; set; } = new();
 
     /// <summary>جدول الأختام غير مهيأ — القراءات تعمل والتدهور آمن، والختم معطّل حتى تشغيل cashbox-review.sql.</summary>
-    public bool RequiresSql { get; set; }
+    public bool StampsUnavailable { get; set; }
 }
 
 /// <summary>أحدث ختم لكل (خزينة، فترة) مع حالته الحية — لشريط الأختام الأخيرة.</summary>
@@ -121,5 +121,5 @@ public class CashBoxReviewRecentStampDto
 public class CashBoxReviewRecentStampsDto
 {
     public List<CashBoxReviewRecentStampDto> Items { get; set; } = new();
-    public bool RequiresSql { get; set; }
+    public bool StampsUnavailable { get; set; }
 }

@@ -1646,7 +1646,7 @@ public class TaskService : ITaskService
             }
             catch (Exception ex) when (IsMissingThreadTable(ex))
             {
-                return (false, "خيط النقاش غير مفعّل بعد — برجاء تشغيل سكربت المنصة (general-tasks-2-platform.sql) على قاعدة البيانات أولًا.");
+                return (false, "خيط النقاش غير متاح حاليًا. تواصل مع مدير النظام.");
             }
 
             foreach (var mid in mentionIds)

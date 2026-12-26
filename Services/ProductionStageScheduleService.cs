@@ -55,7 +55,7 @@ public class ProductionStageScheduleService
         if (typeCode is not (BedroomDining or Salon)) return (false, "نوع النجارة غير معروف.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionCarpentryTypes"))
-            return (false, "شغّل سكربت ProductionStageSchedule.sql مرة واحدة.");
+            return (false, "إعدادات مراحل الإنتاج غير متاحة حاليًا. تواصل مع مدير النظام.");
         var row = await db.ProductionCarpentryTypes.FirstOrDefaultAsync(t => t.TypeCode == typeCode);
         if (row == null) return (false, "نوع النجارة غير موجود.");
         row.DefaultDays = days;
@@ -89,7 +89,7 @@ public class ProductionStageScheduleService
             return (false, $"فرعية «{name}»: تاريخ النهاية قبل تاريخ البداية.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionCarpentrySubStages"))
-            return (false, "شغّل سكربت CarpentrySubStages.sql مرة واحدة أولًا.");
+            return (false, "مراحل النجارة الفرعية غير متاحة حاليًا. تواصل مع مدير النظام.");
         var stage = await db.ProductionStages.AsNoTracking().FirstOrDefaultAsync(s => s.StageId == stageId);
         if (stage == null) return (false, "مرحلة النجارة غير موجودة.");
         if (start.HasValue)
@@ -173,9 +173,9 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (days is < 0) return (false, "الحد الأقصى للمرحلة لا يكون سالبًا.");
         await using var db = await _dbFactory.CreateDbContextAsync();
-        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await ColumnReadyAsync(db, "ProductionStageNames", "StandardDays"))
-            return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
+            return (false, "إعدادات مدد المراحل وترتيبها غير متاحة حاليًا. تواصل مع مدير النظام.");
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET StandardDays = @days WHERE Id = @id",
             ("@days", (object?)days ?? DBNull.Value), ("@id", id));
         return (true, days is > 0 ? "تم حفظ الحد الأقصى للمرحلة." : "أُزيل الحد الأقصى؛ لا تنبيه تجاوز لهذه المرحلة.");
@@ -187,9 +187,9 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (sortOrder is < 0) return (false, "ترتيب المرحلة لا يكون سالبًا.");
         await using var db = await _dbFactory.CreateDbContextAsync();
-        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await ColumnReadyAsync(db, "ProductionStageNames", "SortOrder"))
-            return (false, "شغّل سكربت ProductionStageNamesStandardDays.sql أولًا.");
+            return (false, "إعدادات مدد المراحل وترتيبها غير متاحة حاليًا. تواصل مع مدير النظام.");
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET SortOrder = @sort WHERE Id = @id",
             ("@sort", (object?)sortOrder ?? DBNull.Value), ("@id", id));
         return (true, sortOrder.HasValue ? "تم حفظ ترتيب المرحلة." : "أُزيل ترتيب المرحلة؛ تنزل بعد المراحل المرتبة.");
@@ -201,9 +201,9 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (employeeId is <= 0) employeeId = null;
         await using var db = await _dbFactory.CreateDbContextAsync();
-        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await ColumnReadyAsync(db, "ProductionStageNames", "DefaultResponsibleEmployeeId"))
-            return (false, "شغّل سكربت ProductionStageNamesDefaultResponsible.sql أولًا.");
+            return (false, "إعداد المسؤول الافتراضي للمرحلة غير متاح حاليًا. تواصل مع مدير النظام.");
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET DefaultResponsibleEmployeeId = @employee WHERE Id = @id",
             ("@employee", (object?)employeeId ?? DBNull.Value), ("@id", id));
         return (true, employeeId.HasValue ? "تم حفظ المسؤول الافتراضي." : "أُزيل المسؤول الافتراضي؛ تُضاف المرحلة غير مسندة.");
@@ -215,9 +215,9 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود في القائمة.");
         if (employeeId is <= 0) employeeId = null;
         await using var db = await _dbFactory.CreateDbContextAsync();
-        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+        if (!await TableReadyAsync(db, "ProductionStageNames")) return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (!await ColumnReadyAsync(db, "ProductionStageNames", "DefaultQualityEmployeeId"))
-            return (false, "شغّل سكربت ProductionStageImages.sql أولًا.");
+            return (false, "إعداد مسؤول الجودة الافتراضي للمرحلة غير متاح حاليًا. تواصل مع مدير النظام.");
         await ExecAsync(db, "UPDATE dbo.ProductionStageNames SET DefaultQualityEmployeeId = @employee WHERE Id = @id",
             ("@employee", (object?)employeeId ?? DBNull.Value), ("@id", id));
         return (true, employeeId.HasValue ? "تم حفظ مسؤول الجودة الافتراضي." : "أُزيل مسؤول الجودة الافتراضي؛ تُضاف المرحلة بلا مسؤول جودة.");
@@ -232,7 +232,7 @@ public class ProductionStageScheduleService
             return (false, "اسم «نجارة» محجوز لمرحلة النجارة: تُضاف من أول قائمة الإضافة مباشرة، ولا يدخل قائمة الأسماء.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames"))
-            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+            return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         var exists = await ScalarIntAsync(db,
             "SELECT COUNT(*) FROM dbo.ProductionStageNames WHERE Name = @name", ("@name", clean));
         if (exists > 0) return (false, "هذا الاسم موجود في القائمة بالفعل.");
@@ -257,7 +257,7 @@ public class ProductionStageScheduleService
             return (false, "اسم «نجارة» محجوز لمرحلة النجارة: تُضاف من أول قائمة الإضافة مباشرة، ولا يدخل قائمة الأسماء.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames"))
-            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+            return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         var exists = await ScalarIntAsync(db,
             "SELECT COUNT(*) FROM dbo.ProductionStageNames WHERE Name = @name AND Id <> @id",
             ("@name", clean), ("@id", id));
@@ -281,7 +281,7 @@ public class ProductionStageScheduleService
         if (id <= 0) return (false, "الاسم غير موجود.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageNames"))
-            return (false, "شغّل سكربت ProductionStageNames.sql مرة واحدة.");
+            return (false, "إعدادات أسماء المراحل غير متاحة حاليًا. تواصل مع مدير النظام.");
         var changed = await ExecAsync(db,
             "DELETE FROM dbo.ProductionStageNames WHERE Id = @id", ("@id", id));
         return changed == 0
@@ -436,7 +436,7 @@ public class ProductionStageScheduleService
             || !await ColumnReadyAsync(db, "ProductionStages", "StartRefStageId"))
             return mode == "Manual"
                 ? (true, "")
-                : (false, "شغّل سكربت ProductionStageStartMode.sql أولًا لتفعيل طرق البدء المرتبطة بمرحلة أخرى.");
+                : (false, "طرق بدء المرحلة المرتبطة بمرحلة أخرى غير متاحة حاليًا. تواصل مع مدير النظام.");
         await ExecAsync(db,
             "UPDATE dbo.ProductionStages SET StartMode = @mode, StartRefStageId = @ref WHERE StageId = @id",
             ("@mode", mode == "Manual" ? DBNull.Value : mode),
@@ -508,9 +508,9 @@ public class ProductionStageScheduleService
             return (false, "اختر المنتج ونوع النجارة.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionCarpentryLines"))
-            return (false, "شغّل سكربت ProductionStageSchedule.sql مرة واحدة.");
+            return (false, "إعدادات مراحل الإنتاج غير متاحة حاليًا. تواصل مع مدير النظام.");
         if (components != null && !await TableReadyAsync(db, "ProductionCarpentryLineComponents"))
-            return (false, "شغّل سكربت CarpentryLineComponents.sql مرة واحدة.");
+            return (false, "مكونات بنود النجارة غير متاحة حاليًا. تواصل مع مدير النظام.");
         var type = await db.ProductionCarpentryTypes.AsNoTracking().FirstOrDefaultAsync(t => t.TypeCode == typeCode);
         if (type == null) return (false, "نوع النجارة غير معروف.");
         var days = canOverride && overrideDays is > 0 ? overrideDays.Value : type.DefaultDays;
@@ -887,7 +887,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         var snapshot = new StageFollowSnapshot();
         if (!await ColumnReadyAsync(db, "ProductionStages", "ProductionApprovedAt") || !await ColumnReadyAsync(db, "ProductionStages", "ExecutionApprovedAt"))
         {
-            snapshot.NeedsScript = true;
+            snapshot.StagesUnavailable = true;
             return snapshot;
         }
         snapshot.ReturnsReady = await TableReadyAsync(db, "ProductionStageReturns");
@@ -938,7 +938,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         }
         catch (Exception ex) when (ex.ToString().Contains("Invalid column", StringComparison.OrdinalIgnoreCase))
         {
-            snapshot.NeedsScript = true;
+            snapshot.StagesUnavailable = true;
             return snapshot;
         }
         // مراحل خطط الصيانة في المتابعة نفسها بعلامة «صيانة» — بلا مبالغ.
@@ -1151,7 +1151,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         if (note.Length > 500) note = note[..500];
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableReadyAsync(db, "ProductionStageReturns"))
-            return (false, "شغّل سكربت ProductionStageReturn.sql مرة واحدة.");
+            return (false, "إرجاع المرحلة غير متاح حاليًا. تواصل مع مدير النظام.");
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
         if (stage == null) return (false, "المرحلة ليست منتهية.");
         if (stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue)
@@ -1283,7 +1283,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "StageId")
             || !await ColumnReadyAsync(db, "ProductionPlanMaterialRequests", "SourceKey"))
-            return (false, "شغّل سكربت ProductionMaterialStages.sql مرة واحدة.");
+            return (false, "ربط الخامات بالمراحل غير متاح حاليًا. تواصل مع مدير النظام.");
         var row = await db.ProductionPlanMaterialRequests.FirstOrDefaultAsync(m => m.RequestId == requestId);
         if (row == null) return (false, "طلب الخامة غير موجود.");
         if (!canManage)
@@ -1321,7 +1321,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
 
 public sealed class StageFollowSnapshot
 {
-    public bool NeedsScript { get; set; }
+    public bool StagesUnavailable { get; set; }
     public bool ReturnsReady { get; set; }
     public List<StageFollowRow> Rows { get; set; } = new();
     public List<StageFollowRow> AllRows { get; set; } = new();

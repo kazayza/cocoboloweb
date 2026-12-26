@@ -22,7 +22,7 @@ public class CashBoxReviewService
     private const int MovementPageSize = 500;
 
     public const string MissingReviewsTableMessage =
-        "جدول أختام مراجعة الخزينة غير مهيأ بعد — برجاء تشغيل سكربت cashbox-review.sql أولًا.";
+        "ختم مراجعة الخزينة غير متاح حاليًا. تواصل مع مدير النظام.";
 
     private readonly IDbContextFactory<db24804Context> _factory;
     private readonly ICashBoxService _cashBox;
@@ -108,7 +108,7 @@ public class CashBoxReviewService
             SourceBreakdown = BuildSourceBreakdown(movements),
             Aids = BuildAids(movements, opening, isTruncated),
             Stamp = BuildStampDto(stamp, liveFingerprint),
-            RequiresSql = stampTableMissing
+            StampsUnavailable = stampTableMissing
         };
     }
 
@@ -417,7 +417,7 @@ public class CashBoxReviewService
         catch (Exception ex) when (IsMissingTableError(ex))
         {
             _logger.LogWarning("CashBoxReviews table is missing — recent stamps skipped until cashbox-review.sql runs.");
-            return new CashBoxReviewRecentStampsDto { RequiresSql = true };
+            return new CashBoxReviewRecentStampsDto { StampsUnavailable = true };
         }
     }
 

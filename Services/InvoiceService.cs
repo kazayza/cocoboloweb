@@ -833,7 +833,7 @@ public class InvoiceService : IInvoiceService
                 .ToDictionaryAsync(p => p.ProductId);
 
             if (productMap.Count != productIds.Count)
-                return (false, "يوجد صنف غير موجود أو تم حذفه من قاعدة البيانات.", null, null);
+                return (false, "يوجد صنف غير موجود أو تم حذفه.", null, null);
 
             var showroomItemGroups = dto.Items
                 .Where(item => !productMap[item.ProductId].Customer.HasValue)

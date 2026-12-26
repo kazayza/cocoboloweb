@@ -213,7 +213,7 @@ public class JobOrderEngineerService
 
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TablesReadyAsync(db))
-            return (false, "شغّل سكربت مهندسي الجوب أوردر مرة واحدة.");
+            return (false, "بيانات مهندسي الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
 
         var actor = await ActorAsync(db, username);
         var row = await ReadRowAsync(db, partyId);

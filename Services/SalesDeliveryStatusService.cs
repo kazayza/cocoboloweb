@@ -20,12 +20,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     private const decimal QtyEpsilon = 0.0005m;
 
     private const string MissingTablesMessage =
-        "جداول التسليم الجزئي غير مهيأة بعد — برجاء تشغيل سكربتات SQL (الجداول ثم الترحيل) قبل استخدام تسجيل التسليمات.";
+        "تسجيل التسليمات غير متاح حاليًا. تواصل مع مدير النظام.";
 
     // ⭐ نتائج التسليم (القسم 11): تسجيل/إلغاء الأحداث صارا يكتبان أعمدة الحصص
     // وجدول الصيانة — غياب سكربت delivery-outcomes.sql يُرفض برسالة واضحة.
     private const string MissingOutcomesMessage =
-        "تخزين نتائج التسليم غير مهيأ بعد — برجاء تشغيل سكربت delivery-outcomes.sql (أعمدة الحصص + جدول الصيانة) قبل تسجيل التسليمات.";
+        "تسجيل نتائج التسليم غير متاح حاليًا. تواصل مع مدير النظام.";
 
     private const string ActionModificationChargeCreated = "ModificationChargeCreated";
 
@@ -37,7 +37,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
 
     // غياب جدولي طلبات تعديل المواعيد (سكربت delivery-schedule-requests.sql لم يُشغَّل بعد)
     private const string MissingScheduleRequestsMessage =
-        "جداول طلبات تعديل المواعيد غير مهيأة بعد — برجاء تشغيل سكربت delivery-schedule-requests.sql أولًا.";
+        "طلبات تعديل المواعيد غير متاحة حاليًا. تواصل مع مدير النظام.";
 
     private readonly IDbContextFactory<db24804Context> _factory;
     private readonly IAuditService _audit;

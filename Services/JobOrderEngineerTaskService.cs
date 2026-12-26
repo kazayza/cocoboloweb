@@ -63,8 +63,6 @@ public class JobOrderEngineerTaskService
     public const string SourceException = "Exception";
 
     private const long MaxUploadBytes = 20L * 1024 * 1024;
-    private const string ScriptName = "Database/JobOrderEngineerTasks20261225.sql";
-    private const string KindsScriptName = "Database/JobOrderImagesKinds20261226.sql";
 
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IWebHostEnvironment _env;
@@ -93,7 +91,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مركز مراجعة أوامر التشغيل وصور الجوب أوردر.";
+            result.Message = "مركز مراجعة أوامر التشغيل وصور الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.";
             return result;
         }
         if (!actor.IsManager && !actor.HasView && !actor.IsExecutionRole && !actor.IsDesignRole)
@@ -130,7 +128,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = $"شغّل سكربت {ScriptName} مرة واحدة لتفعيل مركز مراجعة أوامر التشغيل وصور الجوب أوردر.";
+            result.Message = "مركز مراجعة أوامر التشغيل وصور الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.";
             return result;
         }
         var invoice = await LoadInvoiceAsync(db, invoiceId);
@@ -315,7 +313,7 @@ public class JobOrderEngineerTaskService
                 fileName = SafeFileName(Path.GetFileName(sourcePath));
                 content = await TryCopyCatalogFileAsync(sourcePath);
                 if (content == null)
-                    return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
+                    return (false, "صورة الكتالوج غير متاحة. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
                 mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
             }
             else
@@ -331,7 +329,7 @@ public class JobOrderEngineerTaskService
             fileName = SafeFileName(Path.GetFileName(sourcePath));
             content = await TryCopyCatalogFileAsync(sourcePath);
             if (content == null)
-                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
+                return (false, "صورة الكتالوج غير متاحة. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
             mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
         }
 
@@ -379,9 +377,9 @@ public class JobOrderEngineerTaskService
         if (!actor.IsInternal)
             return ("الدخول للمستخدمين الداخليين فقط.", null, null, null);
         if (!await ImagesTableReadyAsync(db))
-            return ($"شغّل سكربت {ScriptName} مرة واحدة.", null, null, null);
+            return ("مركز مراجعة أوامر التشغيل غير متاح حاليًا. تواصل مع مدير النظام.", null, null, null);
         if (!await KindsMigratedAsync(db))
-            return ($"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل صور المعرض.", null, null, null);
+            return ("صور المعرض غير متاحة حاليًا. تواصل مع مدير النظام.", null, null, null);
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
             return ("الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود.", null, null, null);
@@ -450,7 +448,7 @@ public class JobOrderEngineerTaskService
             fileName = SafeFileName(Path.GetFileName(sourcePath));
             content = await TryCopyCatalogFileAsync(sourcePath);
             if (content == null)
-                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة خاصة بالعميل بدلًا منها.");
+                return (false, "صورة الكتالوج غير متاحة. ارفع صورة خاصة بالعميل بدلًا منها.");
             mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
         }
         else
@@ -496,7 +494,7 @@ public class JobOrderEngineerTaskService
             fileName = SafeFileName(Path.GetFileName(sourcePath));
             content = await TryCopyCatalogFileAsync(sourcePath);
             if (content == null)
-                return (false, "ملف صورة الكتالوج غير موجود على الخادم. ارفع صورة 3D خاصة بالعميل بدلًا منها.");
+                return (false, "صورة الكتالوج غير متاحة. ارفع صورة 3D خاصة بالعميل بدلًا منها.");
             mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
         }
         else
@@ -629,7 +627,7 @@ VALUES
         if (!actor.IsInternal || !actor.IsManager)
             return (false, "اعتماد الصورة لمدير المصنع أو مدير الإنتاج أو الأدمن.");
         if (!await ImagesTableReadyAsync(db))
-            return (false, $"شغّل سكربت {ScriptName} مرة واحدة.");
+            return (false, "صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
         var row = await ReadImageRowAsync(db, imageId);
         if (row == null)
             return (false, "الصورة غير موجودة.");
@@ -708,7 +706,7 @@ WHERE JobOrderImageId = @id AND Status = @ready",
         if (partyId <= 0 || invoiceId <= 0)
             return (false, "لا يمكن الإنهاء. الفاتورة أو العميل غير محدد.");
         if (!await ImagesTableReadyAsync(db))
-            return (false, $"لا يمكن الإنهاء قبل تفعيل صور الجوب أوردر. شغّل سكربت {ScriptName} مرة واحدة.");
+            return (false, "لا يمكن الإنهاء. صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null || invoice.PartyId != partyId)
             return (false, "لا يمكن الإنهاء. الفاتورة ليست فاتورة بيع قائمة لهذا العميل.");
@@ -1494,9 +1492,9 @@ ORDER BY EventId DESC";
         if (!actor.IsInternal)
             return new Gate { Error = "الدخول للمستخدمين الداخليين فقط." };
         if (!await ImagesTableReadyAsync(db))
-            return new Gate { Error = $"شغّل سكربت {ScriptName} مرة واحدة." };
+            return new Gate { Error = "صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام." };
         if (kind == Final && !await KindsMigratedAsync(db))
-            return new Gate { Error = $"شغّل سكربت {KindsScriptName} مرة واحدة لتفعيل الصورة النهائية." };
+            return new Gate { Error = "الصورة النهائية غير متاحة حاليًا. تواصل مع مدير النظام." };
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
             return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };

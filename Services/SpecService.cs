@@ -93,7 +93,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة.", null);
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.", null);
         }
         catch (Exception ex)
         {
@@ -204,7 +204,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة. شغّل السكربت أولاً.", null);
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.", null);
         }
     }
 
@@ -417,7 +417,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة. شغّل السكربت أولاً.");
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.");
         }
     }
 
@@ -783,7 +783,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة.");
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.");
         }
         catch (Exception ex)
         {
@@ -823,7 +823,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة.");
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.");
         }
         catch (Exception ex)
         {
@@ -856,7 +856,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة.");
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.");
         }
         catch (Exception ex)
         {
@@ -892,7 +892,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
-            return (false, "جداول المتغيرات غير موجودة.");
+            return (false, "المتغيرات غير متاحة حاليًا. تواصل مع مدير النظام.");
         }
         catch (Exception ex)
         {

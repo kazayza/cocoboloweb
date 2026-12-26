@@ -450,7 +450,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         }
         catch (Exception ex) when (IsMissingStorageError(ex))
         {
-            return (false, "تخزين نتائج التسليم غير مهيأ بعد — برجاء تشغيل سكربت delivery-outcomes.sql.");
+            return (false, "إغلاق بند الصيانة غير متاح حاليًا. تواصل مع مدير النظام.");
         }
         catch (Exception ex)
         {

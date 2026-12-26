@@ -34,7 +34,7 @@ public class GroqAiProvider : IAiProvider
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_opt.GroqApiKey))
-            return AiChatResult.Fail("NOT_CONFIGURED", "مفتاح الذكاء الاصطناعي غير مضبوط على السيرفر.");
+            return AiChatResult.Fail("NOT_CONFIGURED", "خدمة الذكاء الاصطناعي غير متاحة حاليًا. تواصل مع مدير النظام.");
 
         var payload = BuildPayload(messages, tools, stream: false);
 
@@ -112,7 +112,7 @@ public class GroqAiProvider : IAiProvider
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(_opt.GroqApiKey))
-            return AiChatResult.Fail("NOT_CONFIGURED", "مفتاح الذكاء الاصطناعي غير مضبوط على السيرفر.");
+            return AiChatResult.Fail("NOT_CONFIGURED", "خدمة الذكاء الاصطناعي غير متاحة حاليًا. تواصل مع مدير النظام.");
 
         var payload = BuildPayload(messages, tools, stream: true);
 
