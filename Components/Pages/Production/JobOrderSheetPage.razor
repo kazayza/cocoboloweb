@@ -30,15 +30,18 @@ else if (_denied)
 {
     <div class="jos-empty">
         <MudAlert Severity="Severity.Error" Variant="Variant.Filled">
-            ورقة الجوب أوردر لأصحاب صلاحيتها وطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
+            ورقة الجوب أوردر لأصحاب صلاحيتها ومدير الحسابات وطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
         </MudAlert>
     </div>
 }
 else if (_model == null || _model.Pages.Count == 0)
 {
     <div class="jos-empty">
-        <MudText Typo="Typo.body1">لا توجد صفحات للطباعة. اختر فاتورة ومنتجات أولًا.</MudText>
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="EditSelection">اختيار الفاتورة والمنتجات</MudButton>
+        <MudText Typo="Typo.body1">لا توجد صفحات للطباعة. اختر فاتورة، أو اختر منتجات دون فاتورة.</MudText>
+        <div class="jos-empty-actions no-print">
+            <button type="button" class="jos-btn gold" @onclick="() => OpenPicker(false)">اختيار فاتورة</button>
+            <button type="button" class="jos-btn" @onclick="() => OpenPicker(true)">اختيار منتجات دون فاتورة</button>
+        </div>
     </div>
 }
 else
@@ -60,7 +63,8 @@ else
                 <button type="button" class="jos-btn" @onclick="SaveEpub">حفظ كتاب إلكتروني EPUB</button>
                 <button type="button" class="jos-btn" @onclick="() => _classicRail = !_classicRail">@(_classicRail ? "عرض الكتاب" : "القائمة الكاملة")</button>
                 <button type="button" class="jos-btn" @onclick="EditSelection">تعديل الاختيار</button>
-                <button type="button" class="jos-btn" @onclick="OpenPicker">اختيار فاتورة أخرى</button>
+                <button type="button" class="jos-btn" @onclick="() => OpenPicker(false)">اختيار فاتورة أخرى</button>
+                <button type="button" class="jos-btn" @onclick="() => OpenPicker(true)">منتجات دون فاتورة</button>
             </div>
         </div>
 
@@ -172,38 +176,97 @@ else
 @if (_pickerOpen)
 {
     <div class="jos-modal-back no-print" @onclick="() => _pickerOpen = false">
-        <div class="jos-modal" @onclick:stopPropagation="true">
+        <div class="jos-modal jos-modal-wide" @onclick:stopPropagation="true">
             <div class="jos-modal-head">
-                <strong>اختيار الفاتورة</strong>
-                <span>ابحث برقم الفاتورة أو اسم العميل، ثم اخترها لعرض ورقة الجوب أوردر وطباعتها.</span>
+                <strong>@(_pickerProductsMode ? "اختيار منتجات دون فاتورة" : "اختيار الفاتورة")</strong>
+                <span>@(_pickerProductsMode
+                    ? "ابحث باسم المنتج وحدّد ما تريد طباعته. منتجات عميل واحد فقط، ويجوز معها منتجات الكتالوج."
+                    : "ابحث برقم الفاتورة أو اسم العميل، ثم اخترها لعرض ورقة الجوب أوردر وطباعتها.")</span>
             </div>
-            <input class="jos-picker-search" placeholder="ابحث برقم الفاتورة أو اسم العميل"
-                   @bind="_pickerSearch" @bind:event="oninput" />
-            @if (_pickerLoading)
+            <div class="jos-segmented" role="tablist" aria-label="طريقة الاختيار">
+                <button type="button" class="@(!_pickerProductsMode ? "on" : "")"
+                        @onclick="() => SwitchPickerMode(false)">من فاتورة</button>
+                <button type="button" class="@(_pickerProductsMode ? "on" : "")"
+                        @onclick="() => SwitchPickerMode(true)">منتجات دون فاتورة</button>
+            </div>
+            @if (_pickerProductsMode)
             {
-                <div style="display:flex;justify-content:center;padding:2rem;">
-                    <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                <div class="jos-field">
+                    <label class="jos-field-label" for="jos-product-search">المنتج</label>
+                    <div class="jos-field-box">
+                        <MudIcon Icon="@Icons.Material.Filled.Search" Class="jos-field-icon" />
+                        <input id="jos-product-search" placeholder="اسم المنتج"
+                               value="@_productSearch" @oninput="OnProductSearch" />
+                    </div>
+                    <span class="jos-field-help">المحدد الآن: @_selectedProducts.Count منتج</span>
                 </div>
-            }
-            else if (!FilteredPickerInvoices.Any())
-            {
-                <p class="jos-modal-empty">لا توجد فواتير مطابقة.</p>
+                @if (_productLoading)
+                {
+                    <div style="display:flex;justify-content:center;padding:2rem;">
+                        <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                    </div>
+                }
+                else if (_pickerProducts.Count == 0)
+                {
+                    <p class="jos-modal-empty">لا توجد منتجات مطابقة.</p>
+                }
+                else
+                {
+                    <div class="jos-edit-list jos-picker-list">
+                        @foreach (var product in _pickerProducts)
+                        {
+                            var item = product;
+                            <label class="jos-edit-row">
+                                <input type="checkbox" checked="@_selectedProducts.ContainsKey(item.ProductId)"
+                                       @onchange="e => ToggleCatalogProduct(item, e.Value is true)" />
+                                <span class="nm">@item.Name</span>
+                                <span class="qt">@item.OwnerText</span>
+                            </label>
+                        }
+                    </div>
+                }
+                <div class="jos-modal-actions">
+                    <button type="button" class="jos-btn" @onclick="() => _pickerOpen = false">إلغاء</button>
+                    <button type="button" class="jos-btn gold" disabled="@(_selectedProducts.Count == 0)"
+                            @onclick="ConfirmCatalogSelection">ورقة أمر التشغيل</button>
+                </div>
             }
             else
             {
-                <div class="jos-edit-list jos-picker-list">
-                    @foreach (var invoice in FilteredPickerInvoices)
-                    {
-                        <button type="button" class="jos-picker-row" @onclick="() => PickInvoice(invoice)">
-                            <span class="nm">@invoice.PartyName</span>
-                            <span class="qt">@invoice.ReferenceNumber · @invoice.TransactionDate.ToString("yyyy/MM/dd")</span>
-                        </button>
-                    }
+                <div class="jos-field">
+                    <label class="jos-field-label" for="jos-invoice-search">الفاتورة</label>
+                    <div class="jos-field-box">
+                        <MudIcon Icon="@Icons.Material.Filled.Search" Class="jos-field-icon" />
+                        <input id="jos-invoice-search" placeholder="رقم الفاتورة أو اسم العميل"
+                               @bind="_pickerSearch" @bind:event="oninput" />
+                    </div>
+                </div>
+                @if (_pickerLoading)
+                {
+                    <div style="display:flex;justify-content:center;padding:2rem;">
+                        <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                    </div>
+                }
+                else if (!FilteredPickerInvoices.Any())
+                {
+                    <p class="jos-modal-empty">لا توجد فواتير مطابقة.</p>
+                }
+                else
+                {
+                    <div class="jos-edit-list jos-picker-list">
+                        @foreach (var invoice in FilteredPickerInvoices)
+                        {
+                            <button type="button" class="jos-picker-row" @onclick="() => PickInvoice(invoice)">
+                                <span class="nm">@invoice.PartyName</span>
+                                <span class="qt">@invoice.ReferenceNumber · @invoice.TransactionDate.ToString("yyyy/MM/dd")</span>
+                            </button>
+                        }
+                    </div>
+                }
+                <div class="jos-modal-actions">
+                    <button type="button" class="jos-btn" @onclick="() => _pickerOpen = false">إلغاء</button>
                 </div>
             }
-            <div class="jos-modal-actions">
-                <button type="button" class="jos-btn" @onclick="() => _pickerOpen = false">إلغاء</button>
-            </div>
         </div>
     </div>
 }
@@ -215,9 +278,9 @@ else
     .jos-tb-title strong { font-weight: 900; }
     .jos-tb-title .dot { color: #94a3b8; }
     .jos-tb-actions { margin-inline-start: auto; display: flex; gap: .5rem; flex-wrap: wrap; }
-    .jos-btn { border: 1px solid #D9E0EB; background: #fff; color: #0A1628; border-radius: 10px; padding: .45rem 1.1rem; font-weight: 800; font-size: .85rem; cursor: pointer; font-family: inherit; }
-    .jos-btn:hover { border-color: #D4AF37; }
-    .jos-btn.gold { border: 0; background: linear-gradient(135deg,#C29B2E,#D4AF37); box-shadow: 0 6px 16px rgba(212,175,55,.3); }
+    .jos-btn { border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); border-radius: var(--radius-md, 12px); min-height: 42px; padding: .45rem 1.1rem; font-weight: 800; font-size: .85rem; cursor: pointer; font-family: inherit; }
+    .jos-btn:hover { border-color: var(--gold); background: var(--gold-subtle); }
+    .jos-btn.gold { border: 0; background: linear-gradient(135deg, var(--gold), var(--gold-dark)); color: var(--mud-palette-drawer-background); box-shadow: 0 6px 16px var(--gold-subtle); }
     .jos-body { display: grid; grid-template-columns: 190px minmax(0,1fr); gap: 1rem; padding: 1rem; align-items: start; }
     .jos-rail { display: flex; flex-direction: column; gap: .4rem; position: sticky; top: 1rem; }
     .jos-rail-btn { display: flex; align-items: center; gap: .55rem; text-align: start; background: #fff; border: 1px solid #E4E9F2; border-radius: 10px; padding: .45rem .6rem; cursor: pointer; font-family: inherit; font-size: .78rem; color: #0A1628; }
@@ -234,26 +297,37 @@ else
     .jos-stage { background: #E4DCCB; border-radius: 14px; padding: 1.2rem; display: flex; justify-content: center; overflow: auto; }
     .jos-zoom { zoom: .82; box-shadow: 0 18px 40px rgba(10,22,40,.18); }
     .jos-empty { display: grid; gap: 1rem; justify-items: center; padding: 3rem 1rem; }
+    .jos-empty-actions { display: flex; gap: .5rem; flex-wrap: wrap; justify-content: center; }
     .jos-modal-back { position: fixed; inset: 0; background: rgba(10,22,40,.55); z-index: 1200; display: flex; align-items: center; justify-content: center; padding: 1rem; }
-    .jos-modal { background: #fff; border-radius: 14px; width: min(560px, 100%); max-height: 88vh; overflow: auto; padding: 1.1rem 1.2rem; box-shadow: 0 24px 60px rgba(10,22,40,.35); }
-    .jos-modal-head { display: flex; flex-direction: column; gap: .15rem; color: #0A1628; margin-bottom: .8rem; }
+    .jos-modal { background: var(--mud-palette-surface); color: var(--mud-palette-text-primary); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); width: min(560px, 100%); max-height: 88vh; overflow: auto; padding: 1.1rem 1.2rem; box-shadow: 0 24px 60px var(--gold-subtle); }
+    .jos-modal-wide { width: min(720px, 100%); }
+    .jos-modal-head { display: flex; flex-direction: column; gap: .15rem; color: var(--mud-palette-text-primary); margin-bottom: .8rem; }
     .jos-modal-head strong { font-size: 1.05rem; font-weight: 900; }
-    .jos-modal-head span { font-size: .82rem; color: #6B7A90; }
-    .jos-modal-empty { color: #6B7A90; font-size: .9rem; }
-    .jos-edit-all { display: flex; align-items: center; gap: .5rem; font-weight: 800; color: #0A1628; padding: .45rem 0; cursor: pointer; }
+    .jos-modal-head span { font-size: .82rem; color: var(--mud-palette-text-secondary); line-height: 1.7; }
+    .jos-modal-empty { color: var(--mud-palette-text-secondary); font-size: .9rem; }
+    .jos-edit-all { display: flex; align-items: center; gap: .5rem; font-weight: 800; color: var(--mud-palette-text-primary); padding: .45rem 0; cursor: pointer; }
     .jos-edit-list { display: flex; flex-direction: column; gap: .45rem; }
-    .jos-edit-row { display: flex; align-items: center; gap: .6rem; border: 1px solid #E4E9F2; border-radius: 10px; padding: .55rem .8rem; cursor: pointer; color: #0A1628; }
-    .jos-edit-row:hover { border-color: #D4AF37; }
+    .jos-edit-row { display: flex; align-items: center; gap: .6rem; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); padding: .55rem .8rem; cursor: pointer; color: var(--mud-palette-text-primary); background: var(--mud-palette-surface); }
+    .jos-edit-row:hover { border-color: var(--gold); background: var(--gold-subtle); }
     .jos-edit-row .nm { flex: 1; font-weight: 700; font-size: .9rem; }
-    .jos-edit-row .qt { font-size: .8rem; color: #6B7A90; white-space: nowrap; }
+    .jos-edit-row .qt { font-size: .8rem; color: var(--mud-palette-text-secondary); white-space: nowrap; }
     .jos-modal-actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
     .jos-modal-actions .jos-btn:disabled { opacity: .45; cursor: not-allowed; }
-    .jos-picker-search { width: 100%; border: 1px solid #D9E0EB; border-radius: 10px; padding: .65rem .8rem; font-family: inherit; margin-bottom: .8rem; }
+    .jos-segmented { display: flex; gap: 4px; min-height: 48px; padding: 4px; margin-bottom: 1rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); }
+    .jos-segmented button { flex: 1; border: 0; border-radius: calc(var(--radius-md, 12px) - 4px); background: transparent; color: var(--mud-palette-text-secondary); font-family: inherit; font-weight: 800; font-size: .88rem; padding: .45rem .8rem; cursor: pointer; }
+    .jos-segmented button.on { background: var(--mud-palette-drawer-background); color: var(--mud-palette-drawer-text); }
+    .jos-field { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .8rem; }
+    .jos-field-label { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .jos-field-box { display: flex; align-items: center; gap: .55rem; min-height: 48px; padding: .35rem .8rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); transition: var(--transition); }
+    .jos-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
+    .jos-field-box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--mud-palette-text-primary); font-family: inherit; font-size: .92rem; }
+    .jos-field-icon { color: var(--gold) !important; flex: none; }
+    .jos-field-help { color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 700; }
     .jos-picker-list { max-height: 52vh; overflow: auto; }
-    .jos-picker-row { display: flex; align-items: center; gap: .6rem; width: 100%; text-align: start; border: 1px solid #E4E9F2; background: #fff; border-radius: 10px; padding: .65rem .8rem; cursor: pointer; color: #0A1628; font-family: inherit; }
-    .jos-picker-row:hover { border-color: #D4AF37; }
+    .jos-picker-row { display: flex; align-items: center; gap: .6rem; width: 100%; text-align: start; border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-surface); border-radius: var(--radius-md, 12px); padding: .65rem .8rem; cursor: pointer; color: var(--mud-palette-text-primary); font-family: inherit; }
+    .jos-picker-row:hover { border-color: var(--gold); background: var(--gold-subtle); }
     .jos-picker-row .nm { flex: 1; font-weight: 800; }
-    .jos-picker-row .qt { font-size: .8rem; color: #6B7A90; white-space: nowrap; }
+    .jos-picker-row .qt { font-size: .8rem; color: var(--mud-palette-text-secondary); white-space: nowrap; }
     .jos-print-only { display: none; }
 
     @@media print {
@@ -289,6 +363,20 @@ else
     private bool _pickerLoading;
     private string _pickerSearch = "";
     private List<PickerInvoice> _pickerInvoices = new();
+    private bool _pickerProductsMode;
+    private bool _productLoading;
+    private string _productSearch = "";
+    private int _productSearchSeq;
+    private List<PickerProduct> _pickerProducts = new();
+    private Dictionary<int, PickerProduct> _selectedProducts = new();
+
+    private sealed class PickerProduct
+    {
+        public int ProductId;
+        public string Name = "";
+        public int? Customer;
+        public string OwnerText = "";
+    }
 
     private sealed class PickerInvoice
     {
@@ -365,9 +453,11 @@ else
 
             await using var db = await DbFactory.CreateDbContextAsync();
             var partyId = PartyId ?? 0;
-            // منتجات بلا فاتورة، أو عميل لا يطابق عميل الفاتورة: لا ورقة.
-            // الباني يفرض القاعدة نفسها خادميًا؛ هنا رسالة منع واضحة فقط.
-            var mismatch = ids.Count > 0 && InvoiceId is not > 0;
+            _invoiceRef = null;
+            // عميل لا يطابق عميل الفاتورة، أو منتجات عملاء مختلفين دون
+            // فاتورة: لا ورقة. الباني يفرض القاعدة نفسها خادميًا؛ هنا
+            // رسالة منع واضحة فقط.
+            var mismatch = false;
 
             if (InvoiceId is int invoiceId && invoiceId > 0)
             {
@@ -407,12 +497,39 @@ else
                 }
             }
 
+            if (InvoiceId is not > 0 && ids.Count > 0)
+            {
+                // دون فاتورة: منتجات كتالوج، أو منتجات عميل واحد مع
+                // الكتالوج. عميل المنتجات هو عميل الورقة عند غيابه من الرابط.
+                var owners = await db.Products.AsNoTracking()
+                    .Where(p => ids.Contains(p.ProductId))
+                    .Select(p => new { p.ProductId, p.Customer })
+                    .ToListAsync();
+                if (owners.Count != ids.Count)
+                {
+                    mismatch = true;
+                }
+                else
+                {
+                    var clientOwners = owners.Where(o => o.Customer is > 0)
+                        .Select(o => o.Customer!.Value).Distinct().ToList();
+                    if (clientOwners.Count > 1
+                        || (clientOwners.Count == 1 && partyId > 0 && partyId != clientOwners[0]))
+                        mismatch = true;
+                    else if (clientOwners.Count == 1)
+                        partyId = clientOwners[0];
+                }
+            }
+
             _resolvedPartyId = partyId;
 
             var auth = await AuthProvider.GetAuthenticationStateAsync();
-            // بلا فاتورة ولا عميل بعد: صاحب صلاحية الورقة (أو دورها) يدخل لاختيار
-            // الفاتورة من داخل الصفحة نفسها، وموظف المبيعات يختار من فواتيره فقط.
-            _denied = mismatch || (InvoiceId is not > 0 && partyId <= 0
+            // الدخول للاختيار فقط (بلا فاتورة ولا منتجات ولا عميل): صاحب
+            // صلاحية الورقة يدخل، وموظف المبيعات يختار من فواتيره ومنتجات
+            // عملائه. أما ورقة بمنتجات فعلية فبوابتها صلاحية الطباعة نفسها:
+            // دور الورقة، أو موظف مبيعات عميل الورقة.
+            var pickerEntryOnly = InvoiceId is not > 0 && ids.Count == 0 && partyId <= 0;
+            _denied = mismatch || (pickerEntryOnly
                 ? !JobOrderSheetAccess.HasSheetRole(auth.User)
                     && !auth.User.IsInRole(SystemRoles.Sales)
                 : !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId));
@@ -770,9 +887,9 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
     {
         if (InvoiceId is not int invoiceId || invoiceId <= 0)
         {
-            // اختيار الفاتورة داخل الورقة نفسها: صلاحية الورقة وحدها تكفي،
-            // ولا حاجة لصلاحية قائمة أوامر التشغيل.
-            await OpenPicker();
+            // ورقة دون فاتورة: تعديل الاختيار من بحث المنتجات نفسه،
+            // والمحدد الحالي يبقى محددًا.
+            await OpenPicker(true, preselectCurrent: _currentProductIds.Count > 0);
             return;
         }
         _editOpen = true;
@@ -825,9 +942,62 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             $"/production/job-order-sheet?invoice={invoiceId}&products={string.Join(",", chosen)}&party={party}",
             forceLoad: false);
     }
-    private async Task OpenPicker()
+    private async Task OpenPicker(bool productsMode, bool preselectCurrent = false)
     {
         _pickerOpen = true;
+        _pickerProductsMode = productsMode;
+        if (productsMode)
+        {
+            _productSearch = "";
+            _selectedProducts = new();
+            if (preselectCurrent && _currentProductIds.Count > 0)
+            {
+                try
+                {
+                    await using var db = await DbFactory.CreateDbContextAsync();
+                    var current = await db.Products.AsNoTracking()
+                        .Where(p => _currentProductIds.Contains(p.ProductId))
+                        .Select(p => new PickerProduct
+                        {
+                            ProductId = p.ProductId,
+                            Name = p.ProductName ?? "",
+                            Customer = p.Customer,
+                            OwnerText = p.Customer == null
+                                ? "منتج كتالوج"
+                                : db.Parties.Where(x => x.PartyId == p.Customer)
+                                    .Select(x => x.PartyName).FirstOrDefault() ?? "منتج عميل"
+                        })
+                        .ToListAsync();
+                    _selectedProducts = current.ToDictionary(x => x.ProductId);
+                }
+                catch
+                {
+                    _selectedProducts = new();
+                }
+            }
+            await SearchCatalogProductsAsync();
+            return;
+        }
+        await LoadPickerInvoicesAsync();
+    }
+
+    private async Task SwitchPickerMode(bool productsMode)
+    {
+        if (_pickerProductsMode == productsMode) return;
+        _pickerProductsMode = productsMode;
+        if (productsMode)
+        {
+            if (_pickerProducts.Count == 0)
+                await SearchCatalogProductsAsync();
+        }
+        else if (_pickerInvoices.Count == 0)
+        {
+            await LoadPickerInvoicesAsync();
+        }
+    }
+
+    private async Task LoadPickerInvoicesAsync()
+    {
         _pickerLoading = true;
         _pickerSearch = "";
         try
@@ -888,4 +1058,126 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             $"/production/job-order-sheet?invoice={invoice.TransactionId}&party={invoice.PartyId}",
             forceLoad: false);
     }
+
+    private async Task OnProductSearch(ChangeEventArgs e)
+    {
+        _productSearch = e.Value?.ToString() ?? "";
+        await SearchCatalogProductsAsync();
+    }
+
+    /// <summary>
+    /// بحث المنتجات دون فاتورة: صاحب صلاحية الورقة يرى منتجات الكتالوج
+    /// ومنتجات العملاء، وموظف المبيعات يرى الكتالوج ومنتجات عملائه هو
+    /// فقط (عملاء فواتيره)، كما في بوابة طباعة الورقة. لا أسعار هنا.
+    /// </summary>
+    private async Task SearchCatalogProductsAsync()
+    {
+        var seq = ++_productSearchSeq;
+        _productLoading = true;
+        try
+        {
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            var user = auth.User;
+            var hasSheetRole = JobOrderSheetAccess.HasSheetRole(user);
+            if (!hasSheetRole && !user.IsInRole(SystemRoles.Sales))
+            {
+                _pickerProducts = new();
+                return;
+            }
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var ownPartyIds = new List<int>();
+            if (!hasSheetRole)
+            {
+                var ownUsername = user.Identity?.Name ?? "";
+                var ownEmployeeId = await db.Users.AsNoTracking()
+                    .Where(u => u.Username == ownUsername)
+                    .Select(u => u.EmployeeId)
+                    .FirstOrDefaultAsync();
+                ownPartyIds = await db.Transactions.AsNoTracking()
+                    .Where(t => t.TransactionType == TransactionTypes.Sale
+                        && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                        && ((ownEmployeeId != null && t.EmpId == ownEmployeeId)
+                            || t.CreatedBy == ownUsername))
+                    .Select(t => t.PartyId)
+                    .Distinct()
+                    .ToListAsync();
+            }
+            var term = _productSearch.Trim();
+            var query = db.Products.AsNoTracking()
+                .Where(p => hasSheetRole || p.Customer == null
+                    || ownPartyIds.Contains(p.Customer ?? -1));
+            if (term.Length > 0)
+                query = query.Where(p => (p.ProductName ?? "").Contains(term));
+            var found = await query
+                .OrderBy(p => p.Customer == null)
+                .ThenBy(p => p.ProductName)
+                .Take(200)
+                .Select(p => new PickerProduct
+                {
+                    ProductId = p.ProductId,
+                    Name = p.ProductName ?? "",
+                    Customer = p.Customer,
+                    OwnerText = p.Customer == null
+                        ? "منتج كتالوج"
+                        : db.Parties.Where(x => x.PartyId == p.Customer)
+                            .Select(x => x.PartyName).FirstOrDefault() ?? "منتج عميل"
+                })
+                .ToListAsync();
+            if (seq == _productSearchSeq)
+                _pickerProducts = found;
+        }
+        catch
+        {
+            if (seq == _productSearchSeq)
+            {
+                _pickerProducts = new();
+                Snackbar.Add("تعذر تحميل المنتجات.", Severity.Error);
+            }
+        }
+        finally
+        {
+            if (seq == _productSearchSeq)
+                _productLoading = false;
+        }
+    }
+
+    private void ToggleCatalogProduct(PickerProduct product, bool on)
+    {
+        if (on)
+            _selectedProducts[product.ProductId] = product;
+        else
+            _selectedProducts.Remove(product.ProductId);
+    }
+
+    private async Task ConfirmCatalogSelection()
+    {
+        if (_selectedProducts.Count == 0) return;
+        var owners = _selectedProducts.Values
+            .Where(p => p.Customer is > 0)
+            .Select(p => p.Customer!.Value)
+            .Distinct()
+            .ToList();
+        if (owners.Count > 1)
+        {
+            Snackbar.Add("اختر منتجات عميل واحد فقط، ويجوز معها منتجات الكتالوج.", Severity.Warning);
+            return;
+        }
+        var party = owners.Count == 1
+            ? owners[0]
+            : _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        if (!JobOrderSheetAccess.HasSheetRole(auth.User) && party <= 0)
+        {
+            Snackbar.Add("اختر منتجًا مرتبطًا بعميلك، أو اختر فاتورة أولًا.", Severity.Warning);
+            return;
+        }
+        var chosen = _selectedProducts.Keys.OrderBy(id => id).ToList();
+        _pickerOpen = false;
+        Navigation.NavigateTo(
+            party > 0
+                ? $"/production/job-order-sheet?products={string.Join(",", chosen)}&party={party}"
+                : $"/production/job-order-sheet?products={string.Join(",", chosen)}",
+            forceLoad: false);
+    }
+
 }

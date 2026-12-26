@@ -6,6 +6,7 @@
 @using COCOBOLOERPNEW.Services
 @inject JobOrderEngineerTaskService Tasks
 @inject JobOrderReviewService Reviews
+@inject JobOrderEngineerService Engineers
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
@@ -379,6 +380,56 @@
                         <div class="et-fact"><span>المسؤول عن الخطوة</span><strong>@TextOr(order.NextOwner)</strong></div>
                         <div class="et-fact"><span>الصور المطلوبة</span><strong>@order.RequiredReady من @order.RequiredTotal</strong></div>
                     </div>
+                    @if (_engineerView.IsAssignedDesign && _engineerView.ClientApproved
+                        && !string.IsNullOrWhiteSpace(_engineerView.ExecutionName))
+                    {
+                        <p class="et-muted">وافق العميل على الجوب أوردر. تغيير مهندس التنفيذ لمدير المصنع أو الأدمن فقط.</p>
+                    }
+                    @if (_engineerView.CanTransferExecution)
+                    {
+                        <div class="et-actions">
+                            <button type="button" class="et-btn ghost" @onclick="ToggleExecutionAssign">
+                                <MudIcon Icon="@Icons.Material.Rounded.Engineering" />
+                                @(string.IsNullOrWhiteSpace(_engineerView.ExecutionName) ? "تعيين مهندس التنفيذ" : "تغيير مهندس التنفيذ")
+                            </button>
+                        </div>
+                        @if (_assignOpen)
+                        {
+                            <div class="et-assign">
+                                <div class="et-field">
+                                    <label class="et-label" for="et-execution-engineer">مهندس التنفيذ</label>
+                                    <div class="et-field-box">
+                                        <MudIcon Icon="@Icons.Material.Rounded.Engineering" Class="et-field-icon" />
+                                        <select id="et-execution-engineer" value="@(_assignEmployeeId?.ToString() ?? "")" @onchange="OnAssignPick">
+                                            <option value="">اختر مهندس التنفيذ</option>
+                                            @foreach (var candidate in _assignCandidates)
+                                            {
+                                                <option value="@candidate.EmployeeId">@candidate.Name</option>
+                                            }
+                                        </select>
+                                    </div>
+                                    @if (_assignCandidates.Count == 0)
+                                    {
+                                        <span class="et-help">لا يوجد مهندس تنفيذ آخر متاح.</span>
+                                    }
+                                </div>
+                                <div class="et-field">
+                                    <label class="et-label" for="et-execution-reason">@(string.IsNullOrWhiteSpace(_engineerView.ExecutionName) ? "سبب التعيين" : "سبب التغيير")</label>
+                                    <div class="et-field-box">
+                                        <MudIcon Icon="@Icons.Material.Rounded.EditNote" Class="et-field-icon" />
+                                        <input id="et-execution-reason" maxlength="300" @bind="_assignReason"
+                                               placeholder="@(string.IsNullOrWhiteSpace(_engineerView.ExecutionName) ? "سبب التعيين" : "سبب التغيير")" />
+                                    </div>
+                                </div>
+                                <div class="et-actions">
+                                    <button type="button" class="et-btn" disabled="@_assignSaving" @onclick="ConfirmExecutionAssign">
+                                        @(string.IsNullOrWhiteSpace(_engineerView.ExecutionName) ? "تأكيد التعيين" : "تأكيد التغيير")
+                                    </button>
+                                    <button type="button" class="et-btn ghost" disabled="@_assignSaving" @onclick="() => _assignOpen = false">إلغاء</button>
+                                </div>
+                            </div>
+                        }
+                    }
                     <p class="et-muted">تظهر في الورقة صورة 3D الخاصة بهذا الأمر، ورسم 2D وتصميم المصنع والصورة النهائية لكل قطعة؛ وعند غياب صورة الأمر تبقى صورة الكتالوج.</p>
                     <div class="et-actions">
                         <a class="et-btn" href="@SheetUrl(order)" target="_blank" rel="noopener">
@@ -641,6 +692,13 @@
     private string _reasonMode = "";
     private string _reasonText = "";
 
+    private JobEngineerView _engineerView = new();
+    private bool _assignOpen;
+    private bool _assignSaving;
+    private int? _assignEmployeeId;
+    private string _assignReason = "";
+    private List<JobEngineerCandidate> _assignCandidates = new();
+
     private string _reviewText = "";
     private bool _reviewAffectsCost;
     private bool _reviewSaving;
@@ -756,6 +814,7 @@
             if (_detail?.Ready == true && _detail.Order != null)
             {
                 _review = await Reviews.GetAsync(_detail.Order.PartyId, invoiceId, _userName);
+                _engineerView = await Engineers.GetAsync(_detail.Order.PartyId, _userName);
                 if (!_tabChosen)
                 {
                     _tab = TabFromNext(_detail.Order.NextTab);
@@ -771,6 +830,7 @@
             else
             {
                 _review = new JobOrderReviewView();
+                _engineerView = new JobEngineerView();
             }
         }
         catch (Exception ex)
@@ -779,6 +839,47 @@
             Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر تحميل الأمر." : ex.Message, Severity.Error);
         }
         finally { _loading = false; }
+    }
+
+    private async Task ToggleExecutionAssign()
+    {
+        _assignOpen = !_assignOpen;
+        if (!_assignOpen || _detail?.Order == null) return;
+        _assignEmployeeId = null;
+        _assignReason = "";
+        _assignCandidates = await Engineers.CandidatesAsync(
+            _detail.Order.PartyId, JobOrderEngineerService.ExecutionSeat, _userName);
+    }
+
+    private void OnAssignPick(ChangeEventArgs e) =>
+        _assignEmployeeId = int.TryParse(e.Value?.ToString(), out var id) && id > 0 ? id : null;
+
+    private async Task ConfirmExecutionAssign()
+    {
+        if (_detail?.Order == null || _assignSaving) return;
+        if (_assignEmployeeId is not int employeeId)
+        {
+            Snackbar.Add("اختر مهندس التنفيذ.", Severity.Warning);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_assignReason))
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(_engineerView.ExecutionName)
+                ? "اكتب سبب التعيين." : "اكتب سبب التغيير.", Severity.Warning);
+            return;
+        }
+        _assignSaving = true;
+        try
+        {
+            var (ok, message) = await Engineers.TransferAsync(
+                _detail.Order.PartyId, JobOrderEngineerService.ExecutionSeat,
+                employeeId, _assignReason, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (!ok) return;
+            _assignOpen = false;
+            await ReloadDetailAsync();
+        }
+        finally { _assignSaving = false; }
     }
 
     private async Task ReloadDetailAsync()
@@ -1314,7 +1415,7 @@
     .et-label { font-size: .8rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
     .et-field-box { display: flex; align-items: center; gap: .55rem; min-height: 48px; padding: .35rem .8rem; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); transition: var(--transition); }
     .et-field-box:focus-within { background: var(--mud-palette-surface); border-color: var(--gold); box-shadow: 0 0 0 3px var(--gold-subtle); }
-    .et-field-box input, .et-field-box textarea { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--mud-palette-text-primary); font-family: inherit; font-size: .92rem; resize: vertical; }
+    .et-field-box input, .et-field-box textarea, .et-field-box select { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--mud-palette-text-primary); font-family: inherit; font-size: .92rem; resize: vertical; }
     .et-field-box.area { align-items: flex-start; }
     .et-field-icon { color: var(--gold) !important; flex: none; }
     .et-segmented { display: flex; gap: 4px; min-height: 48px; padding: 4px; background: var(--mud-palette-background); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); overflow-x: auto; }
@@ -1376,6 +1477,8 @@
     .et-log p { margin: .4rem 0 0; line-height: 1.8; white-space: pre-wrap; overflow-wrap: anywhere; }
     .et-subhead { margin: 1.4rem 0 .7rem; font-size: 1rem; font-weight: 900; }
             
+    .et-assign { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 1rem; align-items: end; margin-top: 1rem; }
+    .et-assign .et-actions { margin-top: 0; }
     .et-help { color: var(--mud-palette-text-secondary); font-size: .78rem; line-height: 1.6; }
     .et-kind-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; width: 100%; }
     .et-kind-summary > div { border: 1px solid var(--mud-palette-divider); border-top: 3px solid var(--mud-palette-success); border-radius: var(--radius-md, 12px); background: var(--mud-palette-background); padding: .6rem .7rem; }

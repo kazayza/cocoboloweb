@@ -252,6 +252,7 @@ builder.Services.AddScoped<IQuotationService, QuotationService>();
 builder.Services.AddScoped<JobOrderEngineerService>();
 builder.Services.AddScoped<JobOrderReviewService>();
 builder.Services.AddScoped<JobOrderEngineerTaskService>();
+builder.Services.AddScoped<SystemTasksService>(); // مهامي من النظام — تجميع من المصادر الأصلية
 builder.Services.AddScoped<FactoryCostCatalog>();
 builder.Services.AddScoped<FactoryCostOrderExport>();
 builder.Services.AddSingleton<ShareTokenService>();
@@ -1065,6 +1066,7 @@ app.MapGet("/api/job-order-images/{id:int}", async (
 
 app.MapQuotationExports();
 app.MapLeadImportEndpoints();
+app.MapSystemTasksEndpoints();
 app.Run();
 
 // ============================================================

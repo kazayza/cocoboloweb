@@ -597,22 +597,54 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
             .ToList();
     }
 
+    /// <summary>
+    /// إسناد مهندس التنفيذ من صفحة أمر التنفيذ، بالقاعدة نفسها في شاشة
+    /// الجوب أوردر ومركز المراجعة: مهندس التصميم المسنَد، أو مدير المصنع،
+    /// أو الأدمن. بعد موافقة العميل لا يغيّر مهندس التصميم مسؤولًا قائمًا؛
+    /// تعيين أول مهندس والمقعد فارغ يبقى متاحًا له لأن الإسناد إلزامي مع
+    /// اعتماد أمر التنفيذ. كل تعيين أو تغيير يُسجَّل ويُشعَر به المهندسان
+    /// السابق والجديد ومدير المصنع ومدير الإنتاج، باسم العميل.
+    /// </summary>
     public async Task<(bool Ok, string Message)> AssignExecutionSeatAsync(int partyId, int employeeId, string? actor)
     {
         if (partyId <= 0 || employeeId <= 0) return (false, "اختر مهندس التنفيذ.");
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TableExistsAsync(db, "JobOrderEngineers"))
             return (false, "بيانات مهندسي الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.");
+        var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim();
+        var actorUser = await db.Users.AsNoTracking()
+            .Where(u => u.Username == by && u.IsActive != false)
+            .Select(u => new { u.EmployeeId, u.Role })
+            .FirstOrDefaultAsync();
+        var actorRole = (actorUser?.Role ?? "").Replace(" ", "");
+        var isAdmin = actorRole.Equals(SystemRoles.Admin, StringComparison.OrdinalIgnoreCase);
+        var isFactoryManager = actorRole.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase);
+        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        var currentEmployee = await ScalarAsync<int?>(db, "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        var isAssignedDesign = actorUser?.EmployeeId is int actorEmployee
+            && designEmployee == actorEmployee
+            && actorRole.Equals(SystemRoles.DesignEngineer, StringComparison.OrdinalIgnoreCase);
+        if (!isAdmin && !isFactoryManager && !isAssignedDesign)
+            return (false, "تعيين مهندس التنفيذ لمهندس التصميم المسنَد إلى العميل، أو مدير المصنع، أو الأدمن.");
+        if (currentEmployee == employeeId)
+            return (true, "مهندس التنفيذ المختار هو المسؤول الحالي.");
+        if (isAssignedDesign && currentEmployee.HasValue
+            && await JobOrderEngineerService.ClientApprovedAsync(db, partyId))
+            return (false, "وافق العميل على الجوب أوردر. تغيير مهندس التنفيذ لمدير المصنع أو الأدمن فقط.");
         var holder = await db.Users.AsNoTracking()
             .Where(u => u.EmployeeId == employeeId && u.IsActive != false)
-            .Select(u => u.Role)
+            .Select(u => new { u.Role, u.Username })
             .FirstOrDefaultAsync();
         var wanted = SystemRoles.ExecutionEngineer.Replace(" ", "");
-        if (holder == null || !(holder ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
-            return (false, "المهندس المختار ليس له دور ExecutionEngineer أو غير مربوط بموظف.");
-        var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
+        if (holder == null || !(holder.Role ?? "").Replace(" ", "").Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            return (false, "المهندس المختار ليس مهندس تنفيذ، أو غير مربوط بموظف.");
         if (designEmployee == employeeId)
             return (false, "مهندس التصميم ومهندس التنفيذ لا يكونان نفس الشخص.");
+        if (!await TableExistsAsync(db, "JobOrderEngineerLogs"))
+            return (false, "حفظ سجل مهندسي الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.");
+        var reason = currentEmployee.HasValue
+            ? "تغيير من صفحة أمر التنفيذ"
+            : "إسناد مع اعتماد أمر التنفيذ";
         await ExecAsync(db, @"
 IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
     INSERT INTO dbo.JobOrderEngineers (PartyId) VALUES (@party)", ("@party", partyId));
@@ -620,8 +652,50 @@ IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
 UPDATE dbo.JobOrderEngineers
 SET ExecutionEmployeeId = @emp, ExecutionAssignedAt = GETDATE(), ExecutionAssignedBy = @by
 WHERE PartyId = @party",
-            ("@emp", employeeId), ("@by", string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim()), ("@party", partyId));
-        return (true, "تم إسناد مهندس التنفيذ.");
+            ("@emp", employeeId), ("@by", by), ("@party", partyId));
+        await ExecAsync(db, @"
+INSERT INTO dbo.JobOrderEngineerLogs (PartyId, Seat, FromEmployeeId, ToEmployeeId, Reason, ChangedBy)
+VALUES (@party, @seat, @from, @to, @reason, @by)",
+            ("@party", partyId), ("@seat", JobOrderEngineerService.ExecutionSeat),
+            ("@from", (object?)currentEmployee ?? DBNull.Value), ("@to", employeeId),
+            ("@reason", reason), ("@by", by));
+        try
+        {
+            var partyName = await PartyNameAsync(db, partyId);
+            var names = await db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == employeeId || e.EmployeeId == currentEmployee)
+                .Select(e => new { e.EmployeeId, e.FullName })
+                .ToListAsync();
+            var newName = names.FirstOrDefault(n => n.EmployeeId == employeeId)?.FullName ?? "المهندس";
+            var oldName = names.FirstOrDefault(n => n.EmployeeId == currentEmployee)?.FullName;
+            var title = currentEmployee.HasValue ? "تغيير مهندس التنفيذ" : "تعيين مهندس التنفيذ";
+            var message = currentEmployee.HasValue
+                ? $"تم تغيير مهندس التنفيذ في جوب أوردر العميل {partyName} من {oldName ?? "غير محدد"} إلى {newName}. السبب: {reason}."
+                : $"تم تعيين {newName} مهندس تنفيذ في جوب أوردر العميل {partyName}. السبب: {reason}.";
+            var recipients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(holder.Username)) recipients.Add(holder.Username);
+            if (currentEmployee is int oldId)
+            {
+                var oldUser = await db.Users.AsNoTracking()
+                    .Where(u => u.EmployeeId == oldId && u.IsActive != false)
+                    .Select(u => u.Username)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(oldUser)) recipients.Add(oldUser);
+            }
+            foreach (var username in await RoleUsernamesAsync(db, SystemRoles.FactoryManager, null))
+                recipients.Add(username);
+            foreach (var username in await RoleUsernamesAsync(db, SystemRoles.ProductionManager, null))
+                recipients.Add(username);
+            recipients.RemoveWhere(u => string.Equals(u, by, StringComparison.OrdinalIgnoreCase));
+            foreach (var username in recipients)
+                await _notify.AddAsync(title, message, username, by,
+                    $"customers/{partyId}/job-spec", "Parties", null);
+        }
+        catch
+        {
+            // الإسناد وسجله محفوظان حتى لو الإشعار فشل
+        }
+        return (true, currentEmployee.HasValue ? "تم تغيير مهندس التنفيذ." : "تم تعيين مهندس التنفيذ.");
     }
 
     private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)

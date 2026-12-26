@@ -214,11 +214,15 @@ else
                         <span class="js-seat-icon" aria-hidden="true"><MudIcon Icon="@Icons.Material.Filled.Engineering" Size="Size.Small" /></span>
                         <div>
                             <span>مهندس التنفيذ</span>
-                            <strong>@(string.IsNullOrWhiteSpace(_executionEngineerName) ? "لم يُستلم" : _executionEngineerName)</strong>
+                            <strong>@(string.IsNullOrWhiteSpace(_executionEngineerName) ? "غير معيّن" : _executionEngineerName)</strong>
+                            @if (_isAssignedDesign && _clientApproved && !string.IsNullOrWhiteSpace(_executionEngineerName))
+                            {
+                                <small class="js-seat-lock">وافق العميل على الجوب أوردر. تغيير مهندس التنفيذ لمدير المصنع أو الأدمن فقط.</small>
+                            }
                         </div>
                         @if (_canTransferExecution)
                         {
-                            <button type="button" class="js-no-print" @onclick='() => OpenTransfer(JobOrderEngineerService.ExecutionSeat)'>تحويل</button>
+                            <button type="button" class="js-no-print" @onclick='() => OpenTransfer(JobOrderEngineerService.ExecutionSeat)'>@(string.IsNullOrWhiteSpace(_executionEngineerName) ? "تعيين" : "تغيير")</button>
                         }
                     </article>
                     <article class="js-seat">
@@ -245,11 +249,11 @@ else
                             </select>
                         </label>
                         <label>
-                            <span>سبب التحويل</span>
-                            <input class="js-target" maxlength="300" @bind="_transferReason" placeholder="سبب التحويل" />
+                            <span>@TransferReasonLabel</span>
+                            <input class="js-target" maxlength="300" @bind="_transferReason" placeholder="@TransferReasonLabel" />
                         </label>
                         <div class="js-transfer-actions">
-                            <button type="button" class="js-act gold" @onclick="ConfirmTransfer" disabled="@_transferring">تأكيد التحويل</button>
+                            <button type="button" class="js-act gold" @onclick="ConfirmTransfer" disabled="@_transferring">@TransferConfirmLabel</button>
                             <button type="button" class="js-act" @onclick="CloseTransfer">إلغاء</button>
                         </div>
                     </div>
@@ -1092,6 +1096,7 @@ else
     .js-engineers strong { color: #0A1628; font-size: 1.02rem; }
     .js-engineers button, .js-transfer .js-act, .js-review .js-act { border: 1px solid rgba(26,40,66,.16); background: #fff; color: #0A1628; border-radius: 999px; padding: .28rem .7rem; cursor: pointer; font-weight: 700; box-shadow: none; }
     .js-review .js-act.gold, .js-transfer .js-act.gold { color: #0A1628; border: 0; background: linear-gradient(180deg, #ffe9a3 0%, #f0d060 40%, #d4af37 100%); }
+    .js-seat-lock { display: block; margin-top: .25rem; color: var(--mud-palette-text-secondary); font-size: .78rem; font-weight: 700; line-height: 1.6; }
     .js-transfer { background: #fff; border: 1px solid rgba(26,40,66,.12); border-right: 3px solid #d4af37; border-radius: 14px; padding: .7rem .85rem; margin: 0 0 .65rem; }
     .js-transfer-row { display: grid; grid-template-columns: minmax(200px, 280px) minmax(220px, 1fr) auto; gap: .65rem; align-items: end; }
     .js-transfer label { display: grid; gap: .28rem; min-width: 0; }
@@ -3319,6 +3324,14 @@ else
     private string? _executionEngineerName;
     private bool _canTransferDesign;
     private bool _canTransferExecution;
+    private bool _clientApproved;
+    private bool _isAssignedDesign;
+    private string TransferReasonLabel => _transferSeat == JobOrderEngineerService.ExecutionSeat
+        ? string.IsNullOrWhiteSpace(_executionEngineerName) ? "سبب التعيين" : "سبب التغيير"
+        : "سبب التحويل";
+    private string TransferConfirmLabel => _transferSeat == JobOrderEngineerService.ExecutionSeat
+        ? string.IsNullOrWhiteSpace(_executionEngineerName) ? "تأكيد التعيين" : "تأكيد التغيير"
+        : "تأكيد التحويل";
     private string? _transferSeat;
     private int? _transferEmployeeId;
     private string _transferReason = "";
@@ -3459,6 +3472,8 @@ else
         _executionEngineerName = view.ExecutionName;
         _canTransferDesign = view.CanTransferDesign;
         _canTransferExecution = view.CanTransferExecution;
+        _clientApproved = view.ClientApproved;
+        _isAssignedDesign = view.IsAssignedDesign;
     }
 
     private async Task OpenTransfer(string seat)
@@ -3466,9 +3481,9 @@ else
         _transferSeat = seat;
         _transferEmployeeId = null;
         _transferReason = "";
-        _transferCandidates = await Engineers.CandidatesAsync(_partyId, seat);
+        _transferCandidates = await Engineers.CandidatesAsync(_partyId, seat, _userName);
         if (_transferCandidates.Count == 0)
-            Snackbar.Add("لا يوجد مهندس آخر بنفس الدور في الفرع.", Severity.Info);
+            Snackbar.Add(seat == JobOrderEngineerService.ExecutionSeat ? "لا يوجد مهندس تنفيذ آخر متاح." : "لا يوجد مهندس تصميم آخر متاح.", Severity.Info);
     }
 
     private void CloseTransfer()

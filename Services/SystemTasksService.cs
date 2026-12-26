@@ -1,0 +1,1168 @@
+using System.Data.Common;
+using System.Security.Claims;
+using COCOBOLOERPNEW.DTOs;
+using COCOBOLOERPNEW.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace COCOBOLOERPNEW.Services;
+
+/// <summary>
+/// «مهامي من النظام» — تجميع قراءة فقط من المصادر الأصلية، بلا نسخ مهام
+/// وبلا جداول جديدة. كل بطاقة تشير إلى شاشتها الأصلية، ولا تحمل سعرًا
+/// أو تكلفة أو راتبًا.
+///
+/// النطاق خادمي بالكامل: الموظف يرى مهامه، والمدير المباشر يرى فريقه
+/// (Employees.DirectManagerId — المرؤوسون المباشرون ومن تحتهم)، ومدير
+/// الفرع يرى فرعه (Branches.ManagerEmployeeId وEmployees.BranchId)،
+/// والأدمن والمدير العام يريان الكل. مهام الدور (اعتماد مدير المصنع
+/// مثلًا) تظهر لحامل الدور في «مهامي»، وللمدير إن كان حامل الدور في
+/// فريقه أو فرعه. مهام خامات المصنع لا تظهر أصلًا إلا للمصنع ومدير
+/// الحسابات والأدمن والمحاسب، التزامًا بقاعدة إخفاء الخامات عن المعرض.
+/// </summary>
+public class SystemTasksService
+{
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
+
+    public SystemTasksService(IDbContextFactory<db24804Context> dbFactory)
+        => _dbFactory = dbFactory;
+
+    // ------------------------------------------------------------ النطاق
+
+    public async Task<SystemTasksView> GetAsync(ClaimsPrincipal user, SystemTaskScope requested)
+    {
+        var view = new SystemTasksView();
+        var username = user?.Identity?.Name?.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(username))
+        {
+            view.Message = "سجّل الدخول أولًا.";
+            return view;
+        }
+
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var ctx = await LoadContextAsync(db, username);
+        if (ctx == null)
+        {
+            view.Message = "حسابك غير مربوط بموظف. تواصل مع مدير النظام.";
+            return view;
+        }
+
+        view.CanTeam = ctx.TeamIds.Count > 0;
+        view.CanBranch = ctx.ManagedBranchIds.Count > 0;
+        view.CanAll = ctx.IsAdmin || ctx.IsGeneralManager;
+        view.EmployeeName = ctx.EmployeeName;
+
+        var scope = requested switch
+        {
+            SystemTaskScope.Team when view.CanTeam => SystemTaskScope.Team,
+            SystemTaskScope.Branch when view.CanBranch => SystemTaskScope.Branch,
+            SystemTaskScope.All when view.CanAll => SystemTaskScope.All,
+            _ => SystemTaskScope.Mine
+        };
+        view.Scope = scope;
+
+        var all = new List<SystemTaskItem>();
+        await CollectAsync(db, ctx, all);
+
+        view.Tasks = all
+            .Where(t => Visible(ctx, scope, t))
+            .OrderByDescending(t => t.IsOverdue)
+            .ThenByDescending(t => t.IsDueToday)
+            .ThenByDescending(t => t.IsApproval)
+            .ThenBy(t => t.DueDate ?? DateTime.MaxValue)
+            .ThenBy(t => t.ClientName)
+            .ToList();
+        view.Ready = true;
+        return view;
+    }
+
+    private static bool Visible(Viewer ctx, SystemTaskScope scope, SystemTaskItem t)
+    {
+        if (t.Restriction == "purchase" && !ctx.PurchaseAllowed
+            && !(scope == SystemTaskScope.Mine && ctx.EmployeeId is int owner
+                 && t.EmployeeIds.Contains(owner)))
+            return false;
+        if (t.Restriction == "issue" && !ctx.IssueAllowed)
+            return false;
+        bool Mine() =>
+            (ctx.EmployeeId is int me && t.EmployeeIds.Contains(me))
+            || (ctx.UserId > 0 && t.UserIds.Contains(ctx.UserId))
+            || (t.RoleKey != null && RoleIs(ctx.Role, t.RoleKey))
+            // الأدمن يعتمد في مواضع كثيرة، فاعتمادات الأدوار في «مهامي» له.
+            || (ctx.IsAdmin && t.IsApproval && t.RoleKey != null);
+
+        return scope switch
+        {
+            SystemTaskScope.Mine => Mine(),
+            SystemTaskScope.Team => t.EmployeeIds.Any(id => ctx.TeamIds.Contains(id)),
+            SystemTaskScope.Branch =>
+                t.EmployeeIds.Any(id => ctx.BranchEmployeeIds.Contains(id))
+                || (t.EmployeeIds.Count == 0 && t.BranchId is int b
+                    && ctx.ManagedBranchIds.Contains(b)),
+            SystemTaskScope.All => true,
+            _ => Mine()
+        };
+    }
+
+    // ------------------------------------------------------------ السياق
+
+    private sealed class Viewer
+    {
+        public int UserId;
+        public string Username = "";
+        public string Role = "";
+        public int? EmployeeId;
+        public string EmployeeName = "";
+        public int? BranchId;
+        public bool IsAdmin;
+        public bool IsGeneralManager;
+        public bool PurchaseAllowed;
+        public bool IssueAllowed;
+        public HashSet<int> TeamIds = new();
+        public HashSet<int> ManagedBranchIds = new();
+        public HashSet<int> BranchEmployeeIds = new();
+
+        public Dictionary<int, EmployeeRow> Employees = new();
+        public Dictionary<int, UserRow> UsersById = new();
+        public Dictionary<string, UserRow> UsersByName = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<int, string> PartyNames = new();
+        public Dictionary<string, List<UserRow>> RoleHolders = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<int, (int? Design, int? Execution)> Seats = new();
+        public Dictionary<int, OrderRow> Orders = new();
+        public Dictionary<int, TxRow> Transactions = new();
+    }
+
+    private sealed record EmployeeRow(int Id, string Name, int? BranchId, int? ManagerId, string? JobTitle);
+    private sealed record UserRow(int Id, string Username, int? EmployeeId, string Role);
+    private sealed record OrderRow(int Id, int TransactionId, string Status, DateTime DueDate, string? PeerStatus, string? PeerBy);
+    private sealed record TxRow(int Id, int PartyId, int? BranchId, DateTime? DueDate, int? EmpId,
+        int? DeliveryEmployeeId, bool? IsDelivered, string CreatedBy);
+
+    private async Task<Viewer?> LoadContextAsync(db24804Context db, string username)
+    {
+        var employees = await db.Employees.AsNoTracking()
+            .Select(e => new EmployeeRow(e.EmployeeId, e.FullName, e.BranchId, e.DirectManagerId, e.JobTitle))
+            .ToListAsync();
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false && u.Username != null)
+            .Select(u => new UserRow(u.UserId, u.Username!, u.EmployeeId, u.Role ?? ""))
+            .ToListAsync();
+
+        var me = users.FirstOrDefault(u =>
+            string.Equals(u.Username, username, StringComparison.OrdinalIgnoreCase));
+        if (me == null) return null;
+
+        var ctx = new Viewer
+        {
+            UserId = me.Id,
+            Username = me.Username,
+            Role = me.Role,
+            EmployeeId = me.EmployeeId,
+            Employees = employees.GroupBy(e => e.Id).ToDictionary(g => g.Key, g => g.First()),
+            UsersById = users.GroupBy(u => u.Id).ToDictionary(g => g.Key, g => g.First()),
+            UsersByName = users.GroupBy(u => u.Username, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase),
+            PartyNames = (await db.Parties.AsNoTracking()
+                    .Select(p => new { p.PartyId, p.PartyName }).ToListAsync())
+                .GroupBy(p => p.PartyId).ToDictionary(g => g.Key, g => g.First().PartyName)
+        };
+        foreach (var u in users.Where(u => !string.IsNullOrWhiteSpace(u.Role)))
+        {
+            var key = NormalizeRole(u.Role);
+            if (!ctx.RoleHolders.TryGetValue(key, out var list))
+                ctx.RoleHolders[key] = list = new List<UserRow>();
+            list.Add(u);
+        }
+
+        ctx.IsAdmin = RoleIs(ctx.Role, SystemRoles.Admin);
+        ctx.IsGeneralManager = RoleIs(ctx.Role, SystemRoles.GeneralManager);
+        // قاعدة الخامات: طلبات الشراء للمصنع ومدير الحسابات والأدمن
+        // والمحاسب فقط، وصرف الخامات لأمين المخزن معهم. المعرض
+        // والمبيعات لا يرونها أبدًا — حتى لو كان الموظف مدير فرع أو
+        // مديرًا مباشرًا لعامل في المصنع. الاستثناء الوحيد: مسودة
+        // طلب صاحبها نفسه في «مهامي» (مسئول الإنتاج يطلب لنفسه).
+        ctx.PurchaseAllowed = ctx.IsAdmin
+            || RoleIs(ctx.Role, SystemRoles.AccountManager)
+            || RoleIs(ctx.Role, SystemRoles.Account)
+            || RoleIs(ctx.Role, "factory");
+        ctx.IssueAllowed = ctx.PurchaseAllowed
+            || RoleIs(ctx.Role, SystemRoles.MaterialStorekeeper);
+
+        if (ctx.EmployeeId is int myId && ctx.Employees.TryGetValue(myId, out var myEmp))
+        {
+            ctx.EmployeeName = myEmp.Name;
+            ctx.BranchId = myEmp.BranchId;
+
+            // الفريق: المرؤوسون المباشرون ومن تحتهم (بحارس ضد الدورات).
+            var frontier = new Queue<int>(new[] { myId });
+            var seen = new HashSet<int> { myId };
+            while (frontier.Count > 0)
+            {
+                var manager = frontier.Dequeue();
+                foreach (var e in employees.Where(e => e.ManagerId == manager))
+                    if (seen.Add(e.Id))
+                    {
+                        ctx.TeamIds.Add(e.Id);
+                        frontier.Enqueue(e.Id);
+                    }
+            }
+
+            ctx.ManagedBranchIds = (await db.Branches.AsNoTracking()
+                    .Where(b => b.ManagerEmployeeId == myId && b.IsActive)
+                    .Select(b => b.BranchId).ToListAsync())
+                .ToHashSet();
+            if (ctx.ManagedBranchIds.Count > 0)
+                ctx.BranchEmployeeIds = employees
+                    .Where(e => e.BranchId is int b && ctx.ManagedBranchIds.Contains(b))
+                    .Select(e => e.Id).ToHashSet();
+        }
+        else if (ctx.IsAdmin || ctx.IsGeneralManager)
+        {
+            ctx.EmployeeName = me.Username;
+        }
+        else
+        {
+            // مستخدم بلا موظف مربوط: مهام دوره فقط في «مهامي».
+            ctx.EmployeeName = me.Username;
+        }
+
+        // مقاعد مهندسي الجوب أوردر (جدول خام قد لا يوجد في بيئة قديمة).
+        await TryAsync(async () =>
+        {
+            if (!await TableExistsAsync(db, "JobOrderEngineers")) return;
+            await RawAsync(db,
+                "SELECT PartyId, DesignEmployeeId, ExecutionEmployeeId FROM dbo.JobOrderEngineers",
+                r =>
+                {
+                    ctx.Seats[r.GetInt32(0)] = (
+                        r.IsDBNull(1) ? null : r.GetInt32(1),
+                        r.IsDBNull(2) ? null : r.GetInt32(2));
+                });
+        });
+
+        var orders = await db.ExecutionOrders.AsNoTracking()
+            .Select(o => new OrderRow(o.ExecutionOrderId, o.TransactionId, o.Status, o.DueDate,
+                o.PeerReviewStatus, o.PeerReviewBy))
+            .ToListAsync();
+        ctx.Orders = orders.GroupBy(o => o.Id).ToDictionary(g => g.Key, g => g.First());
+
+        return ctx;
+    }
+
+    private async Task<TxRow?> TransactionAsync(db24804Context db, Viewer ctx, int id)
+    {
+        if (ctx.Transactions.TryGetValue(id, out var cached)) return cached;
+        var tx = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == id)
+            .Select(t => new TxRow(t.TransactionId, t.PartyId, t.BranchId, t.DueDate, t.EmpId,
+                t.DeliveryEmployeeId, t.IsDelivered, t.CreatedBy))
+            .FirstOrDefaultAsync();
+        if (tx != null) ctx.Transactions[id] = tx;
+        return tx;
+    }
+
+    // ------------------------------------------------------------ التجميع
+
+    private async Task CollectAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        await TryAsync(() => JobOrderTasksAsync(db, ctx, all));
+        await TryAsync(() => StageTasksAsync(db, ctx, all));
+        await TryAsync(() => SampleTasksAsync(db, ctx, all));
+        await TryAsync(() => PlanInvitationTasksAsync(db, ctx, all));
+        await TryAsync(() => ComplaintTasksAsync(db, ctx, all));
+        await TryAsync(() => MaintenanceTasksAsync(db, ctx, all));
+        await TryAsync(() => DeliveryTasksAsync(db, ctx, all));
+        await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all));
+        await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all));
+        await TryAsync(() => CrmTasksAsync(db, ctx, all));
+    }
+
+    /// <summary>مصدر يتعذر قراءته لا يُسقط الشاشة كلها.</summary>
+    private static async Task TryAsync(Func<Task> work)
+    {
+        try { await work(); }
+        catch { /* المصدر غير متاح حاليًا — باقي المصادر تظهر */ }
+    }
+
+    // ---- مراجعة أمر التشغيل والصور الناقصة ----
+
+    private async Task JobOrderTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var invoices = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionType == TransactionTypes.Sale
+                        && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                        && t.IsDelivered != true)
+            .Select(t => new TxRow(t.TransactionId, t.PartyId, t.BranchId, t.DueDate, t.EmpId,
+                t.DeliveryEmployeeId, t.IsDelivered, t.CreatedBy))
+            .ToListAsync();
+        foreach (var tx in invoices) ctx.Transactions[tx.Id] = tx;
+        if (invoices.Count == 0) return;
+        var invoiceIds = invoices.Select(i => i.Id).ToList();
+
+        // حالة المراجعة لكل فاتورة (جدول خام).
+        var states = new Dictionary<int, (string Phase, string? FactoryClose, string? ProductionClose, int Round)>();
+        var clientApproved = new HashSet<int>();
+        await TryAsync(async () =>
+        {
+            if (!await TableExistsAsync(db, "JobOrderReviewStates")) return;
+            await RawAsync(db,
+                "SELECT TransactionId, Phase, FactoryCloseKind, ProductionCloseKind, RoundNo " +
+                "FROM dbo.JobOrderReviewStates WHERE TransactionId IN (" +
+                string.Join(",", invoiceIds) + ")",
+                r => states[r.GetInt32(0)] = (
+                    r.IsDBNull(1) ? JobOrderReviewService.PhaseReviewing : r.GetString(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetString(3),
+                    r.IsDBNull(4) ? 1 : r.GetInt32(4)));
+            if (!await TableExistsAsync(db, "JobOrderReviews")) return;
+            var lastKind = new Dictionary<int, (int Round, int Id, string Kind)>();
+            await RawAsync(db,
+                "SELECT TransactionId, RoundNo, ReviewId, Kind FROM dbo.JobOrderReviews " +
+                "WHERE Kind IN ('ClientApproved','ClientChange') AND TransactionId IN (" +
+                string.Join(",", invoiceIds) + ")",
+                r =>
+                {
+                    var id = r.GetInt32(0);
+                    var row = (r.GetInt32(1), r.GetInt32(2), r.GetString(3));
+                    if (!lastKind.TryGetValue(id, out var cur)
+                        || row.Item1 > cur.Round || (row.Item1 == cur.Round && row.Item2 > cur.Id))
+                        lastKind[id] = row;
+                });
+            foreach (var (id, row) in lastKind)
+                if (row.Kind == JobOrderReviewService.KindClientApproved
+                    && (!states.TryGetValue(id, out var st) || st.Round == row.Round))
+                    clientApproved.Add(id);
+        });
+
+        var approvedInvoices = ctx.Orders.Values
+            .Where(o => o.Status == "Approved").Select(o => o.TransactionId).ToHashSet();
+        var orderDue = ctx.Orders.Values.GroupBy(o => o.TransactionId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(o => o.Id).First().DueDate);
+
+        // لا نغرق الشاشة بكل فواتير البيع: المراجعة تبدأ بإسناد مهندس
+        // أو بوجود حالة مراجعة مسجلة، وتنتهي باعتماد العميل أو الأمر.
+        var included = invoices.Where(tx =>
+        {
+            if (approvedInvoices.Contains(tx.Id) || clientApproved.Contains(tx.Id))
+                return false;
+            ctx.Seats.TryGetValue(tx.PartyId, out var seat);
+            return states.ContainsKey(tx.Id) || seat.Design != null || seat.Execution != null;
+        }).ToList();
+
+        // الصور المطلوبة الناقصة، مقسومة تصميمًا (3D) وتنفيذًا (رسم/تصنيع).
+        var missing = included.Count == 0
+            ? new Dictionary<int, (int Design, int Execution)>()
+            : await MissingImagesAsync(db, included.Select(i => i.Id).ToList());
+
+        foreach (var tx in included)
+        {
+            var hasState = states.TryGetValue(tx.Id, out var state);
+            ctx.Seats.TryGetValue(tx.PartyId, out var seat);
+
+            var phase = hasState ? state.Phase : JobOrderReviewService.PhaseReviewing;
+            var client = ClientName(ctx, tx.PartyId);
+            var due = orderDue.TryGetValue(tx.Id, out var od) ? od : tx.DueDate;
+            var route = $"/factory/job-order-review-center/{tx.Id}";
+            missing.TryGetValue(tx.Id, out var miss);
+
+            if (phase == JobOrderReviewService.PhaseReviewing)
+            {
+                Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                    "مراجعة أمر التشغيل وإنهاؤها", client,
+                    miss.Execution > 0 ? $"صور مطلوبة ناقصة للتنفيذ: {miss.Execution}" : "الصور المطلوبة مكتملة",
+                    due, route, tx.BranchId, employeeId: seat.Execution,
+                    roleKey: seat.Execution == null ? SystemRoles.ExecutionEngineer : null,
+                    roleInTask: "مهندس التنفيذ");
+                if (miss.Design > 0)
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "استكمال صورة 3D للمنتجات", client,
+                        $"صور 3D ناقصة: {miss.Design}",
+                        due, route, tx.BranchId, employeeId: seat.Design,
+                        roleKey: seat.Design == null ? SystemRoles.DesignEngineer : null,
+                        roleInTask: "مهندس التصميم");
+            }
+            else if (phase == JobOrderReviewService.PhaseWaiting)
+            {
+                if (string.IsNullOrWhiteSpace(state.FactoryClose))
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "اعتماد مراجعة أمر التشغيل", client, "بانتظار إغلاق دور مدير المصنع",
+                        due, route, tx.BranchId, roleKey: SystemRoles.FactoryManager,
+                        roleInTask: "مدير المصنع", approval: true);
+                if (string.IsNullOrWhiteSpace(state.ProductionClose))
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "اعتماد مراجعة أمر التشغيل", client, "بانتظار إغلاق دور مدير الإنتاج",
+                        due, route, tx.BranchId, roleKey: SystemRoles.ProductionManager,
+                        roleInTask: "مدير الإنتاج", approval: true);
+            }
+            else if (phase == JobOrderReviewService.PhaseFollowUp)
+            {
+                var salesId = tx.EmpId
+                    ?? (ctx.UsersByName.TryGetValue(tx.CreatedBy ?? "", out var creator)
+                        ? creator.EmployeeId : null);
+                var people = new[] { seat.Design, salesId }
+                    .Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
+                Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                    "متابعة موافقة العميل على أمر التشغيل", client,
+                    "تسجيل موافقة العميل أو طلب تعديله",
+                    due, route, tx.BranchId, employeeIds: people,
+                    roleKey: people.Count == 0 ? SystemRoles.Sales : null,
+                    roleInTask: "مهندس التصميم والمبيعات");
+            }
+        }
+    }
+
+    private async Task<Dictionary<int, (int Design, int Execution)>> MissingImagesAsync(
+        db24804Context db, List<int> invoiceIds)
+    {
+        var result = new Dictionary<int, (int, int)>();
+        if (!await TableExistsAsync(db, "JobOrderImages")) return result;
+
+        var details = await db.TransactionDetails.AsNoTracking()
+            .Where(d => invoiceIds.Contains(d.TransactionId))
+            .Select(d => new { d.DetailId, d.TransactionId, d.ProductId })
+            .ToListAsync();
+        if (details.Count == 0) return result;
+        var productIds = details.Select(d => d.ProductId).Distinct().ToList();
+        var components = await db.ProductComponents.AsNoTracking()
+            .Where(c => productIds.Contains(c.ProductId))
+            .Select(c => new { c.ComponentId, c.ProductId })
+            .ToListAsync();
+        // الخامات ليست قطعًا تُرسم (ComponentKind غير مربوط في النموذج).
+        await TryAsync(async () =>
+        {
+            if (!await ColumnExistsAsync(db, "ProductComponents", "ComponentKind")
+                || components.Count == 0) return;
+            var materialIds = new HashSet<int>();
+            await RawAsync(db,
+                "SELECT ComponentID FROM dbo.ProductComponents WHERE ComponentKind = 'Material' " +
+                "AND ComponentID IN (" + string.Join(",", components.Select(c => c.ComponentId).Distinct()) + ")",
+                r => materialIds.Add(r.GetInt32(0)));
+            components = components.Where(c => !materialIds.Contains(c.ComponentId)).ToList();
+        });
+        var componentsByProduct = components.GroupBy(c => c.ProductId)
+            .ToDictionary(g => g.Key, g => g.Select(c => c.ComponentId).ToList());
+
+        var ready = new HashSet<string>();
+        await RawAsync(db,
+            "SELECT TransactionId, DetailId, ComponentId, ImageKind, Status FROM dbo.JobOrderImages " +
+            "WHERE Status <> 'Superseded' AND TransactionId IN (" +
+            string.Join(",", invoiceIds) + ")",
+            r =>
+            {
+                var status = r.IsDBNull(4) ? "" : r.GetString(4);
+                if (status is not ("Ready" or "Approved" or "NotApplicable" or "ExceptionApproved"))
+                    return;
+                var kind = JobOrderEngineerTaskService.NormalizeKind(
+                    r.IsDBNull(3) ? "" : r.GetString(3));
+                ready.Add($"{r.GetInt32(0)}|{r.GetInt32(1)}|" +
+                          $"{(r.IsDBNull(2) ? "" : r.GetInt32(2).ToString())}|{kind}");
+            });
+
+        foreach (var d in details)
+        {
+            var (design, execution) = result.GetValueOrDefault(d.TransactionId);
+            if (!ready.Contains($"{d.TransactionId}|{d.DetailId}||{JobOrderEngineerTaskService.Model3D}"))
+                design++;
+            var pieces = componentsByProduct.GetValueOrDefault(d.ProductId);
+            if (pieces is { Count: > 0 })
+            {
+                foreach (var piece in pieces)
+                    foreach (var kind in new[] { JobOrderEngineerTaskService.Drawing, JobOrderEngineerTaskService.Manufacturing })
+                        if (!ready.Contains($"{d.TransactionId}|{d.DetailId}|{piece}|{kind}"))
+                            execution++;
+            }
+            else
+            {
+                foreach (var kind in new[] { JobOrderEngineerTaskService.Drawing, JobOrderEngineerTaskService.Manufacturing })
+                    if (!ready.Contains($"{d.TransactionId}|{d.DetailId}||{kind}"))
+                        execution++;
+            }
+            result[d.TransactionId] = (design, execution);
+        }
+        return result;
+    }
+
+    // ---- مراحل الإنتاج والصيانة واعتماداتها والتعذر وتعديل التاريخ ----
+
+    private async Task StageTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var plans = await db.ProductionPlans.AsNoTracking()
+            .Where(p => p.Status == "Saved")
+            .Select(p => new { p.PlanId, p.ExecutionOrderId, p.PlanKind, p.MaintenanceId })
+            .ToListAsync();
+        if (plans.Count == 0) return;
+        var planById = plans.ToDictionary(p => p.PlanId);
+        var planIds = planById.Keys.ToList();
+        var stages = await db.ProductionStages.AsNoTracking()
+            .Where(s => planIds.Contains(s.PlanId))
+            .ToListAsync();
+        var stageById = stages.ToDictionary(s => s.StageId);
+        var today = DateTime.Today;
+
+        // عميل كل خطة وفرعها ومسارها.
+        var planInfo = new Dictionary<int, (string Client, int? BranchId, string Route, bool Maintenance, int? PartyId)>();
+        foreach (var plan in plans)
+        {
+            var maintenance = plan.PlanKind == MaintenanceStagePlanService.KindMaintenance;
+            if (maintenance)
+            {
+                string client = "صيانة";
+                int? branch = null;
+                int? partyId = null;
+                if (plan.MaintenanceId is int mid)
+                {
+                    var item = await db.DeliveryMaintenanceItems.AsNoTracking()
+                        .Where(m => m.MaintenanceId == mid)
+                        .Select(m => new { m.PartyId, m.TransactionId })
+                        .FirstOrDefaultAsync();
+                    if (item != null)
+                    {
+                        var tx = await TransactionAsync(db, ctx, item.TransactionId);
+                        partyId = item.PartyId ?? tx?.PartyId;
+                        branch = tx?.BranchId;
+                        if (partyId is int pid) client = ClientName(ctx, pid);
+                    }
+                }
+                planInfo[plan.PlanId] = (client, branch, $"/factory/maintenance-plans/{plan.PlanId}", true, partyId);
+            }
+            else if (ctx.Orders.TryGetValue(plan.ExecutionOrderId, out var order))
+            {
+                var tx = await TransactionAsync(db, ctx, order.TransactionId);
+                planInfo[plan.PlanId] = (
+                    tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
+                    tx?.BranchId,
+                    $"/factory/production-plans/{plan.ExecutionOrderId}",
+                    false, tx?.PartyId);
+            }
+        }
+
+        foreach (var stage in stages)
+        {
+            if (!planInfo.TryGetValue(stage.PlanId, out var info)) continue;
+            var source = info.Maintenance ? "صيانة" : "مراحل الإنتاج";
+            var sourceKey = info.Maintenance ? "maintenance" : "stage";
+
+            if (!ProductionStageStatusRules.IsDone(stage))
+            {
+                // مهمة المسؤول حين يحين وقتها: بدأت، أو تبدأ خلال أسبوع،
+                // أو متأخرة. المراحل البعيدة لا تزحم الشاشة.
+                var actionable = ProductionStageStatusRules.StartedRecorded(stage.Status, stage.ActualStart)
+                    || (stage.PlannedStart.HasValue && stage.PlannedStart.Value.Date <= today.AddDays(7));
+                if (!actionable) continue;
+                var started = ProductionStageStatusRules.StartedRecorded(stage.Status, stage.ActualStart);
+                Add(all, ctx, sourceKey, source,
+                    started ? $"إنهاء مرحلة {stage.StageName}" : $"بدء مرحلة {stage.StageName}",
+                    info.Client,
+                    stage.PlannedStart.HasValue
+                        ? $"الموعد المخطط: {stage.PlannedStart.Value:yyyy/MM/dd} إلى {stage.PlannedEnd:yyyy/MM/dd}"
+                        : "بلا مواعيد مخططة",
+                    stage.PlannedEnd, info.Route, info.BranchId,
+                    userId: stage.WorkerUserId,
+                    employeeId: EmployeeOfUser(ctx, stage.WorkerUserId),
+                    roleInTask: "مسؤول المرحلة",
+                    unassignedLabel: stage.WorkerName);
+                continue;
+            }
+
+            // انتهت: كل اعتماد ناقص بطاقة لصاحبه.
+            if (stage.QualityStatus != "Approved")
+                Add(all, ctx, sourceKey, source,
+                    $"اعتماد جودة مرحلة {stage.StageName}", info.Client,
+                    "المرحلة انتهت وبانتظار اعتماد الجودة",
+                    stage.PlannedEnd, info.Route, info.BranchId,
+                    userId: stage.QualityUserId,
+                    employeeId: EmployeeOfUser(ctx, stage.QualityUserId),
+                    roleInTask: "مسؤول الجودة", approval: true,
+                    unassignedLabel: stage.QualityUserName);
+            if (!stage.ProductionApprovedAt.HasValue)
+                Add(all, ctx, sourceKey, source,
+                    $"اعتماد مرحلة {stage.StageName}", info.Client,
+                    "المرحلة انتهت وبانتظار اعتماد مدير الإنتاج",
+                    stage.PlannedEnd, info.Route, info.BranchId,
+                    roleKey: SystemRoles.ProductionManager,
+                    roleInTask: "مدير الإنتاج", approval: true);
+            if (!stage.FactoryApprovedAt.HasValue)
+                Add(all, ctx, sourceKey, source,
+                    $"اعتماد مرحلة {stage.StageName}", info.Client,
+                    "المرحلة انتهت وبانتظار اعتماد مدير المصنع",
+                    stage.PlannedEnd, info.Route, info.BranchId,
+                    roleKey: SystemRoles.FactoryManager,
+                    roleInTask: "مدير المصنع", approval: true);
+            if (!info.Maintenance && !stage.ExecutionApprovedAt.HasValue)
+            {
+                int? seat = info.PartyId is int pid && ctx.Seats.TryGetValue(pid, out var s)
+                    ? s.Execution : null;
+                Add(all, ctx, sourceKey, source,
+                    $"اعتماد مرحلة {stage.StageName}", info.Client,
+                    "المرحلة انتهت وبانتظار اعتماد مهندس التنفيذ",
+                    stage.PlannedEnd, info.Route, info.BranchId,
+                    employeeId: seat,
+                    roleKey: seat == null ? SystemRoles.ExecutionEngineer : null,
+                    roleInTask: "مهندس التنفيذ", approval: true);
+            }
+        }
+
+        // طلبات التعذر المعلقة: يغلقها مدير الإنتاج أو الأدمن.
+        var excuses = await db.ProductionExcuses.AsNoTracking()
+            .Where(e => e.Status == "Pending")
+            .ToListAsync();
+        foreach (var excuse in excuses)
+        {
+            if (!stageById.TryGetValue(excuse.StageId, out var stage)
+                || !planInfo.TryGetValue(stage.PlanId, out var info)) continue;
+            Add(all, ctx, "stage", "مراحل الإنتاج",
+                $"طلب تعذر في مرحلة {stage.StageName}", info.Client,
+                excuse.Note, stage.PlannedEnd, info.Route, info.BranchId,
+                roleKey: SystemRoles.ProductionManager,
+                roleInTask: "مدير الإنتاج", approval: true);
+        }
+
+        // طلبات تعديل تاريخ المرحلة: يقررها الأدمن وحده.
+        var dateRequests = await db.ProductionStageDateRequests.AsNoTracking()
+            .Where(r => r.Status == "Pending")
+            .ToListAsync();
+        foreach (var req in dateRequests)
+        {
+            if (!stageById.TryGetValue(req.StageId, out var stage)
+                || !planInfo.TryGetValue(stage.PlanId, out var info)) continue;
+            Add(all, ctx, "stage", "مراحل الإنتاج",
+                $"طلب تعديل تاريخ مرحلة {stage.StageName}", info.Client,
+                $"المطلوب: {req.NewStart:yyyy/MM/dd} إلى {req.NewEnd:yyyy/MM/dd} — {req.Reason}",
+                stage.PlannedEnd, info.Route, info.BranchId,
+                roleKey: SystemRoles.Admin,
+                roleInTask: "مدير النظام", approval: true);
+        }
+
+        // مراجعة النظير لأمر التنفيذ.
+        foreach (var order in ctx.Orders.Values.Where(o => o.PeerStatus == "Pending"))
+        {
+            var tx = await TransactionAsync(db, ctx, order.TransactionId);
+            var reviewer = !string.IsNullOrWhiteSpace(order.PeerBy)
+                && ctx.UsersByName.TryGetValue(order.PeerBy, out var u) ? u : null;
+            Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                "مراجعة أمر تنفيذ زميل", tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
+                "تأكيد أمر التنفيذ أو إعادته بالأخطاء",
+                order.DueDate, $"/factory/production-plans/{order.Id}", tx?.BranchId,
+                userId: reviewer?.Id, employeeId: reviewer?.EmployeeId,
+                roleKey: reviewer == null ? SystemRoles.ExecutionEngineer : null,
+                roleInTask: "مهندس التنفيذ", approval: true);
+        }
+    }
+
+    // ---- العينة ----
+
+    private async Task SampleTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        // عينة التنفيذ المطلوبة ولم تُسلّم (أعمدة خام على أمر التنفيذ).
+        await TryAsync(async () =>
+        {
+            if (!await ColumnExistsAsync(db, "ExecutionOrders", "SampleRequired")) return;
+            var rows = new List<(int OrderId, int TxId, string? Note, DateTime? Due, int? EmployeeId)>();
+            await RawAsync(db,
+                "SELECT ExecutionOrderId, TransactionId, SampleNote, SampleDueAt, SampleResponsibleEmployeeId " +
+                "FROM dbo.ExecutionOrders WHERE SampleRequired = 1 AND SampleDeliveredAt IS NULL",
+                r => rows.Add((r.GetInt32(0), r.GetInt32(1),
+                    r.IsDBNull(2) ? null : r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetDateTime(3),
+                    r.IsDBNull(4) ? null : r.GetInt32(4))));
+            foreach (var row in rows)
+            {
+                var tx = await TransactionAsync(db, ctx, row.TxId);
+                Add(all, ctx, "sample", "العينة",
+                    "تجهيز عينة العميل وتسليمها",
+                    tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
+                    row.Note ?? "عينة مطلوبة للعميل",
+                    row.Due, $"/factory/production-plans/{row.OrderId}", tx?.BranchId,
+                    employeeId: row.EmployeeId,
+                    roleKey: row.EmployeeId == null ? SystemRoles.ExecutionEngineer : null,
+                    roleInTask: "مهندس التنفيذ");
+            }
+        });
+
+        // دفعة عينة أُرسلت وتنتظر قرار العميل: متابعتها على من أرسلها.
+        var batches = await db.ProductionPlanSampleBatches.AsNoTracking()
+            .Where(b => b.Status == "Pending")
+            .ToListAsync();
+        foreach (var batch in batches)
+        {
+            if (!ctx.Orders.TryGetValue(batch.ExecutionOrderId, out var order)) continue;
+            var tx = await TransactionAsync(db, ctx, order.TransactionId);
+            var sender = ctx.UsersByName.TryGetValue(batch.SentBy ?? "", out var u) ? u : null;
+            Add(all, ctx, "sample", "العينة",
+                "متابعة اعتماد العينة لدى العميل",
+                tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
+                $"أُرسلت في {batch.SentAt:yyyy/MM/dd} وتنتظر قرار العميل",
+                batch.DueAt, $"/factory/production-plans/{batch.ExecutionOrderId}", tx?.BranchId,
+                userId: sender?.Id, employeeId: sender?.EmployeeId,
+                roleKey: sender == null ? SystemRoles.ExecutionEngineer : null,
+                roleInTask: "مهندس التنفيذ");
+        }
+    }
+
+    // ---- دعوات اجتماع الخطة ----
+
+    private async Task PlanInvitationTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var attendees = await db.ProductionPlanAttendees.AsNoTracking()
+            .Where(a => a.Status == "Invited")
+            .ToListAsync();
+        if (attendees.Count == 0) return;
+        var meetingIds = attendees.Select(a => a.MeetingId).Distinct().ToList();
+        var meetings = (await db.ProductionPlanMeetings.AsNoTracking()
+                .Where(m => meetingIds.Contains(m.MeetingId))
+                .Select(m => new { m.MeetingId, m.ExecutionOrderId, m.MeetingAt })
+                .ToListAsync())
+            .ToDictionary(m => m.MeetingId);
+        foreach (var attendee in attendees)
+        {
+            if (!meetings.TryGetValue(attendee.MeetingId, out var meeting)
+                || !ctx.Orders.TryGetValue(meeting.ExecutionOrderId, out var order)) continue;
+            var tx = await TransactionAsync(db, ctx, order.TransactionId);
+            Add(all, ctx, "stage", "مراحل الإنتاج",
+                "دعوة اجتماع خطة الإنتاج",
+                tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
+                "قبول الدعوة أو طلب تأجيلها قبل نزول المراحل",
+                meeting.MeetingAt, $"/factory/production-plans/{order.Id}", tx?.BranchId,
+                userId: attendee.UserId,
+                employeeId: EmployeeOfUser(ctx, attendee.UserId),
+                roleInTask: "مدعو للاجتماع",
+                unassignedLabel: attendee.EmployeeName);
+        }
+    }
+
+    // ---- الشكاوى ----
+
+    private async Task ComplaintTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var complaints = await db.Complaints.AsNoTracking()
+            .Where(c => c.Status != ComplaintStatus.Resolved
+                        && c.Status != ComplaintStatus.Rejected
+                        && c.IsActive != false)
+            .Select(c => new
+            {
+                c.ComplaintId, c.PartyId, c.Subject, c.Status, c.AssignedTo,
+                c.EscalationDueAt, c.ComplaintDate
+            })
+            .ToListAsync();
+        foreach (var c in complaints)
+        {
+            var escalated = c.Status == ComplaintStatus.Escalated;
+            Add(all, ctx, "complaint", "الشكاوى",
+                escalated ? "شكوى مصعدة تحتاج معالجة" : "متابعة شكوى عميل",
+                ClientName(ctx, c.PartyId),
+                $"{c.Subject} — الحالة: {ComplaintStatus.ToText(c.Status).Trim(' ', '✅', '❌', '⚠', '️')}",
+                c.EscalationDueAt, $"/complaints/{c.ComplaintId}", null,
+                employeeId: c.AssignedTo,
+                roleKey: c.AssignedTo == null ? "CustomerService" : null,
+                roleInTask: "مسؤول الشكوى");
+        }
+    }
+
+    // ---- الصيانة ----
+
+    private async Task MaintenanceTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var open = new[]
+        {
+            DeliveryMaintenanceStatuses.Pending, DeliveryMaintenanceStatuses.InProgress,
+            DeliveryMaintenanceStatuses.ReadyForRedelivery, DeliveryMaintenanceStatuses.Unrepairable
+        };
+        var items = await db.DeliveryMaintenanceItems.AsNoTracking()
+            .Where(m => open.Contains(m.Status) && !m.IsVoided && m.ClientDeliveredAt == null)
+            .Select(m => new
+            {
+                m.MaintenanceId, m.PartyId, m.TransactionId, m.Status, m.IssueDescription,
+                m.ResponsibleEmployeeId, m.HandledByEmployeeId, m.DueDate
+            })
+            .ToListAsync();
+        foreach (var m in items)
+        {
+            var tx = await TransactionAsync(db, ctx, m.TransactionId);
+            var partyId = m.PartyId ?? tx?.PartyId;
+            var title = m.Status switch
+            {
+                DeliveryMaintenanceStatuses.ReadyForRedelivery => "تسليم الصيانة الجاهزة للعميل",
+                DeliveryMaintenanceStatuses.Unrepairable => "قرار صيانة لا تُصلح",
+                DeliveryMaintenanceStatuses.InProgress => "إنهاء صيانة جارية",
+                _ => "بدء صيانة مطلوبة"
+            };
+            var assignee = m.ResponsibleEmployeeId ?? m.HandledByEmployeeId;
+            Add(all, ctx, "maintenance", "الصيانة", title,
+                partyId is int pid ? ClientName(ctx, pid) : "عميل",
+                m.IssueDescription, m.DueDate, "/delivery-maintenance", tx?.BranchId,
+                employeeId: assignee,
+                roleKey: assignee == null
+                    ? (m.Status == DeliveryMaintenanceStatuses.ReadyForRedelivery
+                        ? SystemRoles.DeliveryOfficer : SystemRoles.ProductionManager)
+                    : null,
+                roleInTask: m.Status == DeliveryMaintenanceStatuses.ReadyForRedelivery
+                    ? "مسؤول التسليم" : "مسؤول الصيانة");
+        }
+    }
+
+    // ---- التسليمات القريبة والمتأخرة ----
+
+    private async Task DeliveryTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var horizon = DateTime.Today.AddDays(7);
+        var invoices = await db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionType == TransactionTypes.Sale
+                        && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                        && t.IsDelivered != true
+                        && t.DueDate != null && t.DueDate <= horizon)
+            .Select(t => new TxRow(t.TransactionId, t.PartyId, t.BranchId, t.DueDate, t.EmpId,
+                t.DeliveryEmployeeId, t.IsDelivered, t.CreatedBy))
+            .ToListAsync();
+        foreach (var tx in invoices)
+        {
+            ctx.Transactions[tx.Id] = tx;
+            Add(all, ctx, "delivery", "التسليمات",
+                "تسليم طلب العميل", ClientName(ctx, tx.PartyId),
+                "موعد التسليم قريب أو متأخر ولم يُسجَّل التسليم",
+                tx.DueDate, $"/sales-delivery-status/{tx.Id}", tx.BranchId,
+                employeeId: tx.DeliveryEmployeeId,
+                roleKey: tx.DeliveryEmployeeId == null ? SystemRoles.DeliveryOfficer : null,
+                roleInTask: "مندوب التسليم");
+        }
+    }
+
+    // ---- طلبات شراء الخامات وصرفها (للمصرح لهم فقط) ----
+
+    private async Task PurchaseRequestTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var requests = await db.MaterialPurchaseRequests.AsNoTracking()
+            .Where(r => r.Status == MaterialPurchaseRequestStatuses.Draft
+                        || r.Status == MaterialPurchaseRequestStatuses.PendingFactoryReview
+                        || r.Status == MaterialPurchaseRequestStatuses.PendingApproval)
+            .Select(r => new { r.RequestId, r.Status, r.RequestedBy, r.RequestingDepartment, r.CreatedAt })
+            .ToListAsync();
+        foreach (var r in requests)
+        {
+            var route = $"/factory/material-purchase-requests/{r.RequestId}";
+            var detail = string.IsNullOrWhiteSpace(r.RequestingDepartment)
+                ? $"طلب منذ {r.CreatedAt:yyyy/MM/dd}"
+                : $"الجهة الطالبة: {r.RequestingDepartment} — منذ {r.CreatedAt:yyyy/MM/dd}";
+            switch (r.Status)
+            {
+                case MaterialPurchaseRequestStatuses.Draft:
+                    var requester = ctx.UsersByName.TryGetValue(r.RequestedBy ?? "", out var u) ? u : null;
+                    Add(all, ctx, "purchase", "طلبات شراء الخامات",
+                        "استكمال طلب شراء خامات وإرساله", "خامات المصنع", detail,
+                        null, route, null, userId: requester?.Id,
+                        employeeId: requester?.EmployeeId, roleInTask: "طالب الشراء", restriction: "purchase");
+                    break;
+                case MaterialPurchaseRequestStatuses.PendingFactoryReview:
+                    Add(all, ctx, "purchase", "طلبات شراء الخامات",
+                        "مراجعة طلب شراء خامات", "خامات المصنع", detail,
+                        null, route, null, roleKey: "factory",
+                        roleInTask: "المصنع", approval: true, restriction: "purchase");
+                    break;
+                case MaterialPurchaseRequestStatuses.PendingApproval:
+                    Add(all, ctx, "purchase", "طلبات شراء الخامات",
+                        "اعتماد كميات طلب شراء خامات", "خامات المصنع", detail,
+                        null, route, null, roleKey: SystemRoles.AccountManager,
+                        roleInTask: "مدير الحسابات", approval: true, restriction: "purchase");
+                    break;
+            }
+        }
+    }
+
+    private async Task MaterialIssueTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var requests = await db.MaterialIssueRequests.AsNoTracking()
+            .Where(r => r.Status == MaterialIssueRequestStatuses.Pending)
+            .Select(r => new { r.IssueRequestId, r.StageId, r.MaterialName })
+            .ToListAsync();
+        if (requests.Count == 0) return;
+        var stageIds = requests.Select(r => r.StageId).Distinct().ToList();
+        var stages = (await db.ProductionStages.AsNoTracking()
+                .Where(s => stageIds.Contains(s.StageId))
+                .Select(s => new { s.StageId, s.StageName, s.PlanId, s.PlannedEnd })
+                .ToListAsync())
+            .ToDictionary(s => s.StageId);
+        var planIds = stages.Values.Select(s => s.PlanId).Distinct().ToList();
+        var plans = (await db.ProductionPlans.AsNoTracking()
+                .Where(p => planIds.Contains(p.PlanId))
+                .Select(p => new { p.PlanId, p.ExecutionOrderId })
+                .ToListAsync())
+            .ToDictionary(p => p.PlanId);
+        foreach (var r in requests)
+        {
+            var client = "خامات المصنع";
+            DateTime? due = null;
+            int? branch = null;
+            if (stages.TryGetValue(r.StageId, out var stage))
+            {
+                due = stage.PlannedEnd;
+                if (plans.TryGetValue(stage.PlanId, out var plan)
+                    && ctx.Orders.TryGetValue(plan.ExecutionOrderId, out var order))
+                {
+                    var tx = await TransactionAsync(db, ctx, order.TransactionId);
+                    if (tx != null)
+                    {
+                        client = ClientName(ctx, tx.PartyId);
+                        branch = tx.BranchId;
+                    }
+                }
+            }
+            Add(all, ctx, "purchase", "طلبات شراء الخامات",
+                "صرف خامة مطلوبة لمرحلة", client,
+                stages.TryGetValue(r.StageId, out var st)
+                    ? $"{r.MaterialName} — مرحلة {st.StageName}"
+                    : r.MaterialName,
+                due, "/factory/material-issues", branch,
+                roleKey: SystemRoles.MaterialStorekeeper,
+                roleInTask: "أمين مخزن الخامات", restriction: "issue");
+        }
+    }
+
+    // ---- متابعات CRM ----
+
+    private async Task CrmTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var horizon = DateTime.Today.AddDays(7);
+
+        // تكليفات المتابعة المرتبطة بعميل محتمل أو فرصة أو استرداد.
+        // التكليفات العامة مكانها «مهامي» فلا تتكرر هنا.
+        var tasks = await db.CrmTasks.AsNoTracking()
+            .Where(t => t.IsActive && t.Status != "Completed" && t.Status != "Cancelled"
+                        && t.TaskScope != "General")
+            .Select(t => new
+            {
+                t.TaskId, t.AssignedTo, t.DueDate, t.TaskDescription,
+                t.PartyId, t.LeadId, t.OpportunityId
+            })
+            .ToListAsync();
+        var leadIds = tasks.Where(t => t.LeadId != null).Select(t => t.LeadId!.Value).Distinct().ToList();
+        var leadNames = leadIds.Count == 0
+            ? new Dictionary<int, string>()
+            : (await db.LeadsCRMs.AsNoTracking()
+                    .Where(l => leadIds.Contains(l.LeadId))
+                    .Select(l => new { l.LeadId, l.FullName }).ToListAsync())
+                .ToDictionary(l => l.LeadId, l => l.FullName);
+        var oppIds = tasks.Where(t => t.OpportunityId != null)
+            .Select(t => t.OpportunityId!.Value).Distinct().ToList();
+        var oppParties = oppIds.Count == 0
+            ? new Dictionary<int, (int PartyId, int? BranchId)>()
+            : (await db.SalesOpportunities.AsNoTracking()
+                    .Where(o => oppIds.Contains(o.OpportunityId))
+                    .Select(o => new { o.OpportunityId, o.PartyId, o.BranchId }).ToListAsync())
+                .ToDictionary(o => o.OpportunityId, o => (o.PartyId, o.BranchId));
+        foreach (var t in tasks)
+        {
+            var client = t.PartyId is int pid ? ClientName(ctx, pid)
+                : t.LeadId is int lid && leadNames.TryGetValue(lid, out var ln) ? ln
+                : t.OpportunityId is int oid && oppParties.TryGetValue(oid, out var op)
+                    ? ClientName(ctx, op.PartyId)
+                    : "عميل";
+            var route = t.LeadId is int lead ? $"/crm/leads/{lead}"
+                : t.OpportunityId is int opp ? $"/crm/opportunities/{opp}"
+                : "/crm/tasks";
+            Add(all, ctx, "crm", "متابعات العملاء",
+                "متابعة عميل", client,
+                string.IsNullOrWhiteSpace(t.TaskDescription) ? "متابعة مستحقة" : t.TaskDescription,
+                t.DueDate, route,
+                t.OpportunityId is int o2 && oppParties.TryGetValue(o2, out var op2) ? op2.BranchId : null,
+                employeeId: t.AssignedTo, roleInTask: "مسؤول المتابعة");
+        }
+
+        // مواعيد المتابعة القادمة للعملاء المحتملين.
+        var interactions = await (from i in db.LeadInteractions.AsNoTracking()
+                                  join l in db.LeadsCRMs.AsNoTracking() on i.LeadId equals l.LeadId
+                                  where !i.IsCompleted && i.NextFollowUpDate != null
+                                        && i.NextFollowUpDate <= horizon
+                                        && !l.IsConverted
+                                        && l.LeadStatus != "محول" && l.LeadStatus != "مرفوض"
+                                  select new
+                                  {
+                                      i.LeadId, i.EmployeeId, i.NextFollowUpDate, i.Summary,
+                                      l.FullName, l.AssignedEmployeeId
+                                  }).ToListAsync();
+        foreach (var i in interactions)
+            Add(all, ctx, "crm", "متابعات العملاء",
+                "متابعة عميل محتمل", i.FullName,
+                string.IsNullOrWhiteSpace(i.Summary) ? "موعد متابعة مستحق" : i.Summary,
+                i.NextFollowUpDate, $"/crm/leads/{i.LeadId}", null,
+                employeeId: i.EmployeeId ?? i.AssignedEmployeeId,
+                roleKey: (i.EmployeeId ?? i.AssignedEmployeeId) == null ? SystemRoles.Sales : null,
+                roleInTask: "مسؤول المتابعة");
+
+        // مواعيد متابعة فرص البيع المفتوحة.
+        var opportunities = await db.SalesOpportunities.AsNoTracking()
+            .Where(o => o.IsActive && o.NextFollowUpDate != null && o.NextFollowUpDate <= horizon)
+            .Select(o => new { o.OpportunityId, o.PartyId, o.EmployeeId, o.BranchId, o.NextFollowUpDate, o.InterestedProduct })
+            .ToListAsync();
+        foreach (var o in opportunities)
+            Add(all, ctx, "crm", "متابعات العملاء",
+                "متابعة فرصة بيع", ClientName(ctx, o.PartyId),
+                string.IsNullOrWhiteSpace(o.InterestedProduct)
+                    ? "موعد متابعة مستحق" : $"المهتم به: {o.InterestedProduct}",
+                o.NextFollowUpDate, $"/crm/opportunities/{o.OpportunityId}", o.BranchId,
+                employeeId: o.EmployeeId,
+                roleKey: o.EmployeeId == null ? SystemRoles.Sales : null,
+                roleInTask: "مسؤول المتابعة");
+    }
+
+    // ------------------------------------------------------------ أدوات
+
+    private static void Add(List<SystemTaskItem> all, Viewer ctx,
+        string sourceKey, string sourceLabel, string title, string clientName,
+        string? detail, DateTime? due, string route, int? branchId,
+        int? employeeId = null, List<int>? employeeIds = null, int? userId = null,
+        string? roleKey = null, string roleInTask = "", bool approval = false,
+        string? unassignedLabel = null, string? restriction = null)
+    {
+        var empIds = (employeeIds ?? new List<int>())
+            .Concat(employeeId is int e ? new[] { e } : Array.Empty<int>())
+            .Where(id => id > 0).Distinct().ToList();
+        var userIds = userId is int u && u > 0 ? new List<int> { u } : new List<int>();
+
+        // مهمة دور: أصحاب الدور هم المسؤولون المعروضون، حتى يراها
+        // مديرهم في فريقه ويراها صاحبها في مهامه.
+        if (empIds.Count == 0 && roleKey != null
+            && ctx.RoleHolders.TryGetValue(NormalizeRole(roleKey), out var holders))
+        {
+            empIds = holders.Where(h => h.EmployeeId is > 0)
+                .Select(h => h.EmployeeId!.Value).Distinct().ToList();
+            userIds.AddRange(holders.Select(h => h.Id));
+        }
+
+        var names = empIds
+            .Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.Name : null)
+            .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!).ToList();
+        var employeeName = names.Count switch
+        {
+            0 => !string.IsNullOrWhiteSpace(unassignedLabel) ? unassignedLabel! : "غير مسندة بعد",
+            1 => names[0],
+            2 => string.Join("، ", names),
+            _ => $"{names[0]} و{names.Count - 1} آخرون"
+        };
+        var branch = branchId
+            ?? empIds.Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.BranchId : null)
+                .FirstOrDefault(b => b != null);
+
+        all.Add(new SystemTaskItem
+        {
+            SourceKey = sourceKey,
+            SourceLabel = sourceLabel,
+            Title = title,
+            ClientName = string.IsNullOrWhiteSpace(clientName) ? "عميل" : clientName,
+            Detail = detail ?? "",
+            DueDate = due,
+            Route = route,
+            BranchId = branch,
+            EmployeeIds = empIds,
+            UserIds = userIds,
+            RoleKey = roleKey,
+            EmployeeName = employeeName,
+            EmployeeNames = empIds.ToDictionary(
+                id => id,
+                id => ctx.Employees.TryGetValue(id, out var emp) ? emp.Name : "موظف"),
+            RoleInTask = roleInTask,
+            IsApproval = approval,
+            Restriction = restriction
+        });
+    }
+
+    private static string ClientName(Viewer ctx, int partyId)
+        => ctx.PartyNames.TryGetValue(partyId, out var name) && !string.IsNullOrWhiteSpace(name)
+            ? name : "عميل";
+
+    private static int? EmployeeOfUser(Viewer ctx, int? userId)
+        => userId is int id && ctx.UsersById.TryGetValue(id, out var u) ? u.EmployeeId : null;
+
+    private static string NormalizeRole(string? role)
+        => (role ?? "").Replace(" ", "").Trim();
+
+    private static bool RoleIs(string? role, string wanted)
+        => string.Equals(NormalizeRole(role), NormalizeRole(wanted),
+            StringComparison.OrdinalIgnoreCase);
+
+    // ---- قراءة خام لجداول غير مربوطة في النموذج ----
+
+    private static async Task<bool> TableExistsAsync(db24804Context db, string table)
+        => await ScalarAsync(db,
+            "SELECT CASE WHEN OBJECT_ID(@name, 'U') IS NULL THEN 0 ELSE 1 END",
+            ("@name", "dbo." + table)) == 1;
+
+    private static async Task<bool> ColumnExistsAsync(db24804Context db, string table, string column)
+        => await ScalarAsync(db,
+            "SELECT CASE WHEN COL_LENGTH(@table, @column) IS NULL THEN 0 ELSE 1 END",
+            ("@table", "dbo." + table), ("@column", column)) == 1;
+
+    private static async Task<int> ScalarAsync(db24804Context db, string sql,
+        params (string Name, object Value)[] args)
+    {
+        var result = 0;
+        await RawAsync(db, sql, r => result = r.IsDBNull(0) ? 0 : Convert.ToInt32(r.GetValue(0)), args);
+        return result;
+    }
+
+    private static async Task RawAsync(db24804Context db, string sql,
+        Action<DbDataReader> read, params (string Name, object Value)[] args)
+    {
+        var conn = db.Database.GetDbConnection();
+        var opened = conn.State != System.Data.ConnectionState.Open;
+        if (opened) await conn.OpenAsync();
+        try
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            foreach (var (name, value) in args)
+            {
+                var p = cmd.CreateParameter();
+                p.ParameterName = name;
+                p.Value = value;
+                cmd.Parameters.Add(p);
+            }
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync()) read(reader);
+        }
+        finally
+        {
+            if (opened) await conn.CloseAsync();
+        }
+    }
+}
+
+public enum SystemTaskScope
+{
+    Mine,
+    Team,
+    Branch,
+    All
+}
+
+public sealed class SystemTasksView
+{
+    public bool Ready { get; set; }
+    public string Message { get; set; } = "";
+    public SystemTaskScope Scope { get; set; } = SystemTaskScope.Mine;
+    public bool CanTeam { get; set; }
+    public bool CanBranch { get; set; }
+    public bool CanAll { get; set; }
+    public string EmployeeName { get; set; } = "";
+    public List<SystemTaskItem> Tasks { get; set; } = new();
+}
+
+public sealed class SystemTaskItem
+{
+    public string SourceKey { get; set; } = "";
+    public string SourceLabel { get; set; } = "";
+    public string Title { get; set; } = "";
+    public string ClientName { get; set; } = "";
+    public string Detail { get; set; } = "";
+    public DateTime? DueDate { get; set; }
+    public string Route { get; set; } = "/";
+    public int? BranchId { get; set; }
+    public List<int> EmployeeIds { get; set; } = new();
+    public List<int> UserIds { get; set; } = new();
+    public string? RoleKey { get; set; }
+    public string EmployeeName { get; set; } = "";
+    public Dictionary<int, string> EmployeeNames { get; set; } = new();
+    public string RoleInTask { get; set; } = "";
+    public bool IsApproval { get; set; }
+    public string? Restriction { get; set; }
+
+    public bool IsOverdue => DueDate.HasValue && DueDate.Value.Date < DateTime.Today;
+    public bool IsDueToday => DueDate.HasValue && DueDate.Value.Date == DateTime.Today;
+}

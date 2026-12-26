@@ -1,0 +1,588 @@
+@page "/system-tasks"
+@using COCOBOLOERPNEW.Services
+@using Microsoft.AspNetCore.Authorization
+@using Microsoft.AspNetCore.Components.Authorization
+
+@attribute [Authorize]
+
+@inject SystemTasksService TasksService
+@inject AuthenticationStateProvider AuthProvider
+@inject NavigationManager Nav
+
+<PageTitle>مهامي من النظام</PageTitle>
+
+<div class="st-page" dir="rtl">
+    <header class="st-hero">
+        <div class="st-hero-main">
+            <div class="st-hero-icon">
+                <MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" />
+            </div>
+            <div>
+                <h1>مهامي من النظام</h1>
+                <p>كل ما ينتظرك من شاشات النظام في مكان واحد. اضغط أي بطاقة لفتح شاشتها الأصلية وإنهاء العمل منها.</p>
+            </div>
+        </div>
+        <button type="button" class="st-refresh" @onclick="ReloadAsync" disabled="@_loading">
+            <MudIcon Icon="@Icons.Material.Rounded.Refresh" />
+            تحديث
+        </button>
+        <div class="st-stats">
+            <button type="button" class="st-stat @(_status == "all" ? "active" : "")"
+                    @onclick='() => _status = "all"'>
+                <span class="st-stat-label">مهام مفتوحة</span>
+                <span class="st-stat-value">@_tasks.Count</span>
+            </button>
+            <button type="button" class="st-stat danger @(_status == "overdue" ? "active" : "")"
+                    @onclick='() => _status = "overdue"'>
+                <span class="st-stat-label">متأخرة</span>
+                <span class="st-stat-value">@_tasks.Count(t => t.IsOverdue)</span>
+            </button>
+            <button type="button" class="st-stat @(_status == "today" ? "active" : "")"
+                    @onclick='() => _status = "today"'>
+                <span class="st-stat-label">مستحقة اليوم</span>
+                <span class="st-stat-value">@_tasks.Count(t => t.IsDueToday)</span>
+            </button>
+            <button type="button" class="st-stat @(_status == "approval" ? "active" : "")"
+                    @onclick='() => _status = "approval"'>
+                <span class="st-stat-label">@(_scope == SystemTaskScope.Mine ? "بانتظار اعتمادي" : "بانتظار الاعتماد")</span>
+                <span class="st-stat-value">@_tasks.Count(t => t.IsApproval)</span>
+            </button>
+        </div>
+    </header>
+
+    <nav class="st-tabs" aria-label="نطاق المهام">
+        <button type="button" class="st-tab @(_scope == SystemTaskScope.Mine ? "active" : "")"
+                @onclick="() => SetScopeAsync(SystemTaskScope.Mine)">مهامي</button>
+        @if (_view?.CanTeam == true)
+        {
+            <button type="button" class="st-tab @(_scope == SystemTaskScope.Team ? "active" : "")"
+                    @onclick="() => SetScopeAsync(SystemTaskScope.Team)">مهام فريقي</button>
+        }
+        @if (_view?.CanBranch == true)
+        {
+            <button type="button" class="st-tab @(_scope == SystemTaskScope.Branch ? "active" : "")"
+                    @onclick="() => SetScopeAsync(SystemTaskScope.Branch)">كل الفرع</button>
+        }
+        @if (_view?.CanAll == true)
+        {
+            <button type="button" class="st-tab @(_scope == SystemTaskScope.All ? "active" : "")"
+                    @onclick="() => SetScopeAsync(SystemTaskScope.All)">كل المهام</button>
+        }
+    </nav>
+
+    <section class="st-filter-panel">
+        <div class="st-filter-grid">
+            <div class="st-field st-field-search">
+                <span class="st-field-label">بحث</span>
+                <div class="st-field-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Search" Class="st-field-icon" />
+                    <MudTextField T="string" Value="_search" ValueChanged="v => _search = v ?? string.Empty"
+                                  Immediate="true" DebounceInterval="250"
+                                  Placeholder="اسم العميل أو المهمة أو الموظف"
+                                  Variant="Variant.Text" Margin="Margin.Dense" Class="st-bare-field" />
+                </div>
+            </div>
+            <div class="st-field">
+                <span class="st-field-label">المصدر</span>
+                <div class="st-field-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Category" Class="st-field-icon" />
+                    <MudSelect T="string" Value="_source" ValueChanged="v => _source = v ?? string.Empty"
+                               Placeholder="كل المصادر" Variant="Variant.Text" Margin="Margin.Dense"
+                               Clearable="true" Class="st-bare-field">
+                        @foreach (var source in SourceOptions)
+                        {
+                            <MudSelectItem T="string" Value="@source.Key">@source.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                </div>
+            </div>
+            <div class="st-field">
+                <span class="st-field-label">الحالة</span>
+                <div class="st-field-box">
+                    <MudIcon Icon="@Icons.Material.Outlined.Flag" Class="st-field-icon" />
+                    <MudSelect T="string" Value="_status" ValueChanged="v => _status = v ?? All"
+                               Variant="Variant.Text" Margin="Margin.Dense" Class="st-bare-field">
+                        <MudSelectItem T="string" Value="@All">كل المفتوحة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@OpenStatus">مفتوحة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Overdue">متأخرة</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Today">مستحقة اليوم</MudSelectItem>
+                        <MudSelectItem T="string" Value="@Approval">
+                            @(_scope == SystemTaskScope.Mine ? "بانتظار اعتمادي" : "بانتظار الاعتماد")
+                        </MudSelectItem>
+                    </MudSelect>
+                </div>
+            </div>
+            @if (_scope != SystemTaskScope.Mine)
+            {
+                <div class="st-field">
+                    <span class="st-field-label">الموظف</span>
+                    <div class="st-field-box">
+                        <MudIcon Icon="@Icons.Material.Outlined.Person" Class="st-field-icon" />
+                        <MudSelect T="int?" Value="_employeeId" ValueChanged="v => _employeeId = v"
+                                   Placeholder="كل الموظفين" Variant="Variant.Text" Margin="Margin.Dense"
+                                   Clearable="true" Class="st-bare-field">
+                            @foreach (var employee in EmployeeOptions)
+                            {
+                                <MudSelectItem T="int?" Value="@employee.Id">@employee.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                </div>
+            }
+        </div>
+        @if (HasFilters)
+        {
+            <div class="st-active-filters">
+                @if (!string.IsNullOrWhiteSpace(_search))
+                {
+                    <span class="st-filter-chip">بحث: @_search
+                        <button type="button" aria-label="إزالة مرشح البحث" @onclick='() => _search = ""'>×</button>
+                    </span>
+                }
+                @if (!string.IsNullOrWhiteSpace(_source))
+                {
+                    <span class="st-filter-chip">المصدر: @SourceLabel(_source)
+                        <button type="button" aria-label="إزالة مرشح المصدر" @onclick='() => _source = ""'>×</button>
+                    </span>
+                }
+                @if (_status != All)
+                {
+                    <span class="st-filter-chip">الحالة: @StatusFilterLabel
+                        <button type="button" aria-label="إزالة مرشح الحالة" @onclick="() => _status = All">×</button>
+                    </span>
+                }
+                @if (_employeeId is int)
+                {
+                    <span class="st-filter-chip">الموظف: @EmployeeLabel
+                        <button type="button" aria-label="إزالة مرشح الموظف" @onclick="() => _employeeId = null">×</button>
+                    </span>
+                }
+                <button type="button" class="st-clear-all" @onclick="ClearFilters">مسح الكل</button>
+            </div>
+        }
+    </section>
+
+    @if (_loading)
+    {
+        <div class="st-state">
+            <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+            <h3>جارٍ جمع مهامك من النظام...</h3>
+        </div>
+    }
+    else if (_view is { Ready: false })
+    {
+        <div class="st-state">
+            <MudIcon Icon="@Icons.Material.Outlined.Lock" Class="st-state-icon" />
+            <h3>@_view.Message</h3>
+        </div>
+    }
+    else if (Filtered.Count == 0)
+    {
+        <div class="st-state">
+            <MudIcon Icon="@Icons.Material.Outlined.TaskAlt" Class="st-state-icon" />
+            <h3>@(_tasks.Count == 0 ? "لا مهام مفتوحة هنا" : "لا نتائج مطابقة للتصفية")</h3>
+            <p>@(_tasks.Count == 0
+                ? "حين يصلك عمل من أي شاشة في النظام سيظهر هنا."
+                : "غيّر كلمة البحث أو امسح المرشحات لعرض باقي المهام.")</p>
+            @if (HasFilters)
+            {
+                <button type="button" class="st-outline-btn" @onclick="ClearFilters">مسح المرشحات</button>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="st-grid">
+            @foreach (var task in Filtered)
+            {
+                <article class="st-card @CardClass(task)" @onclick="() => OpenTask(task)"
+                         role="button" tabindex="0"
+                         @onkeydown="e => OnCardKey(e, task)"
+                         title="افتح الشاشة الأصلية">
+                    <div class="st-card-top">
+                        <span class="st-source">@task.SourceLabel</span>
+                        <span class="st-status @StatusClass(task)">@StatusLabel(task)</span>
+                    </div>
+                    <h2>@task.Title</h2>
+                    <div class="st-client">
+                        <MudIcon Icon="@Icons.Material.Outlined.Person" />
+                        <span>@task.ClientName</span>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(task.Detail))
+                    {
+                        <p class="st-detail">@task.Detail</p>
+                    }
+                    <div class="st-facts">
+                        <div class="st-fact">
+                            <span>المسؤول</span>
+                            <strong>@task.EmployeeName</strong>
+                            @if (!string.IsNullOrWhiteSpace(task.RoleInTask))
+                            {
+                                <small>@task.RoleInTask</small>
+                            }
+                        </div>
+                        <div class="st-fact">
+                            <span>الموعد</span>
+                            <strong class="@(task.IsOverdue ? "st-late" : "")">
+                                @(task.DueDate.HasValue ? task.DueDate.Value.ToString("yyyy/MM/dd") : "بلا موعد محدد")
+                            </strong>
+                            @if (task.IsOverdue)
+                            {
+                                <small class="st-late">متأخرة @LateDays(task) يوم</small>
+                            }
+                            else if (task.IsDueToday)
+                            {
+                                <small>مستحقة اليوم</small>
+                            }
+                        </div>
+                    </div>
+                    <div class="st-open">
+                        <span>فتح الشاشة الأصلية</span>
+                        <MudIcon Icon="@Icons.Material.Rounded.ArrowBack" />
+                    </div>
+                </article>
+            }
+        </div>
+    }
+</div>
+
+<style>
+    .st-page { padding: 1rem; display: flex; flex-direction: column; gap: 1rem; }
+    .st-hero {
+        background: var(--mud-palette-drawer-background);
+        border-radius: var(--radius-xl, 16px);
+        border-bottom: 3px solid var(--gold);
+        padding: 1.25rem;
+        display: flex; flex-wrap: wrap; align-items: center; gap: 1rem;
+        color: #fff;
+    }
+    .st-hero-main { display: flex; align-items: center; gap: 1rem; flex: 1 1 320px; min-width: 0; }
+    .st-hero-icon {
+        width: 58px; height: 58px; flex: 0 0 58px;
+        display: flex; align-items: center; justify-content: center;
+        border: 1px solid var(--gold-border); border-radius: var(--radius-lg, 14px);
+        color: var(--gold);
+    }
+    .st-hero-icon .mud-icon-root { font-size: 1.9rem; }
+    .st-hero h1 { margin: 0; font-size: 1.55rem; font-weight: 800; color: #fff; }
+    .st-hero p { margin: 0.35rem 0 0; color: rgba(255,255,255,.78); line-height: 1.7; max-width: 640px; }
+    .st-refresh {
+        height: 42px; padding: 0 1rem; display: inline-flex; align-items: center; gap: 0.45rem;
+        background: transparent; color: #fff; font-weight: 700; cursor: pointer;
+        border: 1px solid rgba(255,255,255,.4); border-radius: var(--radius-md, 12px);
+    }
+    .st-refresh:hover:not(:disabled) { border-color: var(--gold); color: var(--gold-light); }
+    .st-refresh:disabled { opacity: .55; cursor: default; }
+    .st-refresh .mud-icon-root { font-size: 1.1rem; }
+    .st-stats { display: flex; flex-wrap: wrap; gap: 0.6rem; flex-basis: 100%; }
+    .st-stat {
+        min-width: 132px; padding: 0.55rem 0.9rem; text-align: start; cursor: pointer;
+        background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.16);
+        border-radius: var(--radius-md, 12px); color: #fff;
+        display: flex; flex-direction: column; gap: 0.1rem;
+    }
+    .st-stat:hover { border-color: var(--gold-border); }
+    .st-stat.active { border-color: var(--gold); background: var(--gold-subtle); }
+    .st-stat-label { font-size: 0.68rem; font-weight: 800; color: rgba(255,255,255,.75); }
+    .st-stat-value { font-size: 1.15rem; font-weight: 800; color: var(--gold-light); }
+    .st-stat.danger .st-stat-value { color: var(--mud-palette-error); }
+
+    .st-tabs {
+        display: flex; gap: 4px; padding: 4px; overflow-x: auto;
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: var(--radius-md, 12px);
+    }
+    .st-tab {
+        flex: 1 0 auto; height: 44px; padding: 0 1.25rem; border: 0; cursor: pointer;
+        background: transparent; color: var(--mud-palette-text-secondary);
+        font-weight: 800; border-radius: var(--radius-sm, 10px); white-space: nowrap;
+    }
+    .st-tab:hover { background: var(--gold-subtle); color: var(--mud-palette-text-primary); }
+    .st-tab.active {
+        background: var(--mud-palette-drawer-background); color: #fff;
+        box-shadow: inset 0 -3px 0 var(--gold);
+    }
+
+    .st-filter-panel {
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: var(--radius-lg, 14px);
+        padding: 1rem;
+    }
+    .st-filter-grid {
+        display: grid; gap: 0.85rem; align-items: end;
+        grid-template-columns: minmax(240px, 1.6fr) repeat(auto-fit, minmax(190px, 1fr));
+    }
+    .st-field-label {
+        display: block; margin: 0 0.15rem 0.4rem;
+        color: var(--mud-palette-text-secondary);
+        font-size: 0.75rem; font-weight: 800;
+    }
+    .st-field-box {
+        height: 48px; display: flex; align-items: center; gap: 0.35rem;
+        padding: 0 0.75rem; background: var(--mud-palette-background);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: var(--radius-md, 12px);
+        transition: border-color var(--transition, .15s), box-shadow var(--transition, .15s),
+                    background var(--transition, .15s);
+    }
+    .st-field-box:focus-within {
+        background: var(--mud-palette-surface); border-color: var(--gold);
+        box-shadow: 0 0 0 3px var(--gold-subtle);
+    }
+    .st-field-icon { color: var(--gold); font-size: 1.15rem; }
+    ::deep .st-bare-field { flex: 1; min-width: 0; }
+    ::deep .st-bare-field .mud-input-control { margin: 0; }
+    ::deep .st-bare-field .mud-input-slot { padding: 0; min-height: 46px; }
+    ::deep .st-bare-field .mud-input { color: var(--mud-palette-text-primary); font-weight: 600; }
+    ::deep .st-bare-field .mud-input-underline:before,
+    ::deep .st-bare-field .mud-input-underline:after { display: none; }
+
+    .st-active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.85rem; }
+    .st-filter-chip {
+        display: inline-flex; align-items: center; gap: 0.4rem;
+        background: var(--gold-subtle); color: var(--mud-palette-text-primary);
+        border: 1px solid var(--gold-border); border-radius: 999px;
+        padding: 0.25rem 0.7rem; font-size: 0.8rem; font-weight: 700;
+    }
+    .st-filter-chip button {
+        border: 0; background: transparent; cursor: pointer; padding: 0;
+        color: var(--mud-palette-text-secondary); font-size: 1rem; line-height: 1;
+    }
+    .st-clear-all {
+        border: 0; background: transparent; cursor: pointer; font-weight: 800;
+        color: var(--mud-palette-error); padding: 0.25rem 0.4rem;
+    }
+
+    .st-grid {
+        display: grid; gap: 1rem;
+        grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+    }
+    .st-card {
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-top: 3px solid var(--gold);
+        border-radius: var(--radius-lg, 14px);
+        padding: 1rem; cursor: pointer;
+        display: flex; flex-direction: column; gap: 0.55rem;
+        transition: border-color var(--transition, .15s), box-shadow var(--transition, .15s),
+                    transform var(--transition, .15s);
+    }
+    .st-card:hover, .st-card:focus-visible {
+        border-color: var(--gold-border);
+        box-shadow: 0 10px 26px var(--gold-subtle);
+        transform: translateY(-2px); outline: none;
+    }
+    .st-card.overdue { border-top-color: var(--mud-palette-error); }
+    .st-card.today { border-top-color: var(--mud-palette-warning); }
+    .st-card.approval { border-top-color: var(--mud-palette-info, var(--gold)); }
+    .st-card-top { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; }
+    .st-source {
+        background: var(--gold-subtle); color: var(--mud-palette-text-primary);
+        border-radius: 999px; padding: 0.18rem 0.65rem;
+        font-size: 0.72rem; font-weight: 800;
+    }
+    .st-status { border-radius: 999px; padding: 0.18rem 0.65rem; font-size: 0.72rem; font-weight: 800; }
+    .st-status.open { background: var(--mud-palette-background); color: var(--mud-palette-text-secondary);
+                      border: 1px solid var(--mud-palette-divider); }
+    .st-status.overdue { background: var(--mud-palette-error); color: #fff; }
+    .st-status.today { background: var(--mud-palette-warning); color: var(--mud-palette-drawer-background, #0A1628); }
+    .st-status.approval { background: var(--gold); color: var(--mud-palette-drawer-background, #0A1628); }
+    .st-card h2 {
+        margin: 0; font-size: 1.05rem; font-weight: 800; line-height: 1.55;
+        color: var(--mud-palette-text-primary);
+    }
+    .st-client {
+        display: flex; align-items: center; gap: 0.4rem; font-weight: 800;
+        color: var(--gold-dark);
+    }
+    .st-client .mud-icon-root { font-size: 1.1rem; color: var(--gold); }
+    .st-detail {
+        margin: 0; color: var(--mud-palette-text-secondary);
+        line-height: 1.7; font-size: 0.9rem;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .st-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.4rem; margin-top: auto; }
+    .st-fact {
+        background: var(--mud-palette-background);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: var(--radius-md, 12px); padding: 0.5rem 0.65rem;
+        display: flex; flex-direction: column; gap: 0.1rem; min-width: 0;
+    }
+    .st-fact span { font-size: 0.68rem; font-weight: 800; color: var(--mud-palette-text-secondary); }
+    .st-fact strong { color: var(--mud-palette-text-primary); overflow-wrap: anywhere; }
+    .st-fact small { color: var(--mud-palette-text-secondary); }
+    .st-late { color: var(--mud-palette-error) !important; }
+    .st-open {
+        display: flex; align-items: center; justify-content: space-between;
+        color: var(--gold-dark); font-weight: 800; font-size: 0.85rem;
+        border-top: 1px solid var(--mud-palette-divider); padding-top: 0.6rem;
+    }
+    .st-open .mud-icon-root { font-size: 1.1rem; }
+
+    .st-state {
+        min-height: 240px; display: flex; flex-direction: column;
+        align-items: center; justify-content: center; gap: 0.6rem; text-align: center;
+        background: var(--mud-palette-surface);
+        border: 1px solid var(--mud-palette-divider);
+        border-radius: var(--radius-lg, 14px); padding: 2rem 1rem;
+    }
+    .st-state h3 { margin: 0; color: var(--mud-palette-text-primary); }
+    .st-state p { margin: 0; color: var(--mud-palette-text-secondary); line-height: 1.7; }
+    .st-state-icon { font-size: 3rem; color: var(--gold); opacity: .55; }
+    .st-outline-btn {
+        height: 42px; padding: 0 1.1rem; cursor: pointer; font-weight: 800;
+        background: transparent; color: var(--mud-palette-text-primary);
+        border: 1px solid var(--gold-border); border-radius: var(--radius-md, 12px);
+    }
+    .st-outline-btn:hover { background: var(--gold-subtle); }
+
+    @@media (max-width: 640px) {
+        .st-page { padding: 0.65rem; }
+        .st-facts { grid-template-columns: minmax(0, 1fr); }
+        .st-stat { flex: 1 1 42%; min-width: 0; }
+    }
+    @@media (prefers-reduced-motion: reduce) {
+        .st-card { transition: none; }
+        .st-card:hover { transform: none; }
+    }
+</style>
+
+@code {
+    private const string All = "all";
+    private const string OpenStatus = "open";
+    private const string Overdue = "overdue";
+    private const string Today = "today";
+    private const string Approval = "approval";
+
+    private bool _loading = true;
+    private SystemTasksView? _view;
+    private List<SystemTaskItem> _tasks = new();
+    private SystemTaskScope _scope = SystemTaskScope.Mine;
+    private string _search = "";
+    private string _source = "";
+    private string _status = All;
+    private int? _employeeId;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            _view = await TasksService.GetAsync(auth.User, _scope);
+            _scope = _view.Scope;
+            _tasks = _view.Tasks;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReloadAsync() => await LoadAsync();
+
+    private async Task SetScopeAsync(SystemTaskScope scope)
+    {
+        if (_scope == scope) return;
+        _scope = scope;
+        _employeeId = null;
+        await LoadAsync();
+    }
+
+    private List<(string Key, string Label)> SourceOptions => _tasks
+        .GroupBy(t => t.SourceKey)
+        .Select(g => (g.Key, g.First().SourceLabel))
+        .OrderBy(s => s.Item2)
+        .ToList();
+
+    private List<(int Id, string Name)> EmployeeOptions => _tasks
+        .SelectMany(t => t.EmployeeNames)
+        .GroupBy(e => e.Key)
+        .Select(g => (g.Key, g.First().Value))
+        .OrderBy(e => e.Item2)
+        .ToList();
+
+    private bool HasFilters =>
+        !string.IsNullOrWhiteSpace(_search)
+        || !string.IsNullOrWhiteSpace(_source)
+        || _status != All
+        || _employeeId is int;
+
+    private string EmployeeLabel => _employeeId is int id
+        ? EmployeeOptions.FirstOrDefault(e => e.Id == id).Name ?? "موظف"
+        : "";
+
+    private string StatusFilterLabel => _status switch
+    {
+        OpenStatus => "مفتوحة",
+        Overdue => "متأخرة",
+        Today => "مستحقة اليوم",
+        Approval => _scope == SystemTaskScope.Mine ? "بانتظار اعتمادي" : "بانتظار الاعتماد",
+        _ => "كل المفتوحة"
+    };
+
+    private string SourceLabel(string key) =>
+        SourceOptions.FirstOrDefault(s => s.Key == key).Label ?? key;
+
+    private List<SystemTaskItem> Filtered => _tasks.Where(t =>
+            (string.IsNullOrWhiteSpace(_source) || t.SourceKey == _source)
+            && (_employeeId is not int id || t.EmployeeIds.Contains(id))
+            && _status switch
+            {
+                Overdue => t.IsOverdue,
+                Today => t.IsDueToday,
+                Approval => t.IsApproval,
+                OpenStatus => !t.IsOverdue && !t.IsDueToday && !t.IsApproval,
+                _ => true
+            }
+            && (string.IsNullOrWhiteSpace(_search)
+                || t.ClientName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                || t.Title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                || t.EmployeeName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                || t.Detail.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
+                || t.SourceLabel.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
+    private void ClearFilters()
+    {
+        _search = "";
+        _source = "";
+        _status = All;
+        _employeeId = null;
+    }
+
+    private void OpenTask(SystemTaskItem task) => Nav.NavigateTo(task.Route);
+
+    private void OnCardKey(KeyboardEventArgs e, SystemTaskItem task)
+    {
+        if (e.Key is "Enter" or " ") OpenTask(task);
+    }
+
+    private static int LateDays(SystemTaskItem task)
+        => task.DueDate.HasValue
+            ? Math.Max(1, (DateTime.Today - task.DueDate.Value.Date).Days)
+            : 0;
+
+    private static string CardClass(SystemTaskItem task)
+        => task.IsOverdue ? "overdue"
+            : task.IsDueToday ? "today"
+            : task.IsApproval ? "approval"
+            : "";
+
+    private string StatusLabel(SystemTaskItem task)
+        => task.IsOverdue ? "متأخرة"
+            : task.IsDueToday ? "مستحقة اليوم"
+            : task.IsApproval
+                ? (_scope == SystemTaskScope.Mine ? "بانتظار اعتمادي" : "بانتظار الاعتماد")
+                : "مفتوحة";
+
+    private static string StatusClass(SystemTaskItem task)
+        => task.IsOverdue ? "overdue"
+            : task.IsDueToday ? "today"
+            : task.IsApproval ? "approval"
+            : "open";
+}

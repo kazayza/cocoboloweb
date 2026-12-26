@@ -6,16 +6,19 @@ using Microsoft.EntityFrameworkCore;
 namespace COCOBOLOERPNEW.Services;
 
 /// <summary>
-/// Who may print the job order sheet (owner decision 2026-12-11): Admin, ProductionManager,
-/// FactoryManager, ProductionOfficer, DesignEngineer, ExecutionEngineer — and the client's own
-/// sales employee. Nobody else, even when signed in. Used by the sheet page and both print
+/// Who may view/print the job order sheet (owner decision 2026-12-11, AccountManager
+/// added 2026-12-26): Admin, AccountManager, ProductionManager, FactoryManager,
+/// ProductionOfficer, DesignEngineer, ExecutionEngineer — and the client's own sales
+/// employee. Nobody else, even when signed in. Used by the sheet page and both print
 /// entries (job-spec file and job orders list) so the gate is the same everywhere.
+/// View and print share this one gate; there is no separate view-only list.
 /// </summary>
 public static class JobOrderSheetAccess
 {
     public static bool HasSheetRole(ClaimsPrincipal user) =>
         ScreenPermissions.Has(user, ScreenPermissions.JobOrderSheetView)
         || user.IsInRole(SystemRoles.Admin)
+        || user.IsInRole(SystemRoles.AccountManager)
         || user.IsInRole(SystemRoles.ProductionManager)
         || user.IsInRole(SystemRoles.FactoryManager)
         || user.IsInRole(SystemRoles.ProductionOfficer)

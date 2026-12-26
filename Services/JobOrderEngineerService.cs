@@ -34,6 +34,7 @@ public class JobOrderEngineerService
         var row = await ReadRowAsync(db, partyId);
         var names = await NamesAsync(db, row.DesignEmployeeId, row.ExecutionEmployeeId);
         var actor = await ActorAsync(db, username);
+        var clientApproved = await ClientApprovedAsync(db, partyId);
         return new JobEngineerView
         {
             Ready = true,
@@ -41,8 +42,11 @@ public class JobOrderEngineerService
             ExecutionName = names.Execution,
             DesignEmployeeId = row.DesignEmployeeId,
             ExecutionEmployeeId = row.ExecutionEmployeeId,
-            CanTransferDesign = CanTransfer(actor, DesignSeat, row.DesignEmployeeId),
-            CanTransferExecution = CanTransfer(actor, ExecutionSeat, row.ExecutionEmployeeId)
+            ClientApproved = clientApproved,
+            IsAssignedDesign = actor.HasDesign && actor.EmployeeId.HasValue
+                && actor.EmployeeId == row.DesignEmployeeId,
+            CanTransferDesign = CanTransfer(actor, DesignSeat, row, clientApproved),
+            CanTransferExecution = CanTransfer(actor, ExecutionSeat, row, clientApproved)
         };
     }
 
@@ -176,13 +180,17 @@ public class JobOrderEngineerService
         return new JobEngineerClaim { Ready = true, ClaimedSeat = seat };
     }
 
-    public async Task<List<JobEngineerCandidate>> CandidatesAsync(int partyId, string seat)
+    public async Task<List<JobEngineerCandidate>> CandidatesAsync(int partyId, string seat, string? username)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await TablesReadyAsync(db))
             return new();
 
         var row = await ReadRowAsync(db, partyId);
+        // قائمة المرشحين نفسها خادمية: لا تظهر إلا لمن يجوز له التحويل فعلًا.
+        var actor = await ActorAsync(db, username);
+        if (!CanTransfer(actor, seat, row, await ClientApprovedAsync(db, partyId)))
+            return new();
         var other = seat == DesignSeat ? row.ExecutionEmployeeId : row.DesignEmployeeId;
         var branch = seat == ExecutionSeat
             ? await FactoryBranchIdAsync(db)
@@ -191,7 +199,7 @@ public class JobOrderEngineerService
         var employees = await EmployeeNamesAsync(db, holders.Select(h => h.EmployeeId).Where(id => id.HasValue).Select(id => id!.Value));
 
         return holders
-            .Where(h => h.EmployeeId is int id && id != other && employees.ContainsKey(id))
+            .Where(h => h.EmployeeId is int id && id != other && id != (seat == DesignSeat ? row.DesignEmployeeId : row.ExecutionEmployeeId) && employees.ContainsKey(id))
             .Where(h => !branch.HasValue || h.BranchId == branch.Value)
             .GroupBy(h => h.EmployeeId!.Value)
             .Select(g => new JobEngineerCandidate { EmployeeId = g.Key, Name = employees[g.Key] })
@@ -218,8 +226,13 @@ public class JobOrderEngineerService
         var actor = await ActorAsync(db, username);
         var row = await ReadRowAsync(db, partyId);
         var current = seat == DesignSeat ? row.DesignEmployeeId : row.ExecutionEmployeeId;
-        if (!CanTransfer(actor, seat, current))
-            return (false, "ليس لديك صلاحية تحويل هذه الخانة.");
+        var clientApproved = await ClientApprovedAsync(db, partyId);
+        if (!CanTransfer(actor, seat, row, clientApproved))
+            return (false, seat == ExecutionSeat && clientApproved && current.HasValue
+                ? "وافق العميل على الجوب أوردر. تغيير مهندس التنفيذ لمدير المصنع أو الأدمن فقط."
+                : "ليس لديك صلاحية تحويل هذه الخانة.");
+        if (!await TableExistsAsync(db, "JobOrderEngineerLogs"))
+            return (false, "حفظ سجل مهندسي الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.");
         if (current == toEmployeeId)
             return (false, "المهندس المختار هو المسؤول الحالي.");
 
@@ -256,8 +269,17 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         var names = await NamesAsync(db, seat == DesignSeat ? toEmployeeId : null, seat == ExecutionSeat ? toEmployeeId : null);
         var newName = seat == DesignSeat ? names.Design : names.Execution;
         var oldName = current.HasValue ? (await NamesAsync(db, current, current)).Design : null;
-        await NotifyTransferAsync(db, partyId, seat, oldName, newName, target.Username, current, note, username);
-        return (true, "تم التحويل.");
+        try
+        {
+            await NotifyTransferAsync(db, partyId, seat, oldName, newName, target.Username, current, note, username);
+        }
+        catch
+        {
+            // التحويل وسجله محفوظان حتى لو الإشعار فشل
+        }
+        return (true, seat == ExecutionSeat
+            ? current.HasValue ? "تم تغيير مهندس التنفيذ." : "تم تعيين مهندس التنفيذ."
+            : "تم التحويل.");
     }
 
     public async Task NotifyAcceptedAsync(int quotationId, int partyId, string? reference, int? empId, string? createdBy, int? warehouseId, string actor)
@@ -321,11 +343,75 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         return null;
     }
 
-    private static bool CanTransfer(SeatActor actor, string seat, int? currentEmployeeId)
+    /// <summary>
+    /// قاعدة الخانتين (2026-12-26): مهندس التصميم المسنَد إلى العميل يعيّن
+    /// مهندس التنفيذ ويغيّره في أي وقت، إلا بعد موافقة العميل على الجوب
+    /// أوردر فالتغيير لمدير المصنع أو الأدمن فقط. تعيين أول مهندس تنفيذ
+    /// والمقعد فارغ يبقى متاحًا لمهندس التصميم حتى بعد الموافقة، لأن
+    /// إسناده إلزامي مع اعتماد أمر التنفيذ ولا يوجد مسؤول سابق يُستبدل.
+    /// صاحب مقعد التنفيذ نفسه يحوّل مقعده قبل موافقة العميل فقط.
+    /// </summary>
+    private static bool CanTransfer(SeatActor actor, string seat, EngineerRow row, bool clientApproved)
     {
         if (actor.IsAdmin) return true;
-        if (seat == ExecutionSeat && actor.IsFactoryManager) return true;
-        return actor.EmployeeId.HasValue && actor.EmployeeId == currentEmployeeId;
+        if (seat == ExecutionSeat)
+        {
+            if (actor.IsFactoryManager) return true;
+            var isAssignedDesign = actor.HasDesign && actor.EmployeeId.HasValue
+                && actor.EmployeeId == row.DesignEmployeeId;
+            if (isAssignedDesign && (!clientApproved || !row.ExecutionEmployeeId.HasValue))
+                return true;
+            return !clientApproved && actor.EmployeeId.HasValue
+                && actor.EmployeeId == row.ExecutionEmployeeId;
+        }
+        return actor.EmployeeId.HasValue && actor.EmployeeId == row.DesignEmployeeId;
+    }
+
+    /// <summary>
+    /// هل وافق العميل على جوب أوردر هذا العميل؟ الموافقة على أي فاتورة له
+    /// تكفي، لأن مقعدي المهندسين على ملف العميل كله لا على فاتورة بعينها:
+    /// موافقة مسجلة في الجولة الحالية من المراجعة، أو أمر تنفيذ معتمد.
+    /// طلب تعديل لاحق يفتح جولة جديدة فلا تعود موافقة الجولة السابقة قفلًا،
+    /// ما لم يكن أمر التنفيذ اعتُمد فعلًا.
+    /// </summary>
+    internal static async Task<bool> ClientApprovedAsync(db24804Context db, int partyId)
+    {
+        if (partyId <= 0) return false;
+        var approvedOrder = await (from order in db.ExecutionOrders.AsNoTracking()
+                                   join invoice in db.Transactions.AsNoTracking()
+                                       on order.TransactionId equals invoice.TransactionId
+                                   where invoice.PartyId == partyId && order.Status == "Approved"
+                                   select order.ExecutionOrderId).AnyAsync();
+        if (approvedOrder) return true;
+        if (!await TableExistsAsync(db, "JobOrderReviewStates")
+            || !await TableExistsAsync(db, "JobOrderReviews"))
+            return false;
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = @"
+SELECT CASE WHEN EXISTS (
+    SELECT 1
+    FROM dbo.JobOrderReviewStates s
+    JOIN dbo.JobOrderReviews r
+      ON r.PartyId = s.PartyId AND r.TransactionId = s.TransactionId AND r.RoundNo = s.RoundNo
+    WHERE s.PartyId = @party AND r.Kind = @kind
+) THEN 1 ELSE 0 END";
+            Add(cmd, "@party", partyId);
+            Add(cmd, "@kind", JobOrderReviewService.KindClientApproved);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync() ?? 0) == 1;
+        });
+    }
+
+    private static async Task<bool> TableExistsAsync(db24804Context db, string table)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT CASE WHEN OBJECT_ID(N'dbo.' + @table, N'U') IS NULL THEN 0 ELSE 1 END";
+            Add(cmd, "@table", table);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync() ?? 0) == 1;
+        });
     }
 
     private async Task<bool> ClaimSeatAsync(db24804Context db, int partyId, string seat, int employeeId, string username)
@@ -369,20 +455,37 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
     {
         var partyName = await db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync() ?? "العميل";
         var label = seat == DesignSeat ? "مهندس التصميم" : "مهندس التنفيذ";
-        var message = $"تم تحويل {label} في جوب أوردر العميل {partyName} من {oldName ?? "غير محدد"} إلى {newName ?? "المهندس"}. السبب: {reason}";
+        var title = seat == ExecutionSeat
+            ? oldEmployeeId.HasValue ? "تغيير مهندس التنفيذ" : "تعيين مهندس التنفيذ"
+            : "تحويل جوب أوردر";
+        var message = oldEmployeeId.HasValue
+            ? $"تم تغيير {label} في جوب أوردر العميل {partyName} من {oldName ?? "غير محدد"} إلى {newName ?? "المهندس"}. السبب: {reason}"
+            : $"تم تعيين {newName ?? "المهندس"} {label} في جوب أوردر العميل {partyName}. السبب: {reason}";
         var form = $"customers/{partyId}/job-spec";
-        var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor;
+        var by = string.IsNullOrWhiteSpace(actor) ? "System" : actor.Trim();
+        var recipients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrWhiteSpace(newUsername))
-            await _notify.AddAsync("تحويل جوب أوردر", message, newUsername, by, form, "Parties", null);
+            recipients.Add(newUsername);
         if (oldEmployeeId is int oldId)
         {
             var oldUser = await db.Users.AsNoTracking()
                 .Where(u => u.EmployeeId == oldId && u.IsActive != false)
                 .Select(u => u.Username)
                 .FirstOrDefaultAsync();
-            if (!string.IsNullOrWhiteSpace(oldUser) && !string.Equals(oldUser, newUsername, StringComparison.OrdinalIgnoreCase))
-                await _notify.AddAsync("تحويل جوب أوردر", message, oldUser, by, form, "Parties", null);
+            if (!string.IsNullOrWhiteSpace(oldUser))
+                recipients.Add(oldUser);
         }
+        if (seat == ExecutionSeat)
+        {
+            // مدير المصنع ومدير الإنتاج يعرفان بكل تعيين أو تغيير للتنفيذ.
+            foreach (var holder in await RoleHoldersAsync(db, SystemRoles.FactoryManager))
+                if (!string.IsNullOrWhiteSpace(holder.Username)) recipients.Add(holder.Username);
+            foreach (var holder in await RoleHoldersAsync(db, SystemRoles.ProductionManager))
+                if (!string.IsNullOrWhiteSpace(holder.Username)) recipients.Add(holder.Username);
+        }
+        recipients.RemoveWhere(u => string.Equals(u, by, StringComparison.OrdinalIgnoreCase));
+        foreach (var username in recipients)
+            await _notify.AddAsync(title, message, username, by, form, "Parties", null);
     }
 
     private async Task<int?> LatestDealBranchAsync(db24804Context db, int partyId)
@@ -663,6 +766,8 @@ public sealed class JobEngineerView
     public string? ExecutionName { get; init; }
     public int? DesignEmployeeId { get; init; }
     public int? ExecutionEmployeeId { get; init; }
+    public bool ClientApproved { get; init; }
+    public bool IsAssignedDesign { get; init; }
     public bool CanTransferDesign { get; init; }
     public bool CanTransferExecution { get; init; }
 }
