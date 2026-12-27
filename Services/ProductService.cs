@@ -39,7 +39,7 @@ public class ProductService : IProductService
     //    UnauthorizedAccessException لأن كل المستدعين يلتقطون Exception
     //    ويعرضون رسالته (Snackbar/ShowError) — نفس أسلوب CompanyInfoService.
     //  - بدائل المصنع (tuple): مرآة أزرار الصفحة حرفيًا —
-    //    حفظ/حذف: CanManageFactoryAlternatives (factory/Admin/Account)،
+    //    حفظ/حذف: CanManageFactoryAlternatives (factory/Admin/Account/AccountManager)،
     //    اعتماد/رفض: CanApproveFactoryAlternatives
     //    (Admin/AccountManager/SalesManager). الرفض بقيمة tuple فاشلة.
     //  - FactorySetCostAsync بلا أي مستدعٍ حالي؛ حارسها بنفس قاعدة المسار.
@@ -72,7 +72,7 @@ public class ProductService : IProductService
 
     private bool CanManageFactoryAlternative()
         => AppAuthorization.HasClaimOrRole(CurrentUser,
-            Array.Empty<string>(), new[] { "factory", "Account" });
+            Array.Empty<string>(), new[] { "factory", "Account", "AccountManager" });
 
     private bool CanApproveFactoryAlternative()
         => AppAuthorization.HasClaimOrRole(CurrentUser,

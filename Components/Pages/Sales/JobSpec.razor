@@ -796,6 +796,9 @@ else
                             @if (_canPrice && (card.NeedsReply || card.HasOpenChangeRequest))
                             {
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenJobPricing(card.ProductId)">تسعير</button>
+                            }
+                            @if (_canProposeAlternative)
+                            {
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenAlternative(card.ProductId)">اقتراح بديل</button>
                             }
                             @if (_canPrice && (card.NeedsReply || card.HasOpenChangeRequest || card.CannotPrice))
@@ -844,7 +847,7 @@ else
             </section>
         </div>
     </div>
-    @if (_altOpen && _canPrice)
+    @if (_altOpen && _canProposeAlternative)
     {
         <div class="js-drawer-overlay js-no-print" @onclick="CloseAlternative">
             <aside class="js-drawer js-price-drawer" dir="rtl" @onclick:stopPropagation="true">
@@ -1646,6 +1649,7 @@ else
     private bool _showInvoiceLinks => _canSeeInvoices || _canOpenExecution;
     private bool _canReply;
     private bool _canPrice;
+    private bool _canProposeAlternative;
     private bool _canAsk;
     private bool _canAnswer;
     private bool _savingReply;
@@ -1877,6 +1881,8 @@ else
         _canPrice = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")
             || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole("AccountManager")
             || user.IsInRole("factory");
+        // اقتراح البديل: نفس أدوار شاشة المنتج، ومتاح دائمًا حتى لو تم التسعير.
+        _canProposeAlternative = _canPrice || user.IsInRole(SystemRoles.Account) || user.IsInRole("Account");
         _canReply = _canAsk;
         var unrestrictedJobView = user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")
             || user.IsInRole(SystemRoles.SalesManager) || user.IsInRole(SystemRoles.Sales)
@@ -2726,7 +2732,7 @@ else
 
     private async Task OpenAlternative(int productId)
     {
-        if (!_canPrice) return;
+        if (!_canProposeAlternative) return;
         OpenReply(productId, "alt");
         _altSheets = FactoryCostMath.CreateEmpty();
         _altOpen = true;
@@ -2946,7 +2952,7 @@ else
 
     private async Task SaveAlternative()
     {
-        if (!_canPrice || _savingReply || _replyProductId is not int productId) return;
+        if (!_canProposeAlternative || _savingReply || _replyProductId is not int productId) return;
         if (string.IsNullOrWhiteSpace(_altName) || _replyPeriod is not > 0)
         {
             Snackbar.Add("اسم البديل ومدة التصنيع مطلوبان.", Severity.Warning);
@@ -3030,7 +3036,7 @@ else
 
     private async Task SaveAltSpecsAsync(int alternativeId)
     {
-        if (!_canPrice || alternativeId <= 0) return;
+        if (!_canProposeAlternative || alternativeId <= 0) return;
         var answers = _altSpecDrafts.Values
             .Where(x => x.OptionId.HasValue || x.NumberValue.HasValue || !string.IsNullOrWhiteSpace(x.TextValue))
             .ToList();
@@ -3054,7 +3060,7 @@ else
 
     private async Task SaveAltImagesAsync(ProductFactoryAlternative alternative)
     {
-        if (!_canPrice || _altFiles.Count == 0 || alternative.AlternativeId <= 0) return;
+        if (!_canProposeAlternative || _altFiles.Count == 0 || alternative.AlternativeId <= 0) return;
         var webRoot = Env.WebRootPath ?? "";
         if (string.IsNullOrWhiteSpace(webRoot))
         {
@@ -3151,7 +3157,7 @@ else
 
     private async Task CloseChangeRequestAsync(int productId)
     {
-        if (!_canPrice) return;
+        if (!_canProposeAlternative) return;
         var card = _cards.FirstOrDefault(c => c.ProductId == productId);
         if (card?.HasOpenChangeRequest != true) return;
         Db.PriceHistories.Add(new PriceHistory
@@ -3744,7 +3750,7 @@ else
         ("الاستفسارات وطلب الرأي وطلب التعديل",
          "زر «استفسارات المنتج» يعرض استفسارات المنتج المفتوح، وزر «استفسار» يكتب استفسارًا جديدًا عن المنتج كله أو عن قطعة بعينها.\nزر «طلب رأي» أعلى الشاشة يستشير المختصين قبل أي قرار، ويصل الإشعار للمختارين فقط، ولا يقفل المراجعة ولا يغيّر التكلفة.\nزر «طلب تعديل» يطلب تغييرًا في المواصفات، وأيقونة السجل بجانب المنتج أو القطعة تعرض ما تغيّر ومتى."),
         ("التسعير والبدائل",
-         "حالة كل منتج ظاهرة في القائمة: تم التسعير أو لم يتم التسعير أو لا يمكن التسعير.\nمن يحق له التسعير يرى أزرار «تسعير» و«اقتراح بديل» و«لا يمكن التسعير» عندما يكون المنتج بانتظار رد المصنع أو به طلب تعديل مفتوح. البديل المقترح يظهر في قسم «رد المصنع»، واعتماده يكون بزر «اعتماد البديل».\nإذا امتنع المصنع عن التسعير يظهر سبب الامتناع، والسعر السابق لا يسري."),
+         "حالة كل منتج ظاهرة في القائمة: تم التسعير أو لم يتم التسعير أو لا يمكن التسعير.\nمن يحق له التسعير يرى زري «تسعير» و«لا يمكن التسعير» عندما يكون المنتج بانتظار رد المصنع أو به طلب تعديل مفتوح، وزر «اقتراح بديل» متاح دائمًا للمصنع والأدمن والمحاسب ومدير الحسابات حتى لو تم تسعير المنتج. البديل المقترح يظهر في قسم «رد المصنع»، واعتماده يكون بزر «اعتماد البديل».\nإذا امتنع المصنع عن التسعير يظهر سبب الامتناع، والسعر السابق لا يسري."),
         ("الطباعة",
          "زر «طباعة» أعلى الشاشة يفتح اختيار الفاتورة أولًا، ويمكن البحث بالعميل أو رقم الهاتف أو اسم المنتج أو كوده أو رقم الفاتورة، كما يمكن اختيار منتجات غير مرتبطة بفاتورة.\nورقة الجوب أوردر المطبوعة تبدأ بصفحة غلاف، ثم كل منتج بصفحاته وصوره وقطعه، وتنتهي بصفحة اعتماد العميل، دون أسعار أو تكاليف."),
         ("من يرى ماذا؟",
