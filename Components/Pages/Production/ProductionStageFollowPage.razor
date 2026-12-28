@@ -361,7 +361,7 @@ else
                                 }
                                 @if (CanApproveExecution(row))
                                 {
-                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveExecution(row.StageId)">اعتماد مهندس التنفيذ</button>
+                                    <button type="button" class="sf-btn" disabled="@_saving" @onclick="() => ApproveExecution(row.StageId, row.PartyId)">اعتماد مهندس التنفيذ</button>
                                 }
                                 @if (CanReject(row))
                                 {
@@ -628,10 +628,17 @@ else
         _officer = user.IsInRole(SystemRoles.ProductionOfficer);
         // المبيعات ومهندسا التصميم والتنفيذ ومدير الموارد البشرية للعرض والمتابعة
         // (الجزاءات) فقط؛ أزرار الاعتماد تبقى مقيدة بأدوارها في CanApprove*.
+        var roleKey = (user.FindFirst(ClaimTypes.Role)?.Value ?? "")
+            .Replace(" ", "").Replace("_", "").Replace("-", "");
+        var engineerRole = roleKey.Equals(SystemRoles.DesignEngineer, StringComparison.OrdinalIgnoreCase)
+            || roleKey.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase)
+            || roleKey.Equals("مهندستصميم", StringComparison.Ordinal)
+            || roleKey.Equals("مهندستنفيذ", StringComparison.Ordinal)
+            || roleKey.Equals("مهندسالتنفيذ", StringComparison.Ordinal);
         _canView = admin || factory || _productionManager || user.IsInRole(SystemRoles.PlanningManager) || user.IsInRole(SystemRoles.ProductionOfficer)
             || user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
             || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole(SystemRoles.GeneralManager)
-            || user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer)
+            || engineerRole
             || user.IsInRole(SystemRoles.HrManager)
             || ScreenPermissions.Has(user, ScreenPermissions.ProductionPlansView);
         await ReloadAsync();
@@ -644,23 +651,25 @@ else
         var snapshot = await Schedule.LoadFollowAsync();
         _featureUnavailable = snapshot.StagesUnavailable;
         _returnsReady = snapshot.ReturnsReady;
+        await LoadExecutionSeatsAsync(snapshot.Rows, snapshot.AllRows);
         _rows = _canView
             ? snapshot.Rows
-            : snapshot.Rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
+            : snapshot.Rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId
+                || _executionSeatParties.Contains(row.PartyId)).ToList();
         _allRows = _canView
             ? snapshot.AllRows
-            : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId).ToList();
-        await LoadExecutionSeatsAsync();
+            : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId
+                || _executionSeatParties.Contains(row.PartyId)).ToList();
     }
 
-    private async Task LoadExecutionSeatsAsync()
+    private async Task LoadExecutionSeatsAsync(
+        IEnumerable<StageFollowRow> rows, IEnumerable<StageFollowRow> allRows)
     {
         _executionSeatParties = new();
-        foreach (var partyId in _rows.Select(row => row.PartyId).Union(_allRows.Select(row => row.PartyId)).Distinct())
+        foreach (var partyId in rows.Select(row => row.PartyId).Union(allRows.Select(row => row.PartyId)).Distinct())
         {
             if (partyId <= 0) continue;
-            var names = await Reviews.ExecutionReviewRecipientsAsync(partyId);
-            if (names.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase)))
+            if (await Reviews.IsExecutionSeatHolderAsync(partyId, _userName))
                 _executionSeatParties.Add(partyId);
         }
     }
@@ -993,7 +1002,11 @@ else
     private async Task ApproveQuality(int stageId) => await Run(() => Schedule.ApproveQualityAsync(stageId, _userId, _userName));
     private async Task Substitute(int stageId) => await Run(() => Schedule.SubstituteQualityAsync(stageId, _userName, _factoryManager, _officer));
     private async Task ApproveManager(int stageId, bool production) => await Run(() => Schedule.ApproveManagerAsync(stageId, _userName, production, _factoryManager, _productionManager));
-    private async Task ApproveExecution(int stageId) => await Run(() => Schedule.ApproveExecutionAsync(stageId, _userName, true));
+    private async Task ApproveExecution(int stageId, int partyId)
+    {
+        var seat = await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
+        await Run(() => Schedule.ApproveExecutionAsync(stageId, _userName, seat));
+    }
 
     private async Task ReturnToWork(int stageId)
     {

@@ -2,6 +2,7 @@
 @using COCOBOLOERPNEW.Services
 
 @inject NavigationManager Navigation
+@inject JobOrderReviewService Reviews
 
 <div class="sidebar-search">
     <div class="sidebar-search-wrapper">
@@ -73,7 +74,7 @@
     }
 
     @* ========== تكاليف عروض الأسعار (دور المصنع) ========== *@
-    @if (CurrentUser?.IsInRole("ProductionManager") == true || CurrentUser?.IsInRole("ProductionOfficer") == true || CurrentUser?.IsInRole("factory") == true || CurrentUser?.IsInRole("FactoryManager") == true || CurrentUser?.IsInRole("Admin") == true || CurrentUser?.IsInRole("PlanningManager") == true || HasPermission("frm_JobOrderSheet", "View") || HasPermission("frm_ProductionPlans", "View") || HasPermission("frm_FactoryReports", "View") || CanSeeEngineerTasks() || CurrentUser?.IsInRole("HrOperation") == true)
+    @if (CurrentUser?.IsInRole("ProductionManager") == true || CurrentUser?.IsInRole("ProductionOfficer") == true || CurrentUser?.IsInRole("factory") == true || CurrentUser?.IsInRole("FactoryManager") == true || CurrentUser?.IsInRole("Admin") == true || CurrentUser?.IsInRole("PlanningManager") == true || HasPermission("frm_JobOrderSheet", "View") || HasPermission("frm_ProductionPlans", "View") || HasPermission("frm_FactoryReports", "View") || CanSeeEngineerTasks() || _hasExecutionSeat || CurrentUser?.IsInRole("HrOperation") == true)
     {
         <MudNavGroup Title="المصنع"
                      Icon="@Icons.Material.Rounded.PrecisionManufacturing"
@@ -156,7 +157,7 @@
         </MudNavGroup>
     }
 
-    @if (CurrentUser?.IsInRole("DesignEngineer") == true || CurrentUser?.IsInRole("ExecutionEngineer") == true)
+    @if (IsEngineerRole() || _hasExecutionSeat)
     {
         <MudNavGroup Title="الجوب أوردر"
                      Icon="@Icons.Material.Rounded.Assignment"
@@ -164,10 +165,9 @@
             <MudNavLink Href="/job-spec" Icon="@Icons.Material.Rounded.Assignment">الجوب أوردر</MudNavLink>
             <MudNavLink Href="/execution" Icon="@Icons.Material.Rounded.PrecisionManufacturing">أمر التنفيذ المرتبط</MudNavLink>
             <MudNavLink Href="/production/job-order-sheet" Icon="@Icons.Material.Rounded.Description">ورقة الجوب أوردر</MudNavLink>
-            @if (CurrentUser?.IsInRole("DesignEngineer") == true || CurrentUser?.IsInRole("ExecutionEngineer") == true)
-            {
-                <MudNavLink Href="/factory/production-plans" Icon="@Icons.Material.Rounded.AccountTree">خطة الإنتاج</MudNavLink>
-            }
+            <MudNavLink Href="/factory/job-order-review-center" Icon="@Icons.Material.Rounded.Engineering">مركز مراجعة أوامر التشغيل</MudNavLink>
+            <MudNavLink Href="/factory/production-plans" Icon="@Icons.Material.Rounded.AccountTree">خطة الإنتاج</MudNavLink>
+            <MudNavLink Href="/factory/stage-follow" Icon="@Icons.Material.Rounded.AssignmentTurnedIn">متابعة المراحل</MudNavLink>
         </MudNavGroup>
     }
 
@@ -748,6 +748,34 @@
     private string _sidebarSearchText = "";
     private bool _isSearching => !string.IsNullOrWhiteSpace(_sidebarSearchText);
     private bool _hasResults;
+    private bool _hasExecutionSeat;
+    private string? _seatCheckedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var username = CurrentUser?.Identity?.Name;
+        if (string.Equals(_seatCheckedFor, username, StringComparison.OrdinalIgnoreCase))
+            return;
+        _seatCheckedFor = username;
+        _hasExecutionSeat = false;
+        if (!string.IsNullOrWhiteSpace(username))
+        {
+            try { _hasExecutionSeat = await Reviews.HasExecutionSeatAsync(username); }
+            catch { _hasExecutionSeat = false; }
+        }
+    }
+
+    private bool IsEngineerRole()
+    {
+        if (CurrentUser?.Identity?.IsAuthenticated != true) return false;
+        var role = (CurrentUser.FindFirst(ClaimTypes.Role)?.Value ?? "")
+            .Replace(" ", "").Replace("_", "").Replace("-", "");
+        return role.Equals("DesignEngineer", StringComparison.OrdinalIgnoreCase)
+            || role.Equals("ExecutionEngineer", StringComparison.OrdinalIgnoreCase)
+            || role.Equals("مهندستصميم", StringComparison.Ordinal)
+            || role.Equals("مهندستنفيذ", StringComparison.Ordinal)
+            || role.Equals("مهندسالتنفيذ", StringComparison.Ordinal);
+    }
 
     private bool HasPermission(string formName, string action)
     {
@@ -767,8 +795,7 @@
     private bool CanSeeEngineerTasks()
     {
         if (CurrentUser?.Identity?.IsAuthenticated != true) return false;
-        return CurrentUser.IsInRole("DesignEngineer")
-            || CurrentUser.IsInRole("ExecutionEngineer")
+        return IsEngineerRole() || _hasExecutionSeat
             || CurrentUser.IsInRole("Admin")
             || CurrentUser.IsInRole("FactoryManager")
             || CurrentUser.IsInRole("ProductionManager")
@@ -787,6 +814,7 @@
     {
         if (CurrentUser?.Identity?.IsAuthenticated != true) return false;
         return HasPermission("frm_ProductionPlans", "View")
+            || IsEngineerRole() || _hasExecutionSeat
             || CurrentUser.IsInRole("Admin") || CurrentUser.IsInRole("ProductionManager")
             || CurrentUser.IsInRole("ProductionOfficer") || CurrentUser.IsInRole("factory")
             || CurrentUser.IsInRole("FactoryManager") || CurrentUser.IsInRole("PlanningManager");

@@ -38,7 +38,7 @@ else if (_denied)
 {
     <MudAlert Severity="Severity.Warning" Class="ma-4">هذه الخطة ليست ضمن تعيينك.</MudAlert>
 }
-else if (!_canView && !_assignedViewer && !_isDesign && !_isExecution)
+else if (!_canView && !_assignedViewer && !_isDesign && !_isExecution && !_isExecutionSeat)
 {
     <MudAlert Severity="Severity.Error" Class="ma-4">خطة الإنتاج لطاقم المصنع فقط. فروع المعرض لا تفتحها.</MudAlert>
 }
@@ -550,7 +550,7 @@ else
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, false))">اعتماد مدير المصنع</MudButton>
                                         }
-                                        @if (stage.ExecutionApprovedAt == null && _isPeerSender)
+                                        @if (stage.ExecutionApprovedAt == null && _isExecutionSeat)
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveExecution(stage.StageId))">اعتماد مهندس التنفيذ</MudButton>
                                         }
@@ -2163,6 +2163,7 @@ else
     private string _postponeReason = "";
     private int? _peerReviewerId;
     private bool _isPeerSender;
+    private bool _isExecutionSeat;
     private int _partyId;
     private bool _isPeerReviewer;
     private bool _peerEngineersLoaded;
@@ -2564,8 +2565,12 @@ else
         var officer = user.IsInRole(SystemRoles.ProductionOfficer);
         var planning = user.IsInRole(SystemRoles.PlanningManager);
         _isAdmin = admin;
-        _isDesign = user.IsInRole(SystemRoles.DesignEngineer);
-        _isExecution = user.IsInRole(SystemRoles.ExecutionEngineer);
+        var roleKey = (user.FindFirst(ClaimTypes.Role)?.Value ?? "")
+            .Replace(" ", "").Replace("_", "").Replace("-", "");
+        _isDesign = user.IsInRole(SystemRoles.DesignEngineer)
+            || roleKey.Equals(SystemRoles.DesignEngineer, StringComparison.OrdinalIgnoreCase);
+        _isExecution = user.IsInRole(SystemRoles.ExecutionEngineer)
+            || roleKey.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase);
         // المبيعات ومدير الموارد البشرية للعرض والمتابعة (الجزاءات) فقط؛
         // الإجراءات والخامات تبقى ببواباتها الخاصة داخل الصفحة.
         var salesViewer = user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
@@ -2594,7 +2599,7 @@ else
 
     protected override async Task OnParametersSetAsync()
     {
-        if (!_authChecked || (!_canView && !_isDesign && !_isExecution && OrderId <= 0))
+        if (!_authChecked)
         {
             _loading = false;
             return;
@@ -2617,6 +2622,7 @@ else
         _missing = false;
         _denied = false;
         _assignedViewer = false;
+        _isExecutionSeat = false;
         _featureUnavailable = false;
         _needsScheduleScript = false;
         _needsExtraScript = false;
@@ -2658,8 +2664,9 @@ else
         _partyId = partyId;
         var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
         _isPeerSender = await IsExecutionSenderAsync(partyId);
+        _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
         _canInvite = _isAdmin || _isPeerSender;
-        if (_canInvite && !_canView)
+        if ((_canInvite || _isExecutionSeat) && !_canView)
             _assignedViewer = true;
         _peerStatus = _order.PeerReviewStatus;
         _peerBy = _order.PeerReviewBy;
@@ -2735,7 +2742,7 @@ else
             _dateRequests = ids.Count == 0 ? new() : await Db.ProductionStageDateRequests.AsNoTracking().Where(r => ids.Contains(r.StageId)).ToListAsync();
             if (!_canView)
             {
-                var mine = _canInvite || _isPeerReviewer || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
+                var mine = _canInvite || _isExecutionSeat || _isPeerReviewer || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
                 if (!mine)
                 {
                     _denied = true;
@@ -3027,9 +3034,9 @@ else
         var rows = new List<OrderRow>();
         foreach (var row in raw)
         {
-            if ((_isDesign || _isExecution) && !_canView
+            if (!_canView
                 && !(_isDesign && await IsDesignSenderAsync(row.PartyId))
-                && !(_isExecution && await IsExecutionSenderAsync(row.PartyId)))
+                && !await Reviews.IsExecutionSeatHolderAsync(row.PartyId, _userName))
                 continue;
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
@@ -3155,6 +3162,8 @@ else
         }
         catch { /* غياب أعمدة خطة الصيانة لا يعطّل قائمة خطط الإنتاج */ }
         _orders = rows;
+        if (!_canView && _orders.Count > 0)
+            _assignedViewer = true;
     }
 
     private async Task<bool> IsDesignSenderAsync(int partyId)
@@ -5733,7 +5742,15 @@ else
 
     private async Task ApproveExecution(int stageId)
     {
-        if (_saving || !_isPeerSender) return;
+        if (_saving) return;
+        // إعادة فحص خادمية لحظة الاعتماد: الإسناد الحالي هو الحكم،
+        // لا حالة الزر عند فتح الصفحة ولا دور الحساب وحده.
+        _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(_partyId, _userName);
+        if (!_isExecutionSeat)
+        {
+            Snackbar.Add("اعتماد مهندس التنفيذ لصاحب مقعد التنفيذ المسند إلى هذا العميل فقط.", Severity.Warning);
+            return;
+        }
         _saving = true;
         try
         {

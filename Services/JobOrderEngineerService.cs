@@ -43,9 +43,9 @@ public class JobOrderEngineerService
             DesignEmployeeId = row.DesignEmployeeId,
             ExecutionEmployeeId = row.ExecutionEmployeeId,
             ClientApproved = clientApproved,
-            IsAssignedDesign = actor.HasDesign && actor.EmployeeId.HasValue
+            IsAssignedDesign = actor.EmployeeId.HasValue
                 && actor.EmployeeId == row.DesignEmployeeId,
-            IsAssignedExecution = actor.HasExecution && actor.EmployeeId.HasValue
+            IsAssignedExecution = actor.EmployeeId.HasValue
                 && actor.EmployeeId == row.ExecutionEmployeeId,
             CanTransferDesign = CanTransfer(actor, DesignSeat, row, clientApproved),
             CanTransferExecution = CanTransfer(actor, ExecutionSeat, row, clientApproved)
@@ -92,7 +92,12 @@ public class JobOrderEngineerService
             return false;
         await using var db = await _dbFactory.CreateDbContextAsync();
         var actor = await ActorAsync(db, username);
-        return actor.HasDesign || actor.HasExecution;
+        if (actor.HasDesign || actor.HasExecution) return true;
+        if (actor.EmployeeId is not int employeeId) return false;
+        var assigned = await AssignedPartyIdsAsync(username, ExecutionSeat);
+        if (assigned.Count > 0) return true;
+        assigned = await AssignedPartyIdsAsync(username, DesignSeat);
+        return assigned.Count > 0;
     }
 
     public async Task<List<int>> AssignedPartyIdsAsync(string? username, string seat)
@@ -105,8 +110,7 @@ public class JobOrderEngineerService
             return new();
 
         var actor = await ActorAsync(db, username);
-        var allowed = seat == DesignSeat ? actor.HasDesign : actor.HasExecution;
-        if (!allowed || actor.EmployeeId is not int employeeId || employeeId <= 0)
+        if (actor.EmployeeId is not int employeeId || employeeId <= 0)
             return new();
 
         var column = seat == DesignSeat ? "DesignEmployeeId" : "ExecutionEmployeeId";
@@ -133,8 +137,7 @@ public class JobOrderEngineerService
             return false;
 
         var actor = await ActorAsync(db, username);
-        var allowed = seat == DesignSeat ? actor.HasDesign : actor.HasExecution;
-        if (!allowed || actor.EmployeeId is not int employeeId || employeeId <= 0)
+        if (actor.EmployeeId is not int employeeId || employeeId <= 0)
             return false;
 
         var row = await ReadRowAsync(db, partyId);
@@ -359,7 +362,7 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         if (seat == ExecutionSeat)
         {
             if (actor.IsFactoryManager) return true;
-            var isAssignedDesign = actor.HasDesign && actor.EmployeeId.HasValue
+            var isAssignedDesign = actor.EmployeeId.HasValue
                 && actor.EmployeeId == row.DesignEmployeeId;
             if (isAssignedDesign && (!clientApproved || !row.ExecutionEmployeeId.HasValue))
                 return true;
@@ -599,13 +602,15 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
             if (employeeBranch.HasValue)
                 branch = employeeBranch;
         }
-        var role = (user.Role ?? "").Replace(" ", "");
+        var role = (user.Role ?? "").Replace(" ", "").Replace("_", "").Replace("-", "");
         return new SeatActor
         {
             EmployeeId = user.EmployeeId,
             BranchId = branch,
             HasDesign = role.Equals(DesignRole, StringComparison.OrdinalIgnoreCase) || role.Equals("مهندستصميم", StringComparison.Ordinal),
-            HasExecution = role.Equals(ExecutionRole, StringComparison.OrdinalIgnoreCase) || role.Equals("مهندستنفيد", StringComparison.Ordinal),
+            HasExecution = role.Equals(ExecutionRole, StringComparison.OrdinalIgnoreCase)
+                || role.Equals("مهندستنفيذ", StringComparison.Ordinal)
+                || role.Equals("مهندسالتنفيذ", StringComparison.Ordinal),
             IsAdmin = role.Equals("Admin", StringComparison.OrdinalIgnoreCase),
             IsFactoryManager = role.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase)
         };

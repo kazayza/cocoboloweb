@@ -806,7 +806,7 @@ WHERE TransactionId = @invoice AND Status = @from",
                 fullName = row.FullName ?? "";
             }
         }
-        var normalized = (role ?? "").Replace(" ", "");
+        var normalized = (role ?? "").Replace(" ", "").Replace("_", "").Replace("-", "");
         bool Is(string wanted) => normalized.Equals(wanted.Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
         var isAdmin = Is(SystemRoles.Admin);
         var isManager = isAdmin || Is(SystemRoles.FactoryManager) || Is(SystemRoles.ProductionManager);
@@ -824,8 +824,11 @@ WHERE TransactionId = @invoice AND Status = @from",
             Role = role ?? "",
             IsAdmin = isAdmin,
             IsManager = isManager,
-            IsExecutionRole = Is(SystemRoles.ExecutionEngineer),
-            IsDesignRole = Is(SystemRoles.DesignEngineer),
+            IsExecutionRole = Is(SystemRoles.ExecutionEngineer)
+                || normalized.Equals("مهندستنفيذ", StringComparison.Ordinal)
+                || normalized.Equals("مهندسالتنفيذ", StringComparison.Ordinal),
+            IsDesignRole = Is(SystemRoles.DesignEngineer)
+                || normalized.Equals("مهندستصميم", StringComparison.Ordinal),
             HasView = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksView),
             HasEdit = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksEdit),
             Label = fullName.Length > 0 ? $"{roleLabel} — {fullName}" : roleLabel
@@ -834,9 +837,11 @@ WHERE TransactionId = @invoice AND Status = @from",
 
     private static Access AccessFor(Actor actor, OrderContext ctx)
     {
-        var isExecution = actor.IsExecutionRole && actor.EmployeeId.HasValue
+        // الإسناد الصريح حكم الرؤية والتعديل؛ دور الحساب لا يحجب
+        // صاحب المقعد المسند ولا يفتح لغيره.
+        var isExecution = actor.EmployeeId.HasValue
             && actor.EmployeeId == ctx.ExecutionEmployeeId;
-        var isDesign = actor.IsDesignRole && actor.EmployeeId.HasValue
+        var isDesign = actor.EmployeeId.HasValue
             && actor.EmployeeId == ctx.DesignEmployeeId;
         return new Access
         {
@@ -960,10 +965,8 @@ WHERE TransactionId = @invoice AND Status = @from",
         var partyIds = new HashSet<int>();
         if (actor.EmployeeId is int employeeId && await TableExistsAsync(db, "JobOrderEngineers"))
         {
-            if (actor.IsExecutionRole)
-                partyIds.UnionWith(await SeatPartyIdsAsync(db, "ExecutionEmployeeId", employeeId));
-            if (actor.IsDesignRole)
-                partyIds.UnionWith(await SeatPartyIdsAsync(db, "DesignEmployeeId", employeeId));
+            partyIds.UnionWith(await SeatPartyIdsAsync(db, "ExecutionEmployeeId", employeeId));
+            partyIds.UnionWith(await SeatPartyIdsAsync(db, "DesignEmployeeId", employeeId));
         }
         if (partyIds.Count == 0)
             return new List<InvoiceRow>();

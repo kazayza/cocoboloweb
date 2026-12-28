@@ -557,6 +557,56 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         return designEmployee == id;
     }
 
+    /// <summary>
+    /// صاحب مقعد التنفيذ الفعلي على العميل. الإسناد الصريح هو الحكم:
+    /// الموظف المسند نفسه يعتمد ولو كان دور حسابه مكتوبًا بصيغة أخرى
+    /// أو تغيّر بعد الإسناد، وإلا وقفت الخطة بلا بديل. المقارنة برقم
+    /// الموظف المرتبط بالحساب، لا بأول اسم مستخدم لذلك الموظف. عند
+    /// فراغ المقعد فقط يبقى الاحتياط القديم: مهندس تنفيذ فرع الصفقة.
+    /// </summary>
+    public async Task<bool> IsExecutionSeatHolderAsync(int partyId, string? username)
+    {
+        if (partyId <= 0 || string.IsNullOrWhiteSpace(username)) return false;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "JobOrderEngineers")) return false;
+        var user = await db.Users.AsNoTracking()
+            .Where(u => u.Username == username && u.IsActive != false)
+            .Select(u => new { u.EmployeeId, u.Role })
+            .FirstOrDefaultAsync();
+        if (user?.EmployeeId is not int employeeId) return false;
+        var executionEmployee = await ScalarAsync<int?>(
+            db,
+            "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party",
+            ("@party", partyId));
+        if (executionEmployee.HasValue)
+            return executionEmployee.Value == employeeId;
+        var role = (user.Role ?? "").Replace(" ", "").Replace("_", "").Replace("-", "");
+        if (!role.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase)
+            && !role.Equals("مهندستنفيذ", StringComparison.Ordinal)
+            && !role.Equals("مهندسالتنفيذ", StringComparison.Ordinal))
+            return false;
+        var recipients = await ExecutionReviewRecipientsAsync(partyId);
+        return recipients.Any(name => string.Equals(name, username, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>هل هذا الحساب صاحب مقعد تنفيذ مسند على أي عميل؟ للقائمة.</summary>
+    public async Task<bool> HasExecutionSeatAsync(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return false;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "JobOrderEngineers")) return false;
+        var employeeId = await db.Users.AsNoTracking()
+            .Where(u => u.Username == username && u.IsActive != false)
+            .Select(u => u.EmployeeId)
+            .FirstOrDefaultAsync();
+        if (employeeId is not int id) return false;
+        var count = await ScalarAsync<int>(
+            db,
+            "SELECT COUNT(1) FROM dbo.JobOrderEngineers WHERE ExecutionEmployeeId = @employee",
+            ("@employee", id));
+        return count > 0;
+    }
+
     public async Task<int?> ExecutionSeatEmployeeIdAsync(int partyId)
     {
         if (partyId <= 0) return null;
