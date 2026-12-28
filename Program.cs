@@ -253,6 +253,7 @@ builder.Services.AddScoped<JobOrderEngineerService>();
 builder.Services.AddScoped<JobOrderReviewService>();
 builder.Services.AddScoped<JobOrderEngineerTaskService>();
 builder.Services.AddScoped<SystemTasksService>(); // مهامي من النظام — تجميع من المصادر الأصلية
+builder.Services.AddScoped<MyProfileService>(); // بروفايل الموظف الذاتي — بيانات صاحب الحساب وحده
 builder.Services.AddScoped<FactoryCostCatalog>();
 builder.Services.AddScoped<FactoryCostOrderExport>();
 builder.Services.AddSingleton<ShareTokenService>();
