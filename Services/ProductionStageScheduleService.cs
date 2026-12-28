@@ -721,11 +721,16 @@ public class ProductionStageScheduleService
             join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
             join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where stage.PlannedEnd != null
+                && plan.Status == "Saved"
+                && order.Status == "Approved"
+                && invoice.TransactionType == TransactionTypes.Sale
+                && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             select new DueStage
             {
                 StageId = stage.StageId,
                 PlanId = stage.PlanId,
                 OrderId = plan.ExecutionOrderId,
+                PartyId = party.PartyId,
                 Name = stage.StageName,
                 Customer = party.PartyName ?? "عميل",
                 WorkerUserId = stage.WorkerUserId,
@@ -739,6 +744,7 @@ public class ProductionStageScheduleService
                 Penalty2At = stage.Penalty2At,
                 Penalty4At = stage.Penalty4At
             }).ToListAsync();
+        await WarnExecutionApprovalDelayAsync(db, rows, now);
         foreach (var row in rows)
         {
             if (FinishedOnTime(row)) continue;
@@ -770,6 +776,121 @@ public class ProductionStageScheduleService
                 if (row.Penalty4At == null && now >= deadline.AddHours(96))
                     await PenalizeAsync(db, row, "Penalty4At", 4m, deadline.AddHours(96), onlyOpen: true);
             }
+        }
+    }
+
+    // تنبيه تأخر اعتماد مهندس التنفيذ: لا جزاء تلقائيًا هنا، لأن مقدار
+    // جزاء الاعتماد وموعد استحقاقه غير مقررين في آلية جزاء تأخر المرحلة.
+    // يصل التنبيه مرة واحدة في كل دورة إنهاء، لصاحب مقعد التنفيذ وحده،
+    // عندما تكتمل اعتمادات الجودة والمديرين ويبقى اعتماده وحده مانعًا
+    // لبدء المرحلة التالية بعد تجاوز نهاية المرحلة المخططة.
+    private async Task WarnExecutionApprovalDelayAsync(
+        db24804Context db, List<DueStage> rows, DateTime now)
+    {
+        var candidates = rows
+            .Where(row => row.Status == "Done"
+                && row.ActualEnd.HasValue
+                && now.Date > row.PlannedEnd.Date)
+            .ToList();
+        if (candidates.Count == 0) return;
+        if (!await ColumnReadyAsync(db, "ProductionStages", "ProductionApprovedAt")
+            || !await ColumnReadyAsync(db, "ProductionStages", "FactoryApprovedAt")
+            || !await ColumnReadyAsync(db, "ProductionStages", "ExecutionApprovedAt")
+            || !await TableReadyAsync(db, "JobOrderEngineers"))
+            return;
+
+        var stageIds = candidates.Select(row => row.StageId).ToList();
+        var approvals = await db.ProductionStages.AsNoTracking()
+            .Where(stage => stageIds.Contains(stage.StageId))
+            .Select(stage => new
+            {
+                stage.StageId,
+                stage.QualityStatus,
+                stage.ProductionApprovedAt,
+                stage.FactoryApprovedAt,
+                stage.ExecutionApprovedAt
+            })
+            .ToDictionaryAsync(stage => stage.StageId);
+        candidates = candidates.Where(row =>
+            approvals.TryGetValue(row.StageId, out var approval)
+            && approval.QualityStatus == "Approved"
+            && approval.ProductionApprovedAt.HasValue
+            && approval.FactoryApprovedAt.HasValue
+            && !approval.ExecutionApprovedAt.HasValue).ToList();
+        if (candidates.Count == 0) return;
+
+        var seats = new Dictionary<int, int>();
+        var connection = db.Database.GetDbConnection();
+        var opened = connection.State != ConnectionState.Open;
+        if (opened) await connection.OpenAsync();
+        try
+        {
+            await using var cmd = connection.CreateCommand();
+            cmd.CommandText = @"
+SELECT PartyId, ExecutionEmployeeId
+FROM dbo.JobOrderEngineers
+WHERE ExecutionEmployeeId IS NOT NULL";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                seats[reader.GetInt32(0)] = reader.GetInt32(1);
+        }
+        finally
+        {
+            if (opened) await connection.CloseAsync();
+        }
+        if (seats.Count == 0) return;
+
+        var employeeIds = candidates
+            .Where(row => seats.ContainsKey(row.PartyId))
+            .Select(row => seats[row.PartyId])
+            .Distinct()
+            .ToList();
+        if (employeeIds.Count == 0) return;
+        var usernames = await db.Users.AsNoTracking()
+            .Where(user => user.EmployeeId != null
+                && employeeIds.Contains(user.EmployeeId.Value)
+                && user.IsActive != false
+                && user.Username != null)
+            .Select(user => new { EmployeeId = user.EmployeeId!.Value, Username = user.Username! })
+            .ToListAsync();
+        var usernameByEmployee = usernames
+            .GroupBy(user => user.EmployeeId)
+            .ToDictionary(group => group.Key, group => group.First().Username);
+
+        const string title = "تنبيه تأخر اعتماد مهندس التنفيذ";
+        var candidateIds = candidates.Select(row => row.StageId).ToList();
+        var sent = await db.Notifications.AsNoTracking()
+            .Where(notification => notification.Title == title
+                && notification.RelatedTable == "ProductionStages"
+                && notification.RelatedId != null
+                && candidateIds.Contains(notification.RelatedId.Value))
+            .Select(notification => new
+            {
+                StageId = notification.RelatedId!.Value,
+                notification.RecipientUser,
+                notification.CreatedAt
+            })
+            .ToListAsync();
+
+        foreach (var row in candidates)
+        {
+            if (!seats.TryGetValue(row.PartyId, out var employeeId)
+                || !usernameByEmployee.TryGetValue(employeeId, out var username))
+                continue;
+            var alreadySent = sent.Any(notification =>
+                notification.StageId == row.StageId
+                && string.Equals(notification.RecipientUser, username,
+                    StringComparison.OrdinalIgnoreCase)
+                && notification.CreatedAt >= row.ActualEnd!.Value);
+            if (alreadySent) continue;
+
+            var number = $"EXE-{row.OrderId:D5}";
+            var message = $"{number}: مرحلة {row.Name} للعميل {row.Customer} انتهت في "
+                + $"{row.ActualEnd:yyyy/MM/dd}، واكتملت اعتمادات الجودة ومدير الإنتاج ومدير المصنع. "
+                + "اعتمادك وحده باقٍ، وهو يمنع بدء المرحلة التالية. "
+                + "سيتم تنفيذ الجزاء عليك بسبب التأخر في الاعتماد. اعتمد المرحلة الآن.";
+            await _notify.AddAsync(title, message, username, "system",
+                $"factory/production-plans/{row.OrderId}", "ProductionStages", row.StageId);
         }
     }
 
@@ -1466,6 +1587,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         public int StageId { get; set; }
         public int PlanId { get; set; }
         public int OrderId { get; set; }
+        public int PartyId { get; set; }
         public string Name { get; set; } = "";
         public string Customer { get; set; } = "";
         public int? WorkerUserId { get; set; }
