@@ -722,9 +722,12 @@ WHERE JobOrderImageId = @id AND Status = @ready",
         if (missing.Count == 0)
             return (true, "");
         var shown = string.Join("، ", missing.Take(6).Select(m =>
-            m.ComponentId.HasValue
+            (m.ComponentId.HasValue
                 ? $"{KindText(m.Kind)} قطعة «{m.ComponentName}» في «{m.ProductName}»"
-                : $"{KindText(m.Kind)} لمنتج «{m.ProductName}»"));
+                : $"{KindText(m.Kind)} لمنتج «{m.ProductName}»")
+            + (m.Kind == Model3D
+                ? $" (المسؤول: مهندس التصميم{(ctx.DesignName.Length > 0 ? $" — {ctx.DesignName}" : " — غير مسند")})"
+                : $" (المسؤول: مهندس التنفيذ{(ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : " — غير مسند")})")));
         var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
         return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مركز مراجعة أوامر التشغيل أو سجّل أنه لا توجد صورة بسبب أو إعفاءً من مدير.");
     }
@@ -1257,9 +1260,19 @@ WHERE TransactionId = @invoice AND Status = @from",
         }
         else if (missing > 0)
         {
-            nextAction = $"أكمل الصور المطلوبة الناقصة ({missing})";
+            var missingModel3D = kindTotals.GetValueOrDefault(Model3D).Total - kindTotals.GetValueOrDefault(Model3D).Ready;
+            var missingExecution = missing - missingModel3D;
+            var parts = new List<string>();
+            if (missingModel3D > 0) parts.Add($"صورة 3D ({missingModel3D})");
+            if (missingExecution > 0) parts.Add($"رسم 2D وتصميم المصنع ({missingExecution})");
+            nextAction = $"أكمل الصور المطلوبة الناقصة: {string.Join("، ", parts)}";
             nextTab = "images";
-            nextOwner = "مهندس التنفيذ" + (ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : "");
+            var owners = new List<string>();
+            if (missingModel3D > 0)
+                owners.Add("مهندس التصميم" + (ctx.DesignName.Length > 0 ? $" — {ctx.DesignName}" : " — غير مسند"));
+            if (missingExecution > 0)
+                owners.Add("مهندس التنفيذ" + (ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : " — غير مسند"));
+            nextOwner = string.Join("، ", owners);
         }
         else if (ctx.OpenInquiries > 0)
         {

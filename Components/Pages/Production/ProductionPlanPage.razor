@@ -78,7 +78,7 @@ else if (OrderId <= 0)
         </section>
         @if (FilteredOrders.Count == 0)
         {
-            <section class="fpp-card"><div class="fpp-empty"><p>@(_orders.Count == 0 ? "لا توجد أوامر تنفيذ معتمدة." : "لا توجد خطط مطابقة للبحث أو التصفية.")</p></div></section>
+            <section class="fpp-card"><div class="fpp-empty"><p>@(_orders.Count == 0 ? (_canView ? "لا توجد أوامر تنفيذ معتمدة." : "لا توجد خطط إنتاج مسندة إليك بعد. تظهر الخطة هنا بعد إسنادك مهندس تنفيذ للعميل واعتماد أمر التنفيذ، أو إسنادك مسؤول مرحلة أو مسؤول جودة فيها.") : "لا توجد خطط مطابقة للبحث أو التصفية.")</p></div></section>
         }
         else
         {
@@ -192,6 +192,10 @@ else
                 </div>
             </div>
             <p class="fpp-now">@NowText</p>
+            @if (_isExecutionSeat && _stages.Any(s => s.Status == "Done" && s.ExecutionApprovedAt == null && !FullyClosed(s)))
+            {
+                <p class="fpp-now wait">اعتمادك كمهندس تنفيذ منتظر في: @string.Join("، ", _stages.Where(s => s.Status == "Done" && s.ExecutionApprovedAt == null && !FullyClosed(s)).Select(s => s.StageName)). افتح المرحلة واضغط «اعتماد مهندس التنفيذ».</p>
+            }
             @if (!string.IsNullOrEmpty(OpenFormText))
             {
                 <p class="fpp-now wait">@OpenFormText</p>
@@ -3004,7 +3008,7 @@ else
             join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where order.Status == "Approved" && invoice.TransactionType == TransactionTypes.Sale && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             orderby order.DueDate
-            select new { order.ExecutionOrderId, order.DueDate, order.PeriodDays, party.PartyId, party.PartyName }).ToListAsync();
+            select new { order.ExecutionOrderId, order.DueDate, order.PeriodDays, order.PeerReviewStatus, order.PeerReviewBy, party.PartyId, party.PartyName }).ToListAsync();
         var ids = raw.Select(r => r.ExecutionOrderId).ToList();
         var plans = new Dictionary<int, (int PlanId, string Status)>();
         var stagesByPlan = new Dictionary<int, List<ProductionStage>>();
@@ -3021,7 +3025,7 @@ else
                     // استعلام واحد لمراحل كل الخطط — لا استعلام لكل خطة.
                     var stageRows = await Db.ProductionStages.AsNoTracking().Where(x => planIds.Contains(x.PlanId))
                         .OrderBy(x => x.SortOrder)
-                        .Select(x => new ProductionStage { PlanId = x.PlanId, StageName = x.StageName, Status = x.Status, WorkerName = x.WorkerName, QualityUserName = x.QualityUserName, QualityStatus = x.QualityStatus, PlannedStart = x.PlannedStart, PlannedEnd = x.PlannedEnd, ProductionApprovedAt = x.ProductionApprovedAt, FactoryApprovedAt = x.FactoryApprovedAt, ExecutionApprovedAt = x.ExecutionApprovedAt, SortOrder = x.SortOrder })
+                        .Select(x => new ProductionStage { PlanId = x.PlanId, StageName = x.StageName, Status = x.Status, WorkerUserId = x.WorkerUserId, WorkerName = x.WorkerName, QualityUserId = x.QualityUserId, QualityUserName = x.QualityUserName, QualityStatus = x.QualityStatus, PlannedStart = x.PlannedStart, PlannedEnd = x.PlannedEnd, ProductionApprovedAt = x.ProductionApprovedAt, FactoryApprovedAt = x.FactoryApprovedAt, ExecutionApprovedAt = x.ExecutionApprovedAt, SortOrder = x.SortOrder })
                         .ToListAsync();
                     stagesByPlan = stageRows.GroupBy(x => x.PlanId).ToDictionary(g => g.Key, g => g.ToList());
                 }
@@ -3031,15 +3035,37 @@ else
         {
             _featureUnavailable = true;
         }
+        // نطاق القائمة هو نطاق فتح الخطة نفسه: صاحب مقعد التنفيذ أو
+        // التصميم، مسؤول مرحلة أو جودتها، مدعو الاجتماع، أو مراجع أمر
+        // التنفيذ المنتظر. كان مسؤول المرحلة يرى مرحلته في المتابعة
+        // ويفتح الخطة، لكن خطته لا تظهر في القائمة فبدت صفرًا.
+        var attendeeOrderIds = new HashSet<int>();
+        if (!_canView && _userId > 0 && ids.Count > 0)
+        {
+            try
+            {
+                attendeeOrderIds = (await (
+                    from meeting in Db.ProductionPlanMeetings.AsNoTracking()
+                    join attendee in Db.ProductionPlanAttendees.AsNoTracking()
+                        on meeting.MeetingId equals attendee.MeetingId
+                    where ids.Contains(meeting.ExecutionOrderId) && attendee.UserId == _userId
+                    select meeting.ExecutionOrderId).Distinct().ToListAsync()).ToHashSet();
+            }
+            catch { attendeeOrderIds = new HashSet<int>(); }
+        }
         var rows = new List<OrderRow>();
         foreach (var row in raw)
         {
-            if (!_canView
-                && !(_isDesign && await IsDesignSenderAsync(row.PartyId))
-                && !await Reviews.IsExecutionSeatHolderAsync(row.PartyId, _userName))
-                continue;
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
+            if (!_canView
+                && !(_isDesign && await IsDesignSenderAsync(row.PartyId))
+                && !await Reviews.IsExecutionSeatHolderAsync(row.PartyId, _userName)
+                && !stages.Any(x => x.WorkerUserId == _userId || x.QualityUserId == _userId)
+                && !attendeeOrderIds.Contains(row.ExecutionOrderId)
+                && !(row.PeerReviewStatus == "Pending"
+                    && string.Equals(row.PeerReviewBy, _userName, StringComparison.OrdinalIgnoreCase)))
+                continue;
             var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
             // «أُنجز» للمنتهية المعتمدة بالكامل فقط، لا المنتهية المنتظرة.
             var done = ProductionStageStatusRules.CompletedCount(stages);
@@ -3072,7 +3098,7 @@ else
                         : "pending"
                 }).ToList(),
                 StateText = awaiting.Count > 0
-                    ? $"{string.Join("، ", awaiting.Select(x => x.StageName))} انتهت وتنتظر الاعتمادات"
+                    ? string.Join("؛ ", awaiting.Select(x => $"{x.StageName} انتهت وتنتظر: {MissingApprovalsText(x)}"))
                     : finished ? "اكتملت كل المراحل واعتمدت"
                     : !hasPlan ? "لا توجد خطة بعد"
                     : stages.Count == 0 ? "دعوة الاجتماع وتنزيل المراحل"
@@ -5819,6 +5845,16 @@ else
             Part(stage.FactoryApprovedAt.HasValue, "مدير المصنع", stage.FactoryApprovedBy),
             Part(stage.ExecutionApprovedAt.HasValue, "مهندس التنفيذ", stage.ExecutionApprovedBy)
         });
+    }
+    private static string MissingApprovalsText(ProductionStage stage)
+    {
+        var missing = new List<string>();
+        if (stage.QualityStatus != "Approved")
+            missing.Add("الجودة" + (string.IsNullOrWhiteSpace(stage.QualityUserName) ? "" : $" — {stage.QualityUserName}"));
+        if (!stage.ProductionApprovedAt.HasValue) missing.Add("مدير الإنتاج");
+        if (!stage.FactoryApprovedAt.HasValue) missing.Add("مدير المصنع");
+        if (!stage.ExecutionApprovedAt.HasValue) missing.Add("مهندس التنفيذ المسند للعميل");
+        return string.Join("، ", missing);
     }
     private static bool FullyClosed(ProductionStage stage) =>
         ProductionStageStatusRules.IsFullyApproved(stage);

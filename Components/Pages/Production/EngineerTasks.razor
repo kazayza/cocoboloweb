@@ -274,8 +274,18 @@
                     {
                         <div class="et-statusline warn">
                             <MudIcon Icon="@Icons.Material.Rounded.WarningAmber" />
-                            <span>ينقص @order.MissingCount صورة مطلوبة. إنهاء المراجعة متوقف حتى تكتمل.</span>
+                            <span>ينقص @order.MissingCount صورة مطلوبة. إنهاء المراجعة متوقف حتى تكتمل كل صورة أو يُسجَّل أنها لا توجد بسبب أو إعفاء مدير.</span>
                             <button type="button" class="et-btn small ghost" @onclick="() => _tab = 0">المنتجات والصور</button>
+                        </div>
+                        <div class="et-missing-list">
+                            @foreach (var missing in MissingSlots())
+                            {
+                                <div class="et-missing-row">
+                                    <span><strong>@missing.Slot.KindText</strong> — @missing.Product.ProductName@(missing.Slot.ComponentName == missing.Product.ProductName ? "" : $" · قطعة {missing.Slot.ComponentName}")</span>
+                                    <span>المسؤول: @SlotOwnerText(missing.Slot)</span>
+                                    <button type="button" class="et-btn small ghost" @onclick="() => OpenMissingProduct(missing.Product.DetailId)">فتح الصورة</button>
+                                </div>
+                            }
                         </div>
                     }
 
@@ -755,6 +765,31 @@
     private bool ImagesComplete =>
         _detail?.Order != null && _detail.Order.MissingCount == 0;
 
+    private List<(EngineerTaskProduct Product, EngineerTaskSlot Slot)> MissingSlots() =>
+        _detail == null
+            ? new List<(EngineerTaskProduct, EngineerTaskSlot)>()
+            : _detail.Products
+                .SelectMany(product => product.AllSlots
+                    .Where(SlotMissing)
+                    .Select(slot => (Product: product, Slot: slot)))
+                .ToList();
+
+    private string SlotOwnerText(EngineerTaskSlot slot)
+    {
+        var order = _detail?.Order;
+        return slot.ImageKind == JobOrderEngineerTaskService.Model3D
+            ? "مهندس التصميم" + (string.IsNullOrWhiteSpace(order?.DesignName) ? " — غير مسند" : $" — {order.DesignName}")
+            : "مهندس التنفيذ" + (string.IsNullOrWhiteSpace(order?.ExecutionName) ? " — غير مسند" : $" — {order.ExecutionName}");
+    }
+
+    private void OpenMissingProduct(int detailId)
+    {
+        _selectedDetailId = detailId;
+        _missingProductsOnly = false;
+        _productSearch = "";
+        _tab = 0;
+    }
+
     private bool AnyReviewAction =>
         _review.CanInquire || _review.CanNote || _review.CanComment || _review.CanFinish
         || _review.CanCloseFactory || _review.CanCloseProduction || _review.CanClientApprove;
@@ -976,6 +1011,10 @@
             </div>
             <span class="et-badge @(SlotMissing(slot) ? "bad" : "ok")">@SlotStatusText(slot)</span>
         </div>
+        @if (slot.Required)
+        {
+            <p class="et-slot-owner">المسؤول عن هذه الصورة: @SlotOwnerText(slot)</p>
+        }
 
         @if (HasImage(slot) && slot.ImageId is int imageId && imageId > 0)
         {
@@ -1575,6 +1614,10 @@
     .et-statusline.ok { border-color: var(--mud-palette-success); }
     .et-statusline.warn { border-color: var(--mud-palette-warning); }
     .et-statusline .et-btn { margin-inline-start: auto; }
+    .et-missing-list { display: flex; flex-direction: column; gap: .45rem; margin-top: .65rem; }
+    .et-missing-row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-md, 12px); padding: .55rem .75rem; background: var(--mud-palette-background); line-height: 1.7; }
+    .et-missing-row .et-btn { margin-inline-start: auto; }
+    .et-slot-owner { margin: 0; color: var(--mud-palette-text-secondary); font-size: .84rem; font-weight: 700; line-height: 1.7; }
     .et-layout { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 1rem; align-items: start; }
     .et-side { display: flex; flex-direction: column; gap: .7rem; background: var(--mud-palette-surface); border: 1px solid var(--mud-palette-divider); border-radius: var(--radius-lg, 16px); padding: 1rem; position: sticky; top: .75rem; }
     .et-side-list { display: flex; flex-direction: column; gap: .45rem; max-height: 62vh; overflow-y: auto; }
