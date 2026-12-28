@@ -27,7 +27,7 @@
                 <div class="mo-wide"><span>العيب</span><strong>@Item.IssueDescription</strong></div>
             </section>
 
-            @if (_canSetBearer && !Item.IsTerminal)
+            @if ((_canSetBearer || _canSetCauser) && !Item.IsTerminal)
             {
                 <section class="mo-card">
                     <h4><MudIcon Icon="@Icons.Material.Outlined.AccountBalanceWallet" /> متحمّل التكلفة</h4>
@@ -36,7 +36,7 @@
                             <span class="mo-label">التكلفة على</span>
                             <div class="mo-box">
                                 <MudIcon Icon="@Icons.Material.Outlined.Payments" Class="mo-ficon" />
-                                <MudSelect T="string" @bind-Value="_bearer" Placeholder="اختر المتحمّل"
+                                <MudSelect T="string" @bind-Value="_bearer" Disabled="@(!_canSetBearer)" Placeholder="اختر المتحمّل"
                                            Variant="Variant.Text" Margin="Margin.Dense" Class="mo-bare"
                                            AnchorOrigin="Origin.BottomCenter">
                                     <MudSelectItem T="string" Value="@MaintenanceVocab.BearerCompany">على الشركة — مستند داخلي</MudSelectItem>
@@ -60,7 +60,7 @@
                         </div>
                     </div>
                     <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="SaveBearerAsync">
-                        <MudIcon Icon="@Icons.Material.Outlined.Save" /> حفظ المتحمّل
+                        <MudIcon Icon="@Icons.Material.Outlined.Save" /> حفظ
                     </button>
                 </section>
             }
@@ -303,7 +303,7 @@
     private bool _busy;
     private bool _changed;
     private string _userName = "";
-    private bool _canSetBearer, _canSeeCost, _canSeeAmounts, _canQuote, _canRecordQuote,
+    private bool _canSetBearer, _canSetCauser, _canSeeCost, _canSeeAmounts, _canQuote, _canRecordQuote,
                  _canDecidePenalty, _canTransition, _canOverridePayment;
     private List<(int EmployeeId, string FullName)> _employees = new();
 
@@ -323,6 +323,7 @@
         var user = state.User;
         _userName = user.Identity?.Name ?? "";
         _canSetBearer = DeliveryPermissions.CanSetMaintenanceBearer(user);
+        _canSetCauser = DeliveryPermissions.CanSetMaintenanceCauser(user);
         _canSeeCost = DeliveryPermissions.CanSeeRepairCost(user);
         _canSeeAmounts = DeliveryPermissions.CanSeeSalesAmounts(user);
         _canQuote = DeliveryPermissions.CanQuoteMaintenance(user);
@@ -334,7 +335,7 @@
         _responsibleId = Item.ResponsibleEmployeeId;
         _quoteAmount = Item.QuoteAmount ?? Item.CostLinesTotal;
         _penaltyAmount = Item.CostLinesTotal;
-        if (_canSetBearer)
+        if (_canSetBearer || _canSetCauser)
             _employees = await MaintenanceService.GetEmployeeOptionsAsync();
     }
 
@@ -365,8 +366,9 @@
         finally { _busy = false; }
     }
 
-    private Task SaveBearerAsync() => RunAsync(() =>
-        MaintenanceService.SetCostBearerAsync(Item.MaintenanceId, _bearer ?? "", _responsibleId, _userName));
+    private Task SaveBearerAsync() => RunAsync(() => _canSetBearer
+        ? MaintenanceService.SetCostBearerAsync(Item.MaintenanceId, _bearer ?? "", _responsibleId, _userName)
+        : MaintenanceService.SetResponsibleEmployeeAsync(Item.MaintenanceId, _responsibleId, _userName));
 
     private Task AddLineAsync() => RunAsync(async () =>
     {

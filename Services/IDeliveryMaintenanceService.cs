@@ -49,6 +49,9 @@ public interface IDeliveryMaintenanceService
         int transactionId, int? transactionDetailId, string? issue, DateTime? dueDate, string userName);
     Task<(bool Success, string Message)> SetCostBearerAsync(
         int maintenanceId, string bearer, int? responsibleEmployeeId, string userName);
+    /// <summary>تحديد المتسبب للجزاء: مدير الإنتاج وعمليات الموارد البشرية، والمدير</summary>
+    Task<(bool Success, string Message)> SetResponsibleEmployeeAsync(
+        int maintenanceId, int? responsibleEmployeeId, string userName);
     Task<(bool Success, string Message)> AddCostLineAsync(
         int maintenanceId, string lineType, string? description, decimal amount, string userName);
     Task<(bool Success, string Message)> DeleteCostLineAsync(int costLineId, string userName);

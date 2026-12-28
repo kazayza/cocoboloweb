@@ -2131,7 +2131,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 var mod = plans.Sum(p => p.Source.ReturnedModificationQty);
                 await NotifyDeliveryReturnsAsync(dto.TransactionId,
                     $"↩️ مرتجع صيانة من تسليمة — عيب تصنيع {mfg:0.###} · تلف مناولة {hnd:0.###} · تعديل عميل {mod:0.###}",
-                    userName, transaction.EmpId);
+                    userName, transaction.EmpId,
+                    createdRecords.Select(r => r.MaintenanceId).ToList());
             }
             if (createdCharges.Count > 0)
             {
@@ -2157,11 +2158,12 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     }
 
     /// <summary>
-    /// إشعار مرتجعات تسليمة (11.6): بائع الفاتورة (مستخدم موظفها) + أدوار
-    /// ProductionManager/FactoryManager — بلا مبالغ، بتفصيلة التصنيف والكميات.
+    /// إشعار مرتجعات تسليمة (11.6): بائع الفاتورة، والتكلفة لمدير الحسابات
+    /// والمصنع، والمتسبب لمدير الإنتاج وعمليات الموارد البشرية — بلا مبالغ.
     /// </summary>
     private async Task NotifyDeliveryReturnsAsync(
-        int transactionId, string breakdown, string actorUserName, int? salesEmployeeId)
+        int transactionId, string breakdown, string actorUserName, int? salesEmployeeId,
+        IReadOnlyCollection<int> maintenanceIds)
     {
         try
         {
@@ -2177,15 +2179,30 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 .FirstOrDefaultAsync() ?? "غير محدد";
 
             var reference = info?.ReferenceNumber ?? $"#{transactionId}";
-            var factoryMessage = $"الفاتورة {reference} — العميل {partyName}: {breakdown}. راجع شاشة صيانة التسليمات.";
+            var orders = maintenanceIds.Count == 0
+                ? "أمر صيانة"
+                : maintenanceIds.Count == 1
+                    ? $"أمر صيانة #{maintenanceIds.First()}"
+                    : $"{maintenanceIds.Count} أوامر صيانة ({string.Join("، ", maintenanceIds.Select(id => "#" + id))})";
+            var subject = $"{orders} للعميل {partyName} على الفاتورة {reference}: {breakdown}.";
             var sellerMessage = $"الفاتورة {reference} — العميل {partyName}: {breakdown}. راجع متابعة التسليم.";
+            var firstMaintenanceId = maintenanceIds.FirstOrDefault();
 
-            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.ProductionManager,
-                actorUserName, "delivery-maintenance", "Transactions", transactionId);
-            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.FactoryManager,
-                actorUserName, "delivery-maintenance", "Transactions", transactionId);
-            await _notify.NotifyRoleAsync("مرتجع صيانة من تسليمة", factoryMessage, SystemRoles.HrOperation,
-                actorUserName, "delivery-maintenance", "Transactions", transactionId);
+            var notices = new[]
+            {
+                ("تحديد تكلفة أمر صيانة",
+                    $"{subject} حدّد بنود تكلفة الصيانة ومتحمّلها من شاشة متابعة الصيانة.",
+                    new[] { SystemRoles.AccountManager, "factory", SystemRoles.FactoryManager }),
+                ("تحديد متسبب أمر صيانة للجزاء",
+                    $"{subject} حدّد المتسبب حتى يُحسم جزاؤه أو إعفاؤه.",
+                    new[] { SystemRoles.ProductionManager, SystemRoles.HrOperation }),
+                ("مرتجع صيانة من تسليمة", subject, new[] { SystemRoles.DeliveryOfficer })
+            };
+            foreach (var (title, message, roles) in notices)
+            foreach (var role in roles.Distinct(StringComparer.OrdinalIgnoreCase))
+                await _notify.NotifyRoleAsync(title, message, role, actorUserName,
+                    "delivery-maintenance", "DeliveryMaintenanceItems",
+                    firstMaintenanceId > 0 ? firstMaintenanceId : null);
 
             if (salesEmployeeId.HasValue)
             {

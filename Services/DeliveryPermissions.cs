@@ -19,6 +19,8 @@ public static class DeliveryPermissions
     private const string RoleProductionManager = "ProductionManager";
     private const string RoleFactoryManager    = "FactoryManager";
     private const string RoleHrManager         = "HrManager";
+    private const string RoleHrOperation       = "HrOperation";
+    private const string RoleFactory           = "factory";
     private const string RoleAccountant        = "Account";
 
     // ─── الصلاحيات (Claims) ─────────────────────────────────
@@ -121,6 +123,8 @@ public static class DeliveryPermissions
          || user.IsInRole(RoleFactoryManager)
          || user.IsInRole(RoleDeliveryOfficer)
          || user.IsInRole(RoleHrManager)
+         || user.IsInRole(RoleHrOperation)
+         || user.IsInRole(RoleFactory)
          || user.IsInRole(RoleSales)
          || user.HasClaim("Permission", PermMaintenanceView));
 
@@ -153,7 +157,8 @@ public static class DeliveryPermissions
         user.IsInRole(RoleAdmin)
         || user.IsInRole(RoleAccountManager)
         || user.IsInRole(RoleProductionManager)
-        || user.IsInRole(RoleFactoryManager);
+        || user.IsInRole(RoleFactoryManager)
+        || user.IsInRole(RoleFactory);
 
 
     // ════════════════════════════════════════════════════════
@@ -177,6 +182,12 @@ public static class DeliveryPermissions
         || user.IsInRole(RoleAccountManager)
         || user.IsInRole(RoleProductionManager)
         || user.IsInRole(RoleFactoryManager);
+
+    /// <summary>تحديد المتسبب للجزاء: مدير الإنتاج وعمليات الموارد البشرية، والمدير.</summary>
+    public static bool CanSetMaintenanceCauser(ClaimsPrincipal user) =>
+        user.IsInRole(RoleAdmin)
+        || user.IsInRole(RoleProductionManager)
+        || user.IsInRole(RoleHrOperation);
 
     /// <summary>بنود التكلفة: أصحاب رؤية التكلفة الداخلية فقط.</summary>
     public static bool CanEditMaintenanceCost(ClaimsPrincipal user) => CanSeeRepairCost(user);

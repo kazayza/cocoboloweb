@@ -533,7 +533,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
     private async Task NotifyMaintenanceAsync(string title, string message, string actorUserName,
         int transactionId, params string[] roles)
     {
-        foreach (var role in roles.Distinct())
+        foreach (var role in roles.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
@@ -543,6 +543,51 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Maintenance notification failed for role {Role}", role);
+            }
+        }
+    }
+
+    // إنشاء أمر الصيانة: مهمتان منفصلتان بلا تكرار — التكلفة لمدير الحسابات
+    // والمصنع، والمتسبب للجزاء لمدير الإنتاج وعمليات الموارد البشرية.
+    // مسؤول التسليمات وحده يتلقى الإشعار التشغيلي العام كما كان.
+    private async Task NotifyMaintenanceCreatedAsync(
+        db24804Context db, DeliveryMaintenanceItem rec, Transaction invoice, string actorUserName)
+    {
+        var partyId = rec.PartyId ?? invoice.PartyId;
+        var clientName = await db.Parties.AsNoTracking()
+            .Where(p => p.PartyId == partyId)
+            .Select(p => p.PartyName)
+            .FirstOrDefaultAsync() ?? "غير محدد";
+        var reference = invoice.ReferenceNumber ?? $"#{invoice.TransactionId}";
+        var due = rec.DueDate.HasValue ? $" — موعد الحل {rec.DueDate:yyyy/MM/dd}" : "";
+        var subject = $"أمر صيانة #{rec.MaintenanceId} للعميل {clientName} على الفاتورة {reference}{due}.";
+
+        var notices = new[]
+        {
+            ("تحديد تكلفة أمر صيانة",
+                $"{subject} حدّد بنود تكلفة الصيانة ومتحمّلها من شاشة متابعة الصيانة.",
+                new[] { SystemRoles.AccountManager, "factory", SystemRoles.FactoryManager }),
+            ("تحديد متسبب أمر صيانة للجزاء",
+                $"{subject} حدّد المتسبب حتى يُحسم جزاؤه أو إعفاؤه.",
+                new[] { SystemRoles.ProductionManager, SystemRoles.HrOperation }),
+            ("أمر صيانة جديد",
+                subject,
+                new[] { SystemRoles.DeliveryOfficer })
+        };
+
+        foreach (var (title, message, roles) in notices)
+        foreach (var role in roles.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                await _notify.NotifyRoleAsync(title, message, role, actorUserName,
+                    "delivery-maintenance", TableName, rec.MaintenanceId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex,
+                    "Maintenance-created notification failed for role {Role}, order {Id}",
+                    role, rec.MaintenanceId);
             }
         }
     }
@@ -590,10 +635,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await db.SaveChangesAsync();
         await AuditTransitionAsync(rec, "MaintenanceOrderCreated", "", userName,
             new { Source = rec.Source, ComplaintId = complaintId, rec.DueDate });
-        await NotifyMaintenanceAsync("أمر صيانة جديد من شكوى",
-            $"أُنشئ أمر صيانة #{rec.MaintenanceId} من الشكوى #{complaintId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"}.",
-            userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
+        await NotifyMaintenanceCreatedAsync(db, rec, invoice, userName);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId} من الشكوى.", rec.MaintenanceId);
     }
 
@@ -634,10 +676,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await db.SaveChangesAsync();
         await AuditTransitionAsync(rec, "MaintenanceOrderCreated", "", userName,
             new { Source = rec.Source });
-        await NotifyMaintenanceAsync("أمر صيانة جديد",
-            $"أُنشئ أمر صيانة #{rec.MaintenanceId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"}.",
-            userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
+        await NotifyMaintenanceCreatedAsync(db, rec, invoice, userName);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId}.", rec.MaintenanceId);
     }
 
@@ -758,10 +797,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         await db.SaveChangesAsync();
         await AuditTransitionAsync(rec, "MaintenanceOrderCreated", "", userName,
             new { Source = rec.Source, rec.TransactionDetailId, rec.DueDate });
-        await NotifyMaintenanceAsync("أمر صيانة جديد",
-            $"أُنشئ أمر صيانة #{rec.MaintenanceId} على الفاتورة {invoice.ReferenceNumber ?? $"#{invoice.TransactionId}"} — موعد الحل {rec.DueDate:yyyy/MM/dd}.",
-            userName, invoice.TransactionId,
-            SystemRoles.ProductionManager, SystemRoles.FactoryManager, SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
+        await NotifyMaintenanceCreatedAsync(db, rec, invoice, userName);
         return (true, $"أُنشئ أمر الصيانة #{rec.MaintenanceId} — موعد الحل {rec.DueDate:yyyy/MM/dd}.", rec.MaintenanceId);
     }
 
@@ -790,6 +826,31 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         return (true, bearer == MaintenanceVocab.BearerCompany
             ? "التكلفة على الشركة — مستند داخلي يُحمَّل على فاتورة البيع في قائمة الدخل."
             : "التكلفة على العميل.");
+    }
+
+    public async Task<(bool Success, string Message)> SetResponsibleEmployeeAsync(
+        int maintenanceId, int? responsibleEmployeeId, string userName)
+    {
+        if (User == null || !DeliveryPermissions.CanSetMaintenanceCauser(User))
+            return (false, "تحديد المتسبب متاح لمدير الإنتاج وعمليات الموارد البشرية والمدير.");
+
+        using var db = await _factory.CreateDbContextAsync();
+        var (rec, error) = await LoadForTransitionAsync(db, maintenanceId);
+        if (rec == null) return (false, error!);
+        if (rec.PenaltyId.HasValue || rec.PenaltyDecision != null)
+            return (false, "لا يتغير المتسبب بعد حسم الجزاء أو الإعفاء.");
+        if (responsibleEmployeeId.HasValue
+            && !await db.Employees.AsNoTracking().AnyAsync(e => e.EmployeeId == responsibleEmployeeId.Value))
+            return (false, "الموظف المختار غير موجود.");
+
+        rec.ResponsibleEmployeeId = responsibleEmployeeId;
+        rec.StatusBy = userName;
+        await db.SaveChangesAsync();
+        await AuditTransitionAsync(rec, "MaintenanceCauserSet", rec.Status, userName,
+            new { ResponsibleEmployeeId = rec.ResponsibleEmployeeId });
+        return (true, responsibleEmployeeId.HasValue
+            ? "حُدد المتسبب عن أمر الصيانة."
+            : "أُلغي تحديد المتسبب عن أمر الصيانة.");
     }
 
     private async Task RecomputeRepairCostAsync(db24804Context db, DeliveryMaintenanceItem rec)
