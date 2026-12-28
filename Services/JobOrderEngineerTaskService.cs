@@ -63,6 +63,9 @@ public class JobOrderEngineerTaskService
     public const string SourceException = "Exception";
 
     private const long MaxUploadBytes = 20L * 1024 * 1024;
+    private static readonly SemaphoreSlim ImageConstraintLock = new(1, 1);
+    private static bool _imageConstraintsVerified;
+    private static DateTime _imageConstraintRetryAfterUtc;
 
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IWebHostEnvironment _env;
@@ -156,7 +159,7 @@ public class JobOrderEngineerTaskService
         result.CanEditDesignImages = !ctx.Closed && access.CanEditDesignKinds;
         result.CanApproveImages = !ctx.Closed && actor.IsManager;
         result.CanApproveException = !ctx.Closed && actor.IsManager;
-        result.KindsReady = await KindsMigratedAsync(db);
+        result.KindsReady = await EnsureImageConstraintsAsync(db);
         result.ExecutionOrderId = ctx.ExecutionOrderId;
         result.PlanId = ctx.PlanId;
         result.Events = await LoadEventsAsync(db, invoiceId, ctx);
@@ -378,7 +381,7 @@ public class JobOrderEngineerTaskService
             return ("الدخول للمستخدمين الداخليين فقط.", null, null, null);
         if (!await ImagesTableReadyAsync(db))
             return ("مركز مراجعة أوامر التشغيل غير متاح حاليًا. تواصل مع مدير النظام.", null, null, null);
-        if (!await KindsMigratedAsync(db))
+        if (!await EnsureImageConstraintsAsync(db))
             return ("صور المعرض غير متاحة حاليًا. تواصل مع مدير النظام.", null, null, null);
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
@@ -1404,17 +1407,114 @@ WHERE TransactionId = @invoice AND Status = @from",
             }).ToList());
     }
 
-    /// <summary>هل شُغّل سكربت الأنواع الجديد؟ بدونه لا تُكتب Gallery/Final؛ أما Model3D فمقبولة أصلًا.</summary>
-    private static async Task<bool> KindsMigratedAsync(db24804Context db)
+    /// <summary>
+    /// يتحقق من قيدي أنواع الصور وموضعها قبل أي كتابة. القيد الحي القديم
+    /// كان يسمح بصور المنتج Main/Gallery فقط ويرفض Model3D رغم أنها صورة
+    /// المنتج المطلوبة، فكان اعتماد صورة الكتالوج يفشل. الإصلاح توسيع فقط:
+    /// لا يغيّر أي صف قائم، ويُضاف WITH NOCHECK حتى لا تمنع صفوف قديمة
+    /// بأنواع وسيطة إنشاء القيد، بينما تُفرض القاعدة على كل كتابة جديدة.
+    /// </summary>
+    private static async Task<bool> EnsureImageConstraintsAsync(db24804Context db)
     {
+        if (_imageConstraintsVerified)
+            return true;
+        if (DateTime.UtcNow < _imageConstraintRetryAfterUtc)
+            return false;
         if (!await ImagesTableReadyAsync(db))
             return false;
-        var definition = await ScalarAsync<string>(db, @"
-SELECT definition FROM sys.check_constraints
-WHERE name = N'CK_JobOrderImages_Kind'
-  AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')");
-        return definition != null && definition.Contains("Gallery", StringComparison.OrdinalIgnoreCase)
-            && definition.Contains("Final", StringComparison.OrdinalIgnoreCase);
+
+        await ImageConstraintLock.WaitAsync();
+        try
+        {
+            if (_imageConstraintsVerified)
+                return true;
+
+            var definitions = await ReadImageConstraintDefinitionsAsync(db);
+            var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
+                Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+            var wholeOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"),
+                Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+            if (kindOk && wholeOk)
+            {
+                _imageConstraintsVerified = true;
+                return true;
+            }
+
+            try
+            {
+                await ExecAsync(db, @"
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
+" + (kindOk ? "" : @"
+IF EXISTS (SELECT 1 FROM sys.check_constraints
+           WHERE name = N'CK_JobOrderImages_Kind'
+             AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
+    ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT CK_JobOrderImages_Kind;
+ALTER TABLE dbo.JobOrderImages WITH NOCHECK
+    ADD CONSTRAINT CK_JobOrderImages_Kind
+    CHECK (ImageKind IN (N'Main', N'Gallery', N'Reference', N'Model3D',
+                         N'Drawing', N'Manufacturing', N'Final',
+                         N'Component', N'Detail', N'DetailComponent', N'Extra'));
+") + (wholeOk ? "" : @"
+IF EXISTS (SELECT 1 FROM sys.check_constraints
+           WHERE name = N'CK_JobOrderImages_WholeKinds'
+             AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
+    ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT CK_JobOrderImages_WholeKinds;
+ALTER TABLE dbo.JobOrderImages WITH NOCHECK
+    ADD CONSTRAINT CK_JobOrderImages_WholeKinds
+    CHECK ((ComponentId IS NULL AND ImageKind IN
+                (N'Main', N'Gallery', N'Reference', N'Model3D',
+                 N'Drawing', N'Manufacturing', N'Final'))
+           OR (ComponentId IS NOT NULL AND ImageKind IN
+                (N'Drawing', N'Manufacturing', N'Final')));
+") + @"
+COMMIT TRANSACTION;");
+            }
+            catch
+            {
+                // نسخة أخرى من التطبيق قد تكون أصلحت القيد في اللحظة نفسها؛
+                // إعادة القراءة تحسم، ولا تصل رسالة قاعدة البيانات للمستخدم.
+                definitions = await ReadImageConstraintDefinitionsAsync(db);
+                kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
+                    Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+                wholeOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"),
+                    Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+                if (!kindOk || !wholeOk)
+                {
+                    _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
+                    return false;
+                }
+            }
+
+            _imageConstraintsVerified = true;
+            return true;
+        }
+        finally
+        {
+            ImageConstraintLock.Release();
+        }
+    }
+
+    private static bool ContainsAll(string? definition, params string[] values)
+        => definition != null && values.All(v =>
+            definition.Contains(v, StringComparison.OrdinalIgnoreCase));
+
+    private static async Task<Dictionary<string, string>> ReadImageConstraintDefinitionsAsync(
+        db24804Context db)
+    {
+        return await WithConnectionAsync(db, async conn =>
+        {
+            var definitions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = @"
+SELECT name, definition FROM sys.check_constraints
+WHERE parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')
+  AND name IN (N'CK_JobOrderImages_Kind', N'CK_JobOrderImages_WholeKinds')";
+            await using var reader = await cmd.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                definitions[reader.GetString(0)] = reader.GetString(1);
+            return definitions;
+        });
     }
 
     /// <summary>آخر أحداث صور هذه الفاتورة لتبويب السجل، الأحدث أولًا.</summary>
@@ -1496,8 +1596,8 @@ ORDER BY EventId DESC";
             return new Gate { Error = "الدخول للمستخدمين الداخليين فقط." };
         if (!await ImagesTableReadyAsync(db))
             return new Gate { Error = "صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام." };
-        if (kind == Final && !await KindsMigratedAsync(db))
-            return new Gate { Error = "الصورة النهائية غير متاحة حاليًا. تواصل مع مدير النظام." };
+        if (!await EnsureImageConstraintsAsync(db))
+            return new Gate { Error = "صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام." };
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
             return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };

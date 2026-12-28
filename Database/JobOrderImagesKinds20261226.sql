@@ -21,7 +21,8 @@ BEGIN
     IF EXISTS (SELECT 1 FROM sys.check_constraints
                WHERE name = N'CK_JobOrderImages_Kind'
                  AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')
-                 AND definition NOT LIKE N'%Main%')
+                 AND (definition NOT LIKE N'%Main%' OR definition NOT LIKE N'%Model3D%'
+                      OR definition NOT LIKE N'%Gallery%' OR definition NOT LIKE N'%Final%'))
         ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT CK_JobOrderImages_Kind;
 
     IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
@@ -37,16 +38,21 @@ BEGIN
     IF EXISTS (SELECT 1 FROM sys.check_constraints
                WHERE name = N'CK_JobOrderImages_WholeKinds'
                  AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')
-                 AND definition NOT LIKE N'%Main%')
+                 AND (definition NOT LIKE N'%Main%' OR definition NOT LIKE N'%Model3D%'
+                      OR definition NOT LIKE N'%Reference%' OR definition NOT LIKE N'%Drawing%'
+                      OR definition NOT LIKE N'%Manufacturing%' OR definition NOT LIKE N'%Final%'))
         ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT CK_JobOrderImages_WholeKinds;
 
     IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
                    WHERE name = N'CK_JobOrderImages_WholeKinds'
                      AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
-        ALTER TABLE dbo.JobOrderImages
+        ALTER TABLE dbo.JobOrderImages WITH NOCHECK
             ADD CONSTRAINT CK_JobOrderImages_WholeKinds
-            CHECK (ImageKind NOT IN (N'Main', N'Gallery', N'Model3D', N'Reference')
-                   OR ComponentId IS NULL);
+            CHECK ((ComponentId IS NULL AND ImageKind IN
+                        (N'Main', N'Gallery', N'Reference', N'Model3D',
+                         N'Drawing', N'Manufacturing', N'Final'))
+                   OR (ComponentId IS NOT NULL AND ImageKind IN
+                        (N'Drawing', N'Manufacturing', N'Final')));
 
     -- نسخة حيّة واحدة لكل خانة، عدا صور المعرض فهي متعددة بطبيعتها.
     IF EXISTS (SELECT 1 FROM sys.indexes
