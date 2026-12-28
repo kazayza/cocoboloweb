@@ -1088,8 +1088,16 @@
     private async Task<(byte[]? Bytes, string Mime, string FileName)> ReadImageFileAsync(InputFileChangeEventArgs e)
     {
         var file = e.File;
-        var mime = (file.ContentType ?? "").ToLowerInvariant();
         var extension = System.IO.Path.GetExtension(file.Name ?? "").ToLowerInvariant();
+        var mime = (file.ContentType ?? "").ToLowerInvariant();
+        if (mime is not ("image/jpeg" or "image/png" or "image/webp"))
+            mime = extension switch
+            {
+                ".jpg" or ".jpeg" => "image/jpeg",
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                _ => mime
+            };
         var allowed = mime is "image/jpeg" or "image/png" or "image/webp"
             || extension is ".jpg" or ".jpeg" or ".png" or ".webp";
         if (!allowed)
@@ -1116,13 +1124,21 @@
         // Smaller dimensions are accepted as-is; there is no minimum size.
         foreach (var edge in new[] { 2560, 1920, 1600, 1280, 1024, 800 })
         {
-            var resized = await file.RequestImageFileAsync("image/jpeg", edge, edge);
-            if (resized.Size > MaxImageBytes) continue;
-            using var stream = resized.OpenReadStream(MaxImageBytes);
-            using var memory = new System.IO.MemoryStream();
-            await stream.CopyToAsync(memory);
-            var name = System.IO.Path.ChangeExtension(file.Name ?? "image.jpg", ".jpg");
-            return (memory.ToArray(), "image/jpeg", name);
+            try
+            {
+                var resized = await file.RequestImageFileAsync("image/jpeg", edge, edge);
+                if (resized.Size > MaxImageBytes) continue;
+                using var stream = resized.OpenReadStream(MaxImageBytes);
+                using var memory = new System.IO.MemoryStream();
+                await stream.CopyToAsync(memory);
+                if (memory.Length == 0 || memory.Length > MaxImageBytes) continue;
+                var name = System.IO.Path.ChangeExtension(file.Name ?? "image.jpg", ".jpg");
+                return (memory.ToArray(), "image/jpeg", name);
+            }
+            catch
+            {
+                // جرّب مقاسًا أصغر بدل إفشال الرفع كله.
+            }
         }
         Snackbar.Add("تعذر تجهيز الصورة. جرّب صورة أخرى.", Severity.Warning);
         return (null, mime, file.Name ?? "image.jpg");

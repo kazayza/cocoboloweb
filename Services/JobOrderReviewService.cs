@@ -582,7 +582,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
     }
 
     /// <summary>هل هذا الحساب صاحب مقعد تنفيذ مسند على أي عميل؟ للقائمة.</summary>
-    public async Task<bool> HasExecutionSeatAsync(string? username)
+    public async Task<bool> HasEngineerSeatAsync(string? username)
     {
         if (string.IsNullOrWhiteSpace(username)) return false;
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -594,7 +594,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         if (employeeId is not int id) return false;
         var count = await ScalarAsync<int>(
             db,
-            "SELECT COUNT(1) FROM dbo.JobOrderEngineers WHERE ExecutionEmployeeId = @employee",
+            "SELECT COUNT(1) FROM dbo.JobOrderEngineers WHERE ExecutionEmployeeId = @employee OR DesignEmployeeId = @employee",
             ("@employee", id));
         return count > 0;
     }

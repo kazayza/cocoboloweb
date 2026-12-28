@@ -97,7 +97,11 @@ public class JobOrderEngineerTaskService
             result.Message = "مركز مراجعة أوامر التشغيل وصور الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.";
             return result;
         }
-        if (!actor.IsManager && !actor.HasView && !actor.IsExecutionRole && !actor.IsDesignRole)
+        var hasSeat = actor.EmployeeId is int seatEmployeeId
+            && await TableExistsAsync(db, "JobOrderEngineers")
+            && ((await SeatPartyIdsAsync(db, "DesignEmployeeId", seatEmployeeId)).Count > 0
+                || (await SeatPartyIdsAsync(db, "ExecutionEmployeeId", seatEmployeeId)).Count > 0);
+        if (!actor.IsManager && !actor.HasView && !actor.IsExecutionRole && !actor.IsDesignRole && !hasSeat)
         {
             result.Message = "هذه الشاشة لمهندس التنفيذ ومهندس التصميم ومدير المصنع ومدير الإنتاج والأدمن، أو لمن له صلاحية عرضها.";
             return result;
