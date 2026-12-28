@@ -383,12 +383,21 @@ public class SystemTasksService
 
             if (phase == JobOrderReviewService.PhaseReviewing)
             {
-                Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
-                    "مراجعة أمر التشغيل وإنهاؤها", client,
-                    miss.Execution > 0 ? $"صور مطلوبة ناقصة للتنفيذ: {miss.Execution}" : "الصور المطلوبة مكتملة",
-                    due, route, tx.BranchId, employeeId: seat.Execution,
-                    roleKey: seat.Execution == null ? SystemRoles.ExecutionEngineer : null,
-                    roleInTask: "مهندس التنفيذ");
+                // مهندس الخطة المسند وحده؛ بلا إسناد المهمة لمدير
+                // المصنع للتعيين، لا لكل مهندسي التنفيذ معًا.
+                if (seat.Execution != null)
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "مراجعة أمر التشغيل وإنهاؤها", client,
+                        miss.Execution > 0 ? $"صور مطلوبة ناقصة للتنفيذ: {miss.Execution}" : "الصور المطلوبة مكتملة",
+                        due, route, tx.BranchId, employeeId: seat.Execution,
+                        roleInTask: "مهندس التنفيذ");
+                else
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "تعيين مهندس تنفيذ للعميل", client,
+                        "لا مهندس تنفيذ مسندًا لهذا العميل بعد",
+                        due, route, tx.BranchId,
+                        roleKey: SystemRoles.FactoryManager,
+                        roleInTask: "مدير المصنع", approval: true);
                 if (miss.Design > 0)
                     Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                         "استكمال صورة 3D للمنتجات", client,
@@ -608,13 +617,20 @@ public class SystemTasksService
             {
                 int? seat = info.PartyId is int pid && ctx.Seats.TryGetValue(pid, out var s)
                     ? s.Execution : null;
-                Add(all, ctx, sourceKey, source,
-                    $"اعتماد مرحلة {stage.StageName}", info.Client,
-                    "المرحلة انتهت وبانتظار اعتماد مهندس التنفيذ",
-                    stage.PlannedEnd, info.Route, info.BranchId,
-                    employeeId: seat,
-                    roleKey: seat == null ? SystemRoles.ExecutionEngineer : null,
-                    roleInTask: "مهندس التنفيذ", approval: true);
+                if (seat != null)
+                    Add(all, ctx, sourceKey, source,
+                        $"اعتماد مرحلة {stage.StageName}", info.Client,
+                        "المرحلة انتهت وبانتظار اعتماد مهندس التنفيذ المسند",
+                        stage.PlannedEnd, info.Route, info.BranchId,
+                        employeeId: seat,
+                        roleInTask: "مهندس التنفيذ", approval: true);
+                else
+                    Add(all, ctx, sourceKey, source,
+                        "تعيين مهندس تنفيذ للخطة", info.Client,
+                        $"مرحلة {stage.StageName} انتهت ولا مهندس تنفيذ مسندًا للخطة",
+                        stage.PlannedEnd, info.Route, info.BranchId,
+                        roleKey: SystemRoles.FactoryManager,
+                        roleInTask: "مدير المصنع", approval: true);
             }
         }
 
@@ -660,7 +676,7 @@ public class SystemTasksService
                 "تأكيد أمر التنفيذ أو إعادته بالأخطاء",
                 order.DueDate, $"/factory/production-plans/{order.Id}", tx?.BranchId,
                 userId: reviewer?.Id, employeeId: reviewer?.EmployeeId,
-                roleKey: reviewer == null ? SystemRoles.ExecutionEngineer : null,
+                roleKey: reviewer == null ? SystemRoles.FactoryManager : null,
                 roleInTask: "مهندس التنفيذ", approval: true);
         }
     }
@@ -690,7 +706,7 @@ public class SystemTasksService
                     row.Note ?? "عينة مطلوبة للعميل",
                     row.Due, $"/factory/production-plans/{row.OrderId}", tx?.BranchId,
                     employeeId: row.EmployeeId,
-                    roleKey: row.EmployeeId == null ? SystemRoles.ExecutionEngineer : null,
+                    roleKey: row.EmployeeId == null ? SystemRoles.FactoryManager : null,
                     roleInTask: "مهندس التنفيذ");
             }
         });
@@ -710,7 +726,7 @@ public class SystemTasksService
                 $"أُرسلت في {batch.SentAt:yyyy/MM/dd} وتنتظر قرار العميل",
                 batch.DueAt, $"/factory/production-plans/{batch.ExecutionOrderId}", tx?.BranchId,
                 userId: sender?.Id, employeeId: sender?.EmployeeId,
-                roleKey: sender == null ? SystemRoles.ExecutionEngineer : null,
+                roleKey: sender == null ? SystemRoles.FactoryManager : null,
                 roleInTask: "مهندس التنفيذ");
         }
     }

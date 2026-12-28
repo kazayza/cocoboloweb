@@ -3106,13 +3106,20 @@ else
                 var maintPlanIds = maintPlans.Select(x => x.PlanId).ToList();
                 var maintStages = await Db.ProductionStages.AsNoTracking()
                     .Where(x => maintPlanIds.Contains(x.PlanId)).OrderBy(x => x.SortOrder)
-                    .Select(x => new ProductionStage { PlanId = x.PlanId, StageName = x.StageName, Status = x.Status, WorkerName = x.WorkerName, QualityUserName = x.QualityUserName, QualityStatus = x.QualityStatus, PlannedStart = x.PlannedStart, PlannedEnd = x.PlannedEnd, ProductionApprovedAt = x.ProductionApprovedAt, FactoryApprovedAt = x.FactoryApprovedAt, ExecutionApprovedAt = x.ExecutionApprovedAt, SortOrder = x.SortOrder })
+                    .Select(x => new ProductionStage { PlanId = x.PlanId, StageName = x.StageName, Status = x.Status, WorkerUserId = x.WorkerUserId, WorkerName = x.WorkerName, QualityUserId = x.QualityUserId, QualityUserName = x.QualityUserName, QualityStatus = x.QualityStatus, PlannedStart = x.PlannedStart, PlannedEnd = x.PlannedEnd, ProductionApprovedAt = x.ProductionApprovedAt, FactoryApprovedAt = x.FactoryApprovedAt, ExecutionApprovedAt = x.ExecutionApprovedAt, SortOrder = x.SortOrder })
                     .ToListAsync();
                 foreach (var plan in maintPlans)
                 {
                     var order = maintOrders.FirstOrDefault(x => x.MaintenanceId == plan.MaintenanceId);
                     if (order == null) continue;
                     var stages = maintStages.Where(x => x.PlanId == plan.PlanId).ToList();
+                    // نفس نطاق خطط الإنتاج: بلا صلاحية عرض عامة لا تظهر
+                    // الصيانة إلا لمسؤول مرحلتها أو جودتها (اعتماداتها
+                    // ثلاثة بلا مهندس تنفيذ) — كانت تُضاف بلا تصفية فبدت
+                    // وحدها في القائمة حين حُجبت خطط الإنتاج عنه.
+                    if (!_canView
+                        && !stages.Any(x => x.WorkerUserId == _userId || x.QualityUserId == _userId))
+                        continue;
                     var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
                     var done = ProductionStageStatusRules.CompletedCount(stages, isMaintenance: true);
                     var finished = stages.Count > 0 && done == stages.Count;
@@ -3176,10 +3183,10 @@ else
 
     private async Task<bool> IsExecutionSenderAsync(int partyId)
     {
-        if (!_isExecution || partyId <= 0)
+        // نفس حكم الاعتماد: مقعد مسند لصاحبه وحده، ومقعد فارغ لا صاحب له حتى يُسند.
+        if (partyId <= 0)
             return false;
-        var people = await Reviews.ExecutionReviewRecipientsAsync(partyId);
-        return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
+        return await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
     }
 
     private async Task SendPeerReview()

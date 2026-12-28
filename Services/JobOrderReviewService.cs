@@ -534,13 +534,12 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         if (partyId <= 0)
             return new List<string>();
         await using var db = await _dbFactory.CreateDbContextAsync();
+        // مهندس الخطة المسند وحده؛ مقعد فارغ لا يوزع المهمة على
+        // كل مهندسي التنفيذ (ظهرت المهمة لمهندسين معًا).
         var assigned = await AssignedUsernameAsync(db, partyId, "ExecutionEmployeeId");
-        if (!string.IsNullOrWhiteSpace(assigned))
-            return new List<string> { assigned };
-        var branch = await DealBranchAsync(db, partyId);
-        if (!branch.HasValue)
-            return new List<string>();
-        return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, branch);
+        return string.IsNullOrWhiteSpace(assigned)
+            ? new List<string>()
+            : new List<string> { assigned };
     }
 
     public async Task<bool> IsDesignSeatHolderAsync(int partyId, string? username)
@@ -562,7 +561,8 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
     /// الموظف المسند نفسه يعتمد ولو كان دور حسابه مكتوبًا بصيغة أخرى
     /// أو تغيّر بعد الإسناد، وإلا وقفت الخطة بلا بديل. المقارنة برقم
     /// الموظف المرتبط بالحساب، لا بأول اسم مستخدم لذلك الموظف. عند
-    /// فراغ المقعد فقط يبقى الاحتياط القديم: مهندس تنفيذ فرع الصفقة.
+    /// فراغ المقعد: لا اعتماد لأحد حتى يُسند مهندس للخطة؛ المهمة
+    /// عندها لمدير المصنع للتعيين، لا لكل مهندسي التنفيذ.
     /// </summary>
     public async Task<bool> IsExecutionSeatHolderAsync(int partyId, string? username)
     {
@@ -578,15 +578,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
             db,
             "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party",
             ("@party", partyId));
-        if (executionEmployee.HasValue)
-            return executionEmployee.Value == employeeId;
-        var role = (user.Role ?? "").Replace(" ", "").Replace("_", "").Replace("-", "");
-        if (!role.Equals(SystemRoles.ExecutionEngineer, StringComparison.OrdinalIgnoreCase)
-            && !role.Equals("مهندستنفيذ", StringComparison.Ordinal)
-            && !role.Equals("مهندسالتنفيذ", StringComparison.Ordinal))
-            return false;
-        var recipients = await ExecutionReviewRecipientsAsync(partyId);
-        return recipients.Any(name => string.Equals(name, username, StringComparison.OrdinalIgnoreCase));
+        return executionEmployee.HasValue && executionEmployee.Value == employeeId;
     }
 
     /// <summary>هل هذا الحساب صاحب مقعد تنفيذ مسند على أي عميل؟ للقائمة.</summary>
@@ -783,9 +775,9 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         if (partyId <= 0)
             return new List<string>();
         var assigned = await AssignedUsernameAsync(db, partyId, "ExecutionEmployeeId");
-        if (!string.IsNullOrWhiteSpace(assigned))
-            return new List<string> { assigned };
-        return await RoleUsernamesAsync(db, SystemRoles.ExecutionEngineer, await FactoryBranchIdAsync(db));
+        return string.IsNullOrWhiteSpace(assigned)
+            ? new List<string>()
+            : new List<string> { assigned };
     }
 
     private async Task<string?> AssignedUsernameAsync(db24804Context db, int partyId, string column)
