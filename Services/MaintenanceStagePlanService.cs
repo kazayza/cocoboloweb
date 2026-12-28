@@ -26,15 +26,18 @@ public class MaintenanceStagePlanService
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly NotificationService _notify;
     private readonly IHttpContextAccessor _http;
+    private readonly ProductionStageScheduleService _schedule;
 
     public MaintenanceStagePlanService(
         IDbContextFactory<db24804Context> dbFactory,
         NotificationService notify,
-        IHttpContextAccessor http)
+        IHttpContextAccessor http,
+        ProductionStageScheduleService schedule)
     {
         _dbFactory = dbFactory;
         _notify = notify;
         _http = http;
+        _schedule = schedule;
     }
 
     private ClaimsPrincipal? User => _http.HttpContext?.User;
@@ -426,6 +429,7 @@ public class MaintenanceStagePlanService
                 return (false, "اعتماد غير معروف.");
         }
         await db.SaveChangesAsync();
+        await _schedule.NotifyNextStageResponsibleAsync(stageId, username, isMaintenance: true);
         return (true, "سُجّل الاعتماد.");
     }
 

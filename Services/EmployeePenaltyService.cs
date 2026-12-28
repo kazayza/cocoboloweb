@@ -44,7 +44,7 @@ public class EmployeePenaltyService : IEmployeePenaltyService
         { SystemRoles.Admin, SystemRoles.GeneralManager, SystemRoles.AccountManager, SystemRoles.ProductionManager };
 
     private static readonly string[] ViewAllRoles =
-        { SystemRoles.Admin, SystemRoles.GeneralManager, SystemRoles.AccountManager, SystemRoles.ProductionManager, SystemRoles.HrManager };
+        { SystemRoles.Admin, SystemRoles.GeneralManager, SystemRoles.AccountManager, SystemRoles.ProductionManager, SystemRoles.HrManager, SystemRoles.HrOperation };
 
     // ─────────────────────────────────────────────────────────
     // سياق الفاعل — مرآة req.auth في الـ API
@@ -72,7 +72,16 @@ public class EmployeePenaltyService : IEmployeePenaltyService
         ).AnyAsync();
 
         actor.CanCreateByRole = user.Role != null && CreatorRoles.Contains(user.Role);
-        actor.CanViewAll      = user.Role != null && ViewAllRoles.Contains(user.Role);
+        // صلاحية عرض الجزاءات وحدها تكفي لرؤية القائمة كاملة (لا نطاق
+        // الموظف/المرؤوسين فقط)، وإلا فتحت الشاشة فارغة لحاملها.
+        var hasPenaltiesView = await (
+            from up in _db.UserPermissions.AsNoTracking()
+            join p  in _db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
+            where up.UserId == user.UserId && up.CanView && p.FormName == PenaltiesFormName
+            select up.UserPermissionId
+        ).AnyAsync();
+        actor.CanViewAll      = hasPenaltiesView
+                                || (user.Role != null && ViewAllRoles.Contains(user.Role));
 
         if (user.EmployeeId is int myEmp)
         {
@@ -472,7 +481,7 @@ public class EmployeePenaltyService : IEmployeePenaltyService
         };
         _db.EmployeePenalties.Add(penalty);
         await _db.SaveChangesAsync();
-        return PenaltyMutationResult.Ok("تم تسجيل جزاء يوم خصم.");
+        return new PenaltyMutationResult { Success = true, Message = "تم تسجيل جزاء يوم خصم.", PenaltyId = penalty.Id, Status = penalty.Status, FinalMonth = penalty.TargetMonth };
     }
 
     public async Task<PenaltyMutationResult> ApproveAsync(int penaltyId, string userName)

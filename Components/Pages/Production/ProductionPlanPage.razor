@@ -3490,6 +3490,7 @@ else
             stage.QualityAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
+            await Schedule.NotifyNextStageResponsibleAsync(stageId, _userName);
             await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             Snackbar.Add($"تم اعتماد جودة {stage.StageName}.", Severity.Success);
@@ -4072,13 +4073,15 @@ else
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
             await PersistStartModeAsync(stageId);
+            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+            if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
             if (_plan != null)
                 await CascadeDependentsAsync(_plan.PlanId,
                     IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days : 0,
                     IsCarpentry(stage) ? oldStart : null);
             if (IsCarpentry(stage))
             {
-                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, _overlapChoice, _overlapNote, _userName);
                 if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
             }
             _dateStageId = null;
@@ -4690,6 +4693,11 @@ else
             }
             await Db.SaveChangesAsync();
             if (approve) await NotifyStandardOverrunAsync(stage);
+            if (approve)
+            {
+                var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+                if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
+            }
             if (approve && _plan != null)
                 await CascadeDependentsAsync(_plan.PlanId,
                     IsCarpentry(stage) && oldEnd.HasValue && stage.PlannedEnd.HasValue
@@ -4697,7 +4705,7 @@ else
                     IsCarpentry(stage) ? oldStart : null);
             if (approve && IsCarpentry(stage))
             {
-                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, null, null, _userName);
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, null, null, _userName);
                 if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
             }
             var decision = approve ? "وافق الأدمن وتحدّث تاريخ المرحلة." : "رفض الأدمن الطلب. التاريخ القديم ما زال ساريًا.";
@@ -5403,13 +5411,15 @@ else
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
             await PersistStartModeAsync(stageId);
+            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+            if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
             if (_plan != null)
                 await CascadeDependentsAsync(_plan.PlanId,
                     IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd!.Value.Date - oldEnd.Value.Date).Days : 0,
                     IsCarpentry(stage) ? oldStart : null);
             if (IsCarpentry(stage))
             {
-                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, oldEnd, _overlapChoice, _overlapNote, _userName);
+                var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, _overlapChoice, _overlapNote, _userName);
                 if (!string.IsNullOrWhiteSpace(note)) Snackbar.Add(note, Severity.Info);
             }
             var directMessage = $"العميل {_customer}: عدّل {_userName} تاريخ مرحلة {stage.StageName} من {oldStart:yyyy/MM/dd}–{oldEnd:yyyy/MM/dd} إلى {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}. السبب: {_changeReason.Trim()}.";
@@ -5559,6 +5569,7 @@ else
             stage.QualityAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
+            await Schedule.NotifyNextStageResponsibleAsync(stageId, _userName);
             Snackbar.Add("تم الاعتماد بدل الجودة. اعتماد مدير المصنع لسه ضغطة مستقلة.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -5578,6 +5589,7 @@ else
             stage.ExecutionApprovedAt = DateTime.Now;
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
+            await Schedule.NotifyNextStageResponsibleAsync(stageId, _userName);
             Snackbar.Add("تم اعتماد مهندس التنفيذ.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -5611,6 +5623,7 @@ else
             }
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
+            await Schedule.NotifyNextStageResponsibleAsync(stageId, _userName);
             Snackbar.Add(production ? "تم اعتماد مدير الإنتاج." : "تم اعتماد مدير المصنع.", Severity.Success);
             _seen = -1;
             await LoadAsync();

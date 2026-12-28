@@ -530,7 +530,7 @@ public class ProductionStageScheduleService
         var lines = await db.ProductionCarpentryLines.Where(l => l.StageId == stageId).ToListAsync();
         if (lines.All(l => !(l.ProductId == productId && l.TypeCode == typeCode))) lines.Add(line);
         ApplyLineWindow(stage, lines);
-        var shift = await ShiftFollowersAsync(db, stage, oldEnd);
+        var shift = await ShiftFollowersAsync(db, stage, stage.PlannedStart, oldEnd);
         if (components != null)
         {
             if (line.LineId == 0) await db.SaveChangesAsync();
@@ -593,7 +593,7 @@ public class ProductionStageScheduleService
         {
             var lines = await db.ProductionCarpentryLines.Where(l => l.StageId == stage.StageId).ToListAsync();
             ApplyLineWindow(stage, lines);
-            var shift = await ShiftFollowersAsync(db, stage, oldEnd);
+            var shift = await ShiftFollowersAsync(db, stage, stage.PlannedStart, oldEnd);
             await db.SaveChangesAsync();
             return (true, shift ?? "تم حذف الصف.");
         }
@@ -618,9 +618,96 @@ public class ProductionStageScheduleService
             stage.OverlapChosenAt = DateTime.Now;
             stage.OverlapNote = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
         }
-        var shift = await ShiftFollowersAsync(db, stage, oldEnd);
+        var shift = await ShiftFollowersAsync(db, stage, stage.PlannedStart, oldEnd);
         await db.SaveChangesAsync();
         return shift;
+    }
+
+
+    // عند اكتمال اعتمادات مرحلة: إشعار مسؤول المرحلة التالية بالبدء.
+    // التالية = التابعة بالاعتماد أو التالية في الترتيب، ما لم تبدأ بعد.
+    // يُستدعى بعد كل اعتماد، ولا يرسل إلا عند اكتمال الاعتمادات كلها
+    // (أي مرة واحدة عند الاعتماد الأخير، ويتكرر فقط إن رُجعت المرحلة
+    // للشغل ثم اكتملت من جديد).
+    public async Task NotifyNextStageResponsibleAsync(int stageId, string actor, bool isMaintenance = false)
+    {
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            var stage = await db.ProductionStages.AsNoTracking()
+                .FirstOrDefaultAsync(s => s.StageId == stageId);
+            if (stage == null || !ProductionStageStatusRules.IsFullyApproved(stage, isMaintenance)) return;
+            var stages = await db.ProductionStages.AsNoTracking()
+                .Where(s => s.PlanId == stage.PlanId).OrderBy(s => s.SortOrder).ToListAsync();
+            var stageIds = stages.Select(s => s.StageId).ToList();
+            var deps = await db.ProductionStageDependencies.AsNoTracking()
+                .Where(d => stageIds.Contains(d.StageId)).ToListAsync();
+            var nextIds = deps.Where(d => d.DependsOnStageId == stageId).Select(d => d.StageId).ToHashSet();
+            var nextByOrder = stages.FirstOrDefault(s => s.SortOrder > stage.SortOrder
+                && s.Status == "Pending" && !s.ActualStart.HasValue);
+            if (nextByOrder != null) nextIds.Add(nextByOrder.StageId);
+            var nextStages = stages.Where(s => nextIds.Contains(s.StageId)
+                && s.Status == "Pending" && !s.ActualStart.HasValue).ToList();
+            if (nextStages.Count == 0) return;
+
+            var plan = await db.ProductionPlans.AsNoTracking()
+                .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId);
+            var customer = await ClientNameAsync(db, plan);
+            var form = isMaintenance ? "factory/maintenance-plans" : "factory/production-plans";
+            int? relatedId = isMaintenance ? stage.PlanId : plan?.ExecutionOrderId;
+            var table = isMaintenance ? "ProductionPlans" : "ExecutionOrders";
+
+            foreach (var next in nextStages)
+            {
+                var dates = next.PlannedStart.HasValue && next.PlannedEnd.HasValue
+                    ? $" مواعيدها المخططة {next.PlannedStart:yyyy/MM/dd}–{next.PlannedEnd:yyyy/MM/dd}."
+                    : " حدّد مواعيدها قبل البدء.";
+                var message = $"العميل {customer}: انتهت مرحلة {stage.StageName} واكتملت اعتماداتها. "
+                    + $"ابدأ مرحلة {next.StageName} التالية.{dates}";
+                foreach (var userId in new[] { next.WorkerUserId, next.QualityUserId }
+                             .Where(id => id is > 0).Select(id => id!.Value).Distinct())
+                {
+                    var username = await db.Users.AsNoTracking()
+                        .Where(u => u.UserId == userId).Select(u => u.Username).FirstOrDefaultAsync();
+                    if (!string.IsNullOrWhiteSpace(username)
+                        && !string.Equals(username, actor, StringComparison.OrdinalIgnoreCase))
+                        await _notify.AddAsync("بدء المرحلة التالية", message, username, actor,
+                            form, table, relatedId);
+                }
+            }
+        }
+        catch
+        {
+            // الإشعار لا يُفشل الاعتماد نفسه.
+        }
+    }
+
+    private static async Task<string> ClientNameAsync(db24804Context db, ProductionPlan? plan)
+    {
+        if (plan == null || plan.ExecutionOrderId <= 0) return "الصيانة";
+        var name = await (
+            from order in db.ExecutionOrders.AsNoTracking()
+            join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
+            join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
+            where order.ExecutionOrderId == plan.ExecutionOrderId
+            select party.PartyName).FirstOrDefaultAsync();
+        return string.IsNullOrWhiteSpace(name) ? "العميل" : name;
+    }
+
+    // ترحيل المراحل التالية عند تغيير تاريخ مرحلة: طلب واحد للمرحلة
+    // المعدّلة يكفي، ولا طلب لكل مرحلة تالية. التالية في الترتيب أو
+    // التابعة بالاعتماد، ما لم تبدأ، تُزاح بنفس فرق نهاية المرحلة
+    // المعدّلة مع حفظ مدتها والفجوة بينها وبين سابقتها، ويُسجل
+    // الترحيل في سجل تعديلاتها ويُشعر مسؤولها ومسؤول جودتها.
+    public async Task<string?> ShiftSubsequentStagesAsync(
+        int stageId, DateTime? oldStart, DateTime? oldEnd, string username)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
+        if (stage == null) return null;
+        var note = await ShiftFollowersAsync(db, stage, oldStart, oldEnd, username);
+        await db.SaveChangesAsync();
+        return note;
     }
 
     public async Task RunDueAsync(DateTime now)
@@ -713,14 +800,17 @@ public class ProductionStageScheduleService
         stage.DurationDays = (end.Date - start).Days + 1;
     }
 
-    private static async Task<string?> ShiftFollowersAsync(db24804Context db, ProductionStage stage, DateTime? oldEnd)
+    private async Task<string?> ShiftFollowersAsync(
+        db24804Context db, ProductionStage stage, DateTime? oldStart, DateTime? oldEnd,
+        string username = "system")
     {
         if (!stage.PlannedEnd.HasValue || !oldEnd.HasValue) return null;
         var delta = (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days;
         if (delta == 0) return null;
         var stages = await db.ProductionStages.Where(s => s.PlanId == stage.PlanId).ToListAsync();
         var stageIds = stages.Select(s => s.StageId).ToList();
-        var deps = await db.ProductionStageDependencies.Where(d => stageIds.Contains(d.StageId) || stageIds.Contains(d.DependsOnStageId)).ToListAsync();
+        var deps = await db.ProductionStageDependencies
+            .Where(d => stageIds.Contains(d.StageId) || stageIds.Contains(d.DependsOnStageId)).ToListAsync();
         var followers = new HashSet<int>();
         var queue = new Queue<int>();
         queue.Enqueue(stage.StageId);
@@ -730,21 +820,83 @@ public class ProductionStageScheduleService
             foreach (var next in deps.Where(d => d.DependsOnStageId == id).Select(d => d.StageId))
                 if (followers.Add(next)) queue.Enqueue(next);
         }
-        foreach (var follower in stages.Where(s => followers.Contains(s.StageId)))
+        // خطط مستوردة بلا روابط اعتماد ولا أنماط بدء: التالية في الترتيب
+        // تُرحّل أيضًا، وإلا بقيت مرحلة لاحقة (كالدهان) قبل سابقتها
+        // المعدّلة وسُجل عليها تأخير وهي لم يحن دورها.
+        foreach (var later in stages.Where(s => s.SortOrder > stage.SortOrder))
+            followers.Add(later.StageId);
+
+        var plan = await db.ProductionPlans.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId);
+        var customer = await ClientNameAsync(db, plan);
+        var shifted = new List<ProductionStage>();
+        foreach (var follower in stages.Where(s => followers.Contains(s.StageId))
+                     .OrderBy(s => s.SortOrder))
         {
             if (follower.ActualStart.HasValue || follower.Status is "Started" or "Done") continue;
             if (!follower.PlannedStart.HasValue || !follower.PlannedEnd.HasValue) continue;
-            follower.PlannedStart = follower.PlannedStart.Value.Date.AddDays(delta);
-            follower.PlannedEnd = follower.PlannedEnd.Value.Date.AddDays(delta);
+            // مرحلة مجدولة قبل بداية المرحلة المعدّلة أصلًا لا تُمس.
+            if (oldStart.HasValue && follower.PlannedStart.Value.Date < oldStart.Value.Date
+                && !deps.Any(d => d.StageId == follower.StageId)) continue;
+            var fromStart = follower.PlannedStart.Value.Date;
+            var fromEnd = follower.PlannedEnd.Value.Date;
+            follower.PlannedStart = fromStart.AddDays(delta);
+            follower.PlannedEnd = fromEnd.AddDays(delta);
             follower.DurationDays = (follower.PlannedEnd.Value.Date - follower.PlannedStart.Value.Date).Days + 1;
+            follower.DatesSetBy = username;
+            follower.DatesSetAt = DateTime.Now;
+            // تنبيهات الموعد القديم لا تحجب تنبيهات الموعد الجديد؛
+            // أختام الجزاء تبقى حتى لا يُجزى مرتين على المرحلة نفسها.
+            follower.WarningAt = null;
+            follower.DeadlineNoticeAt = null;
+            db.ProductionStageDateRequests.Add(new ProductionStageDateRequest
+            {
+                StageId = follower.StageId,
+                OldStart = fromStart,
+                OldEnd = fromEnd,
+                NewStart = follower.PlannedStart.Value,
+                NewEnd = follower.PlannedEnd.Value,
+                Reason = $"ترحيل تلقائي بسبب تعديل تاريخ مرحلة {stage.StageName}.",
+                RequestedBy = username,
+                RequestedAt = DateTime.Now,
+                Status = "Approved",
+                DecidedBy = username,
+                DecidedAt = DateTime.Now
+            });
+            shifted.Add(follower);
+        }
+        if (shifted.Count > 0)
+        {
+            await db.SaveChangesAsync();
+            foreach (var follower in shifted)
+            {
+                var message = $"العميل {customer}: رُحّلت مرحلة {follower.StageName} تلقائيًا "
+                    + $"بسبب تعديل تاريخ مرحلة {stage.StageName}. مواعيدها الجديدة "
+                    + $"{follower.PlannedStart:yyyy/MM/dd}–{follower.PlannedEnd:yyyy/MM/dd}.";
+                foreach (var userId in new[] { follower.WorkerUserId, follower.QualityUserId }
+                             .Where(id => id is > 0).Select(id => id!.Value).Distinct())
+                {
+                    var recipient = await db.Users.AsNoTracking()
+                        .Where(u => u.UserId == userId).Select(u => u.Username).FirstOrDefaultAsync();
+                    if (!string.IsNullOrWhiteSpace(recipient)
+                        && !string.Equals(recipient, username, StringComparison.OrdinalIgnoreCase))
+                        await _notify.AddAsync("ترحيل تاريخ مرحلة", message, recipient, username,
+                            "factory/production-plans", "ExecutionOrders",
+                            plan is { ExecutionOrderId: > 0 } ? plan.ExecutionOrderId : null);
+                }
+            }
         }
         var orderDue = await db.ExecutionOrders.AsNoTracking()
             .Where(o => db.ProductionPlans.Any(p => p.PlanId == stage.PlanId && p.ExecutionOrderId == o.ExecutionOrderId))
             .Select(o => (DateTime?)o.DueDate)
             .FirstOrDefaultAsync();
-        return orderDue.HasValue && stage.PlannedEnd.Value.Date > orderDue.Value.Date
-            ? $"تم تحديث المراحل التالية في نفس الأمر. النهاية تجاوزت تاريخ التنفيذ {orderDue:yyyy/MM/dd}، والتاريخ نفسه لم يتغير."
-            : "تم تحديث بداية المراحل التالية في نفس الأمر.";
+        var lastEnd = stages.Where(s => s.PlannedEnd.HasValue)
+            .Select(s => s.PlannedEnd!.Value.Date).DefaultIfEmpty(stage.PlannedEnd.Value.Date).Max();
+        if (orderDue.HasValue && lastEnd > orderDue.Value.Date)
+            return $"رُحّلت {shifted.Count} مرحلة تالية تلقائيًا. آخر نهاية {lastEnd:yyyy/MM/dd} تجاوزت تاريخ التنفيذ {orderDue:yyyy/MM/dd}، والتاريخ نفسه لم يتغير.";
+        return shifted.Count > 0
+            ? $"رُحّلت {shifted.Count} مرحلة تالية تلقائيًا بنفس فرق التعديل، دون طلب لكل مرحلة."
+            : null;
     }
 
     private static bool FinishedOnTime(DueStage row) =>
@@ -780,17 +932,17 @@ public class ProductionStageScheduleService
                 ? "مدير الإنتاج" : "مدير المصنع";
             var reason = $"استمر عدم تنفيذ مرحلة {row.Name} في أمر {number} للعميل {row.Customer} 48 ساعة بعد انتهاء مدتها في {row.PlannedEnd:yyyy/MM/dd} "
                 + $"دون إنهاء ودون طلب تعذر مقبول. طُبق جزاء يوم واحد من الراتب على {roleName}.";
+            int? penaltyId = null;
             if (manager.EmployeeId is int employeeId)
-                await _penalties.CreateSystemDaysAsync(employeeId, 1m, reason);
+                penaltyId = (await _penalties.CreateSystemDaysAsync(employeeId, 1m, reason)).PenaltyId;
             else
                 reason += " تعذر خصم اليوم لأن حساب المدير غير مربوط بموظف.";
             await _notify.AddAsync("جزاء تأخر مرحلة — مسؤول", reason, manager.Username!, "system",
-                "factory/production-plans", "ProductionStages", row.StageId);
+                "frm_EmployeePenalties", "EmployeePenalties", penaltyId);
             await _notify.NotifyRoleAsync("جزاء تأخر مرحلة — مسؤول", reason, SystemRoles.HrManager, "system",
-                "factory/production-plans", "ProductionStages", row.StageId);
-            // اسم الدور نصيًا حتى يعمل هذا التعديل قبل باتش HrOperation وبعده
-            await _notify.NotifyRoleAsync("جزاء تأخر مرحلة — مسؤول", reason, "HrOperation", "system",
-                "factory/production-plans", "ProductionStages", row.StageId);
+                "frm_EmployeePenalties", "EmployeePenalties", penaltyId);
+            await _notify.NotifyRoleAsync("جزاء تأخر مرحلة — مسؤول", reason, SystemRoles.HrOperation, "system",
+                "frm_EmployeePenalties", "EmployeePenalties", penaltyId);
         }
     }
 
@@ -859,26 +1011,32 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         var employeeId = row.WorkerUserId is int userId
             ? await db.Users.AsNoTracking().Where(u => u.UserId == userId).Select(u => u.EmployeeId).FirstOrDefaultAsync()
             : null;
+        int? penaltyId = null;
         if (employeeId is int id)
-            await _penalties.CreateSystemDaysAsync(id, days, reason);
+            penaltyId = (await _penalties.CreateSystemDaysAsync(id, days, reason)).PenaltyId;
         else
             reason += " تعذر خصم اليوم لأن مسؤول المرحلة غير مربوط بموظف.";
-        await NotifyAsync(db, row, "جزاء تأخر المرحلة", reason, includeHrOperation: true);
+        await NotifyAsync(db, row, "جزاء تأخر المرحلة", reason, includeHrOperation: true, penaltyId: penaltyId);
     }
 
-    private async Task NotifyAsync(db24804Context db, DueStage row, string title, string message, bool includeHrOperation = false)
+    private async Task NotifyAsync(db24804Context db, DueStage row, string title, string message, bool includeHrOperation = false, int? penaltyId = null)
     {
+        // إشعار الجزاء يفتح شاشة الجزاءات، وغيره (تنبيه/انتهاء مدة) يفتح الخطة.
+        var isPenalty = penaltyId.HasValue || title.Contains("جزاء");
+        var form = isPenalty ? "frm_EmployeePenalties" : "factory/production-plans";
+        var table = isPenalty ? "EmployeePenalties" : "ExecutionOrders";
+        int? relatedId = isPenalty ? penaltyId : row.OrderId;
         if (includeHrOperation)
-            await _notify.NotifyRoleAsync(title, message, SystemRoles.HrOperation, "system", "factory/production-plans", "ProductionStages", row.StageId);
+            await _notify.NotifyRoleAsync(title, message, SystemRoles.HrOperation, "system", form, table, relatedId);
         if (row.WorkerUserId is int userId)
         {
             var username = await db.Users.AsNoTracking().Where(u => u.UserId == userId).Select(u => u.Username).FirstOrDefaultAsync();
             if (!string.IsNullOrWhiteSpace(username))
-                await _notify.AddAsync(title, message, username, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
+                await _notify.AddAsync(title, message, username, "system", form, table, relatedId);
         }
-        await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
-        await _notify.NotifyRoleAsync(title, message, SystemRoles.FactoryManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
-        await _notify.NotifyRoleAsync(title, message, SystemRoles.HrManager, "system", "factory/production-plans", "ExecutionOrders", row.OrderId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, "system", form, table, relatedId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.FactoryManager, "system", form, table, relatedId);
+        await _notify.NotifyRoleAsync(title, message, SystemRoles.HrManager, "system", form, table, relatedId);
     }
 
     public async Task<StageFollowSnapshot> LoadFollowAsync()
@@ -1084,6 +1242,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.QualityAt = DateTime.Now;
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
+        await NotifyNextStageResponsibleAsync(stageId, username);
         await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", null);
         await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", null);
         return (true, "تم اعتماد الجودة. اعتماد مدير المصنع ضغطة مستقلة.");
@@ -1102,6 +1261,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.QualityAt = DateTime.Now;
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
+        await NotifyNextStageResponsibleAsync(stageId, username);
         return (true, "تم الاعتماد بدل الجودة. اعتماد مدير المصنع لسه ضغطة مستقلة.");
     }
 
@@ -1127,6 +1287,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         }
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
+        await NotifyNextStageResponsibleAsync(stageId, username);
         return (true, production ? "تم اعتماد مدير الإنتاج." : "تم اعتماد مدير المصنع.");
     }
 
@@ -1141,6 +1302,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         stage.ExecutionApprovedAt = DateTime.Now;
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
+        await NotifyNextStageResponsibleAsync(stageId, username);
         return (true, "تم اعتماد مهندس التنفيذ.");
     }
 

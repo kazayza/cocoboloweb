@@ -32,19 +32,19 @@ public class FactoryReportsService
         SystemRoles.ProductionManager, SystemRoles.FactoryManager,
         SystemRoles.ProductionOfficer, MaterialGates.FactoryRole,
         SystemRoles.PlanningManager, SystemRoles.Sales, SystemRoles.SalesManager,
-        SystemRoles.DeliveryOfficer);
+        SystemRoles.DeliveryOfficer, SystemRoles.HrOperation);
 
     /// <summary>الصيانة والجزاءات: من يرى الصيانة أصلًا؛ المبالغ تُحجب أدناه.</summary>
     public static bool CanMaintenance(ClaimsPrincipal? u)
-        => u != null && DeliveryPermissions.CanViewMaintenance(u);
+        => u != null && (DeliveryPermissions.CanViewMaintenance(u) || In(u, SystemRoles.HrOperation));
 
     /// <summary>تكلفة الصيانة الداخلية: أصحابها القائمون فقط.</summary>
     public static bool CanMaintenanceCost(ClaimsPrincipal? u)
-        => u != null && DeliveryPermissions.CanSeeRepairCost(u);
+        => u != null && (DeliveryPermissions.CanSeeRepairCost(u) || In(u, SystemRoles.HrOperation));
 
     /// <summary>تفاصيل الجزاء والمتسبب: أصحاب التكلفة + مدير الموارد البشرية.</summary>
     public static bool CanPenaltyDetail(ClaimsPrincipal? u)
-        => CanMaintenanceCost(u) || In(u, SystemRoles.HrManager);
+        => CanMaintenanceCost(u) || In(u, SystemRoles.HrManager, SystemRoles.HrOperation);
 
     /// <summary>ربح الفاتورة: الأدمن ومدير الحسابات فقط (البوابة القائمة).</summary>
     public static bool CanProfitability(ClaimsPrincipal? u)
