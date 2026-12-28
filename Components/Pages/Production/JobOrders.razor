@@ -19,6 +19,7 @@
 @inject NotificationService NotifyService
 @inject IDialogService DialogService
 @inject IConfiguration Config
+@inject JobOrderEngineerService Engineers
 
 <PageTitle>أوامر التشغيل</PageTitle>
 
@@ -524,6 +525,8 @@ else
     private bool _isLoading = true;
     private bool _isExporting;
     private bool _canView;
+    private bool _unrestrictedView;
+    private HashSet<int> _assignedPartyIds = new();
     private bool _canOpenInvoices;
     private bool _canOpenPurchaseJobOrder;
     private bool _canSeeAmounts;
@@ -614,17 +617,27 @@ else
         var auth = await AuthProvider.GetAuthenticationStateAsync();
         var user = auth.User;
 
-        _canView = user.IsInRole(SystemRoles.Admin)
+        _unrestrictedView = user.IsInRole(SystemRoles.Admin)
                    || user.IsInRole(SystemRoles.SalesManager)
                    || user.IsInRole(SystemRoles.Sales)
                    || user.IsInRole(SystemRoles.AccountManager)
                    || user.IsInRole(SystemRoles.ProductionManager)
                    || user.IsInRole(SystemRoles.ProductionOfficer)
-                   || user.IsInRole(SystemRoles.DesignEngineer)
-                   || user.IsInRole(SystemRoles.ExecutionEngineer)
                    || user.IsInRole(SystemRoles.FactoryManager)
                    || user.IsInRole("factory")
-                   || user.HasClaim("Permission", "frm_JobOrders:View");   // 🧾 صلاحية شاشة «أوامر التشغيل»
+                   || user.HasClaim("Permission", "frm_JobOrders:View");
+        try
+        {
+            var username = user.Identity?.Name;
+            _assignedPartyIds = (await Engineers.AssignedPartyIdsAsync(username, JobOrderEngineerService.DesignSeat))
+                .Concat(await Engineers.AssignedPartyIdsAsync(username, JobOrderEngineerService.ExecutionSeat))
+                .ToHashSet();
+        }
+        catch { _assignedPartyIds = new(); }
+        _canView = _unrestrictedView
+                   || user.IsInRole(SystemRoles.DesignEngineer)
+                   || user.IsInRole(SystemRoles.ExecutionEngineer)
+                   || _assignedPartyIds.Count > 0;
 
         _canOpenInvoices = user.IsInRole(SystemRoles.Admin)
                            || user.HasClaim("Permission", "frm_PartiesInvoices:View");
@@ -709,7 +722,8 @@ else
 
             var query = db.Transactions
                 .AsNoTracking()
-                .Where(t => t.InvoiceStatus != InvoiceStatuses.Cancelled
+                .Where(t => (_unrestrictedView || _assignedPartyIds.Contains(t.PartyId))
+                    && t.InvoiceStatus != InvoiceStatuses.Cancelled
                     && ((t.TransactionType == TransactionTypes.Sale)
                      || (t.TransactionType == TransactionTypes.Purchase
                          && (t.ReferenceType == null || !t.ReferenceType.StartsWith("MirrorOf:")))));

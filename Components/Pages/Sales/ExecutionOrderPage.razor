@@ -664,6 +664,8 @@ else
     private bool _saving;
     private bool _authChecked;
     private bool _canView;
+    private bool _unrestrictedView;
+    private HashSet<int> _assignedPartyIds = new();
     private bool _canApprove;
     private bool _canOpenSaleInvoice;
     private bool _isAdmin;
@@ -725,11 +727,16 @@ else
         var jobOrders = user.HasClaim("Permission", "frm_JobOrders:View");
         var unrestrictedRoleView = sales || factory || production;
         var hasEngineerRole = user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer);
-        var engineerAccount = false;
-        try { engineerAccount = await Engineers.UserCanOpenJobAsync(_userName); }
-        catch { engineerAccount = false; }
+        try
+        {
+            _assignedPartyIds = (await Engineers.AssignedPartyIdsAsync(_userName, JobOrderEngineerService.DesignSeat))
+                .Concat(await Engineers.AssignedPartyIdsAsync(_userName, JobOrderEngineerService.ExecutionSeat))
+                .ToHashSet();
+        }
+        catch { _assignedPartyIds = new(); }
         _canApprove = sales;
-        _canView = unrestrictedRoleView || jobOrders || hasEngineerRole || engineerAccount;
+        _unrestrictedView = unrestrictedRoleView || jobOrders;
+        _canView = _unrestrictedView || hasEngineerRole || _assignedPartyIds.Count > 0;
         _canOpenSaleInvoice = !supplyViewer && (_isAdmin || user.HasClaim("Permission", "frm_PartiesInvoices:View"));
         _authChecked = true;
     }
@@ -806,6 +813,8 @@ else
             return;
         }
         var heads = await LoadInvoiceHeadsAsync(only, null);
+        if (!_unrestrictedView)
+            heads = heads.Where(h => _assignedPartyIds.Contains(h.PartyId)).ToList();
         _rows = await BuildRowsAsync(heads);
         if (!_canApprove)
             _rows = _rows.Where(r => r.Approved || r.Finished || r.Partial).ToList();
@@ -1002,6 +1011,11 @@ else
 
     private async Task LoadCustomerAsync()
     {
+        if (!_unrestrictedView && !_assignedPartyIds.Contains(PartyId))
+        {
+            _canView = false;
+            return;
+        }
         await using var db = await DbFactory.CreateDbContextAsync();
         var party = await db.Parties.AsNoTracking().Where(p => p.PartyId == PartyId)
             .Select(p => new { p.PartyName, p.Phone }).FirstOrDefaultAsync();
@@ -1020,6 +1034,11 @@ else
         if (invoice == null || invoice.TransactionType != TransactionTypes.Sale || invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
         {
             _missing = true;
+            return;
+        }
+        if (!_unrestrictedView && !_assignedPartyIds.Contains(invoice.PartyId))
+        {
+            _canView = false;
             return;
         }
         _partyId = invoice.PartyId;

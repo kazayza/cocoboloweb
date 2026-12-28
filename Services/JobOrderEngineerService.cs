@@ -298,15 +298,24 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         var factoryBranch = await FactoryBranchIdAsync(db);
         var recipients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // المهندسان المسندان وحدهما، لا كل أصحاب الدور في الفرع؛
+        // المقعد الفارغ مهمة إسناد لمدير المصنع في «مهامي».
+        var seats = await ReadRowAsync(db, partyId);
+        var seatEmployeeIds = new[] { seats.DesignEmployeeId, seats.ExecutionEmployeeId }
+            .Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList();
+        if (seatEmployeeIds.Count > 0)
+            foreach (var username in await db.Users.AsNoTracking()
+                .Where(u => u.EmployeeId != null && seatEmployeeIds.Contains(u.EmployeeId.Value)
+                    && u.IsActive != false && u.Username != null)
+                .Select(u => u.Username!).ToListAsync())
+                recipients.Add(username);
         if (dealBranch.HasValue)
         {
-            AddBranch(recipients, await RoleHoldersAsync(db, DesignRole, "مهندس تصميم"), dealBranch.Value);
             AddBranch(recipients, await RoleHoldersAsync(db, SystemRoles.SalesManager), dealBranch.Value);
             AddBranch(recipients, await RoleHoldersAsync(db, SystemRoles.GeneralManager), dealBranch.Value);
         }
         if (factoryBranch.HasValue)
         {
-            AddBranch(recipients, await RoleHoldersAsync(db, ExecutionRole, "مهندس تنفيذ"), factoryBranch.Value);
             AddBranch(recipients, await RoleHoldersAsync(db, SystemRoles.FactoryManager), factoryBranch.Value);
             AddBranch(recipients, await RoleHoldersAsync(db, SystemRoles.GeneralManager), factoryBranch.Value);
         }

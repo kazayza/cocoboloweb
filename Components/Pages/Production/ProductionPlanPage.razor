@@ -38,7 +38,11 @@ else if (_denied)
 {
     <MudAlert Severity="Severity.Warning" Class="ma-4">هذه الخطة ليست ضمن تعيينك.</MudAlert>
 }
-else if (!_canView && !_assignedViewer && !_isDesign && !_isExecution && !_isExecutionSeat)
+else if (_featureUnavailable)
+{
+    <MudAlert Severity="Severity.Warning" Class="ma-4">تعذر تحميل خطط الإنتاج حاليًا. حدّث الصفحة وحاول مرة أخرى.</MudAlert>
+}
+else if (!_canView && !_assignedViewer && !_isExecutionSeat && !_isDesignSeat)
 {
     <MudAlert Severity="Severity.Error" Class="ma-4">خطة الإنتاج لطاقم المصنع فقط. فروع المعرض لا تفتحها.</MudAlert>
 }
@@ -78,7 +82,7 @@ else if (OrderId <= 0)
         </section>
         @if (FilteredOrders.Count == 0)
         {
-            <section class="fpp-card"><div class="fpp-empty"><p>@(_orders.Count == 0 ? (_canView ? "لا توجد أوامر تنفيذ معتمدة." : "لا توجد خطط إنتاج مسندة إليك بعد. تظهر الخطة هنا بعد إسنادك مهندس تنفيذ للعميل واعتماد أمر التنفيذ، أو إسنادك مسؤول مرحلة أو مسؤول جودة فيها.") : "لا توجد خطط مطابقة للبحث أو التصفية.")</p></div></section>
+            <section class="fpp-card"><div class="fpp-empty"><p>@(_orders.Count == 0 ? (_canView ? "لا توجد أوامر تنفيذ معتمدة." : "لا توجد خطط إنتاج مسندة إليك بعد. تظهر الخطة هنا بعد إسنادك مهندس تصميم أو تنفيذ للعميل واعتماد أمر التنفيذ، أو إسنادك مسؤول مرحلة أو مسؤول جودة أو دعوتك لاجتماعها.") : "لا توجد خطط مطابقة للبحث أو التصفية.")</p></div></section>
         }
         else
         {
@@ -628,6 +632,7 @@ else
                                         <div class="fpp-srow"><b>اعتماد الجودة</b><span>@(string.IsNullOrWhiteSpace(stage.QualitySubstituteBy) ? stage.QualityBy : stage.QualitySubstituteBy + " (بدل الجودة)")</span></div>
                                         <div class="fpp-srow"><b>مدير الإنتاج</b><span>@(stage.ProductionApprovedAt.HasValue ? stage.ProductionApprovedBy : "بانتظار الاعتماد")</span></div>
                                         <div class="fpp-srow"><b>مدير المصنع</b><span>@(stage.FactoryApprovedAt.HasValue ? stage.FactoryApprovedBy : "بانتظار الاعتماد")</span></div>
+                                        <div class="fpp-srow"><b>مهندس التنفيذ</b><span>@(stage.ExecutionApprovedAt.HasValue ? stage.ExecutionApprovedBy : "بانتظار الاعتماد")</span></div>
                                     }
 @if (IsCarpentry(stage) && _subStages.Any(s => s.PlannedStart.HasValue && s.PlannedEnd.HasValue))
                                 {
@@ -2168,6 +2173,7 @@ else
     private int? _peerReviewerId;
     private bool _isPeerSender;
     private bool _isExecutionSeat;
+    private bool _isDesignSeat;
     private int _partyId;
     private bool _isPeerReviewer;
     private bool _peerEngineersLoaded;
@@ -2627,6 +2633,7 @@ else
         _denied = false;
         _assignedViewer = false;
         _isExecutionSeat = false;
+        _isDesignSeat = false;
         _featureUnavailable = false;
         _needsScheduleScript = false;
         _needsExtraScript = false;
@@ -2669,8 +2676,9 @@ else
         var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
         _isPeerSender = await IsExecutionSenderAsync(partyId);
         _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
+        _isDesignSeat = await Reviews.IsDesignSeatHolderAsync(partyId, _userName);
         _canInvite = _isAdmin || _isPeerSender;
-        if ((_canInvite || _isExecutionSeat) && !_canView)
+        if ((_canInvite || _isExecutionSeat || _isDesignSeat) && !_canView)
             _assignedViewer = true;
         _peerStatus = _order.PeerReviewStatus;
         _peerBy = _order.PeerReviewBy;
@@ -2725,7 +2733,7 @@ else
             await LoadMeetingAsync();
             if (_plan == null)
             {
-                if (!_canView && !_canInvite && !IsAttendee && !_isPeerReviewer)
+                if (!_canView && !_canInvite && !_isDesignSeat && !IsAttendee && !_isPeerReviewer)
                     _denied = true;
                 else if (!_canView)
                     _assignedViewer = true;
@@ -2746,7 +2754,7 @@ else
             _dateRequests = ids.Count == 0 ? new() : await Db.ProductionStageDateRequests.AsNoTracking().Where(r => ids.Contains(r.StageId)).ToListAsync();
             if (!_canView)
             {
-                var mine = _canInvite || _isExecutionSeat || _isPeerReviewer || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
+                var mine = _canInvite || _isExecutionSeat || _isDesignSeat || _isPeerReviewer || _stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId) || IsAttendee;
                 if (!mine)
                 {
                     _denied = true;
@@ -3059,7 +3067,7 @@ else
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
             if (!_canView
-                && !(_isDesign && await IsDesignSenderAsync(row.PartyId))
+                && !await IsDesignSenderAsync(row.PartyId)
                 && !await Reviews.IsExecutionSeatHolderAsync(row.PartyId, _userName)
                 && !stages.Any(x => x.WorkerUserId == _userId || x.QualityUserId == _userId)
                 && !attendeeOrderIds.Contains(row.ExecutionOrderId)
@@ -3201,10 +3209,10 @@ else
 
     private async Task<bool> IsDesignSenderAsync(int partyId)
     {
-        if (!_isDesign || partyId <= 0)
-            return false;
-        var people = await Reviews.DesignReviewRecipientsAsync(partyId);
-        return people.Any(name => string.Equals(name, _userName, StringComparison.OrdinalIgnoreCase));
+        // رؤية القائمة بمقعد التصميم المسند وحده؛ فراغ المقعد لا يوزع
+        // الخطة على كل مهندسي تصميم الفرع.
+        if (partyId <= 0) return false;
+        return await Reviews.IsDesignSeatHolderAsync(partyId, _userName);
     }
 
     private async Task<bool> IsExecutionSenderAsync(int partyId)
@@ -3661,7 +3669,7 @@ else
         try
         {
             var stage = await Db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
-            if (stage == null || stage.QualityUserId != _userId)
+            if (stage == null || stage.QualityUserId != _userId || stage.QualityStatus == "Approved")
             {
                 Snackbar.Add("اعتماد الانتهاء لمسؤول الجودة المعيّن على هذه المرحلة فقط.", Severity.Warning);
                 return;
@@ -3672,8 +3680,10 @@ else
             await Db.SaveChangesAsync();
             await StageImages.NotifyIfCompleteAsync(stageId, _userName);
             await Schedule.NotifyNextStageResponsibleAsync(stageId, _userName);
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            var remaining = MissingApprovalsText(stage);
+            var remainingText = string.IsNullOrWhiteSpace(remaining) ? "اكتملت الاعتمادات الأربعة." : $"باقي اعتماد {remaining}.";
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. {remainingText}", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
+            await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: جودة مرحلة {stage.StageName} اعتمدت. {remainingText}", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             Snackbar.Add($"تم اعتماد جودة {stage.StageName}.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -5817,11 +5827,13 @@ else
             }
             if (production)
             {
+                if (stage.ProductionApprovedAt.HasValue) return;
                 stage.ProductionApprovedBy = _userName;
                 stage.ProductionApprovedAt = DateTime.Now;
             }
             else
             {
+                if (stage.FactoryApprovedAt.HasValue) return;
                 stage.FactoryApprovedBy = _userName;
                 stage.FactoryApprovedAt = DateTime.Now;
             }

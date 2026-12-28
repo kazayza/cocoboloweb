@@ -265,7 +265,12 @@ else
         {
             <div class="sf-empty">
                 <span class="sf-empty-icon"><MudIcon Icon="@Icons.Material.Filled.Check" /></span>
-                @if (_rows.Count == 0 && _filter != "everything" && string.IsNullOrWhiteSpace(_search))
+                @if (!_canView && _allRows.Count == 0 && string.IsNullOrWhiteSpace(_search))
+                {
+                    <strong>لا مراحل مسندة إليك بعد</strong>
+                    <p>تظهر المراحل هنا بعد إسنادك مهندس تصميم أو تنفيذ لعميل، أو مسؤول مرحلة أو مسؤول جودة فيها.</p>
+                }
+                else if (_rows.Count == 0 && _filter != "everything" && string.IsNullOrWhiteSpace(_search))
                 {
                     <strong>لا مراحل تحتاج إجراء — كل شيء يسير</strong>
                     <p>عندما تتأخر مرحلة أو تنتظر اعتمادًا ستظهر هنا في المقدمة.</p>
@@ -620,6 +625,7 @@ else
     private string _returnReason = "";
     private List<StageFollowRow> _rows = new();
     private HashSet<int> _executionSeatParties = new();
+    private HashSet<int> _designSeatParties = new();
     private List<StageFollowRow> _allRows = new();
 
     protected override async Task OnInitializedAsync()
@@ -661,22 +667,25 @@ else
         _rows = _canView
             ? snapshot.Rows
             : snapshot.Rows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId
-                || _executionSeatParties.Contains(row.PartyId)).ToList();
+                || _executionSeatParties.Contains(row.PartyId) || _designSeatParties.Contains(row.PartyId)).ToList();
         _allRows = _canView
             ? snapshot.AllRows
             : snapshot.AllRows.Where(row => row.QualityUserId == _userId || row.WorkerUserId == _userId
-                || _executionSeatParties.Contains(row.PartyId)).ToList();
+                || _executionSeatParties.Contains(row.PartyId) || _designSeatParties.Contains(row.PartyId)).ToList();
     }
 
     private async Task LoadExecutionSeatsAsync(
         IEnumerable<StageFollowRow> rows, IEnumerable<StageFollowRow> allRows)
     {
         _executionSeatParties = new();
+        _designSeatParties = new();
         foreach (var partyId in rows.Select(row => row.PartyId).Union(allRows.Select(row => row.PartyId)).Distinct())
         {
             if (partyId <= 0) continue;
             if (await Reviews.IsExecutionSeatHolderAsync(partyId, _userName))
                 _executionSeatParties.Add(partyId);
+            if (await Reviews.IsDesignSeatHolderAsync(partyId, _userName))
+                _designSeatParties.Add(partyId);
         }
     }
 
@@ -807,7 +816,8 @@ else
     private bool CanApproveExecution(StageFollowRow row) => !row.IsMaintenance && row.Status == "Done" && row.ExecutionApprovedAt == null && _executionSeatParties.Contains(row.PartyId);
     private bool CanReject(StageFollowRow row) =>
         _returnsReady && ((row.WaitingQuality && (row.QualityUserId == _userId || _factoryManager))
-            || (row.WaitingManagers && (_factoryManager || _productionManager)));
+            || (row.WaitingManagers && (_factoryManager
+                || (_productionManager && row.QualityStatus == "Approved"))));
 
 
     // ===== خطة القسم: مرحلة واحدة عبر كل العملاء =====

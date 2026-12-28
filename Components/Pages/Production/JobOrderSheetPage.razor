@@ -30,7 +30,7 @@ else if (_denied)
 {
     <div class="jos-empty">
         <MudAlert Severity="Severity.Error" Variant="Variant.Filled">
-            ورقة الجوب أوردر لأصحاب صلاحيتها ومدير الحسابات وطاقم الإنتاج والمصنع ومهندسي التصميم والتنفيذ وموظف مبيعات العميل فقط.
+            ورقة الجوب أوردر لأصحاب صلاحيتها ومدير الحسابات وطاقم الإنتاج والمصنع ومهندس التصميم أو التنفيذ المسند لهذا العميل وموظف مبيعات العميل فقط.
         </MudAlert>
     </div>
 }
@@ -539,8 +539,13 @@ else
             // عملائه. أما ورقة بمنتجات فعلية فبوابتها صلاحية الطباعة نفسها:
             // دور الورقة، أو موظف مبيعات عميل الورقة.
             var pickerEntryOnly = InvoiceId is not > 0 && ids.Count == 0 && partyId <= 0;
+            var assignedParties = pickerEntryOnly
+                ? await JobOrderSheetAccess.AssignedPartyIdsAsync(db, auth.User)
+                : new HashSet<int>();
             _denied = mismatch || (pickerEntryOnly
                 ? !JobOrderSheetAccess.HasSheetRole(auth.User)
+                    && assignedParties.Count == 0
+                    && !JobOrderSheetAccess.IsEngineerRole(auth.User)
                     && !auth.User.IsInRole(SystemRoles.Sales)
                 : !await JobOrderSheetAccess.CanPrintAsync(db, auth.User, partyId, InvoiceId));
             if (_denied)
@@ -1021,6 +1026,9 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             var party = _resolvedPartyId > 0 ? _resolvedPartyId : PartyId.GetValueOrDefault();
 
             var hasSheetRole = JobOrderSheetAccess.HasSheetRole(user);
+            var assignedParties = hasSheetRole
+                ? new HashSet<int>()
+                : await JobOrderSheetAccess.AssignedPartyIdsAsync(db, user);
             int? ownEmployeeId = null;
             var ownUsername = user.Identity?.Name ?? "";
             if (!hasSheetRole)
@@ -1038,8 +1046,10 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
                     && (party <= 0 || t.PartyId == party)
                     && (hasSheetRole
-                        || (ownEmployeeId != null && t.EmpId == ownEmployeeId)
-                        || t.CreatedBy == ownUsername))
+                        || assignedParties.Contains(t.PartyId)
+                        || (user.IsInRole(SystemRoles.Sales)
+                            && ((ownEmployeeId != null && t.EmpId == ownEmployeeId)
+                                || t.CreatedBy == ownUsername))))
                 .OrderByDescending(t => t.TransactionDate)
                 .Take(500)
                 .Select(t => new PickerInvoice
@@ -1104,13 +1114,18 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             var auth = await AuthProvider.GetAuthenticationStateAsync();
             var user = auth.User;
             var hasSheetRole = JobOrderSheetAccess.HasSheetRole(user);
-            if (!hasSheetRole && !user.IsInRole(SystemRoles.Sales))
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var assignedParties = hasSheetRole
+                ? new HashSet<int>()
+                : await JobOrderSheetAccess.AssignedPartyIdsAsync(db, user);
+            if (!hasSheetRole && assignedParties.Count == 0
+                && !JobOrderSheetAccess.IsEngineerRole(user)
+                && !user.IsInRole(SystemRoles.Sales))
             {
                 _pickerProducts = new();
                 return;
             }
-            await using var db = await DbFactory.CreateDbContextAsync();
-            var ownPartyIds = new List<int>();
+            var ownPartyIds = assignedParties.ToList();
             if (!hasSheetRole)
             {
                 var ownUsername = user.Identity?.Name ?? "";
@@ -1118,14 +1133,15 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     .Where(u => u.Username == ownUsername)
                     .Select(u => u.EmployeeId)
                     .FirstOrDefaultAsync();
-                ownPartyIds = await db.Transactions.AsNoTracking()
-                    .Where(t => t.TransactionType == TransactionTypes.Sale
-                        && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                        && ((ownEmployeeId != null && t.EmpId == ownEmployeeId)
-                            || t.CreatedBy == ownUsername))
-                    .Select(t => t.PartyId)
-                    .Distinct()
-                    .ToListAsync();
+                if (user.IsInRole(SystemRoles.Sales))
+                    ownPartyIds.AddRange(await db.Transactions.AsNoTracking()
+                        .Where(t => t.TransactionType == TransactionTypes.Sale
+                            && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                            && ((ownEmployeeId != null && t.EmpId == ownEmployeeId)
+                                || t.CreatedBy == ownUsername))
+                        .Select(t => t.PartyId)
+                        .Distinct()
+                        .ToListAsync());
             }
             var term = _productSearch.Trim();
             var query = db.Products.AsNoTracking()

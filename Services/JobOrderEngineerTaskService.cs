@@ -861,7 +861,7 @@ WHERE TransactionId = @invoice AND Status = @from",
             // التعديل بالإسناد أو الإدارة فقط: صلاحية :Edit وحدها لا تتجاوز
             // الإسناد، والمبيعات لا تعدّل ولو حملت صلاحية العرض.
             CanEditExecutionKinds = actor.IsManager || isExecution,
-            CanEditDesignKinds = actor.IsManager || isExecution || isDesign
+            CanEditDesignKinds = actor.IsManager || isDesign
         };
     }
 

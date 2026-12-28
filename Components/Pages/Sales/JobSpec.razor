@@ -1641,6 +1641,8 @@ else
     private bool _loading = true;
     private bool _canView;
     private bool _isEngineerAccount;
+    private bool _unrestrictedJobView;
+    private HashSet<int> _assignedPartyIds = new();
     private bool _canSeeInvoices;
     private bool _canOpenExecution;
     private bool _reviewExpanded;
@@ -1890,12 +1892,19 @@ else
             || user.IsInRole(SystemRoles.ProductionManager) || user.IsInRole(SystemRoles.ProductionOfficer)
             || user.IsInRole(SystemRoles.FactoryManager)
             || user.IsInRole("factory");
-        try { _isEngineerAccount = await Engineers.UserCanOpenJobAsync(_userName); }
-        catch { _isEngineerAccount = false; }
+        try
+        {
+            _assignedPartyIds = (await Engineers.AssignedPartyIdsAsync(_userName, JobOrderEngineerService.DesignSeat))
+                .Concat(await Engineers.AssignedPartyIdsAsync(_userName, JobOrderEngineerService.ExecutionSeat))
+                .ToHashSet();
+        }
+        catch { _assignedPartyIds = new(); }
+        _isEngineerAccount = _assignedPartyIds.Count > 0;
         var hasEngineerRole = user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer);
-        _canView = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || hasEngineerRole || _isEngineerAccount;
+        _unrestrictedJobView = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View");
+        _canView = _unrestrictedJobView || hasEngineerRole || _isEngineerAccount;
         _canSeeInvoices = user.IsInRole(SystemRoles.Admin) || user.HasClaim("Permission", "frm_PartiesInvoices:View");
-        _canOpenExecution = unrestrictedJobView || user.HasClaim("Permission", "frm_JobOrders:View") || hasEngineerRole || _isEngineerAccount;
+        _canOpenExecution = _canView;
         _authChecked = true;
     }
 
@@ -2018,6 +2027,12 @@ else
                 Navigation.NavigateTo($"/customers/{customerId}/job-spec?product={product.ProductId}", replace: true);
                 return true;
             }
+            if (!_unrestrictedJobView)
+            {
+                _canView = false;
+                _canOpenExecution = false;
+                return false;
+            }
             await LoadSharedAsync();
             _cards.AddRange(await BuildCardsAsync(new List<Product> { product }));
             await AttachInvoicesAsync();
@@ -2030,6 +2045,12 @@ else
         if (party == null)
         {
             _missing = true;
+            return false;
+        }
+        if (!_unrestrictedJobView && !_assignedPartyIds.Contains(party.PartyId))
+        {
+            _canView = false;
+            _canOpenExecution = false;
             return false;
         }
         _partyId = party.PartyId;
@@ -2099,6 +2120,19 @@ else
             .OrderBy(c => c.ProductId)
             .ThenBy(c => c.ComponentId)
             .ToListAsync();
+        // الخامات ليست قطعًا: لا تظهر في بطاقات الجوب أوردر ولا طباعته.
+        if (allComponents.Count > 0)
+        {
+            try
+            {
+                var materialIds = (await Db.Database.SqlQueryRaw<int>(
+                    "SELECT ComponentID AS Value FROM dbo.ProductComponents WHERE ComponentKind = 'Material' AND ProductID IN ("
+                    + string.Join(",", productIds) + ")").ToListAsync()).ToHashSet();
+                if (materialIds.Count > 0)
+                    allComponents = allComponents.Where(c => !materialIds.Contains(c.ComponentId)).ToList();
+            }
+            catch { }
+        }
         var componentsByProduct = allComponents.GroupBy(c => c.ProductId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
@@ -2375,6 +2409,7 @@ else
     {
         _customerChoices = await (from product in Db.Products.AsNoTracking()
                                   where product.Customer.HasValue
+                                     && (_unrestrictedJobView || _assignedPartyIds.Contains(product.Customer.Value))
                                   join party in Db.Parties.AsNoTracking() on product.Customer equals party.PartyId
                                   group product by new { party.PartyId, party.PartyName, party.Phone } into g
                                   orderby g.Key.PartyName
@@ -3665,9 +3700,7 @@ else
 
     private async Task LoadEngineersAsync()
     {
-        var claim = await Engineers.ClaimOnOpenAsync(_partyId, _userName);
-        if (!string.IsNullOrWhiteSpace(claim.Note))
-            Snackbar.Add(claim.Note, Severity.Warning);
+        // الإسناد صريح فقط: فتح الصفحة لا يستلم مقعد تصميم أو تنفيذ.
         var view = await Engineers.GetAsync(_partyId, _userName);
         _engineersReady = view.Ready;
         _designEngineerName = view.DesignName;
@@ -3754,7 +3787,7 @@ else
         ("الطباعة",
          "زر «طباعة» أعلى الشاشة يفتح اختيار الفاتورة أولًا، ويمكن البحث بالعميل أو رقم الهاتف أو اسم المنتج أو كوده أو رقم الفاتورة، كما يمكن اختيار منتجات غير مرتبطة بفاتورة.\nورقة الجوب أوردر المطبوعة تبدأ بصفحة غلاف، ثم كل منتج بصفحاته وصوره وقطعه، وتنتهي بصفحة اعتماد العميل، دون أسعار أو تكاليف."),
         ("من يرى ماذا؟",
-         "الأدمن ومديرا المصنع والإنتاج يرون كل الأوامر. مهندسا التصميم والتنفيذ يريان أوامر العملاء المسندة إليهما فقط، ومهندس التصميم يضيف صور 3D والمعرض، ومهندس التنفيذ يضيف كل الصور وهو المسؤول عن اكتمالها وإنهاء مراجعته.\nالمبيعات لا تعدّل صور التنفيذ. التكلفة لا تظهر للمبيعات، وسعر البيع لا يظهر للمصنع، وفواتير خامات المصنع لا تظهر للمعرض أو المبيعات في أي شاشة."),
+         "الأدمن ومديرا المصنع والإنتاج يرون كل الأوامر. مهندسا التصميم والتنفيذ يريان أوامر العملاء المسندة إليهما فقط، ومهندس التصميم يضيف صور 3D والمعرض، ومهندس التنفيذ يضيف رسم 2D وتصميم المصنع والصورة النهائية وهو المسؤول عن اكتمال الصور وإنهاء مراجعته.\nالمبيعات لا تعدّل صور التنفيذ. التكلفة لا تظهر للمبيعات، وسعر البيع لا يظهر للمصنع، وفواتير خامات المصنع لا تظهر للمعرض أو المبيعات في أي شاشة."),
         ("أسئلة شائعة",
          "لا أرى زر «إضافة صور المنتج»: الزر يظهر للمهندسين المسندين إلى هذا العميل ولمديري المصنع والإنتاج والأدمن فقط، ويحتاج المنتج إلى فاتورة مرتبطة.\nصورة ناقصة في صف القطعة: الصور الموجودة فقط هي التي تظهر، والناقصة تُضاف من مركز المراجعة بزر «إضافة صور المنتج».\nالمقاس ناقص قيمة: القيمة الصفرية لا تظهر، فإذا كان العمق صفرًا في بيانات القطعة لن تراه في سطر المقاس."),
     };

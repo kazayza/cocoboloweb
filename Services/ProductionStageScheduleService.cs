@@ -1387,8 +1387,16 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         await db.SaveChangesAsync();
         await _stageImages.NotifyIfCompleteAsync(stageId, username);
         await NotifyNextStageResponsibleAsync(stageId, username);
-        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", null);
-        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. باقي اعتماد مدير الإنتاج ومدير المصنع.", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", null);
+        var qualityPlanKind = await db.ProductionPlans.AsNoTracking()
+            .Where(p => p.PlanId == stage.PlanId).Select(p => p.PlanKind).FirstOrDefaultAsync();
+        var remaining = new List<string>();
+        if (!stage.ProductionApprovedAt.HasValue) remaining.Add("مدير الإنتاج");
+        if (!stage.FactoryApprovedAt.HasValue) remaining.Add("مدير المصنع");
+        if (qualityPlanKind != MaintenanceStagePlanService.KindMaintenance && !stage.ExecutionApprovedAt.HasValue)
+            remaining.Add("مهندس التنفيذ");
+        var remainingText = remaining.Count == 0 ? "اكتملت الاعتمادات." : $"باقي اعتماد {string.Join(" و", remaining)}.";
+        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. {remainingText}", SystemRoles.ProductionManager, username, "factory/stage-follow", "ProductionStages", null);
+        await _notify.NotifyRoleAsync("اعتماد المديرين", $"مرحلة {stage.StageName} اعتمدت جودتها. {remainingText}", SystemRoles.FactoryManager, username, "factory/stage-follow", "ProductionStages", null);
         return (true, "تم اعتماد الجودة. اعتماد مدير المصنع ضغطة مستقلة.");
     }
 
@@ -1441,6 +1449,10 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         await using var db = await _dbFactory.CreateDbContextAsync();
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
         if (stage == null) return (false, "المرحلة ليست منتهية.");
+        var planKind = await db.ProductionPlans.AsNoTracking()
+            .Where(p => p.PlanId == stage.PlanId).Select(p => p.PlanKind).FirstOrDefaultAsync();
+        if (planKind == MaintenanceStagePlanService.KindMaintenance)
+            return (false, "مرحلة الصيانة اعتماداتها ثلاثة، بلا اعتماد مهندس تنفيذ.");
         if (stage.ExecutionApprovedAt.HasValue) return (false, "اعتماد مهندس التنفيذ مسجّل.");
         stage.ExecutionApprovedBy = username;
         stage.ExecutionApprovedAt = DateTime.Now;
@@ -1460,8 +1472,13 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             return (false, "إرجاع المرحلة غير متاح حاليًا. تواصل مع مدير النظام.");
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId && s.Status == "Done");
         if (stage == null) return (false, "المرحلة ليست منتهية.");
-        if (stage.QualityStatus == "Approved" && stage.ProductionApprovedAt.HasValue && stage.FactoryApprovedAt.HasValue && stage.ExecutionApprovedAt.HasValue)
-            return (false, "المرحلة مقفولة. لا تُرجع بعد اكتمال الاعتمادات الأربعة.");
+        var planKind = await db.ProductionPlans.AsNoTracking()
+            .Where(p => p.PlanId == stage.PlanId).Select(p => p.PlanKind).FirstOrDefaultAsync();
+        var isMaintenance = planKind == MaintenanceStagePlanService.KindMaintenance;
+        if (ProductionStageStatusRules.IsFullyApproved(stage, isMaintenance))
+            return (false, isMaintenance
+                ? "المرحلة مقفولة. لا تُرجع بعد اكتمال الاعتمادات الثلاثة."
+                : "المرحلة مقفولة. لا تُرجع بعد اكتمال الاعتمادات الأربعة.");
         var qualityCan = stage.QualityUserId == userId && stage.QualityStatus != "Approved";
         var productionCan = productionManager && stage.QualityStatus == "Approved";
         if (!qualityCan && !factoryManager && !productionCan)

@@ -47,6 +47,8 @@ public class JobOrderReviewService
             return new JobOrderReviewView();
         var state = await ReadStateAsync(db, partyId, invoiceId);
         var actor = await ActorAsync(db, username, partyId);
+        if (!actor.CanView)
+            return new JobOrderReviewView();
         var entries = await ReadEntriesAsync(db, partyId, invoiceId);
         var approvedAt = await ApprovedOrderAtAsync(db, invoiceId)
             ?? entries.LastOrDefault(e => e.RoundNo == state.RoundNo && e.Kind == KindClientApproved)?.CreatedAt;
@@ -521,12 +523,9 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
             return new List<string>();
         await using var db = await _dbFactory.CreateDbContextAsync();
         var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
-        if (!string.IsNullOrWhiteSpace(assigned))
-            return new List<string> { assigned };
-        var branch = await DealBranchAsync(db, partyId);
-        if (!branch.HasValue)
-            return new List<string>();
-        return await RoleUsernamesAsync(db, SystemRoles.DesignEngineer, branch);
+        return string.IsNullOrWhiteSpace(assigned)
+            ? new List<string>()
+            : new List<string> { assigned };
     }
 
     public async Task<List<string>> ExecutionReviewRecipientsAsync(int partyId)
@@ -664,8 +663,7 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         var designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
         var currentEmployee = await ScalarAsync<int?>(db, "SELECT ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
         var isAssignedDesign = actorUser?.EmployeeId is int actorEmployee
-            && designEmployee == actorEmployee
-            && actorRole.Equals(SystemRoles.DesignEngineer, StringComparison.OrdinalIgnoreCase);
+            && designEmployee == actorEmployee;
         if (!isAdmin && !isFactoryManager && !isAssignedDesign)
             return (false, "تعيين مهندس التنفيذ لمهندس التصميم المسنَد إلى العميل، أو مدير المصنع، أو الأدمن.");
         if (currentEmployee == employeeId)
@@ -743,10 +741,9 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
     private async Task<List<string>> DesignRecipientsAsync(db24804Context db, int partyId)
     {
         var assigned = await AssignedUsernameAsync(db, partyId, "DesignEmployeeId");
-        if (!string.IsNullOrWhiteSpace(assigned))
-            return new List<string> { assigned };
-        var branch = await DealBranchAsync(db, partyId);
-        return await RoleUsernamesAsync(db, SystemRoles.DesignEngineer, branch);
+        return string.IsNullOrWhiteSpace(assigned)
+            ? new List<string>()
+            : new List<string> { assigned };
     }
 
     private async Task<List<string>> SalesRecipientsAsync(db24804Context db, int partyId)
@@ -851,15 +848,16 @@ SELECT {column} FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", p
             designEmployee = await ScalarAsync<int?>(db, "SELECT DesignEmployeeId FROM dbo.JobOrderEngineers WHERE PartyId = @party", ("@party", partyId));
         }
         var isAssignedExecution = user.EmployeeId.HasValue && user.EmployeeId == executionEmployee;
-        var executionOpen = !executionEmployee.HasValue && executionRole;
-        var canFinish = admin || isAssignedExecution || executionOpen;
+        // مقعد فارغ لا يمنح الفعل لكل أصحاب الدور؛ مهمته تعيين لمدير المصنع.
+        var canFinish = admin || isAssignedExecution;
         var isAssignedDesign = user.EmployeeId.HasValue && user.EmployeeId == designEmployee;
-        var designOpen = !designEmployee.HasValue && designRole;
         return new ReviewActor
         {
-            CanFollowUp = admin || approvalSales || isAssignedDesign || designOpen,
+            CanView = admin || sales || approvalSales || factoryManager || productionManager
+                || isAssignedExecution || isAssignedDesign,
+            CanFollowUp = admin || approvalSales || isAssignedDesign,
             CanFinish = canFinish,
-            CanNote = admin || canFinish || sales || designRole || isAssignedDesign || factoryManager || productionManager,
+            CanNote = admin || canFinish || sales || isAssignedDesign || factoryManager || productionManager,
             CanComment = admin || factoryManager || productionManager,
             CanCloseFactory = admin || factoryManager,
             CanCloseProduction = admin || productionManager
@@ -1234,6 +1232,7 @@ ORDER BY ReviewId DESC";
 
     private sealed class ReviewActor
     {
+        public bool CanView { get; init; }
         public bool CanFollowUp { get; init; }
         public bool CanFinish { get; init; }
         public bool CanNote { get; init; }

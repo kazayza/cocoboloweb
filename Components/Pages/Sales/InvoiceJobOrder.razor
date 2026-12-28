@@ -15,6 +15,7 @@
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
+@inject JobOrderEngineerService Engineers
 
 <PageTitle>أمر تشغيل الفاتورة</PageTitle>
 
@@ -262,7 +263,18 @@ else
                    || user.IsInRole(SystemRoles.HrManager)
                    || user.IsInRole(SystemRoles.ProductionManager)
                    || user.IsInRole(SystemRoles.FactoryManager)
-                   || user.IsInRole("factory");
+                   || user.IsInRole("factory")
+                   || user.HasClaim("Permission", "frm_JobOrders:View");
+        if (!_canView)
+        {
+            await using var gateDb = await DbFactory.CreateDbContextAsync();
+            var partyId = await gateDb.Transactions.AsNoTracking()
+                .Where(t => t.TransactionId == InvoiceId)
+                .Select(t => (int?)t.PartyId).FirstOrDefaultAsync();
+            if (partyId is int pid)
+                _canView = await Engineers.IsAssignedToSeatAsync(pid, user.Identity?.Name, JobOrderEngineerService.DesignSeat)
+                    || await Engineers.IsAssignedToSeatAsync(pid, user.Identity?.Name, JobOrderEngineerService.ExecutionSeat);
+        }
 
         // ⭐ إخفاء تاريخ الاستحقاق لغير المستثنين — نفس قاعدة شاشات التسليمات وأوامر التشغيل (عرض فقط)
         _canSeeRealDate = DeliveryPermissions.CanSeeRealDeliveryDate(user);

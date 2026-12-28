@@ -304,8 +304,14 @@ public class MaintenanceStagePlanService
 
     public async Task<PlanView?> LoadPlanAsync(int planId)
     {
-        if (!CanViewPlan(User)) return null;
         await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!CanViewPlan(User))
+        {
+            var userId = int.TryParse(User?.FindFirst("UserId")?.Value, out var id) ? id : 0;
+            var assigned = userId > 0 && await db.ProductionStages.AsNoTracking()
+                .AnyAsync(s => s.PlanId == planId && (s.WorkerUserId == userId || s.QualityUserId == userId));
+            if (!assigned) return null;
+        }
         if (!await ColumnsReadyAsync(db)) return null;
         var plan = await db.ProductionPlans.AsNoTracking()
             .FirstOrDefaultAsync(p => p.PlanId == planId && p.PlanKind == KindMaintenance);
@@ -379,6 +385,15 @@ public class MaintenanceStagePlanService
         stage.Status = "Done";
         stage.ActualEnd = DateTime.Now;
         await db.SaveChangesAsync();
+        if (stage.QualityUserId is int qualityId)
+        {
+            var qualityUsername = await db.Users.AsNoTracking()
+                .Where(u => u.UserId == qualityId).Select(u => u.Username).FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(qualityUsername))
+                await _notify.AddAsync("بانتظار اعتماد الجودة",
+                    $"مرحلة صيانة «{stage.StageName}» انتهت وبانتظار اعتماد الجودة والمديرين.",
+                    qualityUsername, username, "factory/maintenance-plans", "ProductionPlans", stage.PlanId);
+        }
         await _notify.NotifyRoleAsync("بانتظار الاعتماد",
             $"مرحلة صيانة «{stage.StageName}» انتهت وبانتظار اعتماد الجودة والمديرين.",
             "ProductionManager", username, "factory/maintenance-plans", "ProductionPlans", stage.PlanId);

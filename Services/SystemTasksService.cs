@@ -398,13 +398,19 @@ public class SystemTasksService
                         due, route, tx.BranchId,
                         roleKey: SystemRoles.FactoryManager,
                         roleInTask: "مدير المصنع", approval: true);
-                if (miss.Design > 0)
+                if (miss.Design > 0 && seat.Design != null)
                     Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                         "استكمال صورة 3D للمنتجات", client,
                         $"صور 3D ناقصة: {miss.Design}",
                         due, route, tx.BranchId, employeeId: seat.Design,
-                        roleKey: seat.Design == null ? SystemRoles.DesignEngineer : null,
                         roleInTask: "مهندس التصميم");
+                else if (miss.Design > 0)
+                    Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
+                        "تعيين مهندس تصميم للعميل", client,
+                        $"لا مهندس تصميم مسندًا لهذا العميل بعد، وصور 3D ناقصة: {miss.Design}",
+                        due, route, tx.BranchId,
+                        roleKey: SystemRoles.FactoryManager,
+                        roleInTask: "مدير المصنع", approval: true);
             }
             else if (phase == JobOrderReviewService.PhaseWaiting)
             {
