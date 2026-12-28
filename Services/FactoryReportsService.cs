@@ -74,6 +74,7 @@ public class FactoryReportsService
     public sealed class Report
     {
         public string Key { get; set; } = "";
+        public string Group { get; set; } = "تقارير المصنع";
         public string Title { get; set; } = "";
         public string Description { get; set; } = "";
         public string Indicator { get; set; } = "";
@@ -338,6 +339,32 @@ public class FactoryReportsService
             center.Reports.Add(await ClientDelaysAsync(db, orders, StagesOf, OrderComplete,
                 ClientOf, InvoiceRefOf, filter, today));
             center.Reports.Add(DepartmentLoad(stages, ClientOfPlan, filter, today));
+            center.Reports.AddRange(await OperationalDailyWeeklyReportsAsync(db, orders, plans, stages,
+                stagesByPlan, maintenancePlanIds, ClientOfPlan, CodeOfPlan,
+                planId =>
+                {
+                    var plan = plans.FirstOrDefault(x => x.PlanId == planId);
+                    if (plan?.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                        && plan.MaintenanceId is int mid && maintOrders.TryGetValue(mid, out var mo))
+                        return mo.DueDate;
+                    return plan == null ? null : orders.FirstOrDefault(o => o.ExecutionOrderId == plan.ExecutionOrderId)?.DueDate;
+                },
+                planId =>
+                {
+                    var plan = plans.FirstOrDefault(x => x.PlanId == planId);
+                    if (plan?.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                        && plan.MaintenanceId is int mid && maintOrders.TryGetValue(mid, out var mo))
+                        return mo.PartyId;
+                    var order = plan == null ? null : orders.FirstOrDefault(o => o.ExecutionOrderId == plan.ExecutionOrderId);
+                    return order != null && invoiceById.TryGetValue(order.TransactionId, out var inv) ? inv.PartyId : null;
+                },
+                planId =>
+                {
+                    var plan = plans.FirstOrDefault(x => x.PlanId == planId);
+                    return plan == null || plan.PlanKind == MaintenanceStagePlanService.KindMaintenance
+                        ? "—" : InvoiceRefOf(plan.ExecutionOrderId);
+                },
+                employees, filter, today));
         }
         if (CanMaintenance(user))
             center.Reports.Add(await MaintenanceReportAsync(db, user, filter, parties, employees, today));
@@ -603,6 +630,394 @@ public class FactoryReportsService
                 Link = "/factory/stage-follow"
             });
         center.Decisions = decisions.Take(3).ToList();
+    }
+
+    // ── تقارير يومية وأسبوعية شاملة ─────────────────────────
+    // قوائم اليوم حالية دائمًا؛ الفترة تحكم زمن الاعتماد وزمن المرحلة
+    // وإنجاز المسؤولين فقط، حتى لا يختفي متأخر أو منتظر اعتماد بتغيير الفترة.
+    private async Task<List<Report>> OperationalDailyWeeklyReportsAsync(
+        db24804Context db, IEnumerable<dynamic> ordersRaw, IEnumerable<dynamic> plansRaw,
+        List<ProductionStage> stages, Dictionary<int, List<ProductionStage>> stagesByPlan,
+        HashSet<int> maintenancePlanIds, Func<int, string> clientOfPlan, Func<int, string> codeOfPlan,
+        Func<int, DateTime?> dueOfPlan, Func<int, int?> partyOfPlan, Func<int, string> invoiceOfPlan,
+        Dictionary<int, string> employees, Filter f, DateTime today)
+    {
+        var orders = ordersRaw.Select(o => (Id: (int)o.ExecutionOrderId, Due: (DateTime)o.DueDate)).ToList();
+        var planOrder = plansRaw.ToDictionary(p => (int)p.PlanId, p => (int)p.ExecutionOrderId);
+        var dependencies = (await db.ProductionStageDependencies.AsNoTracking().ToListAsync())
+            .GroupBy(d => d.StageId).ToDictionary(g => g.Key, g => g.Select(d => d.DependsOnStageId).ToList());
+
+        // مقعد مهندس التنفيذ بالاسم؛ غيابه يظهر «غير مسند» ولا يوزع على الدور.
+        var executionByParty = new Dictionary<int, string>();
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                await using var check = conn.CreateCommand();
+                check.CommandText = "SELECT CASE WHEN OBJECT_ID(N'dbo.JobOrderEngineers', N'U') IS NULL THEN 0 ELSE 1 END";
+                if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 1)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "SELECT PartyId, ExecutionEmployeeId FROM dbo.JobOrderEngineers WHERE ExecutionEmployeeId IS NOT NULL";
+                    await using var reader = await cmd.ExecuteReaderAsync();
+                    while (await reader.ReadAsync())
+                    {
+                        var employeeId = reader.GetInt32(1);
+                        executionByParty[reader.GetInt32(0)] =
+                            employees.TryGetValue(employeeId, out var name) && !string.IsNullOrWhiteSpace(name)
+                                ? name : "مهندس تنفيذ مسند";
+                    }
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { /* المقاعد غير مهيأة: يظهر غير مسند بدل إسقاط التقارير */ }
+
+        string LinkOf(int planId) => maintenancePlanIds.Contains(planId)
+            ? $"/factory/maintenance-plans/{planId}"
+            : planOrder.TryGetValue(planId, out var oid) && oid > 0
+                ? $"/factory/production-plans/{oid}" : "/factory/stage-follow";
+        string ExecutionName(int planId)
+            => partyOfPlan(planId) is int party && executionByParty.TryGetValue(party, out var name)
+                ? name : "غير مسند";
+        bool StageFilter(ProductionStage s, string? responsible = null, string? status = null)
+            => Match(s.StageName, f.Dept)
+               && Match(responsible ?? s.WorkerName, f.Responsible)
+               && (string.IsNullOrWhiteSpace(f.Status) || f.Status == status)
+               && SearchMatch(f, clientOfPlan(s.PlanId), codeOfPlan(s.PlanId), invoiceOfPlan(s.PlanId),
+                   s.StageName, s.WorkerName, s.QualityUserName, ExecutionName(s.PlanId));
+        Report Make(string key, string group, string title, string description, string[] columns,
+            IEnumerable<string> statuses, IEnumerable<string>? responsibles = null) => new()
+            {
+                Key = key, Group = group, Title = title, Description = description,
+                Columns = columns.ToList(),
+                DeptOptions = stages.Select(s => s.StageName).Distinct().OrderBy(x => x).ToList(),
+                ResponsibleOptions = (responsibles ?? stages.Select(s => s.WorkerName)
+                        .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!))
+                    .Distinct().OrderBy(x => x).ToList(),
+                StatusOptions = statuses.Distinct().ToList()
+            };
+        void Finish(Report report, string indicator, params MiniStat[] stats)
+        {
+            report.Indicator = indicator;
+            report.MiniKind = "stats";
+            report.StatLines = stats.ToList();
+        }
+        static string Days(double? days) => days.HasValue ? days.Value.ToString("0.#") : "—";
+        static double? SpanDays(DateTime? from, DateTime? to)
+            => from.HasValue && to.HasValue ? Math.Max(0, (to.Value - from.Value).TotalDays) : null;
+
+        var reports = new List<Report>();
+
+        // 1) المراحل المتأخرة
+        var late = stages.Where(s => !StageDone(s) && s.PlannedEnd.HasValue && s.PlannedEnd.Value.Date < today)
+            .OrderByDescending(s => (today - s.PlannedEnd!.Value.Date).Days).ToList();
+        var lateReport = Make("daily-late-stages", "التقرير اليومي", "المراحل المتأخرة",
+            "الأوردر والعميل والمرحلة ومسؤولها، وكم يومًا تأخرت، وهل بدأت فعلًا.",
+            new[] { "العميل", "الأمر", "الفاتورة", "المرحلة", "المسؤول", "مسؤول الجودة",
+                "البداية المخطط", "النهاية المخطط", "بدأت فعلًا", "أيام التأخير", "الحالة" },
+            new[] { "بدأت ومتأخرة", "لم تبدأ ومتأخرة" });
+        foreach (var s in late)
+        {
+            var started = ProductionStageStatusRules.StartedRecorded(s.Status, s.ActualStart);
+            var status = started ? "بدأت ومتأخرة" : "لم تبدأ ومتأخرة";
+            if (!StageFilter(s, status: status)) continue;
+            lateReport.Rows.Add(new Row { Link = LinkOf(s.PlanId), Cells = new() {
+                clientOfPlan(s.PlanId), codeOfPlan(s.PlanId), invoiceOfPlan(s.PlanId), s.StageName,
+                s.WorkerName ?? "غير مسند", s.QualityUserName ?? "غير مسند",
+                D(s.PlannedStart), D(s.PlannedEnd), started ? $"نعم — {D(s.ActualStart)}" : "لا",
+                (today - s.PlannedEnd!.Value.Date).Days.ToString(), status } });
+        }
+        Finish(lateReport, lateReport.Rows.Count > 0
+                ? $"{lateReport.Rows.Count} مرحلة متأخرة — أقدمها {lateReport.Rows[0].Cells[9]} يومًا"
+                : "لا مراحل متأخرة",
+            new MiniStat { Label = "متأخرة", Value = lateReport.Rows.Count.ToString(), Tone = "red" },
+            new MiniStat { Label = "بدأت فعلًا", Value = lateReport.Rows.Count(r => r.Cells[10].StartsWith("نعم") || r.Cells[10] == "بدأت ومتأخرة").ToString() });
+        reports.Add(lateReport);
+
+        // 2) الأوردرات الواقفة بين مرحلتين
+        var stoppedReport = Make("daily-stopped", "التقرير اليومي", "الأوردرات الواقفة بين مرحلتين",
+            "مرحلة خلصت واعتمدت، واللي بعدها لسه مبدأتش، وواقفة كام يوم ومنتظرة مين.",
+            new[] { "العميل", "الأمر", "الفاتورة", "المرحلة المنتهية", "انتهت واعتمدت",
+                "المرحلة التالية", "مسؤول التالية", "كان مفروض تبدأ", "أيام الوقوف", "منتظرة مين" },
+            new[] { "واقفة", "موعدها لم يحن" });
+        foreach (var (planId, planStages) in stagesByPlan)
+        {
+            var isMaint = maintenancePlanIds.Contains(planId);
+            foreach (var next in planStages.OrderBy(s => s.SortOrder).ThenBy(s => s.StageId))
+            {
+                if (StageDone(next) || ProductionStageStatusRules.StartedRecorded(next.Status, next.ActualStart)) continue;
+                if (ProductionStageStatusRules.StartBlockers(next, planStages, dependencies, null, isMaint).Count > 0) continue;
+                var previous = planStages.Where(s => s.SortOrder < next.SortOrder
+                        && ProductionStageStatusRules.IsFullyApproved(s, isMaint))
+                    .OrderByDescending(s => s.SortOrder).FirstOrDefault();
+                if (previous == null) continue;
+                var approvedAt = new[] { previous.QualityAt, previous.ProductionApprovedAt,
+                        previous.FactoryApprovedAt, previous.ExecutionApprovedAt }
+                    .Where(d => d.HasValue).Select(d => d!.Value).DefaultIfEmpty(previous.ActualEnd ?? today).Max();
+                var waitingDays = Math.Max(0, (today - approvedAt.Date).Days);
+                var dueStart = next.PlannedStart?.Date;
+                var status = dueStart.HasValue && dueStart.Value > today ? "موعدها لم يحن" : "واقفة";
+                if (!StageFilter(next, status: status)) continue;
+                stoppedReport.Rows.Add(new Row { Link = LinkOf(planId), Cells = new() {
+                    clientOfPlan(planId), codeOfPlan(planId), invoiceOfPlan(planId), previous.StageName,
+                    D(approvedAt), next.StageName, next.WorkerName ?? "غير مسند", D(next.PlannedStart),
+                    waitingDays.ToString(),
+                    string.IsNullOrWhiteSpace(next.WorkerName) ? "إسناد مسؤول للمرحلة التالية" : next.WorkerName! } });
+            }
+        }
+        stoppedReport.Rows = stoppedReport.Rows
+            .OrderByDescending(r => int.Parse(r.Cells[8])).ToList();
+        Finish(stoppedReport, stoppedReport.Rows.Count > 0
+                ? $"{stoppedReport.Rows.Count} أوردر واقف بين مرحلتين"
+                : "لا أوردرات واقفة بين مرحلتين",
+            new MiniStat { Label = "واقفة", Value = stoppedReport.Rows.Count.ToString(), Tone = "red" },
+            new MiniStat { Label = "أطول وقوف", Value = stoppedReport.Rows.Count > 0 ? $"{stoppedReport.Rows[0].Cells[8]} يوم" : "—" });
+        reports.Add(stoppedReport);
+
+        // 3) زمن الاعتمادات: كل واحد أخذ قد إيه
+        var approvalReport = Make("daily-approval-time", "التقرير اليومي", "زمن الاعتمادات",
+            "كل واحد أخذ وقت قد إيه عشان يعمل الاعتماد المطلوب منه، من انتهاء المرحلة حتى اعتماده.",
+            new[] { "العميل", "الأمر", "المرحلة", "انتهت", "الجودة", "زمن الجودة (يوم)",
+                "مدير الإنتاج", "زمنه (يوم)", "مدير المصنع", "زمنه (يوم)",
+                "مهندس التنفيذ", "زمنه (يوم)", "اكتمل الاعتماد", "إجمالي الانتظار (يوم)" },
+            new[] { "اكتمل", "لم يكتمل" },
+            stages.SelectMany(s => new[] { s.QualityUserName, ExecutionName(s.PlanId) })
+                .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!));
+        var approvalStages = stages.Where(s => s.Status == "Done" && InPeriod(s.ActualEnd, f))
+            .OrderByDescending(s => s.ActualEnd).ToList();
+        foreach (var s in approvalStages)
+        {
+            var isMaint = maintenancePlanIds.Contains(s.PlanId);
+            var complete = ProductionStageStatusRules.IsFullyApproved(s, isMaint);
+            var status = complete ? "اكتمل" : "لم يكتمل";
+            if (!StageFilter(s, status: status)) continue;
+            var completedAt = complete
+                ? new[] { s.QualityAt, s.ProductionApprovedAt, s.FactoryApprovedAt, s.ExecutionApprovedAt }
+                    .Where(d => d.HasValue).Select(d => d!.Value).DefaultIfEmpty().Max()
+                : (DateTime?)null;
+            approvalReport.Rows.Add(new Row { Link = LinkOf(s.PlanId), Cells = new() {
+                clientOfPlan(s.PlanId), codeOfPlan(s.PlanId), s.StageName, D(s.ActualEnd),
+                s.QualityUserName ?? "غير مسند", Days(SpanDays(s.ActualEnd, s.QualityAt)),
+                s.ProductionApprovedBy ?? "مدير الإنتاج", Days(SpanDays(s.ActualEnd, s.ProductionApprovedAt)),
+                s.FactoryApprovedBy ?? "مدير المصنع", Days(SpanDays(s.ActualEnd, s.FactoryApprovedAt)),
+                isMaint ? "لا ينطبق — صيانة" : ExecutionName(s.PlanId),
+                isMaint ? "—" : Days(SpanDays(s.ActualEnd, s.ExecutionApprovedAt)),
+                D(completedAt), Days(SpanDays(s.ActualEnd, completedAt ?? DateTime.Now)) } });
+        }
+        double AverageCell(int index)
+        {
+            var values = approvalReport.Rows.Select(r => double.TryParse(r.Cells[index],
+                System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : (double?)null)
+                .Where(v => v.HasValue).Select(v => v!.Value).ToList();
+            return values.Count > 0 ? values.Average() : 0;
+        }
+        Finish(approvalReport, approvalReport.Rows.Count > 0
+                ? $"متوسط اكتمال الاعتماد {AverageCell(13):0.#} يوم"
+                : "لا مراحل منتهية في الفترة",
+            new MiniStat { Label = "متوسط الجودة", Value = $"{AverageCell(5):0.#} يوم" },
+            new MiniStat { Label = "متوسط مهندس التنفيذ", Value = $"{AverageCell(11):0.#} يوم", Tone = "red" });
+        reports.Add(approvalReport);
+
+        // 4) بانتظار الاعتماد: إيه اللي مستني كل يوزر يعتمده ومستني من إمتى
+        var awaitingReport = Make("daily-awaiting-approval", "التقرير اليومي", "بانتظار الاعتماد",
+            "إيه اللي مستني كل مستخدم يعتمده، ومستني من إمتى.",
+            new[] { "العميل", "الأمر", "الفاتورة", "المرحلة", "انتهت", "منتظر اعتماد",
+                "المسؤول عن الاعتماد", "منتظر منذ (يوم)", "باقي الاعتمادات" },
+            new[] { "الجودة", "مدير الإنتاج", "مدير المصنع", "مهندس التنفيذ" },
+            stages.SelectMany(s => new[] { s.QualityUserName, ExecutionName(s.PlanId),
+                    "مدير الإنتاج", "مدير المصنع" })
+                .Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x!));
+        foreach (var s in stages.Where(s => ProductionStageStatusRules.IsAwaitingApproval(
+                     s, maintenancePlanIds.Contains(s.PlanId))).OrderBy(s => s.ActualEnd))
+        {
+            var isMaint = maintenancePlanIds.Contains(s.PlanId);
+            var missing = new List<(string Role, string Person)>();
+            if (s.QualityStatus != "Approved") missing.Add(("الجودة", s.QualityUserName ?? "غير مسند"));
+            if (!s.ProductionApprovedAt.HasValue) missing.Add(("مدير الإنتاج", "مدير الإنتاج"));
+            if (!s.FactoryApprovedAt.HasValue) missing.Add(("مدير المصنع", "مدير المصنع"));
+            if (!isMaint && !s.ExecutionApprovedAt.HasValue)
+                missing.Add(("مهندس التنفيذ", ExecutionName(s.PlanId)));
+            foreach (var item in missing)
+            {
+                if (!StageFilter(s, item.Person, item.Role)) continue;
+                awaitingReport.Rows.Add(new Row { Link = LinkOf(s.PlanId), Cells = new() {
+                    clientOfPlan(s.PlanId), codeOfPlan(s.PlanId), invoiceOfPlan(s.PlanId), s.StageName,
+                    D(s.ActualEnd), item.Role, item.Person,
+                    Days(SpanDays(s.ActualEnd, DateTime.Now)),
+                    string.Join("، ", missing.Select(m => m.Role)) } });
+            }
+        }
+        awaitingReport.Rows = awaitingReport.Rows
+            .OrderByDescending(r => double.TryParse(r.Cells[7], out var v) ? v : 0).ToList();
+        Finish(awaitingReport, awaitingReport.Rows.Count > 0
+                ? $"{awaitingReport.Rows.Count} اعتماد منتظر — أقدمه {awaitingReport.Rows[0].Cells[7]} يوم"
+                : "لا اعتمادات منتظرة",
+            new MiniStat { Label = "اعتمادات منتظرة", Value = awaitingReport.Rows.Count.ToString(), Tone = "red" },
+            new MiniStat { Label = "أقدم انتظار", Value = awaitingReport.Rows.Count > 0 ? $"{awaitingReport.Rows[0].Cells[7]} يوم" : "—" });
+        reports.Add(awaitingReport);
+
+        // 5) لم تُسجل بدايتها + غير المسندة
+        var unstartedReport = Make("daily-unstarted-unassigned", "التقرير اليومي",
+            "المراحل التي لم تُسجَّل بدايتها + غير المسندة",
+            "مرحلة جارية من غير بداية فعلية، أو من غير مسؤول مرحلة أو جودة.",
+            new[] { "العميل", "الأمر", "الفاتورة", "المرحلة", "المسؤول", "مسؤول الجودة",
+                "البداية المخطط", "النهاية المخطط", "المشكلة", "متأخرة البدء (يوم)" },
+            new[] { "جارية بلا بداية مسجلة", "بلا مسؤول", "بلا مسؤول جودة", "بلا تواريخ" });
+        foreach (var s in stages.Where(s => !StageDone(s)).OrderBy(s => s.PlannedStart))
+        {
+            var problems = new List<string>();
+            if (ProductionStageStatusRules.RunningUnrecorded(s.Status, s.PlannedStart, s.ActualStart, s.ActualEnd))
+                problems.Add("جارية بلا بداية مسجلة");
+            if (string.IsNullOrWhiteSpace(s.WorkerName)) problems.Add("بلا مسؤول");
+            if (string.IsNullOrWhiteSpace(s.QualityUserName)) problems.Add("بلا مسؤول جودة");
+            if (!s.PlannedStart.HasValue || !s.PlannedEnd.HasValue) problems.Add("بلا تواريخ");
+            if (problems.Count == 0) continue;
+            if (!string.IsNullOrWhiteSpace(f.Status) && !problems.Contains(f.Status)) continue;
+            if (!StageFilter(s)) continue;
+            unstartedReport.Rows.Add(new Row { Link = LinkOf(s.PlanId), Cells = new() {
+                clientOfPlan(s.PlanId), codeOfPlan(s.PlanId), invoiceOfPlan(s.PlanId), s.StageName,
+                s.WorkerName ?? "غير مسند", s.QualityUserName ?? "غير مسند",
+                D(s.PlannedStart), D(s.PlannedEnd), string.Join("، ", problems),
+                s.PlannedStart.HasValue ? Math.Max(0, (today - s.PlannedStart.Value.Date).Days).ToString() : "—" } });
+        }
+        Finish(unstartedReport, unstartedReport.Rows.Count > 0
+                ? $"{unstartedReport.Rows.Count} مرحلة تحتاج تسجيل بداية أو إسنادًا"
+                : "كل المراحل الجارية مسجلة ومسندة",
+            new MiniStat { Label = "تحتاج إجراء", Value = unstartedReport.Rows.Count.ToString(), Tone = "red" },
+            new MiniStat { Label = "بلا مسؤول", Value = unstartedReport.Rows.Count(r => r.Cells[8].Contains("بلا مسؤول") && !r.Cells[8].Contains("جودة")).ToString() });
+        reports.Add(unstartedReport);
+
+        // 6) التسليمات القادمة 7 / 14 / 30
+        var deliveriesReport = Make("weekly-deliveries", "التقرير الأسبوعي", "التسليمات القادمة",
+            "اللي هيتسلم في 7 و14 و30 يوم، ونسبة إنجازه، وهيلحق ولا لا.",
+            new[] { "العميل", "الأمر", "الفاتورة", "موعد التسليم", "باقي (يوم)", "النطاق",
+                "نسبة الإنجاز", "مراحل منجزة", "المرحلة الحالية", "مسؤولها", "هيلحق؟", "سبب الخطر" },
+            new[] { "خلال 7 أيام", "خلال 14 يومًا", "خلال 30 يومًا", "متأخر التسليم" });
+        foreach (var order in orders.OrderBy(o => o.Due))
+        {
+            var plan = plansRaw.FirstOrDefault(p => (int)p.ExecutionOrderId == order.Id
+                && (string)p.PlanKind != MaintenanceStagePlanService.KindMaintenance);
+            List<ProductionStage> planStages = new();
+            int planIdForOrder = plan == null ? 0 : (int)plan.PlanId;
+            if (planIdForOrder > 0 && stagesByPlan.TryGetValue(planIdForOrder, out var foundStages))
+                planStages = foundStages;
+            if (planStages.Count > 0 && planStages.All(s => ProductionStageStatusRules.IsFullyApproved(s))) continue;
+            var remaining = (order.Due.Date - today).Days;
+            if (remaining > 30) continue;
+            var bucket = remaining < 0 ? "متأخر التسليم" : remaining <= 7 ? "خلال 7 أيام"
+                : remaining <= 14 ? "خلال 14 يومًا" : "خلال 30 يومًا";
+            var current = planStages.OrderBy(s => s.SortOrder)
+                .FirstOrDefault(s => !ProductionStageStatusRules.IsFullyApproved(s));
+            var doneCount = planStages.Count(s => ProductionStageStatusRules.IsFullyApproved(s));
+            var progress = ProductionStageStatusRules.ProgressPercent(doneCount, planStages.Count);
+            var forecastLate = planStages.Any(s => !StageDone(s) && s.PlannedEnd.HasValue
+                && s.PlannedEnd.Value.Date > order.Due.Date);
+            var lateStage = planStages.Any(s => StageLate(s, today) && !StageDone(s));
+            var awaiting = planStages.Any(s => ProductionStageStatusRules.IsAwaitingApproval(s));
+            var verdict = remaining < 0 ? "لا — تجاوز التسليم"
+                : forecastLate ? "لا — مرحلة تنتهي بعد التسليم"
+                : lateStage ? "في خطر — مرحلة متأخرة"
+                : awaiting ? "في خطر — اعتماد منتظر"
+                : planStages.Count == 0 ? "غير مؤكد — لا خطة" : "نعم — على المسار";
+            var reason = remaining < 0 ? $"تجاوز التسليم {Math.Abs(remaining)} يوم"
+                : forecastLate ? "نهاية مخطط مرحلة بعد موعد التسليم"
+                : lateStage ? "مرحلة تجاوزت نهايتها المخطط"
+                : awaiting ? "مرحلة منتهية تنتظر الاعتماد"
+                : planStages.Count == 0 ? "لا خطة إنتاج بعد" : "—";
+            var probe = current ?? new ProductionStage { PlanId = plan != null ? (int)plan.PlanId : 0, StageName = "لا خطة" };
+            if (!StageFilter(probe, current?.WorkerName, bucket)) continue;
+            deliveriesReport.Rows.Add(new Row {
+                Link = $"/factory/production-plans/{order.Id}", Cells = new() {
+                plan != null ? clientOfPlan((int)plan.PlanId) : "—", $"EXE-{order.Id:00000}",
+                plan != null ? invoiceOfPlan((int)plan.PlanId) : "—", D(order.Due),
+                remaining.ToString(), bucket, $"{progress}%", $"{doneCount} من {planStages.Count}",
+                current?.StageName ?? "لا خطة بعد", current?.WorkerName ?? "غير مسند", verdict, reason } });
+        }
+        Finish(deliveriesReport, deliveriesReport.Rows.Count > 0
+                ? $"{deliveriesReport.Rows.Count(r => r.Cells[5] == "خلال 7 أيام")} تسليم خلال 7 أيام"
+                : "لا تسليمات خلال 30 يومًا",
+            new MiniStat { Label = "خلال 7 أيام", Value = deliveriesReport.Rows.Count(r => r.Cells[5] == "خلال 7 أيام").ToString(), Tone = "red" },
+            new MiniStat { Label = "في خطر أو لن يلحق", Value = deliveriesReport.Rows.Count(r => !r.Cells[10].StartsWith("نعم")).ToString() });
+        reports.Add(deliveriesReport);
+
+        // 7) زمن كل مرحلة مقابل المخطط
+        var stageTimeReport = Make("weekly-stage-time", "التقرير الأسبوعي", "زمن كل مرحلة مقابل المخطط",
+            "كل مرحلة خدت كام يوم فعلي مقابل المخطط، عشان نعرف أي مرحلة بتاكل الزمن.",
+            new[] { "المرحلة", "مراحل منتهية", "متوسط فعلي (يوم)", "متوسط مخطط (يوم)",
+                "فرق المتوسط (يوم)", "أطول فعلي (يوم)", "انتهت متأخرة", "الالتزام بالموعد" },
+            new[] { "تتجاوز المخطط", "ضمن المخطط" });
+        var finished = stages.Where(s => StageDone(s) && s.ActualStart.HasValue && s.ActualEnd.HasValue
+                && InPeriod(s.ActualEnd, f) && Match(s.WorkerName, f.Responsible)
+                && SearchMatch(f, s.StageName, s.WorkerName, clientOfPlan(s.PlanId)))
+            .ToList();
+        foreach (var g in finished.GroupBy(s => s.StageName).OrderBy(g => g.Min(s => s.SortOrder)))
+        {
+            if (!Match(g.Key, f.Dept)) continue;
+            var actual = g.Select(s => (s.ActualEnd!.Value.Date - s.ActualStart!.Value.Date).TotalDays + 1).ToList();
+            var planned = g.Select(s => s.PlannedStart.HasValue && s.PlannedEnd.HasValue
+                ? (s.PlannedEnd.Value.Date - s.PlannedStart.Value.Date).TotalDays + 1
+                : Math.Max(1, s.DurationDays)).ToList();
+            var status = actual.Average() > planned.Average() ? "تتجاوز المخطط" : "ضمن المخطط";
+            if (!string.IsNullOrWhiteSpace(f.Status) && f.Status != status) continue;
+            var lateDone = g.Count(s => s.PlannedEnd.HasValue && s.ActualEnd!.Value.Date > s.PlannedEnd.Value.Date);
+            stageTimeReport.Rows.Add(new Row { Link = "/factory/stage-follow", Cells = new() {
+                g.Key, g.Count().ToString(), actual.Average().ToString("0.#"),
+                planned.Average().ToString("0.#"), (actual.Average() - planned.Average()).ToString("+0.#;-0.#;0"),
+                actual.Max().ToString("0.#"), lateDone.ToString(),
+                $"{(g.Count() - lateDone) * 100 / g.Count()}%" } });
+        }
+        stageTimeReport.Rows = stageTimeReport.Rows.OrderByDescending(r =>
+            double.TryParse(r.Cells[4], out var v) ? v : 0).ToList();
+        Finish(stageTimeReport, stageTimeReport.Rows.Count > 0
+                ? $"أكبر تجاوز: {stageTimeReport.Rows[0].Cells[0]} ({stageTimeReport.Rows[0].Cells[4]} يوم)"
+                : "لا مراحل منتهية في الفترة",
+            new MiniStat { Label = "مراحل مقاسة", Value = finished.Count.ToString() },
+            new MiniStat { Label = "تتجاوز المخطط", Value = stageTimeReport.Rows.Count(r =>
+                double.TryParse(r.Cells[4], out var v) && v > 0).ToString(), Tone = "red" });
+        reports.Add(stageTimeReport);
+
+        // 8) إنجاز المسؤولين
+        var responsibleReport = Make("weekly-responsible", "التقرير الأسبوعي", "إنجاز المسؤولين",
+            "كل مسؤول قسم خلّص كام مرحلة، وكام واحدة متأخرة في ميعادها وكام متأخرة من الإجمالي.",
+            new[] { "المسؤول", "القسم / المرحلة", "خلّص في الفترة", "في ميعادها", "متأخرة",
+                "نسبة الالتزام", "جارية الآن", "متأخرة الآن", "إجمالي المسند إليه" },
+            new[] { "عنده متأخر الآن", "لا متأخر عنده" });
+        var responsibleStages = stages.Where(s => !string.IsNullOrWhiteSpace(s.WorkerName)
+                && Match(s.StageName, f.Dept) && Match(s.WorkerName, f.Responsible)
+                && SearchMatch(f, s.WorkerName, s.StageName, clientOfPlan(s.PlanId)))
+            .ToList();
+        foreach (var g in responsibleStages.GroupBy(s => (WorkerName: s.WorkerName!, s.StageName))
+                     .OrderBy(g => g.Key.WorkerName).ThenBy(g => g.Min(s => s.SortOrder)))
+        {
+            var donePeriod = g.Where(s => StageDone(s) && InPeriod(s.ActualEnd, f)).ToList();
+            var lateDone = donePeriod.Count(s => s.PlannedEnd.HasValue && s.ActualEnd.HasValue
+                && s.ActualEnd.Value.Date > s.PlannedEnd.Value.Date);
+            var lateNow = g.Count(s => !StageDone(s) && s.PlannedEnd.HasValue && s.PlannedEnd.Value.Date < today);
+            var status = lateNow > 0 ? "عنده متأخر الآن" : "لا متأخر عنده";
+            if (!string.IsNullOrWhiteSpace(f.Status) && f.Status != status) continue;
+            if (donePeriod.Count == 0 && !g.Any(s => !StageDone(s))) continue;
+            responsibleReport.Rows.Add(new Row { Link = "/factory/stage-follow", Cells = new() {
+                g.Key.WorkerName, g.Key.StageName, donePeriod.Count.ToString(),
+                (donePeriod.Count - lateDone).ToString(), lateDone.ToString(),
+                donePeriod.Count > 0 ? $"{(donePeriod.Count - lateDone) * 100 / donePeriod.Count}%" : "—",
+                g.Count(s => !StageDone(s) && ProductionStageStatusRules.IsRunning(s, today)).ToString(),
+                lateNow.ToString(), g.Count().ToString() } });
+        }
+        responsibleReport.Rows = responsibleReport.Rows
+            .OrderByDescending(r => int.Parse(r.Cells[7]))
+            .ThenByDescending(r => int.Parse(r.Cells[2])).ToList();
+        Finish(responsibleReport, responsibleReport.Rows.Count > 0
+                ? $"{responsibleReport.Rows.Sum(r => int.Parse(r.Cells[2]))} مرحلة أُنجزت في الفترة"
+                : "لا إنجاز في الفترة",
+            new MiniStat { Label = "أُنجزت", Value = responsibleReport.Rows.Sum(r => int.Parse(r.Cells[2])).ToString() },
+            new MiniStat { Label = "متأخرة الآن", Value = responsibleReport.Rows.Sum(r => int.Parse(r.Cells[7])).ToString(), Tone = "red" });
+        reports.Add(responsibleReport);
+
+        return reports;
     }
 
     // ── 1) إنتاجية كل مرحلة ───────────────────────────────────
@@ -1463,18 +1878,58 @@ FROM dbo.ExecutionOrders WHERE SampleRequired = 1";
         var center = await GetAsync(user, filter);
         var report = center.Reports.FirstOrDefault(r => r.Key == key);
         if (report == null) return null;
-
         using var wb = new XLWorkbook();
         wb.RightToLeft = true;
-        var ws = wb.Worksheets.Add(report.Title.Length > 31 ? report.Title[..31] : report.Title);
+        WriteReportSheet(wb, report, filter);
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    /// <summary>كل التقارير المتاحة لصلاحية المستخدم في ملف واحد، ورقة لكل تقرير.</summary>
+    public async Task<byte[]?> ExportAllExcelAsync(ClaimsPrincipal? user, Filter filter)
+    {
+        if (!CanEnter(user)) return null;
+        var period = new Filter { From = filter.From, To = filter.To };
+        var center = await GetAsync(user, period);
+        if (center.Reports.Count == 0) return null;
+        using var wb = new XLWorkbook();
+        wb.RightToLeft = true;
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var report in center.Reports)
+            WriteReportSheet(wb, report, period, used);
+        using var ms = new MemoryStream();
+        wb.SaveAs(ms);
+        return ms.ToArray();
+    }
+
+    private static void WriteReportSheet(XLWorkbook wb, Report report, Filter filter,
+        HashSet<string>? usedNames = null)
+    {
+        var baseName = report.Title.Length > 31 ? report.Title[..31] : report.Title;
+        var name = baseName;
+        if (usedNames != null)
+        {
+            var suffix = 2;
+            while (!usedNames.Add(name))
+            {
+                var tail = $" {suffix++}";
+                name = (baseName.Length + tail.Length > 31 ? baseName[..(31 - tail.Length)] : baseName) + tail;
+            }
+        }
+        var ws = wb.Worksheets.Add(name);
         ws.RightToLeft = true;
-        ws.Cell(1, 1).Value = report.Title;
+        ws.Cell(1, 1).Value = $"{report.Group} — {report.Title}";
         ws.Cell(1, 1).Style.Font.Bold = true;
         ws.Cell(1, 1).Style.Font.FontSize = 16;
         ws.Cell(1, 1).Style.Font.FontColor = XLColor.FromHtml("#0A1628");
         ws.Cell(2, 1).Value = $"الفترة: {filter.From:yyyy/MM/dd} — {filter.To:yyyy/MM/dd}   |   {report.Indicator}";
         ws.Cell(2, 1).Style.Font.FontColor = XLColor.FromHtml("#9A7420");
-
+        if (report.Columns.Count > 1)
+        {
+            ws.Range(1, 1, 1, report.Columns.Count).Merge();
+            ws.Range(2, 1, 2, report.Columns.Count).Merge();
+        }
         const int headerRow = 4;
         for (var c = 0; c < report.Columns.Count; c++)
         {
@@ -1485,20 +1940,22 @@ FROM dbo.ExecutionOrders WHERE SampleRequired = 1";
             cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#0A1628");
             cell.Style.Border.BottomBorder = XLBorderStyleValues.Medium;
             cell.Style.Border.BottomBorderColor = XLColor.FromHtml("#D4AF37");
+            cell.Style.Alignment.WrapText = true;
         }
         for (var r = 0; r < report.Rows.Count; r++)
             for (var c = 0; c < report.Columns.Count && c < report.Rows[r].Cells.Count; c++)
             {
                 var cell = ws.Cell(headerRow + 1 + r, c + 1);
                 cell.Value = report.Rows[r].Cells[c];
+                cell.Style.Alignment.WrapText = true;
+                cell.Style.Alignment.Vertical = XLAlignmentVerticalValues.Center;
                 if (r % 2 == 1) cell.Style.Fill.BackgroundColor = XLColor.FromHtml("#FAF6ED");
             }
         ws.Columns().AdjustToContents(10, 42);
         ws.SheetView.FreezeRows(headerRow);
         if (report.Rows.Count > 0)
             ws.Range(headerRow, 1, headerRow + report.Rows.Count, report.Columns.Count).SetAutoFilter();
-        using var ms = new MemoryStream();
-        wb.SaveAs(ms);
-        return ms.ToArray();
+        ws.PageSetup.PageOrientation = XLPageOrientation.Landscape;
+        ws.PageSetup.FitToPages(1, 0);
     }
 }

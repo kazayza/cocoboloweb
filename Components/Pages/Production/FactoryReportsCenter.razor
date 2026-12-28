@@ -40,7 +40,7 @@ else
                     <div>
                         <div class="frc-eyebrow">التصنيع · تقارير تنفيذية</div>
                         <h1>مركز تقارير المصنع</h1>
-                        <p class="frc-subtitle">لوحة مدير المصنع وسبعة تقارير جديدة — كل رقم يفتح تقريره مفلترًا، وكل تقرير بفلاتره وتصديره وطباعته.</p>
+                        <p class="frc-subtitle">لوحة مدير المصنع وتقارير يومية وأسبوعية شاملة — كل رقم يفتح تقريره مفلترًا، وكل تقرير بفلاتره وتصديره وطباعته.</p>
                     </div>
                 </div>
                 <div class="frc-head-actions">
@@ -54,6 +54,10 @@ else
                         <button type="button" class="frc-ghost frc-excel-btn" @onclick="ExportExcel" disabled="@(_exporting || Selected == null)"
                                 title="@(Selected == null ? "اختر تقريرًا أولًا حتى يتاح التصدير" : "تصدير التقرير المختار إلى Excel")" aria-label="تصدير Excel">
                             <MudIcon Icon="@Icons.Material.Rounded.Download" Size="Size.Small" /> تصدير Excel
+                        </button>
+                        <button type="button" class="frc-ghost frc-excel-btn" @onclick="ExportAllExcel" disabled="@_exporting"
+                                title="تصدير كل التقارير المتاحة لصلاحيتك في ملف Excel واحد" aria-label="تصدير كل التقارير Excel">
+                            <MudIcon Icon="@Icons.Material.Rounded.TableView" Size="Size.Small" /> كل التقارير Excel
                         </button>
                         <button type="button" class="frc-ghost" @onclick="Print"
                                 title="طباعة التقرير الظاهر" aria-label="طباعة">
@@ -298,12 +302,18 @@ else
         }
 
         <div class="frc-section-head no-print">
-            <h2>التقارير السبعة</h2>
-            <span>كلها جديدة · فلاتر وتصدير وطباعة لكل تقرير</span>
+            <h2>تقارير التصنيع الشاملة</h2>
+            <span>يومية وأسبوعية · فلاتر وتصدير وطباعة لكل تقرير</span>
         </div>
 
         <section class="frc-cards no-print">
-            @foreach (var report in _center.Reports)
+            @foreach (var group in _center.Reports.GroupBy(r => r.Group))
+            {
+                <div class="frc-group-head">
+                    <h3>@group.Key</h3>
+                    <span>@group.Count() تقارير</span>
+                </div>
+            @foreach (var report in group)
             {
                 <article class="frc-card @(_selectedKey == report.Key ? "active" : "")">
                     <div class="frc-card-head">
@@ -383,6 +393,7 @@ else
                         </button>
                     </div>
                 </article>
+            }
             }
             <article class="frc-card frc-card-dark">
                 <div class="frc-card-head">
@@ -743,6 +754,11 @@ else
     .frc-section-head { display:flex; flex-wrap:wrap; align-items:baseline; gap:1rem; margin-top:.4rem; }
     .frc-section-head h2 { margin:0; color:#14243C; font-size:1.35rem; font-weight:800; }
     .frc-section-head span { color:#7A5A14; font-weight:700; font-size:.9rem; }
+    .frc-group-head { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:1rem;
+        padding:.85rem 1rem; border:1px solid var(--gold-border); border-radius:var(--radius-lg,16px);
+        background:var(--mud-palette-surface); color:var(--mud-palette-text-primary); }
+    .frc-group-head h3 { margin:0; font-size:1.15rem; font-weight:800; }
+    .frc-group-head span { color:var(--gold-dark); font-weight:800; font-size:.85rem; }
     .frc-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:1.4rem; }
     .frc-card { background:#FFFDF8; border:1px solid #E7DCC2;
         border-top:4px solid #C9A227; border-radius:18px; padding:1.25rem; min-height:252px;
@@ -954,6 +970,11 @@ else
             "العينات المتأخرة تظهر دائمًا، حتى لو كان موعدها خارج الفترة المختارة أعلاه.",
         "stages" when _status == "بانتظار الاعتماد" =>
             "المراحل بانتظار الاعتماد تظهر دائمًا، حتى لو انتهت خارج الفترة المختارة أعلاه.",
+        "daily-late-stages" or "daily-stopped" or "daily-awaiting-approval"
+            or "daily-unstarted-unassigned" =>
+            "هذا تقرير يومي حالي: يظهر الوضع الآن دائمًا، ولا تحجبه الفترة المختارة.",
+        "weekly-deliveries" =>
+            "التسليمات القادمة تُحسب من اليوم إلى 30 يومًا، ولا تحجبها الفترة المختارة.",
         _ => null
     };
 
@@ -1081,6 +1102,25 @@ else
         finally { _exporting = false; }
     }
 
+    private async Task ExportAllExcel()
+    {
+        _exporting = true;
+        try
+        {
+            var bytes = await Reports.ExportAllExcelAsync(_user, CurrentFilter());
+            if (bytes == null)
+            {
+                Snackbar.Add("مركز تقارير المصنع غير متاح لصلاحيتك.", Severity.Warning);
+                return;
+            }
+            await JS.InvokeVoidAsync("downloadFile",
+                $"تقارير-التصنيع-الشاملة-{DateTime.Today:yyyyMMdd}.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                Convert.ToBase64String(bytes));
+        }
+        finally { _exporting = false; }
+    }
+
     private async Task Print() => await JS.InvokeVoidAsync("window.print");
 
     // ── رسوم مصغرة ──
@@ -1169,9 +1209,9 @@ else
 
     private static string ToneFor(string key) => key switch
     {
-        "delays" => "red",
-        "load" or "materials" => "teal",
-        "samples" => "purple",
+        "delays" or "daily-late-stages" or "daily-stopped" or "daily-awaiting-approval" => "red",
+        "load" or "materials" or "weekly-deliveries" or "weekly-responsible" => "teal",
+        "samples" or "daily-approval-time" => "purple",
         _ => ""
     };
 
@@ -1184,6 +1224,14 @@ else
         "materials" => Icons.Material.Rounded.Inventory2,
         "samples" => Icons.Material.Rounded.Science,
         "profit" => Icons.Material.Rounded.Payments,
+        "daily-late-stages" => Icons.Material.Rounded.WarningAmber,
+        "daily-stopped" => Icons.Material.Rounded.PauseCircle,
+        "daily-approval-time" => Icons.Material.Rounded.Timer,
+        "daily-awaiting-approval" => Icons.Material.Rounded.HourglassTop,
+        "daily-unstarted-unassigned" => Icons.Material.Rounded.PersonOff,
+        "weekly-deliveries" => Icons.Material.Rounded.LocalShipping,
+        "weekly-stage-time" => Icons.Material.Rounded.Timeline,
+        "weekly-responsible" => Icons.Material.Rounded.Groups,
         _ => Icons.Material.Rounded.BarChart
     };
 }
