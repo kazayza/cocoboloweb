@@ -694,18 +694,22 @@ public class ProductionStageScheduleService
         return string.IsNullOrWhiteSpace(name) ? "العميل" : name;
     }
 
-    // ترحيل المراحل التالية عند تغيير تاريخ مرحلة: طلب واحد للمرحلة
-    // المعدّلة يكفي، ولا طلب لكل مرحلة تالية. التالية في الترتيب أو
-    // التابعة بالاعتماد، ما لم تبدأ، تُزاح بنفس فرق نهاية المرحلة
-    // المعدّلة مع حفظ مدتها والفجوة بينها وبين سابقتها، ويُسجل
-    // الترحيل في سجل تعديلاتها ويُشعر مسؤولها ومسؤول جودتها.
+    // تحريك المراحل التالية عند تغيير تاريخ مرحلة لا يحدث صامتًا:
+    // الاختيار الصريح وحده يقرر تحريك الكل أو مراحل محددة أو لا شيء.
+    // التالية في الترتيب أو التابعة بالاعتماد، ما لم تبدأ، تُزاح
+    // بنفس فرق نهاية المرحلة المعدّلة مع حفظ مدتها، ويُسجل التحريك
+    // في سجل تعديلاتها ويُشعر مسؤولها ومسؤول جودتها بالقديم والجديد
+    // والسبب. غير المختارة تُشعر أيضًا بأن مواعيدها لم تتغير.
     public async Task<string?> ShiftSubsequentStagesAsync(
-        int stageId, DateTime? oldStart, DateTime? oldEnd, string username)
+        int stageId, DateTime? oldStart, DateTime? oldEnd, string username,
+        string moveMode = "None", IReadOnlyCollection<int>? selectedStageIds = null,
+        string? reason = null)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
         var stage = await db.ProductionStages.FirstOrDefaultAsync(s => s.StageId == stageId);
         if (stage == null) return null;
-        var note = await ShiftFollowersAsync(db, stage, oldStart, oldEnd, username);
+        var note = await ShiftFollowersAsync(db, stage, oldStart, oldEnd, username,
+            moveMode, selectedStageIds, reason);
         await db.SaveChangesAsync();
         return note;
     }
@@ -923,7 +927,8 @@ WHERE ExecutionEmployeeId IS NOT NULL";
 
     private async Task<string?> ShiftFollowersAsync(
         db24804Context db, ProductionStage stage, DateTime? oldStart, DateTime? oldEnd,
-        string username = "system")
+        string username = "system", string moveMode = "None",
+        IReadOnlyCollection<int>? selectedStageIds = null, string? reason = null)
     {
         if (!stage.PlannedEnd.HasValue || !oldEnd.HasValue) return null;
         var delta = (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days;
@@ -950,15 +955,19 @@ WHERE ExecutionEmployeeId IS NOT NULL";
         var plan = await db.ProductionPlans.AsNoTracking()
             .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId);
         var customer = await ClientNameAsync(db, plan);
-        var shifted = new List<ProductionStage>();
-        foreach (var follower in stages.Where(s => followers.Contains(s.StageId))
-                     .OrderBy(s => s.SortOrder))
+        var selected = selectedStageIds?.ToHashSet() ?? new HashSet<int>();
+        var candidates = stages.Where(s => followers.Contains(s.StageId)
+                && !s.ActualStart.HasValue && s.Status is not ("Started" or "Done")
+                && s.PlannedStart.HasValue && s.PlannedEnd.HasValue
+                && !(oldStart.HasValue && s.PlannedStart.Value.Date < oldStart.Value.Date
+                    && !deps.Any(d => d.StageId == s.StageId)))
+            .OrderBy(s => s.SortOrder).ToList();
+        var shifted = new List<(ProductionStage Stage, DateTime FromStart, DateTime FromEnd)>();
+        foreach (var follower in candidates)
         {
-            if (follower.ActualStart.HasValue || follower.Status is "Started" or "Done") continue;
-            if (!follower.PlannedStart.HasValue || !follower.PlannedEnd.HasValue) continue;
-            // مرحلة مجدولة قبل بداية المرحلة المعدّلة أصلًا لا تُمس.
-            if (oldStart.HasValue && follower.PlannedStart.Value.Date < oldStart.Value.Date
-                && !deps.Any(d => d.StageId == follower.StageId)) continue;
+            var chosen = moveMode == "All"
+                || (moveMode == "Selected" && selected.Contains(follower.StageId));
+            if (!chosen) continue;
             var fromStart = follower.PlannedStart.Value.Date;
             var fromEnd = follower.PlannedEnd.Value.Date;
             follower.PlannedStart = fromStart.AddDays(delta);
@@ -977,23 +986,35 @@ WHERE ExecutionEmployeeId IS NOT NULL";
                 OldEnd = fromEnd,
                 NewStart = follower.PlannedStart.Value,
                 NewEnd = follower.PlannedEnd.Value,
-                Reason = $"ترحيل تلقائي بسبب تعديل تاريخ مرحلة {stage.StageName}.",
+                Reason = ($"تحريك باختيار صريح بسبب تعديل تاريخ مرحلة {stage.StageName}."
+                    + (string.IsNullOrWhiteSpace(reason) ? "" : $" السبب: {reason.Trim()}"))[..Math.Min(500,
+                        ($"تحريك باختيار صريح بسبب تعديل تاريخ مرحلة {stage.StageName}."
+                        + (string.IsNullOrWhiteSpace(reason) ? "" : $" السبب: {reason.Trim()}")).Length)],
                 RequestedBy = username,
                 RequestedAt = DateTime.Now,
                 Status = "Approved",
                 DecidedBy = username,
                 DecidedAt = DateTime.Now
             });
-            shifted.Add(follower);
+            shifted.Add((follower, fromStart, fromEnd));
         }
-        if (shifted.Count > 0)
+        if (candidates.Count > 0)
         {
             await db.SaveChangesAsync();
-            foreach (var follower in shifted)
+            var sourceDates = oldStart.HasValue
+                ? $"من {oldStart:yyyy/MM/dd}–{oldEnd:yyyy/MM/dd} إلى {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}"
+                : $"إلى {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd}";
+            var reasonText = string.IsNullOrWhiteSpace(reason) ? "" : $" السبب: {reason.Trim()}.";
+            foreach (var follower in candidates)
             {
-                var message = $"العميل {customer}: رُحّلت مرحلة {follower.StageName} تلقائيًا "
-                    + $"بسبب تعديل تاريخ مرحلة {stage.StageName}. مواعيدها الجديدة "
-                    + $"{follower.PlannedStart:yyyy/MM/dd}–{follower.PlannedEnd:yyyy/MM/dd}.";
+                var moved = shifted.FirstOrDefault(x => x.Stage.StageId == follower.StageId);
+                var message = moved.Stage != null
+                    ? $"العميل {customer}: عُدّل تاريخ مرحلة {stage.StageName} {sourceDates}، "
+                        + $"وحُرّكت مرحلة {follower.StageName} من {moved.FromStart:yyyy/MM/dd}–{moved.FromEnd:yyyy/MM/dd} "
+                        + $"إلى {follower.PlannedStart:yyyy/MM/dd}–{follower.PlannedEnd:yyyy/MM/dd}.{reasonText}"
+                    : $"العميل {customer}: عُدّل تاريخ مرحلة {stage.StageName} {sourceDates}، "
+                        + $"وبقيت مواعيد مرحلة {follower.StageName} كما هي "
+                        + $"{follower.PlannedStart:yyyy/MM/dd}–{follower.PlannedEnd:yyyy/MM/dd} دون تحريك.{reasonText}";
                 foreach (var userId in new[] { follower.WorkerUserId, follower.QualityUserId }
                              .Where(id => id is > 0).Select(id => id!.Value).Distinct())
                 {
@@ -1001,7 +1022,7 @@ WHERE ExecutionEmployeeId IS NOT NULL";
                         .Where(u => u.UserId == userId).Select(u => u.Username).FirstOrDefaultAsync();
                     if (!string.IsNullOrWhiteSpace(recipient)
                         && !string.Equals(recipient, username, StringComparison.OrdinalIgnoreCase))
-                        await _notify.AddAsync("ترحيل تاريخ مرحلة", message, recipient, username,
+                        await _notify.AddAsync("تغيير تاريخ مرحلة", message, recipient, username,
                             "factory/production-plans", "ExecutionOrders",
                             plan is { ExecutionOrderId: > 0 } ? plan.ExecutionOrderId : null);
                 }
@@ -1014,9 +1035,11 @@ WHERE ExecutionEmployeeId IS NOT NULL";
         var lastEnd = stages.Where(s => s.PlannedEnd.HasValue)
             .Select(s => s.PlannedEnd!.Value.Date).DefaultIfEmpty(stage.PlannedEnd.Value.Date).Max();
         if (orderDue.HasValue && lastEnd > orderDue.Value.Date)
-            return $"رُحّلت {shifted.Count} مرحلة تالية تلقائيًا. آخر نهاية {lastEnd:yyyy/MM/dd} تجاوزت تاريخ التنفيذ {orderDue:yyyy/MM/dd}، والتاريخ نفسه لم يتغير.";
-        return shifted.Count > 0
-            ? $"رُحّلت {shifted.Count} مرحلة تالية تلقائيًا بنفس فرق التعديل، دون طلب لكل مرحلة."
+            return $"حُرّكت {shifted.Count} مرحلة تالية بالاختيار المحدد. آخر نهاية {lastEnd:yyyy/MM/dd} تجاوزت تاريخ التنفيذ {orderDue:yyyy/MM/dd}، والتاريخ نفسه لم يتغير.";
+        return candidates.Count > 0
+            ? shifted.Count > 0
+                ? $"حُرّكت {shifted.Count} مرحلة تالية بنفس فرق التعديل حسب الاختيار، وأُشعر مسؤولو المراحل التالية ومسؤولو جودتها."
+                : "لم تُحرّك أي مرحلة تالية حسب الاختيار، وأُشعر مسؤولوها ومسؤولو جودتها ببقاء مواعيدها."
             : null;
     }
 

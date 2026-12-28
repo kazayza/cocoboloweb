@@ -834,6 +834,28 @@ else
                             <span>الحالي @req.OldStart.ToString("yyyy/MM/dd") → @req.OldEnd.ToString("yyyy/MM/dd")</span>
                             <span>المطلوب @req.NewStart.ToString("yyyy/MM/dd") → @req.NewEnd.ToString("yyyy/MM/dd") · @DaysPhrase(InclusiveDays(req.NewStart, req.NewEnd))</span>
                             <span>@req.Reason · @req.RequestedBy</span>
+                            @if (SubsequentCandidates(req.StageId).Count > 0 && req.NewEnd.Date != req.OldEnd.Date)
+                            {
+                                <div class="fpp-move-choice">
+                                    <span class="fpp-field-label">عند الموافقة: هل تُحرّك المراحل التالية؟</span>
+                                    <div class="fpp-field-box"><MudIcon Icon="@Icons.Material.Outlined.AccountTree" Class="fpp-field-icon" />
+                                    <MudSelect T="string" Value="@RequestMoveMode(req)" ValueChanged="@(value => SetRequestMoveMode(req, value))" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        <MudSelectItem T="string" Value="@("All")">تحريك كل المراحل التالية</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Selected")">تحريك مراحل معينة</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("None")">عدم تحريك أي مرحلة</MudSelectItem>
+                                    </MudSelect>
+                                    </div>
+                                    @if (RequestMoveMode(req) == "Selected")
+                                    {
+                                        @foreach (var next in SubsequentCandidates(req.StageId))
+                                        {
+                                            var delta = (req.NewEnd.Date - req.OldEnd.Date).Days;
+                                            <MudCheckBox T="bool" Value="@RequestMoveIds(req).Contains(next.StageId)" ValueChanged="@(value => ToggleRequestMove(req, next.StageId, value))" Dense="true" Label="@($"{next.StageName}: {next.PlannedStart:yyyy/MM/dd}–{next.PlannedEnd:yyyy/MM/dd} ← {next.PlannedStart!.Value.AddDays(delta):yyyy/MM/dd}–{next.PlannedEnd!.Value.AddDays(delta):yyyy/MM/dd}")" />
+                                        }
+                                    }
+                                    <span class="fpp-field-help">يصل إشعار لمسؤول كل مرحلة تالية ومسؤول جودتها بالمواعيد القديمة والجديدة والسبب، أو ببقاء مواعيدها دون تحريك.</span>
+                                </div>
+                            }
                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, true))">موافقة</MudButton>
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error" Disabled="_saving" OnClick="@(async () => await DecideDate(requestId, false))">رفض</MudButton>
                         </div>
@@ -1061,6 +1083,28 @@ else
                                     <div class="fpp-field-box"><MudIcon Icon="@Icons.Material.Outlined.Notes" Class="fpp-field-icon" />
                                     <MudTextField T="string" @bind-Value="_changeReason" Label="" Placeholder="سبب التغيير" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
                                     </div>
+                                </div>
+                            }
+                            @if (MoveChoiceNeeded(_dateStageId.Value))
+                            {
+                                <div class="fpp-col-12">
+                                    <span class="fpp-field-label">هل تُحرّك المراحل التالية مع هذا التعديل؟</span>
+                                    <div class="fpp-field-box"><MudIcon Icon="@Icons.Material.Outlined.AccountTree" Class="fpp-field-icon" />
+                                    <MudSelect T="string" @bind-Value="_moveMode" Placeholder="اختر ما يحدث للمراحل التالية" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        <MudSelectItem T="string" Value="@("All")">تحريك كل المراحل التالية</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Selected")">تحريك مراحل معينة</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("None")">عدم تحريك أي مرحلة</MudSelectItem>
+                                    </MudSelect>
+                                    </div>
+                                    @if (_moveMode == "Selected")
+                                    {
+                                        @foreach (var next in SubsequentCandidates(_dateStageId.Value))
+                                        {
+                                            var delta = MoveDeltaDays(_dateStageId.Value);
+                                            <MudCheckBox T="bool" Value="@_moveStageIds.Contains(next.StageId)" ValueChanged="@(value => ToggleMoveStage(next.StageId, value))" Dense="true" Label="@($"{next.StageName}: {next.PlannedStart:yyyy/MM/dd}–{next.PlannedEnd:yyyy/MM/dd} ← {next.PlannedStart!.Value.AddDays(delta):yyyy/MM/dd}–{next.PlannedEnd!.Value.AddDays(delta):yyyy/MM/dd}")" />
+                                        }
+                                    }
+                                    <span class="fpp-field-help">لا تتحرك أي مرحلة تالية دون هذا الاختيار. عند التنفيذ أو الموافقة يصل إشعار لمسؤول كل مرحلة تالية ومسؤول جودتها بالمواعيد القديمة والجديدة والسبب، أو ببقاء مواعيدها دون تحريك.</span>
                                 </div>
                             }
                         </div>
@@ -1964,6 +2008,7 @@ else
 /* ---------- طلبات التاريخ والمحررات ---------- */
 .fpp-req{display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid color-mix(in srgb,var(--fpp-line) 65%,transparent);font-size:13px}
 .fpp-req strong{font-size:14px}
+.fpp-move-choice{flex:1 1 100%;display:flex;flex-direction:column;gap:6px}
 .fpp-hist-btn{flex:none;color:var(--fpp-head-text)!important;border:1px solid color-mix(in srgb,var(--gold) 75%,transparent)!important;background:color-mix(in srgb,var(--gold) 18%,transparent)!important;font-weight:800}
 .fpp-hist-btn:hover{background:color-mix(in srgb,var(--gold) 30%,transparent)!important}
 .fpp-hist-btn .mud-button-icon-start{color:var(--gold-light)}
@@ -2307,6 +2352,96 @@ else
         && !_stages.All(s => FullyClosed(s))
         && DateTime.Today > _due.Date;
     private List<ProductionStageDateRequest> PendingDates => _dateRequests.Where(r => r.Status == "Pending").ToList();
+    private List<ProductionStage> SubsequentCandidates(int stageId)
+    {
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        if (stage == null) return new();
+        var followers = new HashSet<int>();
+        var queue = new Queue<int>();
+        queue.Enqueue(stageId);
+        while (queue.Count > 0)
+        {
+            var id = queue.Dequeue();
+            foreach (var next in _deps.Where(d => d.DependsOnStageId == id).Select(d => d.StageId))
+                if (followers.Add(next)) queue.Enqueue(next);
+        }
+        return _stages.Where(s => s.StageId != stageId
+                && (s.SortOrder > stage.SortOrder || followers.Contains(s.StageId))
+                && !s.ActualStart.HasValue && s.Status is not ("Started" or "Done")
+                && s.PlannedStart.HasValue && s.PlannedEnd.HasValue)
+            .OrderBy(s => s.SortOrder).ToList();
+    }
+    private int MoveDeltaDays(int stageId)
+    {
+        var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
+        return stage?.PlannedEnd.HasValue == true && _changeEnd.HasValue
+            ? (_changeEnd.Value.Date - stage.PlannedEnd.Value.Date).Days : 0;
+    }
+    private bool MoveChoiceNeeded(int stageId) =>
+        SubsequentCandidates(stageId).Count > 0 && MoveDeltaDays(stageId) != 0;
+    private bool ValidateMoveChoice(int stageId)
+    {
+        if (!MoveChoiceNeeded(stageId)) return true;
+        if (_moveMode is not ("All" or "Selected" or "None"))
+        {
+            Snackbar.Add("اختر أولًا: تحريك كل المراحل التالية، أو مراحل معينة، أو عدم تحريك أي مرحلة.", Severity.Warning);
+            return false;
+        }
+        if (_moveMode == "Selected" && _moveStageIds.Count == 0)
+        {
+            Snackbar.Add("اختر مرحلة واحدة على الأقل لتحريكها، أو اختر عدم تحريك أي مرحلة.", Severity.Warning);
+            return false;
+        }
+        return true;
+    }
+    private void ToggleMoveStage(int stageId, bool picked)
+    {
+        if (picked) _moveStageIds.Add(stageId); else _moveStageIds.Remove(stageId);
+    }
+    private static (string Mode, HashSet<int> Ids) ParseMoveChoice(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return ("None", new());
+        if (reason.Contains("تحريك التالية: كل المراحل")) return ("All", new());
+        var marker = "تحريك التالية: مراحل محددة";
+        var at = reason.IndexOf(marker, StringComparison.Ordinal);
+        if (at >= 0)
+        {
+            var tail = reason[(at + marker.Length)..];
+            var ids = System.Text.RegularExpressions.Regex.Matches(tail, @"\d+")
+                .Select(m => int.Parse(m.Value)).ToHashSet();
+            return ("Selected", ids);
+        }
+        return ("None", new());
+    }
+    private string RequestMoveMode(ProductionStageDateRequest req) =>
+        _requestMoveModes.TryGetValue(req.RequestId, out var mode) ? mode : ParseMoveChoice(req.Reason).Mode;
+    private HashSet<int> RequestMoveIds(ProductionStageDateRequest req)
+    {
+        if (!_requestMoveIds.TryGetValue(req.RequestId, out var ids))
+        {
+            ids = ParseMoveChoice(req.Reason).Ids;
+            _requestMoveIds[req.RequestId] = ids;
+        }
+        return ids;
+    }
+    private void SetRequestMoveMode(ProductionStageDateRequest req, string mode) =>
+        _requestMoveModes[req.RequestId] = mode;
+    private void ToggleRequestMove(ProductionStageDateRequest req, int stageId, bool picked)
+    {
+        var ids = RequestMoveIds(req);
+        if (picked) ids.Add(stageId); else ids.Remove(stageId);
+    }
+    private string MoveChoiceText(string mode, IEnumerable<int> ids) => mode switch
+    {
+        "All" => "تحريك التالية: كل المراحل",
+        "Selected" => "تحريك التالية: مراحل محددة " + string.Join("،", ids),
+        _ => "تحريك التالية: لا تحريك"
+    };
+    private string ReasonWithMoveChoice(string reason, string mode, IEnumerable<int> ids)
+    {
+        var text = reason.Trim() + " | " + MoveChoiceText(mode, ids);
+        return text.Length <= 500 ? text : text[..500];
+    }
     private string _issueQty = "";
     private string _issueNote = "";
     private int? _issueExpectedId;
@@ -2344,6 +2479,10 @@ else
     private DateTime? _changeStart;
     private DateTime? _changeEnd;
     private string _changeReason = "";
+    private string _moveMode = "";
+    private readonly HashSet<int> _moveStageIds = new();
+    private readonly Dictionary<int, string> _requestMoveModes = new();
+    private readonly Dictionary<int, HashSet<int>> _requestMoveIds = new();
     private DateTime _anchor;
     private DateTime _due;
     private ProductionPlan? _plan;
@@ -3237,7 +3376,7 @@ else
             if (!sequenceReady)
                 Snackbar.Add("التسلسل التلقائي بين المراحل غير متاح حاليًا. تواصل مع مدير النظام.", Severity.Warning);
             // إن كانت النجارة مؤرخة تولّدت تواريخ المتسلسلة فورًا.
-            await CascadeDependentsAsync(plan.PlanId);
+            await CascadeDependentsAsync(plan.PlanId, moveMode: "All");
             if (addedStages.Count == 0)
             {
                 Snackbar.Add("المراحل كلها منزّلة بالفعل.", Severity.Info);
@@ -3810,6 +3949,8 @@ else
         ApplyStartModeToEditor(stageId);
         RecalcEndFromDays();
         _changeReason = "";
+        _moveMode = "";
+        _moveStageIds.Clear();
         await RefreshOverlapsAsync();
     }
 
@@ -3954,9 +4095,13 @@ else
     // قسرًا أبدًا. «بعد» تنتظر انتهاء المرجعية ومن يعمل معها
     // بالتوازي (الدهان والتنجيد) فتبدأ بعد أطولهما. النجارة هي
     // المرساة: تحديد بدايتها يولّد تواريخ المتسلسلة كلها.
-    private async Task CascadeDependentsAsync(int planId, int carpentryDeltaDays = 0, DateTime? carpentryOldStart = null)
+    private async Task CascadeDependentsAsync(int planId, int carpentryDeltaDays = 0, DateTime? carpentryOldStart = null,
+        string moveMode = "None", IReadOnlyCollection<int>? selectedStageIds = null)
     {
-        if (_startModes.Count == 0) return;
+        // لا إعادة حساب صامتة لمرحلة تالية: الكل أو المختارة فقط.
+        // توليد تواريخ خطة جديدة يمرر All صراحة من موضعه.
+        if (_startModes.Count == 0 || moveMode == "None") return;
+        var allowed = selectedStageIds?.ToHashSet() ?? new HashSet<int>();
         var stages = await Db.ProductionStages.Where(x => x.PlanId == planId).ToListAsync();
         var byId = stages.ToDictionary(x => x.StageId);
         var changed = new List<ProductionStage>();
@@ -3965,6 +4110,7 @@ else
             var moved = false;
             foreach (var stage in stages)
             {
+                if (moveMode == "Selected" && !allowed.Contains(stage.StageId)) continue;
                 if (!_startModes.TryGetValue(stage.StageId, out var mode)
                     || mode.Mode is not ("After" or "With") || mode.RefStageId is not > 0
                     || !byId.TryGetValue(mode.RefStageId.Value, out var reference))
@@ -4022,7 +4168,7 @@ else
         await Db.SaveChangesAsync();
         foreach (var stage in changed)
             await NotifyStandardOverrunAsync(stage);
-        Snackbar.Add($"تحدّثت مواعيد {changed.Count} مرحلة مرتبطة تلقائيًا.", Severity.Info);
+        Snackbar.Add($"تحدّثت مواعيد {changed.Count} مرحلة مرتبطة حسب الاختيار.", Severity.Info);
     }
 
 
@@ -4053,6 +4199,7 @@ else
             Snackbar.Add(error, Severity.Warning);
             return;
         }
+        if (!ValidateMoveChoice(stageId)) return;
         _saving = true;
         try
         {
@@ -4073,12 +4220,11 @@ else
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
             await PersistStartModeAsync(stageId);
-            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName,
+                MoveChoiceNeeded(stageId) ? _moveMode : "None", _moveStageIds,
+                "تحديد مواعيد المرحلة");
             if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
-            if (_plan != null)
-                await CascadeDependentsAsync(_plan.PlanId,
-                    IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days : 0,
-                    IsCarpentry(stage) ? oldStart : null);
+            // التحريك بالفرق نفسه حسب الاختيار فقط؛ لا إعادة حساب ثانية.
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, _overlapChoice, _overlapNote, _userName);
@@ -4619,6 +4765,7 @@ else
             Snackbar.Add(error, Severity.Warning);
             return;
         }
+        if (!ValidateMoveChoice(stageId)) return;
         if (_dateRequests.Any(r => r.StageId == stageId && r.Status == "Pending"))
         {
             Snackbar.Add("يوجد طلب تغيير معلّق على هذه المرحلة.", Severity.Warning);
@@ -4636,14 +4783,15 @@ else
                 OldEnd = stage.PlannedEnd ?? _due,
                 NewStart = start,
                 NewEnd = end,
-                Reason = _changeReason.Trim(),
+                Reason = ReasonWithMoveChoice(_changeReason,
+                    MoveChoiceNeeded(stageId) ? _moveMode : "None", _moveStageIds),
                 RequestedBy = _userName,
                 RequestedAt = DateTime.Now,
                 Status = "Pending"
             });
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage.StageName, InclusiveDays(start, end), stageId);
-            var message = $"العميل {_customer}: طلب تغيير تاريخ مرحلة {stage.StageName} من {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd} إلى {start:yyyy/MM/dd}–{end:yyyy/MM/dd}. السبب: {_changeReason.Trim()}. التاريخ الحالي ساري حتى يبت الأدمن.";
+            var message = $"العميل {_customer}: طلب تغيير تاريخ مرحلة {stage.StageName} من {stage.PlannedStart:yyyy/MM/dd}–{stage.PlannedEnd:yyyy/MM/dd} إلى {start:yyyy/MM/dd}–{end:yyyy/MM/dd}. السبب: {_changeReason.Trim()}. {MoveChoiceText(MoveChoiceNeeded(stageId) ? _moveMode : "None", _moveStageIds)}. التاريخ الحالي ساري حتى يبت الأدمن.";
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.Admin, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("طلب تغيير تاريخ", message, SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
@@ -4680,6 +4828,15 @@ else
                 Snackbar.Add(error, Severity.Warning);
                 return;
             }
+            var moveMode = RequestMoveMode(request);
+            var moveIds = RequestMoveIds(request);
+            if (approve && SubsequentCandidates(stage.StageId).Count > 0
+                && request.NewEnd.Date != request.OldEnd.Date
+                && moveMode == "Selected" && moveIds.Count == 0)
+            {
+                Snackbar.Add("اختر مرحلة واحدة على الأقل لتحريكها، أو اختر عدم تحريك أي مرحلة.", Severity.Warning);
+                return;
+            }
             request.Status = approve ? "Approved" : "Rejected";
             request.DecidedBy = _userName;
             request.DecidedAt = DateTime.Now;
@@ -4695,14 +4852,11 @@ else
             if (approve) await NotifyStandardOverrunAsync(stage);
             if (approve)
             {
-                var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+                var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName,
+                    moveMode, moveIds, request.Reason);
                 if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
             }
-            if (approve && _plan != null)
-                await CascadeDependentsAsync(_plan.PlanId,
-                    IsCarpentry(stage) && oldEnd.HasValue && stage.PlannedEnd.HasValue
-                        ? (stage.PlannedEnd.Value.Date - oldEnd.Value.Date).Days : 0,
-                    IsCarpentry(stage) ? oldStart : null);
+            // التحريك بالفرق نفسه حسب اختيار الأدمن فقط.
             if (approve && IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, null, null, _userName);
@@ -5379,6 +5533,7 @@ else
             Snackbar.Add(error, Severity.Warning);
             return;
         }
+        if (!ValidateMoveChoice(stageId)) return;
         _saving = true;
         try
         {
@@ -5395,7 +5550,8 @@ else
                     OldEnd = stage.PlannedEnd.Value,
                     NewStart = _changeStart.Value.Date,
                     NewEnd = _changeEnd.Value.Date,
-                    Reason = _changeReason.Trim(),
+                    Reason = ReasonWithMoveChoice(_changeReason,
+                        MoveChoiceNeeded(stageId) ? _moveMode : "None", _moveStageIds),
                     RequestedBy = _userName,
                     RequestedAt = DateTime.Now,
                     Status = "Approved",
@@ -5411,12 +5567,10 @@ else
             await Db.SaveChangesAsync();
             await NotifyStandardOverrunAsync(stage);
             await PersistStartModeAsync(stageId);
-            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName);
+            var shiftNote = await Schedule.ShiftSubsequentStagesAsync(stage.StageId, oldStart, oldEnd, _userName,
+                MoveChoiceNeeded(stageId) ? _moveMode : "None", _moveStageIds, _changeReason.Trim());
             if (!string.IsNullOrWhiteSpace(shiftNote)) Snackbar.Add(shiftNote, Severity.Info);
-            if (_plan != null)
-                await CascadeDependentsAsync(_plan.PlanId,
-                    IsCarpentry(stage) && oldEnd.HasValue ? (stage.PlannedEnd!.Value.Date - oldEnd.Value.Date).Days : 0,
-                    IsCarpentry(stage) ? oldStart : null);
+            // التحريك بالفرق نفسه حسب الاختيار فقط؛ لا إعادة حساب ثانية.
             if (IsCarpentry(stage))
             {
                 var note = await Schedule.ReconcileCarpentryAsync(stage.StageId, null, _overlapChoice, _overlapNote, _userName);
