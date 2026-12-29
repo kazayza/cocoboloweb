@@ -200,6 +200,7 @@ builder.Services.AddScoped<ExecutionSampleService>();
 if (!disableBackgroundServices) builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddScoped<FactoryReportsService>();
+builder.Services.AddScoped<ManufacturingDashboardService>();
 builder.Services.AddScoped<PartyStatementService>(); // كشف حساب العملاء والموردين
 builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع
 builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
