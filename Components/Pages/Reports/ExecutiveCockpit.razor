@@ -3,10 +3,15 @@
 @using COCOBOLOERPNEW.Services
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
+@using System.Security.Claims
 @attribute [Authorize]
+@implements IDisposable
 @inject IExecutiveCockpitService CockpitService
 @inject ManufacturingDashboardService Manufacturing
+@inject IBranchService BranchService
+@inject ExecutiveCockpitSnapshotService SnapshotService
 @inject AuthenticationStateProvider AuthProvider
+@inject ISnackbar Snackbar
 @inject NavigationManager Nav
 
 <PageTitle>لوحة القيادة التنفيذية</PageTitle>
@@ -22,143 +27,360 @@ else if (_noAccess)
 else if (_data != null)
 {
 <div class="ec2" dir="rtl">
+    @* ── رأس اللوحة: كما في التصميم المعتمد ── *@
     <header class="ec2-hero">
-        <div>
-            <span class="ec2-badge">خاص بالإدارة · التقارير · لوحة القيادة التنفيذية</span>
+        <div class="ec2-hero-main">
+            <span class="ec2-badge">خاص بالإدارة</span>
+            <span class="ec2-crumb">التقارير · لوحة القيادة التنفيذية</span>
             <h1>قرارات الشركة والمصنع في شاشة واحدة</h1>
-            <p>@_data.PeriodLabel · آخر تحديث @_data.GeneratedAt.ToString("yyyy/MM/dd hh:mm tt")</p>
+            <p>@_data.PeriodLabel · @(_branchId == null ? "كل الفروع" : $"فرع {_data.BranchName}") · آخر تحديث @_data.GeneratedAt.ToString("yyyy/MM/dd hh:mm tt") · تحديث تلقائي كل 5 دقائق@if (_refreshing) { <text> · جارٍ التحديث…</text> }</p>
+            <div class="ec2-periods">
+                @foreach (var p in _periods)
+                {
+                    <button class="@(_period == p.Key ? "on" : "")" @onclick="() => SetPeriodAsync(p.Key)">@p.Value</button>
+                }
+            </div>
+            @if (_period == "custom")
+            {
+                <div class="ec2-custom">
+                    <label>من <input type="date" @bind="_customFrom" /></label>
+                    <label>إلى <input type="date" @bind="_customTo" /></label>
+                    <button @onclick="ApplyCustomAsync">تطبيق</button>
+                </div>
+            }
         </div>
         <div class="ec2-hero-actions">
+            <select value="@(_branchId?.ToString() ?? "")" @onchange="OnBranchChanged" aria-label="الفرع">
+                <option value="">كل الفروع</option>
+                @foreach (var b in _branches)
+                {
+                    <option value="@b.BranchId">@b.BranchNameAr</option>
+                }
+            </select>
+            <button @onclick="SaveSnapshotAsync">حفظ لقطة</button>
+            <a href="@PrintUrl()" target="_blank">نسخة مجلس الإدارة</a>
+            <button @onclick="ManualRefreshAsync">تحديث الآن</button>
             <a href="/executive-cockpit/old">الشاشة القديمة (احتياطي)</a>
-            <a href="/executive-cockpit/print?period=month" target="_blank">نسخة مجلس الإدارة</a>
         </div>
     </header>
 
+    @if (_data.BranchId != null && _data.BranchIgnoredSections.Count > 0)
+    {
+        <div class="ec2-note">فرع «@_data.BranchName» مختار — كل الأرقام للفرع إلا: @BranchIgnoredText() (بياناتها بلا إسناد لفرع، فتظهر بإجمالي الشركة).</div>
+    }
+    @if (_data.FailedSections.Count > 0)
+    {
+        <div class="ec2-note">تعذّر تحميل بعض الأقسام حاليًا، وباقي اللوحة محدّث.</div>
+    }
+
+    @* ── بانتظار قرارك ── *@
     <section class="ec2-decisions" aria-label="بانتظار قرارك">
         <div class="ec2-decision-total"><span>بانتظار قرارك</span><b>@_data.DecisionsPending</b><small>مرتبة بالأثر والقيمة والعمر</small></div>
-        <button @onclick="@(() => Nav.NavigateTo("/sales-delivery-status"))"><span>تسليمات متأخرة</span><b>@_data.Exceptions.LateDeliveries</b><small>حالة لحظية · فتح التسليمات</small></button>
-        <button @onclick="@(() => Nav.NavigateTo("/sales/invoices"))"><span>مديونات أكثر من 30 يومًا</span><b>@_data.Exceptions.Debts30Amount.ToString("N0") جنيه</b><small>@_data.Exceptions.Debts30 حالات · المسؤول: الحسابات</small></button>
-        <button @onclick="@(() => Nav.NavigateTo("/sales/price-requests"))"><span>طلبات أسعار منتظرة</span><b>@_data.Exceptions.PendingPrice</b><small>بانتظار اعتماد الإدارة</small></button>
+        <button @onclick="@(() => Nav.NavigateTo("/sales-delivery-status"))">
+            <span>تسليمات متأخرة</span><b>@_data.Exceptions.LateDeliveries</b>
+            <small>حالة لحظية · المسؤول: مسؤول التسليم</small>
+            <em>الأثر: الأعلى · فتح التسليمات ←</em>
+        </button>
+        <button @onclick="@(() => Nav.NavigateTo("/sales/invoices"))">
+            <span>مديونات أكثر من 30 يومًا</span><b>@Money(_data.Exceptions.Debts30Amount) جنيه</b>
+            <small>@_data.Exceptions.Debts30 حالات · المسؤول: الحسابات</small>
+            <em>الأثر: @Money(_data.Exceptions.Debts30Amount) جنيه · فتح التحصيل ←</em>
+        </button>
+        <button @onclick="@(() => Nav.NavigateTo("/sales/price-requests"))">
+            <span>طلبات أسعار منتظرة</span><b>@_data.Exceptions.PendingPrice</b>
+            <small>بانتظار اعتماد الإدارة</small>
+            <em>الأثر: تعطيل تسعير · مراجعة الطلبات ←</em>
+        </button>
         @if (_pulse.Show)
         {
-            <button @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))"><span>اعتمادات مراحل المصنع</span><b>@_pulse.PendingApprovals</b><small>مراحل منتهية بلا اعتماد كامل · فتح الخطط</small></button>
+            <button @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))">
+                <span>اعتمادات مراحل المصنع</span><b>@_pulse.PendingApprovals</b>
+                <small>خطط واقفة بعد النجارة · المسؤول: مهندس التنفيذ المسند</small>
+                <em>الأثر: وقف @_pulse.PendingApprovals خطط · فتح الخطط ←</em>
+            </button>
         }
     </section>
 
+    @* ── تبويبات ثابتة بعدّادات ── *@
     <nav class="ec2-tabs" aria-label="أقسام اللوحة">
-        <a href="#ec2-overview">نظرة عامة</a>
-        <a href="#ec2-factory">المصنع @(_pulse.Show ? $"· {_pulse.PendingApprovals} اعتمادات" : "")</a>
-        <a href="#ec2-legacy">المالية</a>
-        <a href="#ec2-legacy">المبيعات</a>
-        <a href="#ec2-legacy">العمليات</a>
-        <a href="#ec2-legacy">الفريق</a>
+        <a class="on" href="#ec2-overview">نظرة عامة</a>
+        <a href="#ec2-factory">المصنع <i>@_pulse.PendingApprovals اعتمادات</i></a>
+        <a href="#ec2-finance">المالية <i>@Money(_data.Exceptions.Debts30Amount) متأخرة</i></a>
+        <a href="#ec2-sales">المبيعات <i>@_data.PipelineStalled متابعة</i></a>
+        <a href="#ec2-ops">العمليات <i>@_data.Exceptions.LateDeliveries تسليمًا</i></a>
+        <a href="#ec2-team">الفريق <i>@_data.Hr.PresentToday حاضرون</i></a>
         <span>@_data.DecisionsPending بندًا بانتظارك</span>
     </nav>
 
     <section class="ec2-defs">
-        <div><b>الفترة المختارة</b><span>أرقام هذا الشهر وتتغير باختيار الفترة في الأقسام الكاملة أسفل اللوحة.</span></div>
-        <div><b>حالة لحظية</b><span>وضع الآن ولا يتأثر بالفترة، مثل الخطط والتسليمات المتأخرة.</span></div>
+        <div><b>الفترة المختارة</b><span>أرقام @_data.PeriodLabel وتتغير مع اختيار الفترة أعلى اللوحة.</span></div>
+        <div><b><i class="ec2-live">حالة لحظية</i> وضع الآن ولا يتأثر بالفترة</b><span>مثل الخطط والتسليمات المتأخرة.</span></div>
         <div><b>تعريف موحد</b><span>التسليم المتأخر: فاتورة بيع غير ملغية تجاوزت موعد تسليمها ولم تُسلَّم كاملة — رقم واحد في كل الأقسام.</span></div>
     </section>
 
+    @* ── نبض الشركة ── *@
     <section id="ec2-overview" class="ec2-section">
-        <div class="ec2-sec-head"><h2>نبض الشركة</h2><span>الفترة المختارة</span></div>
+        <div class="ec2-sec-head"><div><h2>نبض الشركة</h2><p>أهم أرقام الفترة المختارة، مع المقارنة بالفترة السابقة.</p></div><span>الفترة المختارة</span></div>
         <div class="ec2-grid ec2-grid-4">
-            <article><span>صافي المبيعات</span><b>@_data.Sales.Value.ToString("N0") جنيه</b><small>@Pct(_data.Sales.PrevPct) عن الفترة السابقة</small></article>
-            <article><span>التحصيلات</span><b>@_data.Collected.Value.ToString("N0") جنيه</b><small>خلال الفترة</small></article>
-            <article class="@(_data.Net.Value < 0 ? "is-danger" : "")"><span>صافي الربح</span><b>@_data.Net.Value.ToString("N0") جنيه</b><small>هامش @_data.MiniPl.NetProfitMargin.ToString("N2")%</small></article>
-            <article><span>رصيد الخزينة</span><b>@_data.CashBalance.ToString("N0") جنيه</b><small>حالة لحظية</small></article>
+            <article class="ec2-kpi k-gold"><span>صافي المبيعات</span><b>@Money(_data.Sales.Value)</b><small>جنيه · @PctText(_data.Sales) عن الفترة السابقة</small>@Spark(SalesSeries(), "var(--gold)")</article>
+            <article class="ec2-kpi k-green"><span>التحصيلات</span><b class="c-green">@Money(_data.Collected.Value)</b><small>جنيه خلال الفترة</small>@Spark(CollectedSeries(), "var(--mud-palette-success)")</article>
+            <article class="ec2-kpi @(_data.Net.Value < 0 ? "k-red" : "k-green")"><span>صافي الربح</span><b class="@(_data.Net.Value < 0 ? "c-red" : "c-green")">@Money(_data.Net.Value)</b><small>جنيه · هامش @_data.MiniPl.NetProfitMargin.ToString("N2")%</small>@Spark(NetSeries(), _data.Net.Value < 0 ? "var(--mud-palette-error)" : "var(--mud-palette-success)")</article>
+            <article class="ec2-kpi k-gold"><span>رصيد الخزينة</span><b>@Money(_data.CashBalance)</b><small>جنيه · حركة الفترة @Signed(_data.CashNet.Value)</small>@Spark(CashSeries(), "var(--gold)")</article>
         </div>
     </section>
 
+    @* ── قيادة المصنع ── *@
     @if (_pulse.Show)
     {
     <section id="ec2-factory" class="ec2-section">
-        <div class="ec2-sec-head"><h2>قيادة المصنع</h2><span>حالة لحظية الآن · دون الفواتير الملغية</span></div>
+        <div class="ec2-sec-head"><div><h2>قيادة المصنع</h2><p>الخطط والمراحل والاعتمادات والتسليمات القريبة، دون الفواتير الملغية.</p></div><span class="c-green">حالة لحظية الآن</span></div>
         <div class="ec2-grid ec2-grid-5">
-            <button @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))"><span>خطط جارية</span><b>@_pulse.RunningPlans</b><small>من @_pulse.TotalPlans خطة</small></button>
-            <button class="is-danger" @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))"><span>خطط متأخرة</span><b>@_pulse.LatePlans</b><small>تحتاج مسؤولًا وموعدًا جديدًا</small></button>
-            <button class="is-warn" @onclick="@(() => Nav.NavigateTo("/factory/stage-follow"))"><span>اعتمادات منتظرة</span><b>@_pulse.PendingApprovals</b><small>مراحل منتهية بلا اعتماد كامل</small></button>
-            <button @onclick="@(() => Nav.NavigateTo("/sales-delivery-status"))"><span>تسليمات هذا الأسبوع</span><b>@_pulse.DeliveriesThisWeek</b><small>خلال 7 أيام</small></button>
-            @if (_pulse.ShowWip)
-            {
-                <article><span>قيمة تحت التشغيل</span><b>@_pulse.WipValue.ToString("N0") جنيه</b><small>@_pulse.WipOrders أوردر جارٍ</small></article>
-            }
+            <button class="ec2-kpi k-blue" @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))"><span>خطط جارية</span><b>@_pulse.RunningPlans</b><small>من @_pulse.TotalPlans خطة</small></button>
+            <button class="ec2-kpi k-red" @onclick="@(() => Nav.NavigateTo("/factory/production-plans"))"><span>خطط متأخرة</span><b class="c-red">@_pulse.LatePlans</b><small>تحتاج مسؤولًا وموعدًا جديدًا</small></button>
+            <button class="ec2-kpi k-orange" @onclick="@(() => Nav.NavigateTo("/factory/stage-follow"))"><span>اعتمادات منتظرة</span><b class="c-orange">@_pulse.PendingApprovals</b><small>مراحل منتهية بلا اعتماد كامل</small></button>
+            <button class="ec2-kpi k-green" @onclick="@(() => Nav.NavigateTo("/sales-delivery-status"))"><span>تسليمات هذا الأسبوع</span><b class="c-green">@_pulse.DeliveriesThisWeek</b><small>خلال 7 أيام</small></button>
+            <article class="ec2-kpi k-gold"><span>قيمة أوامر متأخرة</span><b>@ShortMoney(_data.JobOrders.OverdueValue)</b><small>@Money(_data.JobOrders.OverdueValue) جنيه · @_data.JobOrders.OverdueCount أمرًا@if (_pulse.ShowWip) { <text> · تحت التشغيل @Money(_pulse.WipValue)</text> }</small></article>
         </div>
 
         <div class="ec2-card">
             <div class="ec2-card-head"><h3>مسار التصنيع</h3><span>عدد المراحل الجارية والمتأخرة في كل مرحلة</span></div>
-            @if (_pulse.Pipeline.Count == 0)
-            {
-                <p class="ec2-empty">لا مراحل جارية أو متأخرة الآن.</p>
+            @{
+                var maxStage = Math.Max(1, _pulse.Pipeline.Max(p => p.Count));
+                var blocked = _pulse.Pipeline.OrderByDescending(p => p.Late).ThenByDescending(p => p.Count).FirstOrDefault();
             }
-            else
-            {
-                var max = Math.Max(1, _pulse.Pipeline.Max(p => p.Count));
-                var blocked = _pulse.Pipeline.OrderByDescending(p => p.Late).ThenByDescending(p => p.Count).First();
-                <div class="ec2-pipeline">
-                    @foreach (var s in _pulse.Pipeline)
-                    {
-                        <div class="ec2-stage @(s == blocked && s.Late > 0 ? "is-blocked" : "")">
-                            <span>@s.Name</span><b>@s.Count</b>
-                            @if (s == blocked && s.Late > 0) { <small>المرحلة المعطلة</small> }
-                            else if (s.Late > 0) { <small>متأخرة @s.Late</small> }
-                            <i style="width:@(s.Count * 100 / max)%"></i>
-                        </div>
-                    }
-                </div>
-                @if (blocked.Late > 0)
+            <div class="ec2-pipeline">
+                @foreach (var s in _pulse.Pipeline)
                 {
-                    <div class="ec2-blocked-note"><b>المرحلة المعطلة: @blocked.Name</b><span>بها @blocked.Late مرحلة متأخرة من @_pulse.PendingApprovals اعتمادًا منتظرًا — المسؤول يظهر في جدول الأوردرات التالي وفي خطة كل عميل.</span></div>
+                    <div class="ec2-stage @(blocked != null && s.Name == blocked.Name && s.Late > 0 ? "is-blocked" : "")">
+                        <span>@s.Name</span><b>@s.Count</b>
+                        @if (blocked != null && s.Name == blocked.Name && s.Late > 0) { <small class="c-red">المرحلة المعطلة</small> }
+                        else if (s.Late > 0) { <small class="c-red">متأخرة @s.Late</small> }
+                        else if (s.Count > 0 && s.Name.Contains("جود")) { <small class="c-orange">بانتظار اعتماد</small> }
+                        else { <small>&nbsp;</small> }
+                        <i style="width:@(s.Count * 100 / maxStage)%"></i>
+                    </div>
                 }
+            </div>
+            @if (blocked != null && blocked.Late > 0)
+            {
+                <div class="ec2-blocked-note">
+                    <div><b>المرحلة المعطلة: اعتماد مهندس التنفيذ بعد @blocked.Name.</b><span>@_pulse.PendingApprovals خطط لا تستطيع بدء المراحل التالية قبل إكمال الاعتماد.</span></div>
+                    <span class="ec2-owner">المسؤول: مهندس التنفيذ المسند لكل عميل</span>
+                </div>
             }
         </div>
 
-        <div class="ec2-two">
+        <div class="ec2-two ec2-two-wide">
             <div class="ec2-card">
                 <div class="ec2-card-head"><h3>أوردرات تحتاج تدخل الإدارة</h3><span>العميل · المرحلة · المسؤول · الموعد</span></div>
-                @if (_pulse.AtRiskOrders.Count == 0)
-                {
-                    <p class="ec2-empty">لا أوردرات مهددة الآن.</p>
-                }
-                else
-                {
-                    <table class="ec2-table">
-                        <thead><tr><th>العميل</th><th>الوضع الحالي</th><th>المسؤول</th><th>الحالة</th></tr></thead>
-                        <tbody>
-                        @foreach (var o in _pulse.AtRiskOrders)
-                        {
-                            <tr @onclick="@(() => Nav.NavigateTo($"/factory/production-plans/{o.PlanId}"))">
-                                <td><b>@o.Client</b></td><td>@o.Stage</td><td>@o.Responsible</td><td><span class="ec2-pill">@o.Reason</span></td>
-                            </tr>
-                        }
-                        </tbody>
-                    </table>
-                }
+                <table class="ec2-table">
+                    <thead><tr><th>العميل</th><th>الوضع الحالي</th><th>المسؤول</th><th>التسليم</th><th>الحالة</th></tr></thead>
+                    <tbody>
+                    @foreach (var o in _pulse.AtRiskOrders)
+                    {
+                        <tr @onclick="@(() => Nav.NavigateTo($"/factory/production-plans/{o.PlanId}"))">
+                            <td><b>@o.Client</b></td><td>@o.Stage — @o.Reason</td><td>@o.Responsible</td>
+                            <td>@(o.DueDate?.ToString("d MMMM", Ar) ?? "—")</td>
+                            <td><span class="ec2-pill @(o.Reason.Contains("اعتماد") ? "p-orange" : "p-red")">@(o.Reason.Contains("اعتماد") ? "بانتظار اعتماد" : "متأخرة")</span></td>
+                        </tr>
+                    }
+                    @if (_pulse.MaintenanceLatePlans > 0)
+                    {
+                        <tr @onclick="@(() => Nav.NavigateTo("/delivery-maintenance"))">
+                            <td><b>صيانة متأخرة</b></td><td>@_pulse.MaintenanceLatePlans حالات</td><td>مسؤولو المراحل</td><td>متابعة يومية</td>
+                            <td><span class="ec2-pill p-orange">متابعة</span></td>
+                        </tr>
+                    }
+                    @if (_pulse.AtRiskOrders.Count == 0 && _pulse.MaintenanceLatePlans == 0)
+                    {
+                        <tr><td colspan="5" class="ec2-empty">لا أوردرات مهددة الآن.</td></tr>
+                    }
+                    </tbody>
+                </table>
             </div>
             <div class="ec2-card">
                 <div class="ec2-card-head"><h3>الخامات والجودة</h3><span>الأعداد لأصحاب صلاحيتها فقط · بلا أسعار خامات</span></div>
                 <div class="ec2-grid ec2-grid-2">
-                    @if (_pulse.ShowMaterials)
-                    {
-                        <article><span>خامات دون حد الطلب</span><b>@_pulse.BelowMinLevel</b></article>
-                        <article><span>طلبات صرف منتظرة</span><b>@_pulse.PendingIssueRequests</b></article>
-                    }
-                    <article><span>بانتظار الجودة</span><b>@_pulse.AwaitingQuality</b></article>
-                    <article><span>مرتجعات جودة آخر 30 يومًا</span><b>@_pulse.QualityReturns30</b></article>
-                    <article><span>شكاوى مفتوحة</span><b>@_data.Exceptions.OpenComplaints</b></article>
-                    <article><span>تكليفات عامة متأخرة</span><b>@_data.GeneralTasks.OverdueTotal</b></article>
+                    <article class="ec2-mini"><span>خامات دون حد الطلب</span><b>@(_pulse.ShowMaterials ? _pulse.BelowMinLevel.ToString() : "—")</b></article>
+                    <article class="ec2-mini"><span>طلبات صرف منتظرة</span><b>@(_pulse.ShowMaterials ? _pulse.PendingIssueRequests.ToString() : "—")</b></article>
+                    <article class="ec2-mini"><span>مشتريات مصنع متأخرة</span><b>@_data.JobOrders.OpenPurchase</b></article>
+                    <article class="ec2-mini"><span>بانتظار الجودة</span><b>@_pulse.AwaitingQuality</b></article>
+                    <article class="ec2-mini"><span>شكاوى مفتوحة</span><b>@_data.Exceptions.OpenComplaints</b></article>
+                    <article class="ec2-mini"><span>تكليفات عامة متأخرة</span><b>@_data.GeneralTasks.OverdueTotal</b></article>
                 </div>
             </div>
         </div>
     </section>
     }
 
-    <section id="ec2-legacy" class="ec2-section">
-        <div class="ec2-sec-head"><h2>كل أقسام اللوحة الحالية</h2><span>المالية والمبيعات والعمليات والفريق والتسويق — دون حذف أي قسم</span></div>
-        <details class="ec2-legacy">
-            <summary>فتح الأقسام الكاملة والتفاصيل المطوية عند الحاجة</summary>
-            <COCOBOLOERPNEW.Components.Pages.Reports.ExecutiveCockpitLegacyContent />
+    @* ── المالية والربحية ── *@
+    <section id="ec2-finance" class="ec2-section">
+        <div class="ec2-sec-head"><div><h2>المالية والربحية</h2><p>كل رقم موسوم بوضوح: فترة مختارة أم حالة لحظية.</p></div><span>خاص بالإدارة</span></div>
+        <div class="ec2-two">
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>مديونات العملاء</h3><span>حالة لحظية · @Money(_data.Aging.TotalReceivables) جنيه</span></div>
+                <div class="ec2-aging">
+                    @foreach (var (bucket, idx) in _data.Aging.Receivables.Select((b, i) => (b, i)))
+                    {
+                        <i class="ag-@Math.Min(idx, 3)" style="width:@PctOf(bucket.Amount, _data.Aging.TotalReceivables)%" title="@bucket.Label: @Money(bucket.Amount)"></i>
+                    }
+                </div>
+                <div class="ec2-legend">
+                    @foreach (var (bucket, idx) in _data.Aging.Receivables.Select((b, i) => (b, i)))
+                    {
+                        <span><i class="ag-@Math.Min(idx, 3)"></i>@bucket.Label <b>@Money(bucket.Amount)</b></span>
+                    }
+                </div>
+                <div class="ec2-rows">
+                    <div><span>مستحقات الموردين</span><b>@Money(_data.Aging.TotalPayables) جنيه</b></div>
+                    <div><span>أكبر ثلاثة مدينين</span><b>@(_data.Aging.TopDebtors.Count == 0 ? "—" : "بالاسم عند الضغط")</b></div>
+                    @foreach (var d in _data.Aging.TopDebtors.Take(3))
+                    {
+                        <div class="sub"><span>@d.Name</span><b>@Money(d.Amount) جنيه</b></div>
+                    }
+                </div>
+            </div>
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>الربحية</h3><span>الفترة المختارة</span></div>
+                <div class="ec2-rows">
+                    <div><span>الإيراد</span><b>@Money(_data.MiniPl.NetRevenue) جنيه</b></div>
+                    <div><span>تكلفة البضاعة</span><b>@Money(_data.MiniPl.Cogs) جنيه</b></div>
+                    <div><span>مجمل الربح</span><b>@Money(_data.MiniPl.GrossProfit) جنيه · @_data.MiniPl.GrossProfitMargin.ToString("N2")%</b></div>
+                    <div><span>مصروفات تشغيل</span><b>@Money(_data.MiniPl.OperatingExpenses) جنيه</b></div>
+                </div>
+                <div class="ec2-margin @(_data.MiniPl.NetProfitMargin < 0 ? "bad" : "")">
+                    <span>صافي الهامش @_data.MiniPl.NetProfitMargin.ToString("N2")% مقابل هدف @_data.MiniPl.TargetMarginPct.ToString("N0")% / @_data.MiniPl.NextTargetMarginPct.ToString("N0")%.</span>
+                    @if (_data.MiniPl.NetProfitMargin < _data.MiniPl.TargetMarginPct) { <b>يحتاج قرارًا</b> }
+                </div>
+            </div>
+        </div>
+    </section>
+
+    @* ── المبيعات والعروض ── *@
+    <section id="ec2-sales" class="ec2-section">
+        <div class="ec2-sec-head"><div><h2>المبيعات والعروض</h2><p>قيمة الفرص ومراحل العروض والمتابعات المتأخرة.</p></div><span><i class="ec2-tag">فترة</i> <i class="ec2-tag live">لحظي</i></span></div>
+        <div class="ec2-two ec2-two-wide">
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>مسار المبيعات</h3><span>العدد والقيمة</span></div>
+                @foreach (var row in SalesPipeline())
+                {
+                    <div class="ec2-bar-row">
+                        <span class="lbl">@row.Label</span>
+                        <div class="ec2-bar"><i class="@row.Css" style="width:@row.Width%"><b>@row.Count</b></i></div>
+                        <span class="val">@Money(row.Value) جنيه</span>
+                    </div>
+                }
+            </div>
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>اتجاه 12 شهرًا وتوقع الشهر</h3><span>مبيعات · تحصيلات · مشتريات</span></div>
+                @TrendChart()
+                <div class="ec2-rows">
+                    <div><span>مبيعات متوقعة نهاية الشهر</span><b>@Money(_data.ForecastValue) جنيه · @SignedPct(_data.ForecastVsLastPct)</b></div>
+                    <div><span>متابعات فرص متأخرة</span><b class="c-red">@_data.PipelineStalled</b></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    @* ── العمليات والمخزون والتسليم ── *@
+    <section id="ec2-ops" class="ec2-section">
+        <div class="ec2-sec-head"><div><h2>العمليات والمخزون والتسليم</h2><p>المخزون والأوامر والتسليمات في نظرة واحدة.</p></div><span>حالة لحظية</span></div>
+        <div class="ec2-grid ec2-grid-4">
+            <article class="ec2-kpi k-gold"><span>مخزون بالتكلفة</span><b>@Money(_data.Inventory.TotalCostValue)</b><small>قيمة بيع متوقعة @Money(_data.Inventory.TotalSaleValue) جنيه</small></article>
+            <article class="ec2-kpi k-red"><span>أصناف نافدة</span><b class="c-red">@_data.Inventory.OutOfStockCount</b><small>و@_data.Inventory.LowStockCount دون الحد</small></article>
+            <article class="ec2-kpi k-orange"><span>أصناف راكدة</span><b class="c-orange">@_data.Inventory.DeadStockCount</b><small>قيمتها منفصلة عن إجمالي المخزون</small></article>
+            <article class="ec2-kpi k-blue"><span>أوامر إنتاج مفتوحة</span><b>@_data.JobOrders.OpenCount</b><small>منها @_data.JobOrders.OverdueCount متأخرة</small></article>
+        </div>
+    </section>
+
+    @* ── اعتمادات الإدارة والفريق ── *@
+    <section id="ec2-team" class="ec2-section">
+        <div class="ec2-sec-head"><div><h2>اعتمادات الإدارة والفريق</h2><p>الاعتمادات أولًا، وتفاصيل الفريق مطوية وتُفتح عند الحاجة.</p></div><span>خاص بالإدارة</span></div>
+        <div class="ec2-card">
+            <div class="ec2-card-head"><h3>اعتمادات بانتظار المدير العام</h3></div>
+            <div class="ec2-grid ec2-grid-5">
+                <article class="ec2-mini"><span>تغيير أسعار</span><b>@_data.Exceptions.PendingPrice</b></article>
+                <article class="ec2-mini"><span>تعديل فواتير</span><b>@_data.PendingInvoiceEdits</b></article>
+                <article class="ec2-mini"><span>إغلاق فرص</span><b>@_data.PendingClosureApprovals</b></article>
+                <article class="ec2-mini"><span>أذون تسليم</span><b>@_data.PendingDeliveryPermits</b></article>
+                <article class="ec2-mini"><span>متابعات متأخرة</span><b>@_data.PipelineStalled</b></article>
+            </div>
+        </div>
+        <div class="ec2-two">
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>الفريق اليوم</h3></div>
+                <div class="ec2-grid ec2-grid-2">
+                    <article class="ec2-mini"><span>حاضرون</span><b>@_data.Hr.PresentToday / @_data.Hr.ActiveEmployees</b></article>
+                    <article class="ec2-mini"><span>نسبة الحضور</span><b>@_data.Hr.AttendancePct.ToString("N0")%</b></article>
+                    <article class="ec2-mini"><span>متأخرون</span><b>@_data.Hr.LateToday</b></article>
+                    <article class="ec2-mini"><span>غائبون</span><b>@_data.Hr.AbsentToday</b></article>
+                </div>
+                <div class="ec2-rows">
+                    <div><span>رواتب الشهر</span><b>@Money(_data.Hr.PayrollMonthCost) جنيه</b></div>
+                    <div><span>سلف نشطة</span><b>@Money(_data.Hr.ActiveLoansRemaining) جنيه · @_data.Hr.ActiveLoansCount</b></div>
+                </div>
+            </div>
+            <div class="ec2-card">
+                <div class="ec2-card-head"><h3>التسويق وبوابة B2B</h3></div>
+                <div class="ec2-grid ec2-grid-2">
+                    <article class="ec2-mini"><span>عملاء محتملون</span><b>@_data.Marketing.Leads</b></article>
+                    <article class="ec2-mini"><span>تحولوا لعملاء</span><b>@_data.Marketing.Customers · @_data.Marketing.ConversionPct.ToString("N1")%</b></article>
+                    <article class="ec2-mini"><span>إنفاق تسويقي</span><b>@Money(_data.Marketing.Spend) جنيه</b></article>
+                    <article class="ec2-mini"><span>طلبات B2B</span><b>@_data.B2bBlock.PendingNow</b></article>
+                </div>
+                <div class="ec2-rows">
+                    <div><span>أقوى مصدر</span><b>@_data.Marketing.TopSourceName · @_data.Marketing.TopSourceLeads عميلًا محتملًا</b></div>
+                    <div><span>تكلفة العميل المحتمل</span><b>@Money(_data.Marketing.CostPerLead) جنيه</b></div>
+                </div>
+            </div>
+        </div>
+
+        <details class="ec2-fold">
+            <summary><b>تفاصيل الفريق الكاملة</b><span>جدول @_data.Employees.Count موظفًا · الحضور · نشاط 7 أيام · آخر نشاط · المهام</span><i>مطوية — تُفتح عند الحاجة</i></summary>
+            <table class="ec2-table">
+                <thead><tr><th>الموظف</th><th>الحضور</th><th>نشاط 7 أيام</th><th>إجراءات اليوم</th><th>آخر نشاط</th><th>مهام متأخرة</th></tr></thead>
+                <tbody>
+                @foreach (var e in _data.Employees)
+                {
+                    <tr><td><b>@e.FullName</b><small class="block">@e.JobTitle</small></td><td>@e.Attendance</td>
+                    <td><span class="ec2-heat">@foreach (var h in e.Heat7) { <i class="@(h > 0 ? "on" : "")"></i> }</span></td>
+                    <td>@e.ActionsToday</td><td>@e.LastActivityText</td><td>@e.TasksOverdue</td></tr>
+                }
+                </tbody>
+            </table>
+        </details>
+        <details class="ec2-fold">
+            <summary><b>الفروع ونشاط المستخدمين ولوحة المبيعات</b><span>مبيعات كل فرع · الأكثر نشاطًا · أفضل البائعين ومن يحتاج متابعة</span><i>مطوية</i></summary>
+            <div class="ec2-rows">
+                @foreach (var b in _data.BranchSales) { <div><span>فرع @b.Name</span><b>@Money(b.Value) جنيه</b></div> }
+                @foreach (var e in _data.Employees.Where(e => e.IsSales).OrderByDescending(e => e.MonthSales).Take(5))
+                { <div><span>@e.FullName</span><b>@Money(e.MonthSales) جنيه مبيعات الشهر</b></div> }
+                @if (_data.BranchSales.Count == 0) { <div><span>لا مبيعات فروع في الفترة</span><b>—</b></div> }
+            </div>
+        </details>
+        <details class="ec2-fold">
+            <summary><b>سجل قرارات المدير العام واللقطات المحفوظة</b><span>آخر القرارات · استلامات المصنع · عملاء محتملون جدد · اللقطات</span><i>مطوية</i></summary>
+            <div class="ec2-rows">
+                @foreach (var a in _data.Gm.Recent) { <div><span>@a.What</span><b>@a.When</b></div> }
+                <div><span>عملاء محتملون جدد في الفترة</span><b>@_data.Ops.NewLeads</b></div>
+                <div><span>أوامر مصنع مفتوحة</span><b>@_data.Ops.FactoryOpen</b></div>
+            </div>
+            <button class="ec2-fold-btn" @onclick="OpenSnapshotsAsync">فتح اللقطات المحفوظة</button>
+            @if (_showSnapshots)
+            {
+                @if (_snapshotTableMissing) { <p class="ec2-empty">اللقطات غير متاحة حاليًا. تواصل مع مدير النظام.</p> }
+                else if (_snapshots.Count == 0) { <p class="ec2-empty">لا لقطات محفوظة بعد.</p> }
+                else
+                {
+                    <div class="ec2-rows">
+                    @foreach (var s in _snapshots)
+                    {
+                        <div><span>@s.PeriodLabel · @s.CreatedAt.ToString("yyyy/MM/dd hh:mm tt") · @s.CreatedBy</span>
+                        <a href="/executive-cockpit/print?snapshot=@s.SnapshotId" target="_blank">عرض / طباعة</a></div>
+                    }
+                    </div>
+                }
+            }
         </details>
         <p class="ec2-old-link">لأي ظرف، الشاشة القديمة كاملة كما هي على <a href="/executive-cockpit/old">/executive-cockpit/old</a>.</p>
     </section>
@@ -169,70 +391,305 @@ else if (_data != null)
     .ec2{max-width:1500px;margin:0 auto;padding:1rem;color:var(--mud-palette-text-primary)}
     .ec2-state{margin:3rem auto;max-width:640px;padding:1rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-surface);text-align:center}
     .ec2-denied{color:var(--mud-palette-error)}
-    .ec2-hero{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1.4rem;border-radius:20px;background:var(--mud-palette-drawer-background);color:#fff}
-    .ec2-hero h1{margin:.45rem 0 .25rem;font-size:clamp(1.5rem,3vw,2.3rem);font-weight:900}
-    .ec2-hero p{margin:0;opacity:.82}
-    .ec2-badge{display:inline-block;padding:.25rem .65rem;border-radius:999px;background:var(--gold);color:var(--mud-palette-drawer-background);font-weight:800;font-size:.78rem}
-    .ec2-hero-actions{display:flex;gap:.6rem;align-items:flex-start;flex-wrap:wrap}
-    .ec2-hero-actions a{padding:.6rem .9rem;border:1px solid var(--gold-border);border-radius:12px;color:#fff;text-decoration:none;font-weight:800}
-    .ec2-decisions{display:grid;grid-template-columns:1.1fr repeat(4,minmax(0,1fr));gap:.7rem;margin-top:.8rem;padding:.8rem;border-radius:18px;background:var(--mud-palette-drawer-background);color:#fff}
-    .ec2-decisions>*{text-align:right;padding:.85rem;border:1px solid var(--gold-border);border-radius:14px;background:transparent;color:inherit;font:inherit}
-    .ec2-decisions button{cursor:pointer}
-    .ec2-decisions span,.ec2-decisions small{display:block;opacity:.82}
-    .ec2-decisions b{display:block;margin:.3rem 0;font-size:1.55rem;color:var(--gold)}
-    .ec2-tabs{position:sticky;top:.5rem;z-index:5;display:flex;gap:.45rem;align-items:center;overflow-x:auto;margin:.8rem 0;padding:.55rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-surface)}
-    .ec2-tabs a{white-space:nowrap;padding:.5rem .8rem;border-radius:10px;color:var(--mud-palette-text-primary);text-decoration:none;font-weight:800}
-    .ec2-tabs a:first-child{background:var(--mud-palette-drawer-background);color:#fff}
-    .ec2-tabs span{margin-inline-start:auto;white-space:nowrap;color:var(--mud-palette-error);font-weight:900}
+    .ec2-hero{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1.3rem 1.5rem;border-radius:20px;background:var(--mud-palette-drawer-background);color:#fff}
+    .ec2-hero h1{margin:.5rem 0 .3rem;font-size:clamp(1.5rem,3vw,2.2rem);font-weight:900}
+    .ec2-hero p{margin:0;opacity:.85}
+    .ec2-badge{display:inline-block;padding:.22rem .65rem;border-radius:999px;background:var(--gold);color:var(--mud-palette-drawer-background);font-weight:900;font-size:.78rem}
+    .ec2-crumb{margin-inline-start:.5rem;color:var(--gold);font-weight:800;font-size:.85rem}
+    .ec2-periods{display:flex;gap:.35rem;flex-wrap:wrap;margin-top:1rem;padding:.35rem;border-radius:12px;background:rgba(255,255,255,.08);width:fit-content}
+    .ec2-periods button{border:0;background:transparent;color:#fff;font:inherit;font-weight:800;padding:.45rem .95rem;border-radius:9px;cursor:pointer}
+    .ec2-periods button.on{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .ec2-custom{display:flex;gap:.6rem;align-items:end;margin-top:.7rem;flex-wrap:wrap}
+    .ec2-custom label{display:grid;gap:.25rem;font-size:.82rem;font-weight:800}
+    .ec2-custom input{padding:.5rem;border-radius:9px;border:1px solid var(--gold-border);font:inherit}
+    .ec2-custom button,.ec2-fold-btn{padding:.55rem 1rem;border:0;border-radius:10px;background:var(--gold);color:var(--mud-palette-drawer-background);font:inherit;font-weight:900;cursor:pointer}
+    .ec2-hero-actions{display:flex;gap:.55rem;align-items:flex-start;flex-wrap:wrap}
+    .ec2-hero-actions a,.ec2-hero-actions button,.ec2-hero-actions select{padding:.6rem .95rem;border:1px solid var(--gold-border);border-radius:11px;background:transparent;color:#fff;text-decoration:none;font:inherit;font-weight:800;cursor:pointer}
+    .ec2-hero-actions select option{color:#111}
+    .ec2-note{margin-top:.7rem;padding:.75rem 1rem;border-radius:12px;background:var(--gold-subtle);font-weight:700}
+    .ec2-decisions{display:grid;grid-template-columns:1fr repeat(4,minmax(0,1.25fr));gap:.7rem;margin-top:.8rem;padding:.85rem;border-radius:18px;background:var(--mud-palette-drawer-background);color:#fff}
+    .ec2-decisions>*{text-align:right;padding:.9rem;border:1px solid var(--gold-border);border-radius:14px;background:rgba(255,255,255,.04);color:inherit;font:inherit}
+    .ec2-decisions button{cursor:pointer}.ec2-decisions button:hover{border-color:var(--gold)}
+    .ec2-decisions span,.ec2-decisions small,.ec2-decisions em{display:block}
+    .ec2-decisions small{opacity:.82}.ec2-decisions em{margin-top:.55rem;font-style:normal;color:var(--gold);font-weight:800;font-size:.85rem}
+    .ec2-decisions b{display:block;margin:.35rem 0;font-size:1.6rem}
+    .ec2-decision-total b{color:var(--gold);font-size:2.2rem}
+    .ec2-decision-total span{color:var(--gold);font-weight:900}
+    .ec2-tabs{position:sticky;top:.5rem;z-index:5;display:flex;gap:.4rem;align-items:center;overflow-x:auto;margin:.8rem 0;padding:.5rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-surface)}
+    .ec2-tabs a{white-space:nowrap;padding:.5rem .85rem;border-radius:10px;color:var(--mud-palette-text-primary);text-decoration:none;font-weight:900}
+    .ec2-tabs a.on{background:var(--mud-palette-drawer-background);color:#fff}
+    .ec2-tabs a i{font-style:normal;font-weight:700;color:var(--mud-palette-text-secondary);font-size:.8rem;margin-inline-start:.3rem}
+    .ec2-tabs span{margin-inline-start:auto;white-space:nowrap;padding:.45rem .8rem;border-radius:10px;background:var(--gold-subtle);color:var(--mud-palette-error);font-weight:900}
     .ec2-defs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.7rem}
     .ec2-defs div,.ec2-card{padding:1rem;border:1px solid var(--mud-palette-divider);border-radius:16px;background:var(--mud-palette-surface)}
     .ec2-defs b,.ec2-defs span{display:block}.ec2-defs span{margin-top:.3rem;color:var(--mud-palette-text-secondary)}
-    .ec2-section{margin-top:1.4rem;scroll-margin-top:5rem}
-    .ec2-sec-head,.ec2-card-head{display:flex;justify-content:space-between;gap:1rem;align-items:end;flex-wrap:wrap;margin-bottom:.7rem}
-    .ec2-sec-head h2,.ec2-card-head h3{margin:0;font-weight:900}
-    .ec2-sec-head span,.ec2-card-head span{color:var(--mud-palette-text-secondary)}
+    .ec2-live{font-style:normal;color:var(--mud-palette-success)}
+    .ec2-section{margin-top:1.6rem;scroll-margin-top:5rem}
+    .ec2-sec-head,.ec2-card-head{display:flex;justify-content:space-between;gap:1rem;align-items:end;flex-wrap:wrap;margin-bottom:.75rem}
+    .ec2-sec-head h2{margin:0;font-weight:900;font-size:1.45rem}.ec2-sec-head p{margin:.25rem 0 0;color:var(--mud-palette-text-secondary)}
+    .ec2-sec-head>span{color:var(--mud-palette-text-secondary);font-weight:800}
+    .ec2-card-head h3{margin:0;font-weight:900}.ec2-card-head span{color:var(--mud-palette-text-secondary);font-size:.88rem}
     .ec2-grid{display:grid;gap:.7rem}.ec2-grid-2{grid-template-columns:repeat(2,minmax(0,1fr))}.ec2-grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}.ec2-grid-5{grid-template-columns:repeat(5,minmax(0,1fr))}
-    .ec2-grid>*{text-align:right;padding:1rem;border:1px solid var(--mud-palette-divider);border-top:4px solid var(--gold);border-radius:16px;background:var(--mud-palette-surface);color:inherit;font:inherit}
-    .ec2-grid button{cursor:pointer}.ec2-grid span,.ec2-grid small{display:block;color:var(--mud-palette-text-secondary)}
-    .ec2-grid b{display:block;margin:.35rem 0;font-size:1.45rem}
-    .ec2-grid .is-danger{border-top-color:var(--mud-palette-error)}.ec2-grid .is-danger b{color:var(--mud-palette-error)}
-    .ec2-grid .is-warn{border-top-color:var(--mud-palette-warning)}
-    .ec2-card{margin-top:.8rem}.ec2-two{display:grid;grid-template-columns:1.35fr 1fr;gap:.8rem}
-    .ec2-pipeline{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:.55rem}
-    .ec2-stage{position:relative;overflow:hidden;padding:.75rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-background);text-align:center}
-    .ec2-stage span,.ec2-stage small{display:block}.ec2-stage b{display:block;font-size:1.5rem;margin:.25rem}
+    .ec2-kpi,.ec2-mini{text-align:right;padding:1rem;border:1px solid var(--mud-palette-divider);border-top:4px solid var(--gold);border-radius:16px;background:var(--mud-palette-surface);color:inherit;font:inherit}
+    button.ec2-kpi{cursor:pointer}
+    .ec2-kpi span,.ec2-kpi small,.ec2-mini span{display:block;color:var(--mud-palette-text-secondary)}
+    .ec2-kpi b{display:block;margin:.35rem 0;font-size:1.55rem}
+    .ec2-mini{border-top:1px solid var(--mud-palette-divider);background:var(--mud-palette-background);padding:.85rem}
+    .ec2-mini b{display:block;margin-top:.3rem;font-size:1.3rem}
+    .k-blue{border-top-color:var(--mud-palette-info)}.k-green{border-top-color:var(--mud-palette-success)}
+    .k-red{border-top-color:var(--mud-palette-error)}.k-orange{border-top-color:var(--mud-palette-warning)}
+    .c-green{color:var(--mud-palette-success)}.c-red{color:var(--mud-palette-error)}.c-orange{color:var(--mud-palette-warning)}
+    .ec2-spark{display:block;width:100%;height:34px;margin-top:.5rem}
+    .ec2-card{margin-top:.8rem}.ec2-two{display:grid;grid-template-columns:1fr 1fr;gap:.8rem;align-items:start}
+    .ec2-two-wide{grid-template-columns:1.45fr 1fr}.ec2-two>.ec2-card{margin-top:.8rem}
+    .ec2-pipeline{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:.5rem}
+    .ec2-stage{position:relative;overflow:hidden;padding:.75rem .4rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-background);text-align:center}
+    .ec2-stage span,.ec2-stage small{display:block;font-size:.88rem}.ec2-stage b{display:block;font-size:1.5rem;margin:.25rem}
     .ec2-stage i{position:absolute;bottom:0;right:0;height:5px;background:var(--gold)}
     .ec2-stage.is-blocked{border-color:var(--mud-palette-error);background:var(--gold-subtle)}
-    .ec2-stage.is-blocked small{color:var(--mud-palette-error);font-weight:900}
-    .ec2-blocked-note{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:.7rem;padding:.8rem;border-radius:12px;background:var(--gold-subtle)}
-    .ec2-table{width:100%;border-collapse:collapse}.ec2-table th,.ec2-table td{padding:.65rem;border-bottom:1px solid var(--mud-palette-divider);text-align:right}
+    .ec2-stage.is-blocked small{font-weight:900}
+    .ec2-blocked-note{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;align-items:center;margin-top:.75rem;padding:.85rem 1rem;border:1px solid var(--gold-border);border-radius:12px;background:var(--gold-subtle)}
+    .ec2-blocked-note span{display:block;color:var(--mud-palette-text-secondary)}
+    .ec2-owner{padding:.4rem .8rem;border:1px solid var(--gold-border);border-radius:999px;background:var(--mud-palette-surface);font-weight:900;color:var(--mud-palette-text-primary)!important}
+    .ec2-table{width:100%;border-collapse:collapse}.ec2-table th,.ec2-table td{padding:.65rem;border-bottom:1px solid var(--mud-palette-divider);text-align:right;vertical-align:top}
     .ec2-table tbody tr{cursor:pointer}.ec2-table tbody tr:hover{background:var(--gold-subtle)}
-    .ec2-pill{display:inline-block;padding:.25rem .55rem;border-radius:999px;background:var(--gold-subtle);font-weight:800}
+    .ec2-table .block{display:block;color:var(--mud-palette-text-secondary)}
+    .ec2-pill{display:inline-block;padding:.25rem .6rem;border-radius:999px;font-weight:900;font-size:.85rem}
+    .p-red{background:var(--gold-subtle);color:var(--mud-palette-error)}.p-orange{background:var(--gold-subtle);color:var(--mud-palette-warning)}
     .ec2-empty{color:var(--mud-palette-text-secondary)}
-    .ec2-legacy{border:1px solid var(--mud-palette-divider);border-radius:16px;background:var(--mud-palette-surface);padding:.8rem}
-    .ec2-legacy summary{cursor:pointer;font-weight:900;padding:.5rem}
+    .ec2-aging{display:flex;height:18px;border-radius:999px;overflow:hidden;background:var(--mud-palette-background)}
+    .ec2-aging i{display:block;height:100%}
+    .ag-0{background:var(--mud-palette-success)}.ag-1{background:var(--gold)}.ag-2{background:var(--mud-palette-warning)}.ag-3{background:var(--mud-palette-error)}
+    .ec2-legend{display:flex;gap:1rem;flex-wrap:wrap;margin:.65rem 0;color:var(--mud-palette-text-secondary)}
+    .ec2-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-inline-end:.35rem}
+    .ec2-rows>div{display:flex;justify-content:space-between;gap:1rem;padding:.6rem 0;border-bottom:1px solid var(--mud-palette-divider)}
+    .ec2-rows .sub{color:var(--mud-palette-text-secondary);padding-inline-start:1rem}
+    .ec2-margin{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;margin-top:.8rem;padding:.85rem;border-radius:12px;background:var(--gold-subtle);font-weight:800}
+    .ec2-margin.bad{color:var(--mud-palette-error)}
+    .ec2-tag{font-style:normal;padding:.2rem .55rem;border-radius:999px;background:var(--gold-subtle)}
+    .ec2-tag.live{color:var(--mud-palette-success)}
+    .ec2-bar-row{display:grid;grid-template-columns:130px 1fr 150px;gap:.7rem;align-items:center;padding:.45rem 0}
+    .ec2-bar-row .lbl{font-weight:900}.ec2-bar-row .val{color:var(--mud-palette-text-secondary)}
+    .ec2-bar{height:30px;border-radius:8px;background:var(--mud-palette-background);overflow:hidden}
+    .ec2-bar i{display:flex;align-items:center;height:100%;min-width:44px;border-radius:8px;color:#fff;font-style:normal}
+    .ec2-bar b{padding-inline-start:.7rem}
+    .bar-navy{background:var(--mud-palette-drawer-background)}.bar-slate{background:var(--mud-palette-text-secondary)}
+    .bar-orange{background:var(--mud-palette-warning)}.bar-green{background:var(--mud-palette-success)}.bar-gold{background:var(--gold)}
+    .ec2-trend{width:100%;height:190px}
+    .ec2-fold{margin-top:.7rem;border:1px solid var(--mud-palette-divider);border-radius:14px;background:var(--mud-palette-surface);padding:.4rem 1rem 1rem}
+    .ec2-fold summary{display:flex;gap:1rem;align-items:center;flex-wrap:wrap;cursor:pointer;padding:.75rem 0;list-style:none}
+    .ec2-fold summary span{color:var(--mud-palette-text-secondary)}
+    .ec2-fold summary i{margin-inline-start:auto;font-style:normal;padding:.25rem .65rem;border-radius:999px;background:var(--gold-subtle);color:var(--gold-dark);font-weight:800;font-size:.85rem}
+    .ec2-heat{display:inline-flex;gap:3px}.ec2-heat i{width:11px;height:11px;border-radius:50%;background:var(--mud-palette-divider)}
+    .ec2-heat i.on{background:var(--mud-palette-success)}
     .ec2-old-link{color:var(--mud-palette-text-secondary)}.ec2-old-link a{color:var(--gold-dark);font-weight:900}
-    @@media(max-width:1000px){.ec2-decisions,.ec2-defs,.ec2-grid-4,.ec2-grid-5,.ec2-two{grid-template-columns:1fr 1fr}}
-    @@media(max-width:640px){.ec2-decisions,.ec2-defs,.ec2-grid-2,.ec2-grid-4,.ec2-grid-5,.ec2-two{grid-template-columns:1fr}.ec2-table{font-size:.85rem}}
+    @@media(max-width:1100px){.ec2-decisions,.ec2-grid-5{grid-template-columns:1fr 1fr}.ec2-pipeline{grid-template-columns:repeat(5,minmax(0,1fr))}}
+    @@media(max-width:820px){.ec2-defs,.ec2-grid-4,.ec2-two,.ec2-two-wide{grid-template-columns:1fr}.ec2-bar-row{grid-template-columns:110px 1fr}.ec2-bar-row .val{display:none}}
+    @@media(max-width:560px){.ec2-decisions,.ec2-grid-2,.ec2-grid-5{grid-template-columns:1fr}.ec2-pipeline{grid-template-columns:repeat(2,minmax(0,1fr))}.ec2-table{font-size:.85rem}}
 </style>
 
 @code {
+    private static readonly System.Globalization.CultureInfo Ar = new("ar-EG");
     private bool _loading = true;
     private bool _noAccess;
+    private bool _refreshing;
     private ExecutiveCockpitDto? _data;
     private ManufacturingDashboardService.Pulse _pulse = new();
+    private string _period = "month";
+    private int? _branchId;
+    private List<BranchOptionDto> _branches = new();
+    private DateTime? _customFrom = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+    private DateTime? _customTo = DateTime.Today;
+    private string _userScope = "shared";
+    private ClaimsPrincipal? _user;
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
+    private System.Threading.Timer? _refreshTimer;
+    private bool _showSnapshots;
+    private bool _snapshotTableMissing;
+    private List<ExecutiveCockpitSnapshotItemDto> _snapshots = new();
+
+    private readonly Dictionary<string, string> _periods = new()
+    {
+        ["today"] = "اليوم", ["week"] = "الأسبوع", ["month"] = "هذا الشهر",
+        ["quarter"] = "الربع", ["year"] = "السنة", ["custom"] = "فترة مخصصة"
+    };
 
     protected override async Task OnInitializedAsync()
     {
         var auth = await AuthProvider.GetAuthenticationStateAsync();
-        var user = auth.User;
-        var allowed = user.IsInRole("Admin")
-            || user.HasClaim(c => c.Type == "Permission" && c.Value == "frm_ExecutiveCockpit:View");
+        _user = auth.User;
+        var allowed = _user.IsInRole("Admin")
+            || _user.HasClaim(c => c.Type == "Permission" && c.Value == "frm_ExecutiveCockpit:View");
         if (!allowed) { _noAccess = true; _loading = false; return; }
-        _data = await CockpitService.GetCockpitAsync("month");
-        _pulse = await Manufacturing.GetAsync(user);
-        _loading = false;
+        _userScope = "u:" + (_user.Identity?.Name ?? "anon");
+        try { _branches = await BranchService.GetBranchesForFilterAsync(); } catch { _branches = new(); }
+        await LoadAsync();
+        _refreshTimer = new System.Threading.Timer(async _ =>
+        {
+            try { await InvokeAsync(async () => { if (!_showSnapshots) await LoadAsync(); }); }
+            catch { }
+        }, null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
     }
 
-    private static string Pct(decimal v) => (v >= 0 ? "+" : "") + v.ToString("N1") + "%";
+    public void Dispose() { _refreshTimer?.Dispose(); _loadGate.Dispose(); }
+
+    private async Task LoadAsync(bool bypassCache = false)
+    {
+        if (!await _loadGate.WaitAsync(0)) return;
+        try
+        {
+            if (_data == null) _loading = true; else _refreshing = true;
+            StateHasChanged();
+            try
+            {
+                _data = await CockpitService.GetCockpitAsync(_period, _branchId,
+                    _period == "custom" ? _customFrom : null,
+                    _period == "custom" ? _customTo : null,
+                    bypassCache, _userScope);
+                _pulse = await Manufacturing.GetAsync(_user);
+            }
+            catch (Exception ex)
+            {
+                Snackbar.Add("تعذّر تحميل لوحة القيادة: " + ex.Message, Severity.Error);
+            }
+            finally { _loading = false; _refreshing = false; StateHasChanged(); }
+        }
+        finally { _loadGate.Release(); }
+    }
+
+    private async Task SetPeriodAsync(string p) { _period = p; await LoadAsync(); }
+    private async Task ApplyCustomAsync() { if (_period == "custom") await LoadAsync(); }
+    private async Task ManualRefreshAsync() => await LoadAsync(bypassCache: true);
+
+    private async Task OnBranchChanged(ChangeEventArgs e)
+    {
+        _branchId = int.TryParse(e.Value?.ToString(), out var id) ? id : null;
+        await LoadAsync();
+    }
+
+    private string PrintUrl()
+    {
+        var url = "/executive-cockpit/print?period=" + _period;
+        if (_branchId.HasValue) url += "&branch=" + _branchId.Value;
+        if (_period == "custom" && _customFrom.HasValue) url += "&from=" + _customFrom.Value.ToString("yyyy-MM-dd");
+        if (_period == "custom" && _customTo.HasValue) url += "&to=" + _customTo.Value.ToString("yyyy-MM-dd");
+        return url;
+    }
+
+    private string BranchIgnoredText()
+    {
+        if (_data == null) return "";
+        var names = new Dictionary<string, string>
+        {
+            ["marketing"] = "التسويق", ["b2b"] = "بوابة B2B",
+            ["gm"] = "لوحة المدير العام", ["complaints"] = "الشكاوى"
+        };
+        return string.Join("، ", _data.BranchIgnoredSections.Select(k => names.GetValueOrDefault(k, k)));
+    }
+
+    private async Task SaveSnapshotAsync()
+    {
+        if (_data == null) return;
+        var name = _user?.Identity?.Name ?? "";
+        if (await SnapshotService.SaveSnapshotAsync(_data, name))
+            Snackbar.Add("تم حفظ لقطة اللوحة الحالية بنجاح", Severity.Success);
+        else
+            Snackbar.Add("تعذر حفظ اللقطة. تواصل مع مدير النظام.", Severity.Error);
+    }
+
+    private async Task OpenSnapshotsAsync()
+    {
+        _showSnapshots = true;
+        _snapshotTableMissing = !await SnapshotService.IsAvailableAsync();
+        _snapshots = _snapshotTableMissing ? new() : await SnapshotService.ListSnapshotsAsync();
+    }
+
+    private static string Money(decimal v) => v.ToString("N0");
+    private static string Signed(decimal v) => (v >= 0 ? "+" : "") + v.ToString("N0");
+    private static string SignedPct(decimal v) => (v >= 0 ? "+" : "") + v.ToString("N1") + "%";
+    private static string PctText(ExecutiveKpiDto k)
+        => k.PrevPctOrNull.HasValue ? SignedPct(k.PrevPctOrNull.Value) : "—";
+    private static string ShortMoney(decimal v)
+        => Math.Abs(v) >= 1_000_000 ? (v / 1_000_000m).ToString("N2") + "M" : Money(v);
+    private static string PctOf(decimal part, decimal total)
+        => total == 0 ? "0" : Math.Max(1, part * 100 / total).ToString("N1", System.Globalization.CultureInfo.InvariantCulture);
+
+    private List<decimal> SalesSeries() => _data!.Trend.Select(t => t.Sales).ToList();
+    private List<decimal> CollectedSeries() => _data!.Trend.Select(t => t.Collected).ToList();
+    private List<decimal> NetSeries() => _data!.Trend.Select(t => t.Sales - t.Collected).ToList();
+    private List<decimal> CashSeries() => _data!.Trend.Select(t => t.Collected - t.Purchases).ToList();
+
+    private RenderFragment Spark(List<decimal> values, string color) => builder =>
+    {
+        if (values.Count < 2) return;
+        var min = values.Min(); var max = values.Max();
+        var range = max == min ? 1 : max - min;
+        var pts = string.Join(" ", values.Select((v, i) =>
+            $"{(i * 100.0 / (values.Count - 1)).ToString("N1", System.Globalization.CultureInfo.InvariantCulture)},{(30 - (double)((v - min) / range) * 26).ToString("N1", System.Globalization.CultureInfo.InvariantCulture)}"));
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "class", "ec2-spark");
+        builder.AddAttribute(2, "viewBox", "0 0 100 34");
+        builder.AddAttribute(3, "preserveAspectRatio", "none");
+        builder.OpenElement(4, "polyline");
+        builder.AddAttribute(5, "points", pts);
+        builder.AddAttribute(6, "fill", "none");
+        builder.AddAttribute(7, "stroke", color);
+        builder.AddAttribute(8, "stroke-width", "2.5");
+        builder.CloseElement();
+        builder.CloseElement();
+    };
+
+    private sealed record PipeRow(string Label, int Count, decimal Value, string Css, string Width);
+
+    private List<PipeRow> SalesPipeline()
+    {
+        var d = _data!;
+        var draft = d.Quotations.ByStatus.FirstOrDefault(s => s.Label.Contains("مسود"));
+        var rows = new List<(string, int, decimal, string)>
+        {
+            ("فرص مفتوحة", d.PipelineOpen, d.PipelineValue, "bar-navy"),
+            ("عروض مسودة", draft?.Count ?? 0, draft?.Value ?? 0, "bar-slate"),
+            ("بانتظار رد العميل", d.Quotations.SentCount, d.Quotations.SentValue, "bar-orange"),
+            ("مقبولة لم تُفوتر", d.Quotations.AcceptedNotConvertedCount, d.Quotations.AcceptedNotConvertedValue, "bar-green"),
+            ("تحولت لفواتير", d.Quotations.ConvertedCount,
+                d.Quotations.ByStatus.FirstOrDefault(s => s.Label.Contains("تحول") || s.Label.Contains("محو"))?.Value ?? 0, "bar-gold")
+        };
+        var max = Math.Max(1, rows.Max(r => r.Item2));
+        return rows.Select(r => new PipeRow(r.Item1, r.Item2, r.Item3, r.Item4,
+            Math.Max(12, r.Item2 * 100 / max).ToString())).ToList();
+    }
+
+    private RenderFragment TrendChart() => builder =>
+    {
+        var trend = _data!.Trend;
+        if (trend.Count < 2)
+        {
+            builder.OpenElement(0, "p"); builder.AddAttribute(1, "class", "ec2-empty");
+            builder.AddContent(2, "لا بيانات اتجاه كافية بعد."); builder.CloseElement();
+            return;
+        }
+        var max = Math.Max(1, trend.Max(t => Math.Max(t.Sales, Math.Max(t.Collected, t.Purchases))));
+        string Pts(Func<ExecutiveTrendPointDto, decimal> f) => string.Join(" ", trend.Select((t, i) =>
+            $"{(i * 100.0 / (trend.Count - 1)).ToString("N1", System.Globalization.CultureInfo.InvariantCulture)},{(92 - (double)(f(t) / max) * 84).ToString("N1", System.Globalization.CultureInfo.InvariantCulture)}"));
+        builder.OpenElement(0, "svg");
+        builder.AddAttribute(1, "class", "ec2-trend");
+        builder.AddAttribute(2, "viewBox", "0 0 100 100");
+        builder.AddAttribute(3, "preserveAspectRatio", "none");
+        var seq = 4;
+        foreach (var (f, color) in new (Func<ExecutiveTrendPointDto, decimal>, string)[]
+        {
+            (t => t.Sales, "var(--mud-palette-drawer-background)"),
+            (t => t.Collected, "var(--mud-palette-success)"),
+            (t => t.Purchases, "var(--gold)")
+        })
+        {
+            builder.OpenElement(seq++, "polyline");
+            builder.AddAttribute(seq++, "points", Pts(f));
+            builder.AddAttribute(seq++, "fill", "none");
+            builder.AddAttribute(seq++, "stroke", color);
+            builder.AddAttribute(seq++, "stroke-width", "1.6");
+            builder.CloseElement();
+        }
+        builder.CloseElement();
+    };
 }

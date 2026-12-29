@@ -33,6 +33,7 @@ public class ManufacturingDashboardService
         public string Responsible { get; set; } = "";
         public string Reason { get; set; } = "";
         public int Days { get; set; }
+        public DateTime? DueDate { get; set; }
     }
 
     public sealed class Pulse
@@ -53,6 +54,7 @@ public class ManufacturingDashboardService
         public int PendingIssueRequests { get; set; }
         public int QualityReturns30 { get; set; }
         public int AwaitingQuality { get; set; }
+        public int MaintenanceLatePlans { get; set; }
     }
 
     private static bool In(ClaimsPrincipal? u, params string[] roles)
@@ -98,19 +100,30 @@ public class ManufacturingDashboardService
 
         // مسار المراحل: المراحل الجارية أو المتأخرة مجمعة باسم المرحلة
         // بترتيبها الثابت، والمرحلة المعطلة هي الأعلى عددًا وتأخيرًا.
-        pulse.Pipeline = stages
+        var activeStages = stages
             .Where(s => ProductionStageStatusRules.IsRunning(s, today)
-                        || ProductionStageStatusRules.IsLate(s, today))
+                        || ProductionStageStatusRules.IsLate(s, today)
+                        || ProductionStageStatusRules.IsAwaitingApproval(s))
+            .ToList();
+        pulse.Pipeline = MaintenanceStagePlanService.FixedStages
+            .Select(name => new PipelineStage
+            {
+                Name = name,
+                Count = activeStages.Count(s => s.StageName == name),
+                Late = activeStages.Count(s => s.StageName == name
+                    && ProductionStageStatusRules.IsLate(s, today))
+            })
+            .ToList();
+        // أي اسم مرحلة خارج العشر الثابتة يظهر بعدها حتى لا يختفي عدد
+        pulse.Pipeline.AddRange(activeStages
+            .Where(s => !MaintenanceStagePlanService.FixedStages.Contains(s.StageName))
             .GroupBy(s => s.StageName)
-            .Select(g => (Sort: g.Min(s => s.SortOrder), Stage: new PipelineStage
+            .Select(g => new PipelineStage
             {
                 Name = g.Key,
                 Count = g.Count(),
                 Late = g.Count(s => ProductionStageStatusRules.IsLate(s, today))
-            }))
-            .OrderBy(x => x.Sort).ThenBy(x => x.Stage.Name)
-            .Select(x => x.Stage)
-            .ToList();
+            }));
 
         // أوامر التنفيذ وفواتيرها للخطط المفتوحة: التسليم هذا الأسبوع،
         // وقيمة تحت التشغيل، والأوردرات المهددة بتجاوز التسليم.
@@ -171,6 +184,7 @@ public class ManufacturingDashboardService
                 Stage = current?.StageName ?? "—",
                 Responsible = current?.WorkerName ?? "غير مسند",
                 Days = Math.Max(overrun, lateDays),
+                DueDate = order.DueDate,
                 Reason = overrun > 0 ? $"تجاوز متوقع {overrun} يوم عن التسليم"
                     : lateDays > 0 ? $"مرحلة متأخرة {lateDays} يوم"
                     : "بانتظار اعتماد"
@@ -178,6 +192,15 @@ public class ManufacturingDashboardService
         }
         pulse.AtRiskOrders = pulse.AtRiskOrders
             .OrderByDescending(a => a.Days).Take(5).ToList();
+
+        var maintenancePlanIds = await db.ProductionPlans.AsNoTracking()
+            .Where(p => p.PlanKind == "Maintenance")
+            .Select(p => p.PlanId).ToListAsync();
+        var maintenanceStages = await db.ProductionStages.AsNoTracking()
+            .Where(s => maintenancePlanIds.Contains(s.PlanId)).ToListAsync();
+        pulse.MaintenanceLatePlans = maintenanceStages
+            .Where(s => ProductionStageStatusRules.IsLate(s, today))
+            .Select(s => s.PlanId).Distinct().Count();
 
         // الجودة: مرتجعات آخر 30 يومًا (عدد فقط)
         var stageIds = stages.Select(s => s.StageId).ToHashSet();
