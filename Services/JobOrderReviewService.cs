@@ -598,6 +598,27 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         return count > 0;
     }
 
+    /// <summary>
+    /// مسؤول مرحلة أو مسؤول جودة بحساب عادي: يرى رابط خطط الإنتاج
+    /// ومتابعة المراحل ليعمل على مرحلته، دون منحه صلاحية عرض عامة.
+    /// </summary>
+    public async Task<bool> HasAssignedStageAsync(string? username)
+    {
+        if (string.IsNullOrWhiteSpace(username)) return false;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var userId = await db.Users.AsNoTracking()
+            .Where(u => u.Username == username && u.IsActive != false)
+            .Select(u => (int?)u.UserId)
+            .FirstOrDefaultAsync();
+        if (userId is not int id) return false;
+        try
+        {
+            return await db.ProductionStages.AsNoTracking()
+                .AnyAsync(s => s.WorkerUserId == id || s.QualityUserId == id);
+        }
+        catch { return false; }
+    }
+
     public async Task<int?> ExecutionSeatEmployeeIdAsync(int partyId)
     {
         if (partyId <= 0) return null;

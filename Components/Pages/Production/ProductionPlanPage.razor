@@ -72,6 +72,13 @@ else if (OrderId <= 0)
                     <input id="fpp-list-q" @bind="_listSearch" @bind:event="oninput" placeholder="ابحث عن عميل أو أمر تنفيذ..." />
                 </div>
             </div>
+            <div class="fpp-list-filters" role="group" aria-label="نوع الخطط">
+                <span class="fpp-list-flbl">نوع الخطة</span>
+                @foreach (var f in PlanTypeFilters)
+                {
+                    <button type="button" class="fpp-fchip @(_planTypeFilter == f.Key ? "on" : "")" @onclick="@(() => { _planTypeFilter = f.Key; })">@f.Label <span class="fpp-fcount">@_orders.Count(o => PlanTypeMatch(o, f.Key))</span></button>
+                }
+            </div>
             <div class="fpp-list-filters" role="group" aria-label="تصفية الخطط">
                 <span class="fpp-list-flbl">الحالة</span>
                 @foreach (var f in ListFilters)
@@ -418,13 +425,13 @@ else
                 </div>
                 @if (StepOpen(2))
                 {
-                @if (!MeetingApproved)
+                @if (!_saved && !MeetingApproved)
                 {
                     <div class="fpp-lock-strip">هذه الخطوة مغلقة الآن: <b>بعد موافقة كل المدعوين</b> على دعوة الاجتماع في الخطوة 1 يظهر زر «المراحل» لتنزيل المراحل مرة واحدة.</div>
                 }
                 @if (_stages.Count == 0)
                 {
-                    <div class="fpp-empty"><p>@(MeetingApproved ? "لا توجد مراحل بعد. اضغط زر «المراحل» لتنزيل المراحل العشر بمسؤوليها الافتراضيين." : "لا توجد مراحل بعد. تنزل المراحل بزر «المراحل» بعد موافقة كل المدعوين على الدعوة.")</p></div>
+                    <div class="fpp-empty"><p>@(_saved ? "لا توجد مراحل في هذه الخطة المحفوظة." : MeetingApproved ? "لا توجد مراحل بعد. اضغط زر «المراحل» لتنزيل المراحل العشر بمسؤوليها الافتراضيين." : "لا توجد مراحل بعد. تنزل المراحل بزر «المراحل» بعد موافقة كل المدعوين على الدعوة.")</p></div>
                 }
                 else
                 {
@@ -1431,7 +1438,7 @@ else
                     <div class="fpp-stp @StepClass(2)">
                         <span class="fpp-stp-ball">2</span>
                         <span class="fpp-stp-t">المراحل والمواعيد</span>
-                        <small class="fpp-stp-s">@(_importedPlan ? "مواعيد مستوردة كما هي" : !MeetingApproved ? "تُفتح بعد موافقة كل المدعوين" : _stages.Count == 0 ? "تنزيل المراحل العشر" : _stages.Any(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue) ? $"{_stages.Count(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue)} مراحل بدون تواريخ" : "اكتملت المواعيد")</small>
+                        <small class="fpp-stp-s">@(_importedPlan ? "مواعيد مستوردة كما هي" : _saved ? "الخطة محفوظة" : !MeetingApproved ? "تُفتح بعد موافقة كل المدعوين" : _stages.Count == 0 ? "تنزيل المراحل العشر" : _stages.Any(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue) ? $"{_stages.Count(k => !k.PlannedStart.HasValue || !k.PlannedEnd.HasValue)} مراحل بدون تواريخ" : "اكتملت المواعيد")</small>
                     </div>
                     <div class="fpp-conn"></div>
                     <div class="fpp-stp @StepClass(3)">
@@ -2294,6 +2301,7 @@ else
     {
         get
         {
+            if (_saved) return 5;
             if (_attendees.Count == 0) return 1;
             if (!MeetingApproved) return 2;
             if (!_saved && (_stages.Count == 0 || _stages.Any(s => !s.PlannedStart.HasValue || !s.PlannedEnd.HasValue))) return 3;
@@ -2534,6 +2542,17 @@ else
     private List<OrderRow> _orders = new();
     private string _listSearch = "";
     private string _listFilter = "all";
+    private string _planTypeFilter = "all";
+    private static readonly (string Key, string Label)[] PlanTypeFilters =
+    {
+        ("all", "كل الخطط"), ("maintenance", "الصيانة"), ("production", "باقي خطط الإنتاج")
+    };
+    private static bool PlanTypeMatch(OrderRow o, string key) => key switch
+    {
+        "maintenance" => o.IsMaintenance,
+        "production" => !o.IsMaintenance,
+        _ => true
+    };
     private static readonly (string Key, string Label)[] ListFilters =
     {
         ("all", "الكل"), ("running", "جارية"), ("late", "متأخرة"), ("approval", "بانتظار الاعتماد"),
@@ -2545,6 +2564,7 @@ else
         .ThenByDescending(o => o.AwaitingCount > 0)
         .ThenByDescending(o => o.IsRunning)
         .ThenBy(o => o.DueDate)
+        .Where(o => PlanTypeMatch(o, _planTypeFilter))
         .Where(o => ListMatch(o, _listFilter))
         .Where(o => string.IsNullOrWhiteSpace(_listSearch)
             || o.CustomerName.ContainsArabic(_listSearch.Trim())
