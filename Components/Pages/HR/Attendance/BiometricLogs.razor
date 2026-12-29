@@ -285,7 +285,7 @@
                                 }
                             </MudTd>
                             <MudTd>
-                                @if (_hasProcessPermission && log.BranchId.HasValue && log.StatusDisplay != "مرتبطة بموظف")
+                                @if (_hasProcessPermission && log.StatusDisplay != "مرتبطة بموظف")
                                 {
                                     <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                                                OnClick="@(() => OpenLinkDialog(log))">ربط بموظف</MudButton>
@@ -423,9 +423,25 @@
                    Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
             <TitleContent>ربط كود البصمة بموظف</TitleContent>
             <DialogContent>
-                <MudText Typo="Typo.body2" Class="mb-3">
-                    الكود @_linkCode في فرع @_linkBranchName سيُربط بالموظف المختار، وتُحدّث كل بصماته غير المرتبطة في هذا الفرع.
-                </MudText>
+                @if (_linkLogBranchId.HasValue)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-3">
+                        الكود @_linkCode في فرع @_linkBranchName سيُربط بالموظف المختار، وتُحدّث كل بصماته غير المرتبطة في هذا الفرع.
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="mb-3">
+                        هذه البصمة بلا فرع، والكود @_linkCode قد يتكرر في أكثر من فرع. اختر الفرع والموظف الصحيحين، وسيُطبق الربط على هذه البصمة فقط ما لم تختر التطبيق على الكل.
+                    </MudText>
+                    <MudSelect T="int?" Label="الفرع" @bind-Value="_linkBranchId" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3">
+                        @foreach (var b in _branches)
+                        {
+                            <MudSelectItem T="int?" Value="@b.BranchId">@b.BranchNameAr</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudCheckBox T="bool" @bind-Value="_linkAllBranchless" Label="تطبيق على كل البصمات بلا فرع بنفس الكود" Color="Color.Primary" Class="mb-3" />
+                }
                 <MudAutocomplete T="EmployeeListDto" Label="الموظف" Value="_linkEmployee" ValueChanged="@(e => _linkEmployee = e)"
                                  SearchFunc="SearchLinkEmployees"
                                  ToStringFunc="@(e => e == null ? string.Empty : e.FullName)"
@@ -433,7 +449,7 @@
             </DialogContent>
             <DialogActions>
                 <MudButton Variant="Variant.Text" OnClick="@(() => _showLinkDialog = false)">إلغاء</MudButton>
-                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_linkEmployee == null || _isLinking)" OnClick="LinkCodeAsync">ربط</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_linkEmployee == null || !_linkBranchId.HasValue || _isLinking)" OnClick="LinkCodeAsync">ربط</MudButton>
             </DialogActions>
         </MudDialog>
 
@@ -502,6 +518,9 @@
     private int? _linkBranchId;
     private int _linkCode;
     private string? _linkBranchName;
+    private int? _linkLogBranchId;
+    private int _linkLogId;
+    private bool _linkAllBranchless;
     private EmployeeListDto? _linkEmployee;
     
     // Pagination
@@ -879,6 +898,9 @@
     private void OpenLinkDialog(BiometricLogDto log)
     {
         _linkBranchId = log.BranchId;
+        _linkLogBranchId = log.BranchId;
+        _linkLogId = log.BiometricLogId;
+        _linkAllBranchless = false;
         _linkCode = log.BiometricCode;
         _linkBranchName = log.BranchName;
         _linkEmployee = null;
@@ -897,7 +919,10 @@
         _isLinking = true;
         var authState = await AuthState.GetAuthenticationStateAsync();
         var userName = authState.User.Identity?.Name ?? "System";
-        var result = await AttendanceService.LinkBiometricCodeAsync(_linkBranchId.Value, _linkCode, _linkEmployee.EmployeeId, userName);
+        var result = await AttendanceService.LinkBiometricCodeAsync(
+            _linkBranchId.Value, _linkCode, _linkEmployee.EmployeeId, userName,
+            onlyBiometricLogId: _linkLogBranchId.HasValue || _linkAllBranchless ? null : _linkLogId,
+            includeBranchless: !_linkLogBranchId.HasValue);
         Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Error);
         _isLinking = false;
         if (result.Success)

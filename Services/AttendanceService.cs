@@ -90,6 +90,8 @@ public partial class AttendanceService : IAttendanceService
                 catch { /* لا تصل رسالة قاعدة البيانات للمستخدم */ }
             }
 
+            await BackfillBiometricLogIdentityAsync();
+
             _biometricSchemaVerified = true;
         }
         catch (InvalidOperationException)
@@ -104,6 +106,147 @@ public partial class AttendanceService : IAttendanceService
         finally
         {
             BiometricSchemaLock.Release();
+        }
+    }
+
+    // تعبئة آمنة للبصمات القديمة التي لا تحمل كود الموظف داخل الفرع
+    // أو فرعه أو موظفه (استُوردت قبل وجود هذه الأعمدة). القواعد:
+    // - لا نكتب فوق هوية موجودة أبدًا، ولا نمس الحضور أو الرواتب.
+    // - الكود المكرر بين فروع وبصمة بلا فرع: لا نخمن صاحبها؛ تبقى
+    //   «تحتاج حسمًا» ليربطها المسؤول موظفًا موظفًا من مراجعة
+    //   البصمات الخام باختيار الفرع والموظف.
+    // - التعبئة فقط عند صاحب وحيد: موظف واحد بالكود كله، أو موظف
+    //   واحد بالكود داخل فرع البصمة.
+    // - بصمة تصطدم بقيد منع التكرار (نفس الفرع والكود والوقت لبصمة
+    //   أخرى) تُترك كما هي مع سبب واضح بدل إفشال الشاشة.
+    private async Task BackfillBiometricLogIdentityAsync()
+    {
+        try
+        {
+            var incomplete = await _db.BiometricLogs
+                .Where(b => b.BranchBiometricCode == null
+                            || b.BranchId == null
+                            || b.EmployeeId == null
+                            || b.ImportStatus == null
+                            || b.ImportStatus == "Unlinked"
+                            || b.ImportStatus == "Ambiguous")
+                .OrderBy(b => b.BiometricLogId)
+                .ToListAsync();
+            if (incomplete.Count == 0)
+                return;
+
+            var employees = await _db.Employees.AsNoTracking()
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId })
+                .ToListAsync();
+            var employeeById = employees.ToDictionary(e => e.EmployeeId);
+            var ownersByCode = employees
+                .Where(e => e.BioEmployeeId.HasValue)
+                .GroupBy(e => e.BioEmployeeId!.Value)
+                .ToDictionary(g => g.Key, g => g.ToList());
+
+            // مفاتيح محجوزة فعلًا بقيد منع التكرار.
+            var occupied = (await _db.BiometricLogs.AsNoTracking()
+                    .Where(b => b.BranchId.HasValue && b.BranchBiometricCode.HasValue)
+                    .Select(b => new { b.BiometricLogId, b.BranchId, b.BranchBiometricCode, b.LogDate, b.LogTime })
+                    .ToListAsync())
+                .GroupBy(b => $"{b.BranchId}|{b.BranchBiometricCode}|{b.LogDate.Date:yyyyMMdd}|{b.LogTime:HHmmss}")
+                .ToDictionary(g => g.Key, g => g.First().BiometricLogId);
+
+            var changed = false;
+            foreach (var log in incomplete)
+            {
+                var internalEmployeeId = AttendanceIdentity.EmployeeIdFromInternalCode(log.BiometricCode);
+                var knownEmployeeId = log.EmployeeId ?? internalEmployeeId;
+                var knownEmployee = knownEmployeeId.HasValue
+                    && employeeById.TryGetValue(knownEmployeeId.Value, out var found)
+                        ? found : null;
+
+                int? deviceCode = log.BranchBiometricCode
+                    ?? (internalEmployeeId.HasValue
+                        ? knownEmployee?.BioEmployeeId
+                        : log.BiometricCode);
+
+                var owners = deviceCode.HasValue
+                    && ownersByCode.TryGetValue(deviceCode.Value, out var list)
+                        ? list : new();
+                var branchOwners = log.BranchId.HasValue
+                    ? owners.Where(e => e.BranchId == log.BranchId.Value).ToList()
+                    : new();
+
+                var employee = knownEmployee
+                    ?? (branchOwners.Count == 1 ? branchOwners[0]
+                        : owners.Count == 1
+                          && (!log.BranchId.HasValue
+                              || !owners[0].BranchId.HasValue
+                              || owners[0].BranchId == log.BranchId.Value)
+                            ? owners[0] : null);
+
+                var branchId = log.BranchId ?? employee?.BranchId;
+                deviceCode ??= employee?.BioEmployeeId;
+
+                // اصطدام بقيد منع التكرار: لا نعبئ هوية تصطدم ببصمة أخرى.
+                if (branchId.HasValue && deviceCode.HasValue
+                    && occupied.TryGetValue(
+                        $"{branchId}|{deviceCode}|{log.LogDate.Date:yyyyMMdd}|{log.LogTime:HHmmss}",
+                        out var occupantId)
+                    && occupantId != log.BiometricLogId)
+                {
+                    if (log.ImportStatus != "Linked" && log.ImportError == null)
+                    {
+                        log.ImportStatus = "Ambiguous";
+                        log.ImportError =
+                            $"بصمة مكررة بالكود {deviceCode} في نفس الفرع والوقت؛ راجعها قبل الربط.";
+                        changed = true;
+                    }
+                    continue;
+                }
+
+                if (log.BranchBiometricCode != deviceCode && deviceCode.HasValue)
+                { log.BranchBiometricCode = deviceCode; changed = true; }
+                if (log.BranchId != branchId && branchId.HasValue)
+                { log.BranchId = branchId; changed = true; }
+                if (branchId.HasValue && deviceCode.HasValue)
+                    occupied[$"{branchId}|{deviceCode}|{log.LogDate.Date:yyyyMMdd}|{log.LogTime:HHmmss}"]
+                        = log.BiometricLogId;
+
+                if (employee != null)
+                {
+                    if (log.EmployeeId != employee.EmployeeId)
+                    { log.EmployeeId = employee.EmployeeId; changed = true; }
+                    var internalCode = AttendanceIdentity.InternalCode(employee.EmployeeId);
+                    if (log.BiometricCode != internalCode)
+                    { log.BiometricCode = internalCode; changed = true; }
+                    if (log.ImportStatus != "Linked")
+                    { log.ImportStatus = "Linked"; changed = true; }
+                    if (log.ImportError != null)
+                    { log.ImportError = null; changed = true; }
+                }
+                else if (log.ImportStatus != "Linked")
+                {
+                    var ambiguous = branchOwners.Count > 1
+                        || (!log.BranchId.HasValue && owners.Count > 1);
+                    var status = ambiguous ? "Ambiguous" : "Unlinked";
+                    var error = ambiguous
+                        ? $"كود {deviceCode} مكرر بين أكثر من موظف أو فرع ولم يُحدد صاحب هذه البصمة؛ اختر الفرع والموظف من زر «ربط بموظف»."
+                        : log.BranchId.HasValue
+                            ? $"كود {deviceCode} غير مرتبط بموظف في هذا الفرع."
+                            : $"كود {deviceCode} غير مرتبط بموظف، ولم يُحدد فرع هذه البصمة.";
+                    if (log.ImportStatus != status)
+                    { log.ImportStatus = status; changed = true; }
+                    if (log.ImportError != error)
+                    { log.ImportError = error; changed = true; }
+                }
+            }
+
+            if (changed)
+                await _db.SaveChangesAsync();
+        }
+        catch
+        {
+            // التعبئة تحسين للبيانات القديمة؛ فشلها لا يوقف الشاشة،
+            // ونفصل أي تعديل معلق حتى لا يلوث حفظًا لاحقًا في الطلب نفسه.
+            foreach (var entry in _db.ChangeTracker.Entries<BiometricLog>().ToList())
+                entry.State = EntityState.Detached;
         }
     }
 
@@ -1747,14 +1890,14 @@ public partial class AttendanceService : IAttendanceService
             .Where(e => linkedEmployeeIds.Contains(e.EmployeeId))
             .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
             .ToDictionaryAsync(e => e.EmployeeId);
-        var branchEmployees = branch == null
-            ? new List<(int EmployeeId, string FullName, int? BioEmployeeId, int? BranchId)>()
-            : (await _db.Employees.AsNoTracking()
-                .Where(e => e.BranchId == branch.BranchId && e.BioEmployeeId.HasValue
-                            && codes.Contains(e.BioEmployeeId.Value))
+        var codeOwners = (await _db.Employees.AsNoTracking()
+                .Where(e => e.BioEmployeeId.HasValue && codes.Contains(e.BioEmployeeId.Value))
                 .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
                 .ToListAsync())
                 .Select(e => (e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId)).ToList();
+        var branchEmployees = branch == null
+            ? new List<(int EmployeeId, string FullName, int? BioEmployeeId, int? BranchId)>()
+            : codeOwners.Where(e => e.BranchId == branch.BranchId).ToList();
 
         var map = new Dictionary<int, ResolvedCode>();
         foreach (var code in codes)
@@ -1795,6 +1938,15 @@ public partial class AttendanceService : IAttendanceService
             }
 
             var candidates = branchEmployees.Where(e => e.BioEmployeeId == code).ToList();
+            if (candidates.Count == 0)
+            {
+                // موظف وحيد بالكود كله وبلا فرع في بياناته: يُقترح
+                // لفرع الملف ويُثبّت فرعه عند الاستيراد. إن كان الكود
+                // لموظفين في فروع أخرى فلا نخمن.
+                var owners = codeOwners.Where(e => e.BioEmployeeId == code).ToList();
+                if (owners.Count == 1 && !owners[0].BranchId.HasValue)
+                    candidates = owners;
+            }
             map[code] = candidates.Count switch
             {
                 1 => new ResolvedCode
@@ -1816,8 +1968,6 @@ public partial class AttendanceService : IAttendanceService
         if (!rows.Any() || !branchId.HasValue) return new HashSet<string>();
         await EnsureBiometricLogSchemaAsync();
         var codes = rows.Select(r => r.BiometricCode).Distinct().ToList();
-        var employeeIds = resolved.Values.Where(r => r.EmployeeId.HasValue)
-            .Select(r => r.EmployeeId!.Value).Distinct().ToList();
         var min = rows.Min(r => r.LogDate.Date);
         var max = rows.Max(r => r.LogDate.Date);
         var existing = await _db.BiometricLogs.AsNoTracking()
@@ -1825,13 +1975,28 @@ public partial class AttendanceService : IAttendanceService
                         && ((b.BranchId == branchId.Value
                              && b.BranchBiometricCode.HasValue
                              && codes.Contains(b.BranchBiometricCode.Value))
-                            || (b.BranchId == null && b.EmployeeId.HasValue
-                                && employeeIds.Contains(b.EmployeeId.Value)
-                                && b.BranchBiometricCode.HasValue
-                                && codes.Contains(b.BranchBiometricCode.Value))))
-            .Select(b => new { Code = b.BranchBiometricCode!.Value, Date = b.LogDate.Date, b.LogTime })
+                            || (b.BranchId == null
+                                && codes.Contains(b.BranchBiometricCode ?? b.BiometricCode))))
+            .Select(b => new
+            {
+                Code = b.BranchBiometricCode ?? b.BiometricCode,
+                Date = b.LogDate.Date,
+                b.LogTime,
+                b.BranchId,
+                b.EmployeeId
+            })
             .ToListAsync();
-        return existing.Select(x => $"{x.Code}|{x.Date:yyyyMMdd}|{x.LogTime:HHmmss}").ToHashSet();
+        // بصمة قديمة بلا فرع تُعد موجودة فقط إن كان كودها محسومًا
+        // لموظف في فرع الملف ولم تكن منسوبة لموظف آخر؛ عند الاستيراد
+        // تُضم لهذا الفرع والموظف بدل إنشاء بصمة مكررة.
+        return existing
+            .Where(x => x.BranchId.HasValue
+                        || (resolved.TryGetValue(x.Code, out var res)
+                            && res.EmployeeId.HasValue
+                            && res.Status is "Linked" or "Suggested"
+                            && (!x.EmployeeId.HasValue || x.EmployeeId == res.EmployeeId.Value)))
+            .Select(x => $"{x.Code}|{x.Date:yyyyMMdd}|{x.LogTime:HHmmss}")
+            .ToHashSet();
     }
 
     private static string PunchKey(ImportedBiometricRow r)
@@ -1966,8 +2131,12 @@ public partial class AttendanceService : IAttendanceService
         return preview;
     }
 
+    // ربط كود داخل فرع بموظف. البصمات بلا فرع لا تُضم إلا باختيار
+    // صريح: بصمة واحدة محددة، أو كل بصمات الكود بلا فرع، لأن الكود
+    // نفسه قد يخص موظفًا آخر في فرع آخر.
     public async Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(
-        int branchId, int biometricCode, int employeeId, string currentUserName)
+        int branchId, int biometricCode, int employeeId, string currentUserName,
+        int? onlyBiometricLogId = null, bool includeBranchless = false)
     {
         await EnsureBiometricLogSchemaAsync();
         var branch = await _db.Branches.AsNoTracking()
@@ -1986,24 +2155,48 @@ public partial class AttendanceService : IAttendanceService
         employee.BioEmployeeId = biometricCode;
 
         var logs = await _db.BiometricLogs
-            .Where(b => b.BranchId == branchId
-                        && (b.BranchBiometricCode == biometricCode
-                            || (b.BranchBiometricCode == null && b.BiometricCode == biometricCode))
-                        && b.ImportStatus != "Linked")
+            .Where(b => (b.BranchBiometricCode == biometricCode
+                         || (b.BranchBiometricCode == null && b.BiometricCode == biometricCode))
+                        && b.ImportStatus != "Linked"
+                        && (b.BranchId == branchId
+                            || (includeBranchless && b.BranchId == null
+                                && (!onlyBiometricLogId.HasValue
+                                    || b.BiometricLogId == onlyBiometricLogId.Value))))
+            .OrderBy(b => b.BiometricLogId)
             .ToListAsync();
+
+        // لا نضم بصمة تصطدم ببصمة موجودة بنفس الفرع والكود والوقت.
+        var occupied = (await _db.BiometricLogs.AsNoTracking()
+                .Where(b => b.BranchId == branchId && b.BranchBiometricCode == biometricCode)
+                .Select(b => new { b.BiometricLogId, b.LogDate, b.LogTime })
+                .ToListAsync())
+            .ToDictionary(b => $"{b.LogDate.Date:yyyyMMdd}|{b.LogTime:HHmmss}", b => b.BiometricLogId);
+        var updated = new List<BiometricLog>();
+        var skippedDuplicates = 0;
         foreach (var log in logs)
         {
+            var key = $"{log.LogDate.Date:yyyyMMdd}|{log.LogTime:HHmmss}";
+            if (occupied.TryGetValue(key, out var occupantId) && occupantId != log.BiometricLogId)
+            {
+                skippedDuplicates++;
+                continue;
+            }
+            occupied[key] = log.BiometricLogId;
             log.EmployeeId = employeeId;
             log.BiometricCode = AttendanceIdentity.InternalCode(employeeId);
             log.BranchBiometricCode = biometricCode;
             log.BranchId = branchId;
             log.ImportStatus = "Linked";
             log.ImportError = null;
+            updated.Add(log);
         }
         await _db.SaveChangesAsync();
         await _audit.LogAsync("BiometricCode", "Link", $"{branchId}:{biometricCode}", null,
-            new { branchId, biometricCode, employeeId, UpdatedLogs = logs.Count }, currentUserName);
-        return (true, $"تم ربط الكود {biometricCode} في فرع {branch.BranchNameAr} بالموظف {employee.FullName} وتحديث {logs.Count} بصمة.", logs.Count);
+            new { branchId, biometricCode, employeeId, UpdatedLogs = updated.Count, skippedDuplicates, onlyBiometricLogId, includeBranchless }, currentUserName);
+        var message = $"تم ربط الكود {biometricCode} في فرع {branch.BranchNameAr} بالموظف {employee.FullName} وتحديث {updated.Count} بصمة.";
+        if (skippedDuplicates > 0)
+            message += $" وتُركت {skippedDuplicates} بصمة مكررة بنفس الوقت للمراجعة.";
+        return (true, message, updated.Count);
     }
 
     public async Task<BiometricImportResultDto> ImportBiometricLogsAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options, string currentUserName)
@@ -2082,18 +2275,57 @@ public partial class AttendanceService : IAttendanceService
             }
 
             var existingSet = await ExistingPunchKeysAsync(uniqueRows, branch.BranchId, resolved);
+            // بصمات قديمة بلا فرع بنفس الكود والوقت: تُضم لفرع الملف
+            // وموظفه المحسوم بدل تكرارها، إن لم تكن منسوبة لغيره.
+            var claimable = (await _db.BiometricLogs
+                    .Where(b => b.BranchId == null
+                                && b.LogDate >= uniqueRows.Min(r => r.LogDate.Date)
+                                && b.LogDate <= uniqueRows.Max(r => r.LogDate.Date)
+                                && codes.Contains(b.BranchBiometricCode ?? b.BiometricCode))
+                    .OrderBy(b => b.BiometricLogId)
+                    .ToListAsync())
+                .GroupBy(b => $"{b.BranchBiometricCode ?? b.BiometricCode}|{b.LogDate.Date:yyyyMMdd}|{b.LogTime:HHmmss}")
+                .ToDictionary(g => g.Key, g => g.First());
+            var branchPunchKeys = (await _db.BiometricLogs.AsNoTracking()
+                    .Where(b => b.BranchId == branch.BranchId
+                                && b.BranchBiometricCode.HasValue
+                                && codes.Contains(b.BranchBiometricCode.Value)
+                                && b.LogDate >= uniqueRows.Min(r => r.LogDate.Date)
+                                && b.LogDate <= uniqueRows.Max(r => r.LogDate.Date))
+                    .Select(b => new { Code = b.BranchBiometricCode!.Value, b.LogDate, b.LogTime })
+                    .ToListAsync())
+                .Select(b => $"{b.Code}|{b.LogDate.Date:yyyyMMdd}|{b.LogTime:HHmmss}")
+                .ToHashSet();
+            var claimedCount = 0;
+            var claimedDates = new List<DateTime>();
             var toInsert = new List<BiometricLog>();
             foreach (var row in uniqueRows)
             {
                 var key = PunchKey(row);
+                var res = resolved[row.BiometricCode];
+                var linked = res.EmployeeId.HasValue && res.Status is "Linked" or "Suggested";
+                if (linked && !branchPunchKeys.Contains(key)
+                    && claimable.TryGetValue(key, out var legacy)
+                    && (!legacy.EmployeeId.HasValue || legacy.EmployeeId == res.EmployeeId.Value)
+                    && legacy.ImportStatus != "Linked")
+                {
+                    legacy.EmployeeId = res.EmployeeId;
+                    legacy.BiometricCode = AttendanceIdentity.InternalCode(res.EmployeeId!.Value);
+                    legacy.BranchBiometricCode = row.BiometricCode;
+                    legacy.BranchId = branch.BranchId;
+                    legacy.ImportStatus = "Linked";
+                    legacy.ImportError = null;
+                    claimable.Remove(key);
+                    claimedCount++;
+                    claimedDates.Add(legacy.LogDate.Date);
+                    continue;
+                }
                 if (existingSet.Contains(key))
                 {
                     result.SkippedCount++;
                     continue;
                 }
                 existingSet.Add(key);
-                var res = resolved[row.BiometricCode];
-                var linked = res.EmployeeId.HasValue && res.Status is "Linked" or "Suggested";
                 toInsert.Add(new BiometricLog
                 {
                     BiometricCode = linked
@@ -2130,8 +2362,11 @@ public partial class AttendanceService : IAttendanceService
                 _db.BiometricLogs.AddRange(toInsert);
                 await _db.SaveChangesAsync();
             }
-            result.ImportedCount = toInsert.Count;
-            result.ImportedDates = toInsert.Select(x => x.LogDate.Date).Distinct().OrderBy(x => x).ToList();
+            result.ImportedCount = toInsert.Count + claimedCount;
+            if (claimedCount > 0)
+                result.Warnings.Add($"ضُمت {claimedCount} بصمة قديمة بلا فرع إلى فرع الملف وموظفها بدل تكرارها.");
+            result.ImportedDates = toInsert.Select(x => x.LogDate.Date)
+                .Concat(claimedDates).Distinct().OrderBy(x => x).ToList();
             if (result.UnlinkedCount > 0)
                 result.Warnings.Add($"حُفظت {result.UnlinkedCount} بصمة غير مرتبطة للمراجعة (أكواد: {string.Join("، ", result.UnlinkedCodes)}) ولم تُعالج في الحضور.");
 
