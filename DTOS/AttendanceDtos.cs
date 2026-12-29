@@ -380,10 +380,26 @@ public class BiometricLogDto
 {
     public int BiometricLogId { get; set; }
     public int BiometricCode { get; set; }
+    public int? DeviceBiometricCode { get; set; }
+    public int? EmployeeId { get; set; }
     public string? EmployeeName { get; set; }
     public string? Department { get; set; }
+    public int? DeviceId { get; set; }
+    public string? DeviceName { get; set; }
+    public int? BranchId { get; set; }
+    public string? BranchName { get; set; }
     public DateTime LogDate { get; set; }
     public TimeOnly LogTime { get; set; }
+    public string? ImportStatus { get; set; }
+    public string? ImportError { get; set; }
+    public string? SourceFile { get; set; }
+    public string StatusDisplay => ImportStatus switch
+    {
+        "Linked" => "مرتبطة بموظف",
+        "Unlinked" => "غير مرتبطة",
+        "Ambiguous" => "كود مكرر غير محسوم",
+        _ => EmployeeName == null ? "غير مرتبطة" : "مرتبطة بموظف"
+    };
     
     public string LogDateDisplay => LogDate.ToString("yyyy/MM/dd");
     public string LogTimeDisplay => LogTime.ToString("HH:mm:ss");
@@ -398,6 +414,9 @@ public class BiometricLogFilterDto
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
     public int? BiometricCode { get; set; }
+    public int? DeviceId { get; set; }
+    public int? BranchId { get; set; }
+    public string? Status { get; set; }
     public string? SearchText { get; set; }
     public int PageNumber { get; set; } = 1;
     public int PageSize { get; set; } = 50;
@@ -430,8 +449,57 @@ public class DailyManualAttendanceDto
 public class BiometricImportOptionsDto
 {
     public int? SpecificBiometricCode { get; set; }
+    public int? DeviceId { get; set; }
     public bool ProcessAfterImport { get; set; } = true;
     public bool GenerateDailyCoverage { get; set; } = false;
+    public List<BiometricCodeLinkDto> Links { get; set; } = new();
+}
+public class BiometricCodeLinkDto
+{
+    public int DeviceBiometricCode { get; set; }
+    public int EmployeeId { get; set; }
+}
+public class BiometricDeviceDto
+{
+    public int DeviceId { get; set; }
+    public string DeviceName { get; set; } = "";
+    public int? BranchId { get; set; }
+    public string? BranchName { get; set; }
+    public string Display => BranchName == null ? DeviceName : $"{DeviceName} — {BranchName}";
+}
+public class BiometricImportPreviewDto
+{
+    public int TotalRows { get; set; }
+    public int ValidRows { get; set; }
+    public int NewRows { get; set; }
+    public int DuplicateInFile { get; set; }
+    public int AlreadyExisting { get; set; }
+    public int LinkedRows { get; set; }
+    public int UnlinkedRows { get; set; }
+    public int AmbiguousRows { get; set; }
+    public int ParseErrorCount { get; set; }
+    public DateTime? FromDate { get; set; }
+    public DateTime? ToDate { get; set; }
+    public List<BiometricImportPreviewCodeDto> Codes { get; set; } = new();
+    public List<string> Errors { get; set; } = new();
+    public List<string> Warnings { get; set; } = new();
+}
+public class BiometricImportPreviewCodeDto
+{
+    public int DeviceBiometricCode { get; set; }
+    public int Count { get; set; }
+    public int? EmployeeId { get; set; }
+    public string? EmployeeName { get; set; }
+    public string Status { get; set; } = "";
+    public string StatusDisplay => Status switch
+    {
+        "Linked" => "مرتبط",
+        "Suggested" => "مقترح من فرع الجهاز",
+        "Ambiguous" => "مكرر غير محسوم",
+        _ => "غير مرتبط"
+    };
+    public DateTime? FirstPunch { get; set; }
+    public DateTime? LastPunch { get; set; }
 }
 
 public class BiometricImportResultDto
@@ -441,6 +509,8 @@ public class BiometricImportResultDto
     public int SkippedCount { get; set; }
     public int ErrorCount { get; set; }
     public List<DateTime> ImportedDates { get; set; } = new();
+    public int UnlinkedCount { get; set; }
+    public List<int> UnlinkedCodes { get; set; } = new();
     public List<string> Warnings { get; set; } = new();
     public List<string> Errors { get; set; } = new();
 }

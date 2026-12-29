@@ -10,6 +10,7 @@
 
 @inject IAttendanceService AttendanceService
 @inject IEmployeeService EmployeeService
+@inject IBranchService BranchService
 @inject AuthenticationStateProvider AuthState
 @inject ISnackbar Snackbar
 @inject IJSRuntime JS
@@ -66,6 +67,27 @@
                         <MudPaper Class="pa-4 rounded-xl soft-card">
                             <MudText Typo="Typo.h6" Class="font-weight-bold mb-3">إعدادات الاستيراد</MudText>
 
+                            <MudSelect T="int?" Label="جهاز البصمة" Value="_options.DeviceId" ValueChanged="OnDeviceChanged"
+                                       Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" Class="mb-2">
+                                @foreach (var d in _devices)
+                                {
+                                    <MudSelectItem T="int?" Value="@d.DeviceId">@d.Display</MudSelectItem>
+                                }
+                            </MudSelect>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-2">
+                                اختر الجهاز حتى يُربط كل كود بموظفه على هذا الجهاز، ولو تكرر الكود نفسه في فرع آخر.
+                            </MudText>
+                            <div class="d-flex gap-2 flex-wrap mb-3">
+                                <MudTextField T="string" Label="جهاز جديد" @bind-Value="_newDeviceName" Variant="Variant.Outlined" Margin="Margin.Dense" Style="flex:1; min-width:160px;" />
+                                <MudSelect T="int?" Label="فرع الجهاز" @bind-Value="_newDeviceBranchId" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" Style="flex:1; min-width:160px;">
+                                    @foreach (var b in _branches)
+                                    {
+                                        <MudSelectItem T="int?" Value="@b.BranchId">@b.BranchNameAr</MudSelectItem>
+                                    }
+                                </MudSelect>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="CreateDeviceAsync">إضافة جهاز</MudButton>
+                            </div>
+
                             <MudAutocomplete T="EmployeeListDto"
                                              Label="موظف محدد (اختياري)"
                                              Variant="Variant.Outlined"
@@ -105,7 +127,7 @@
                                     {
                                         <MudIcon Icon="@Icons.Material.Filled.CloudUpload" Size="Size.Large" Style="font-size:56px;" Color="Color.Secondary" />
                                         <MudText Typo="Typo.h6" Color="Color.Secondary" Class="mt-3 mb-3">اختر ملف بصمة</MudText>
-                                        <MudFileUpload T="IBrowserFile" Accept=".xlsx,.xls,.csv,.txt" FilesChanged="OnFileSelected" MaximumFileCount="1">
+                                        <MudFileUpload T="IBrowserFile" Accept=".dat,.xlsx,.xls,.csv,.txt" FilesChanged="OnFileSelected" MaximumFileCount="1">
                                             <ActivatorContent>
                                                 <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FolderOpen">
                                                     اختر الملف
@@ -113,7 +135,7 @@
                                             </ActivatorContent>
                                         </MudFileUpload>
                                         <MudText Typo="Typo.caption" Color="Color.Secondary" Class="mt-3 d-block">
-                                            الصيغ المدعومة: xlsx / csv / txt — الحد الأقصى 10 MB
+                                            الصيغ المدعومة: ملف جهاز البصمة dat / xlsx / csv / txt — الحد الأقصى 10 MB
                                         </MudText>
                                     }
                                     else
@@ -194,11 +216,67 @@
                                 }
                             }
 
+                            @if (_preview != null)
+                            {
+                                <MudDivider Class="my-3" />
+                                <MudText Typo="Typo.h6" Class="font-weight-bold mb-2">معاينة قبل الاستيراد</MudText>
+                                <div class="d-flex flex-wrap gap-2 mb-2">
+                                    <MudChip T="string" Color="Color.Primary" Variant="Variant.Outlined">الصفوف: @_preview.TotalRows</MudChip>
+                                    <MudChip T="string" Color="Color.Success" Variant="Variant.Outlined">جديدة: @_preview.NewRows</MudChip>
+                                    <MudChip T="string" Color="Color.Info" Variant="Variant.Outlined">مرتبطة: @_preview.LinkedRows</MudChip>
+                                    <MudChip T="string" Color="Color.Warning" Variant="Variant.Outlined">غير مرتبطة: @_preview.UnlinkedRows</MudChip>
+                                    <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">مكررة بالملف: @_preview.DuplicateInFile</MudChip>
+                                    <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">موجودة قبلًا: @_preview.AlreadyExisting</MudChip>
+                                    <MudChip T="string" Color="Color.Error" Variant="Variant.Outlined">أخطاء قراءة: @_preview.ParseErrorCount</MudChip>
+                                </div>
+                                @if (_preview.FromDate.HasValue)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">
+                                        الفترة: @_preview.FromDate.Value.ToString("yyyy/MM/dd") إلى @_preview.ToDate?.ToString("yyyy/MM/dd")
+                                    </MudText>
+                                }
+                                @foreach (var w in _preview.Warnings)
+                                {
+                                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-2">@w</MudAlert>
+                                }
+                                <MudTable Items="@_preview.Codes" Dense="true" Hover="true" Elevation="0">
+                                    <HeaderContent>
+                                        <MudTh>كود الجهاز</MudTh><MudTh>البصمات</MudTh><MudTh>الحالة</MudTh><MudTh>الموظف</MudTh>
+                                    </HeaderContent>
+                                    <RowTemplate Context="row">
+                                        <MudTd>@row.DeviceBiometricCode</MudTd>
+                                        <MudTd>@row.Count</MudTd>
+                                        <MudTd>@row.StatusDisplay</MudTd>
+                                        <MudTd>
+                                            @if (row.EmployeeName != null)
+                                            {
+                                                @row.EmployeeName
+                                            }
+                                            else
+                                            {
+                                                <MudAutocomplete T="EmployeeListDto" Label="اربط بموظف"
+                                                                 SearchFunc="SearchAllEmployees"
+                                                                 ToStringFunc="@(e => e == null ? string.Empty : e.FullName)"
+                                                                 ValueChanged="@(e => OnLinkSelected(row.DeviceBiometricCode, e))"
+                                                                 Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" />
+                                            }
+                                        </MudTd>
+                                    </RowTemplate>
+                                </MudTable>
+                                @foreach (var e in _preview.Errors.Take(10))
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Error" Class="mt-1">• @e</MudText>
+                                }
+                            }
+
                             <MudDivider Class="my-3" />
                             <div class="d-flex flex-wrap gap-2">
                                 <MudButton Variant="Variant.Text" Color="Color.Default" Href="/attendance/logs">العودة للسجلات</MudButton>
                                 @if (_importResult == null && !_isImporting)
                                 {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Preview" Disabled="@(_fileBytes == null || _isPreviewing)" OnClick="PreviewAsync">
+                                        @(_isPreviewing ? "جاري المعاينة..." : "معاينة")
+                                    </MudButton>
                                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudUpload" Disabled="@(_fileBytes == null)" OnClick="ExecuteImportAsync">
                                         استيراد الآن
                                     </MudButton>
@@ -227,6 +305,12 @@
     private BiometricImportResultDto? _importResult;
     private BiometricImportOptionsDto _options = new();
     private EmployeeListDto? _selectedEmployee;
+    private List<BiometricDeviceDto> _devices = new();
+    private List<BranchOptionDto> _branches = new();
+    private string? _newDeviceName;
+    private int? _newDeviceBranchId;
+    private BiometricImportPreviewDto? _preview;
+    private bool _isPreviewing;
 
     protected override async Task OnInitializedAsync()
     {
@@ -238,6 +322,60 @@
                          || user.IsInRole("AccountManager")
                          || user.IsInRole("Account")
                          || user.HasClaim("Permission", "frm_ImportBiometric:View");
+        if (_hasPermission)
+        {
+            _devices = await AttendanceService.GetBiometricDevicesAsync();
+            _branches = await BranchService.GetBranchesForFilterAsync();
+        }
+    }
+
+    private async Task OnDeviceChanged(int? deviceId)
+    {
+        _options.DeviceId = deviceId;
+        _preview = null;
+        if (_fileBytes != null) await PreviewAsync();
+    }
+
+    private async Task CreateDeviceAsync()
+    {
+        var authState = await AuthState.GetAuthenticationStateAsync();
+        var userName = authState.User.Identity?.Name ?? "System";
+        var result = await AttendanceService.CreateBiometricDeviceAsync(_newDeviceName ?? "", _newDeviceBranchId, userName);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Error);
+        if (result.Success)
+        {
+            _devices = await AttendanceService.GetBiometricDevicesAsync();
+            _options.DeviceId = result.DeviceId;
+            _newDeviceName = null;
+            if (_fileBytes != null) await PreviewAsync();
+        }
+    }
+
+    private async Task<IEnumerable<EmployeeListDto>> SearchAllEmployees(string value, CancellationToken ct)
+        => await EmployeeService.SearchEmployeesAsync(value ?? string.Empty, 20);
+
+    private async Task OnLinkSelected(int code, EmployeeListDto? employee)
+    {
+        _options.Links.RemoveAll(l => l.DeviceBiometricCode == code);
+        if (employee != null)
+            _options.Links.Add(new BiometricCodeLinkDto { DeviceBiometricCode = code, EmployeeId = employee.EmployeeId });
+        await PreviewAsync();
+    }
+
+    private async Task PreviewAsync()
+    {
+        if (_fileBytes == null || string.IsNullOrWhiteSpace(_fileName)) return;
+        _isPreviewing = true;
+        try
+        {
+            using var ms = new MemoryStream(_fileBytes);
+            _preview = await AttendanceService.PreviewBiometricImportAsync(ms, _fileName, _options);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"تعذرت المعاينة: {ex.Message}", Severity.Error);
+        }
+        finally { _isPreviewing = false; }
     }
 
     private async Task<IEnumerable<EmployeeListDto>> SearchEmployees(string value, CancellationToken ct)
@@ -263,6 +401,7 @@
         _fileName = file.Name;
         _fileSize = file.Size;
         _importResult = null;
+        await PreviewAsync();
     }
 
     private void ClearFile()
@@ -271,6 +410,7 @@
         _fileName = null;
         _fileSize = 0;
         _importResult = null;
+        _preview = null;
     }
 
     private async Task ExecuteImportAsync()
@@ -309,8 +449,9 @@
 
     private void ImportAnother()
     {
+        var deviceId = _options.DeviceId;
         ClearFile();
-        _options = new BiometricImportOptionsDto();
+        _options = new BiometricImportOptionsDto { DeviceId = deviceId };
         _selectedEmployee = null;
     }
 

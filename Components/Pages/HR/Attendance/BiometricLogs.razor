@@ -7,8 +7,9 @@
 @inject ISnackbar Snackbar
 @inject AuthenticationStateProvider AuthState
 @inject IEmployeeService EmployeeService
+@inject IBranchService BranchService
 
-<PageTitle>سجلات البصمة الخام</PageTitle>
+<PageTitle>مراجعة البصمات الخام</PageTitle>
 
 <AuthorizeView>
     <Authorized>
@@ -26,10 +27,10 @@
                             </MudAvatar>
                             <div>
                                 <MudText Typo="Typo.h5" Color="Color.Surface" Class="font-weight-bold">
-                                    سجلات البصمة الخام
+                                    مراجعة البصمات الخام
                                 </MudText>
                                 <MudText Typo="Typo.body2" Style="color: rgba(255,255,255,0.7);">
-                                    جميع البصمات الواردة من أجهزة الموبايل
+                                    كل بصمة واردة: الموظف والجهاز والفرع والتاريخ والحالة والخطأ
                                 </MudText>
                             </div>
                         </div>
@@ -119,7 +120,7 @@
                     </MudItem>
                     <MudItem xs="12" md="3">
                         <MudTextField T="string"
-                                      Label="بحث (اسم الموظف)"
+                                      Label="بحث (موظف / جهاز / ملف / خطأ)"
                                       @bind-Value="_searchText"
                                       Variant="Variant.Outlined"
                                       Margin="Margin.Dense"
@@ -139,6 +140,28 @@
                                          Clearable="true"
                                          Adornment="Adornment.Start"
                                          AdornmentIcon="@Icons.Material.Filled.Fingerprint" />
+                    </MudItem>
+                    <MudItem xs="6" md="2">
+                        <MudSelect T="int?" Label="الجهاز" @bind-Value="_deviceId" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true">
+                            @foreach (var d in _devices)
+                            {
+                                <MudSelectItem T="int?" Value="@d.DeviceId">@d.Display</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="6" md="2">
+                        <MudSelect T="int?" Label="الفرع" @bind-Value="_branchId" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true">
+                            @foreach (var b in _branches)
+                            {
+                                <MudSelectItem T="int?" Value="@b.BranchId">@b.BranchNameAr</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="6" md="2">
+                        <MudSelect T="string" Label="الحالة" @bind-Value="_status" Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true">
+                            <MudSelectItem T="string" Value="@("Linked")">مرتبطة بموظف</MudSelectItem>
+                            <MudSelectItem T="string" Value="@("Unlinked")">غير مرتبطة / بها خطأ</MudSelectItem>
+                        </MudSelect>
                     </MudItem>
                     <MudItem xs="6" md="1" Class="d-flex align-end">
                         <MudButton Variant="Variant.Filled"
@@ -212,10 +235,13 @@
                     <MudTable Items="@_logs" Hover="true" Elevation="0" Dense="false" Striped="true">
                         <HeaderContent>
                             <MudTh>الموظف</MudTh>
-                            <MudTh>كود البصمة</MudTh>
-                            <MudTh>التاريخ</MudTh>
-                            <MudTh>الوقت</MudTh>
-                            <MudTh>النوع المتوقع</MudTh>
+                            <MudTh>كود الجهاز</MudTh>
+                            <MudTh>الجهاز</MudTh>
+                            <MudTh>الفرع</MudTh>
+                            <MudTh>التاريخ والوقت</MudTh>
+                            <MudTh>الحالة</MudTh>
+                            <MudTh>الخطأ</MudTh>
+                            <MudTh></MudTh>
                         </HeaderContent>
                         <RowTemplate Context="log">
                             <MudTd DataLabel="الموظف">
@@ -234,29 +260,39 @@
                                     </div>
                                 </div>
                             </MudTd>
-                            <MudTd DataLabel="كود البصمة">
+                            <MudTd DataLabel="كود الجهاز">
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
-                                    @log.BiometricCode
+                                    @(log.DeviceBiometricCode ?? log.BiometricCode)
                                 </MudChip>
                             </MudTd>
-                            <MudTd DataLabel="التاريخ">
+                            <MudTd DataLabel="الجهاز">@(log.DeviceName ?? "غير محدد")</MudTd>
+                            <MudTd DataLabel="الفرع">@(log.BranchName ?? "غير محدد")</MudTd>
+                            <MudTd DataLabel="التاريخ والوقت">
                                 <MudText Typo="Typo.body1" Class="font-weight-medium">@log.LogDateDisplay</MudText>
+                                <MudText Typo="Typo.body2" Color="Color.Primary" Class="font-weight-bold">@log.LogTimeDisplay</MudText>
                             </MudTd>
-                            <MudTd DataLabel="الوقت">
-                                <MudText Typo="Typo.body1" Class="font-weight-bold" Color="Color.Primary">
-                                    @log.LogTimeDisplay
-                                </MudText>
-                            </MudTd>
-                            <MudTd DataLabel="النوع">
-                                @{
-                                    var logType = GetExpectedLogType(log);
-                                }
+                            <MudTd DataLabel="الحالة">
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
-                                         Style="@(logType == "حضور" ? "background: #E8F5E9; color: #2E7D32;" : "background: #E3F2FD; color: #1565C0;")">
-                                    <MudIcon Icon="@(logType == "حضور" ? Icons.Material.Filled.Login : Icons.Material.Filled.Logout)" 
-                                             Size="Size.Small" Class="ml-1" />
-                                    @logType
+                                         Color="@(log.StatusDisplay == "مرتبطة بموظف" ? Color.Success : Color.Warning)">
+                                    @log.StatusDisplay
                                 </MudChip>
+                            </MudTd>
+                            <MudTd DataLabel="الخطأ">
+                                @if (!string.IsNullOrWhiteSpace(log.ImportError))
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Error">@log.ImportError</MudText>
+                                }
+                                else
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">—</MudText>
+                                }
+                            </MudTd>
+                            <MudTd>
+                                @if (_hasProcessPermission && log.DeviceId.HasValue && log.StatusDisplay != "مرتبطة بموظف")
+                                {
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                               OnClick="@(() => OpenLinkDialog(log))">ربط بموظف</MudButton>
+                                }
                             </MudTd>
                         </RowTemplate>
                     </MudTable>
@@ -407,6 +443,24 @@
             </DialogActions>
         </MudDialog>
 
+        <MudDialog Visible="_showLinkDialog" VisibleChanged="@(v => _showLinkDialog = v)"
+                   Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
+            <TitleContent>ربط كود البصمة بموظف</TitleContent>
+            <DialogContent>
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    الكود @_linkCode على جهاز @_linkDeviceName سيُربط بالموظف المختار، وتُحدّث كل بصماته غير المرتبطة على هذا الجهاز.
+                </MudText>
+                <MudAutocomplete T="EmployeeListDto" Label="الموظف" Value="_linkEmployee" ValueChanged="@(e => _linkEmployee = e)"
+                                 SearchFunc="SearchLinkEmployees"
+                                 ToStringFunc="@(e => e == null ? string.Empty : e.FullName)"
+                                 Variant="Variant.Outlined" Margin="Margin.Dense" Clearable="true" />
+            </DialogContent>
+            <DialogActions>
+                <MudButton Variant="Variant.Text" OnClick="@(() => _showLinkDialog = false)">إلغاء</MudButton>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_linkEmployee == null || _isLinking)" OnClick="LinkCodeAsync">ربط</MudButton>
+            </DialogActions>
+        </MudDialog>
+
     </Authorized>
     
     <NotAuthorized>
@@ -490,6 +544,17 @@
     private DateTime? _dateTo;
     private string? _searchText;
     private int? _biometricCode;
+    private int? _deviceId;
+    private int? _branchId;
+    private string? _status;
+    private List<BiometricDeviceDto> _devices = new();
+    private List<BranchOptionDto> _branches = new();
+    private bool _showLinkDialog;
+    private bool _isLinking;
+    private int? _linkDeviceId;
+    private int _linkCode;
+    private string? _linkDeviceName;
+    private EmployeeListDto? _linkEmployee;
     
     // Pagination
     private int _currentPage = 1;
@@ -542,6 +607,8 @@
 
         _dateFrom = _filter.DateFrom;
         _dateTo = _filter.DateTo;
+        _devices = await AttendanceService.GetBiometricDevicesAsync();
+        _branches = await BranchService.GetBranchesForFilterAsync();
 
         await LoadData();
         await LoadQuickStats();
@@ -555,6 +622,10 @@
         _filter.DateFrom = _dateFrom;
         _filter.DateTo = _dateTo;
         _filter.BiometricCode = _biometricCode;
+        _filter.DeviceId = _deviceId;
+        _filter.BranchId = _branchId;
+        _filter.Status = _status;
+        _filter.SearchText = _searchText;
 
         var result = await AttendanceService.GetBiometricLogsAsync(_filter);
 
@@ -599,6 +670,9 @@
         _filter.DateFrom = _dateFrom;
         _filter.DateTo = _dateTo;
         _filter.BiometricCode = _biometricCode;
+        _filter.DeviceId = _deviceId;
+        _filter.BranchId = _branchId;
+        _filter.Status = _status;
         _filter.SearchText = _searchText;
 
         await LoadData();
@@ -614,6 +688,9 @@
         _dateTo = DateTime.Today;
         _searchText = null;
         _biometricCode = null;
+        _deviceId = null;
+        _branchId = null;
+        _status = null;
         _filter = new BiometricLogFilterDto { DateFrom = DateTime.Today, DateTo = DateTime.Today };
         
         await ApplyFilter();
@@ -823,6 +900,34 @@
         _isProcessing = false;
         _progress = 100;
         StateHasChanged();
+    }
+
+    private void OpenLinkDialog(BiometricLogDto log)
+    {
+        _linkDeviceId = log.DeviceId;
+        _linkCode = log.DeviceBiometricCode ?? log.BiometricCode;
+        _linkDeviceName = log.DeviceName;
+        _linkEmployee = null;
+        _showLinkDialog = true;
+    }
+
+    private async Task<IEnumerable<EmployeeListDto>> SearchLinkEmployees(string value, CancellationToken ct)
+        => await EmployeeService.SearchEmployeesAsync(value ?? "", 20);
+
+    private async Task LinkCodeAsync()
+    {
+        if (!_linkDeviceId.HasValue || _linkEmployee == null) return;
+        _isLinking = true;
+        var authState = await AuthState.GetAuthenticationStateAsync();
+        var userName = authState.User.Identity?.Name ?? "System";
+        var result = await AttendanceService.LinkBiometricCodeAsync(_linkDeviceId.Value, _linkCode, _linkEmployee.EmployeeId, userName);
+        Snackbar.Add(result.Message, result.Success ? Severity.Success : Severity.Error);
+        _isLinking = false;
+        if (result.Success)
+        {
+            _showLinkDialog = false;
+            await LoadData();
+        }
     }
 
     private string GetExpectedLogType(BiometricLogDto log)
