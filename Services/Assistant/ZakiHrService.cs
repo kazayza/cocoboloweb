@@ -141,7 +141,7 @@ public class ZakiHrService
         //    في قائمة الغياب أبدًا، وتُخصم سجلاتهم من أعداد اليوم ومن
         //    أساس نسبة الحضور (نفس قاعدة لوحة القيادة التنفيذية).
         var exempt = await LoadExemptAsync(ct);
-        var adj = await ExemptTodayAdjustmentsAsync(today, exempt, ct);
+        var adj = await ExemptTodayAdjustmentsAsync(today, exempt.BioCodes, ct);
         var present = Math.Max(stats.TodayPresent - adj.Present, 0);
         var absent = Math.Max(stats.TodayAbsent - adj.Absent, 0);
         var late = Math.Max(stats.TodayLate - adj.Late, 0);
@@ -268,13 +268,8 @@ public class ZakiHrService
     // حضورهم يُرصد يدويًا (نمط المرتبات: AttendanceManuals) — فلا
     // يُحتسبون غائبين ولا يدخلون أساس نسبة الحضور في أي إجابة هنا.
     // ════════════════════════════════════════════════════════════
-    // LegacyCodeOwners: كود البصمة القديم للمعفى → أصحابه من
-    // المعفين (قد يتكرر الكود بين فروع لمعفين اثنين)، لخصم سجل
-    // كل معفى مرة واحدة حتى لو وُجد له سجلان اليوم (بالكود
-    // الداخلي وبالكود القديم معًا). الكود الداخلي يُشتق من رقم
-    // الموظف نفسه فلا يحتاج خريطة.
     private sealed record ExemptSet(
-        HashSet<int> EmployeeIds, Dictionary<int, List<int>> LegacyCodeOwners, int Count, int WithBioCount);
+        HashSet<int> EmployeeIds, HashSet<int> BioCodes, int Count, int WithBioCount);
 
     private async Task<ExemptSet> LoadExemptAsync(CancellationToken ct)
     {
@@ -287,31 +282,9 @@ public class ZakiHrService
                      && e.IsPermanentlyExempt == true)
             .Select(e => new { e.EmployeeId, e.BioEmployeeId })
             .ToListAsync(ct);
-
-        // أكواد البصمة القديمة لغير المعفين: كود بصمة المعفى قد
-        // يتكرر في فرع آخر لموظف غير معفى، فسجل قديم بهذا الكود
-        // قد يكون لغير المعفى — لا يُخصم من أعداد اليوم عندئذ.
-        var nonExemptBioCodes = (await db.Employees.AsNoTracking()
-            .Where(e => e.EndDate == null && e.IsPermanentlyExempt != true
-                     && e.BioEmployeeId != null)
-            .Select(e => e.BioEmployeeId!.Value)
-            .ToListAsync(ct)).ToHashSet();
-
-        var legacyCodeOwners = new Dictionary<int, List<int>>();
-        foreach (var r in rows)
-        {
-            // الكود القديم فقط إن لم يشاركه غير معفى (مشاركته لمعفى
-            // آخر لا تضر: السجل يُخصم مرة واحدة لأحدهما).
-            if (!r.BioEmployeeId.HasValue || nonExemptBioCodes.Contains(r.BioEmployeeId.Value))
-                continue;
-            if (!legacyCodeOwners.TryGetValue(r.BioEmployeeId.Value, out var owners))
-                legacyCodeOwners[r.BioEmployeeId.Value] = owners = new List<int>();
-            owners.Add(r.EmployeeId);
-        }
-
         return new ExemptSet(
             rows.Select(r => r.EmployeeId).ToHashSet(),
-            legacyCodeOwners,
+            rows.Where(r => r.BioEmployeeId.HasValue).Select(r => r.BioEmployeeId!.Value).ToHashSet(),
             rows.Count,
             rows.Count(r => r.BioEmployeeId.HasValue));
     }
@@ -322,7 +295,7 @@ public class ZakiHrService
     // بنفس تعريفات AttendanceService حرفيًا (IsWorking/IsPresent/
     // IsAbsent) حتى تبقى الأرقام المعدّلة متسقة مع إحصاءات الخدمة.
     private async Task<ExemptTodayAdj> ExemptTodayAdjustmentsAsync(
-        DateTime today, ExemptSet exempt, CancellationToken ct)
+        DateTime today, HashSet<int> exemptBioCodes, CancellationToken ct)
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
         var recs = await db.Attendances.AsNoTracking()
@@ -337,31 +310,7 @@ public class ZakiHrService
             || s == AttendanceStatus.Errand || s == AttendanceStatus.EarlyLeave;
 
         var working = recs.Where(r => IsWorking(r.Status)).ToList();
-        // سجل واحد لكل معفى بتقديم الكود الداخلي على القديم، حتى
-        // لا يُخصم المعفى مرتين عند وجود سجليه معًا اليوم. والسجل
-        // القديم بكود مشترك بين معفين يُحسب ما دام لأحد أصحابه
-        // بلا سجل داخلي اليوم (قد يكون سجله هو).
-        var internalRows = working
-            .Where(r => AttendanceIdentity.EmployeeIdFromInternalCode(r.BiometricCode) is int id
-                     && exempt.EmployeeIds.Contains(id))
-            .GroupBy(r => AttendanceIdentity.EmployeeIdFromInternalCode(r.BiometricCode)!.Value)
-            .Select(g => g.OrderByDescending(r => IsPresentRec(r.Status, r.TimeIn))
-                          .ThenByDescending(r => r.LateMinutes ?? 0)
-                          .First())
-            .ToList();
-        var withInternal = internalRows
-            .Select(r => AttendanceIdentity.EmployeeIdFromInternalCode(r.BiometricCode)!.Value)
-            .ToHashSet();
-        var legacyRows = working
-            .Where(r => !AttendanceIdentity.IsInternalCode(r.BiometricCode)
-                     && exempt.LegacyCodeOwners.TryGetValue(r.BiometricCode, out var owners)
-                     && owners.Any(o => !withInternal.Contains(o)))
-            .GroupBy(r => r.BiometricCode)
-            .Select(g => g.OrderByDescending(r => IsPresentRec(r.Status, r.TimeIn))
-                          .ThenByDescending(r => r.LateMinutes ?? 0)
-                          .First())
-            .ToList();
-        var ex = internalRows.Concat(legacyRows).ToList();
+        var ex = working.Where(r => exemptBioCodes.Contains(r.BiometricCode)).ToList();
         return new ExemptTodayAdj(
             Working: ex.Count,
             Present: ex.Count(r => IsPresentRec(r.Status, r.TimeIn)),

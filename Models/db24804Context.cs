@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using Microsoft.EntityFrameworkCore;
 
@@ -277,21 +277,6 @@ public virtual DbSet<AttendanceManual>  AttendanceManuals  { get; set; }
             entity.Property(e => e.BiometricLogId).HasColumnName("BiometricLogID");
             entity.Property(e => e.LogDate).HasColumnType("datetime");
             entity.Property(e => e.LogTime).HasPrecision(0);
-            entity.Property(e => e.BranchBiometricCode).HasColumnName("DeviceBiometricCode");
-            entity.Property(e => e.EmployeeId).HasColumnName("EmployeeID");
-            entity.Property(e => e.BranchId).HasColumnName("BranchID");
-            entity.Property(e => e.SourceFile).HasMaxLength(260);
-            entity.Property(e => e.ImportedBy).HasMaxLength(100);
-            entity.Property(e => e.ImportedAt).HasColumnType("datetime");
-            entity.Property(e => e.ImportStatus).HasMaxLength(30);
-            entity.Property(e => e.ImportError).HasMaxLength(500);
-            entity.HasIndex(e => new { e.BranchId, e.BranchBiometricCode, e.LogDate, e.LogTime })
-                .IsUnique().HasFilter("[BranchID] IS NOT NULL AND [DeviceBiometricCode] IS NOT NULL")
-                .HasDatabaseName("UX_BiometricLog_Branch_Code_DateTime");
-            entity.HasOne(e => e.Employee).WithMany().HasForeignKey(e => e.EmployeeId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_BiometricLog_Employees");
-            entity.HasOne(e => e.Branch).WithMany().HasForeignKey(e => e.BranchId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_BiometricLog_Branches");
         });
 
         modelBuilder.Entity<Calendar>(entity =>

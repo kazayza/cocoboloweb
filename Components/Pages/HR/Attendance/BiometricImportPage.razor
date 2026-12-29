@@ -136,11 +136,11 @@
 
                             <MudTextField T="string" Label="كود البصمة المختار" Value="@(_options.SpecificBiometricCode?.ToString() ?? "كل الأكواد")" Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="true" Class="mt-2" />
 
-                            <MudCheckBox T="bool" @bind-Value="_options.ProcessAfterImport" Color="Color.Primary" Label="معالجة أيام البصمة الواحدة بعد الاستيراد" Class="mt-3" />
-                            <MudCheckBox T="bool" @bind-Value="_options.GenerateDailyCoverage" Color="Color.Warning" Disabled="@(!_options.ProcessAfterImport)" Label="إنشاء تغطية يومية كاملة لباقي موظفي فرع الملف في أيام الملف (غياب/راحة/إجازة لمن لا بصمة له)" />
+                            <MudCheckBox T="bool" @bind-Value="_options.ProcessAfterImport" Color="Color.Primary" Label="معالجة البصمات بعد الاستيراد وتحديث سجل الحضور (اختياري)" Class="mt-3" />
+                            <MudCheckBox T="bool" @bind-Value="_options.GenerateDailyCoverage" Color="Color.Warning" Disabled="@(!_options.ProcessAfterImport)" Label="إنشاء تغطية يومية كاملة (غياب/راحة/إجازة لمن لا بصمة له)" />
 
                             <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-3">
-                                الأيام ذات البصمات المتعددة لن تُحسم تلقائيًا؛ ستظهر كل بصماتها بعد الاستيراد لاختيار الدخول والانصراف قبل مغادرة الصفحة.
+                                تُحفظ البصمة المرتبطة بموظف في فرع الملف فقط، وغير المرتبطة لا تُستورد.
                                 ولو كنت تستورد بصمة لموظف واحد فقط، اترك خيار <b>إنشاء تغطية يومية كاملة</b> مغلقًا حتى لا يعتبر باقي الموظفين غيابًا في نفس اليوم.
                             </MudAlert>
                         </MudPaper>
@@ -268,9 +268,8 @@
                                     <MudChip T="string" Color="Color.Info" Variant="Variant.Outlined">بصمة واحدة: @_preview.SinglePunchDayCount</MudChip>
                                 </div>
                                 <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-2">
-                                    نطاق المعالجة بعد الاستيراد: فرع الملف والفترة المختارة
-                                    @(_selectedEmployee != null ? $"والموظف {_selectedEmployee.FullName} فقط" : "والموظفون المرتبطون في الملف فقط")
-                                    @(_options.GenerateDailyCoverage ? "، مع تغطية يومية مفعلة صراحة لباقي موظفي فرع الملف في أيام الملف" : "، بلا غياب لمن لا بصمة له").
+                                    نطاق الاستيراد: فرع الملف والفترة المختارة
+                                    @(_selectedEmployee != null ? $"والموظف {_selectedEmployee.FullName} فقط" : "والموظفون المرتبطون في الملف فقط").
                                 </MudAlert>
                                 @if (_preview.FileFromDate.HasValue)
                                 {
@@ -338,28 +337,6 @@
                     </MudItem>
                 </MudGrid>
 
-                @if (_importResult?.ProcessingReview != null)
-                {
-                    <div class="mt-4">
-                        @if (!string.IsNullOrWhiteSpace(_importResult.ProcessingMessage))
-                        {
-                            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
-                                @_importResult.ProcessingMessage
-                                @if (_importResult.AutoProcessedDayCount > 0)
-                                {
-                                    <span> عولج تلقائيًا @_importResult.AutoProcessedDayCount يوم بصمة واحدة.</span>
-                                }
-                                @if (_importResult.DeferredMultiPunchDayCount > 0)
-                                {
-                                    <span> وبقي @_importResult.DeferredMultiPunchDayCount يوم متعدد البصمات بانتظار اختيارك أدناه.</span>
-                                }
-                            </MudAlert>
-                        }
-                        <BiometricProcessingReview Review="_importResult.ProcessingReview"
-                                                   IsApplying="_isApplyingProcessing"
-                                                   OnApply="ApplyProcessingAsync" />
-                    </div>
-                }
             </MudContainer>
         }
     </Authorized>
@@ -377,7 +354,6 @@
     private List<BranchOptionDto> _branches = new();
     private BiometricImportPreviewDto? _preview;
     private bool _isPreviewing;
-    private bool _isApplyingProcessing;
 
     protected override async Task OnInitializedAsync()
     {
@@ -524,36 +500,6 @@
         finally
         {
             _isImporting = false;
-        }
-    }
-
-    private async Task ApplyProcessingAsync(BiometricProcessingApplyRequestDto request)
-    {
-        if (_importResult == null || _isApplyingProcessing) return;
-        _isApplyingProcessing = true;
-        try
-        {
-            var authState = await AuthState.GetAuthenticationStateAsync();
-            var userName = authState.User.Identity?.Name ?? "System";
-            var result = await AttendanceService.ApplyBiometricProcessingAsync(request, userName);
-            _importResult.ProcessingMessage = result.Message;
-            if (result.Review != null)
-                _importResult.ProcessingReview = result.Review;
-            else if (_importResult.ProcessingScope != null)
-                _importResult.ProcessingReview =
-                    await AttendanceService.GetBiometricProcessingReviewAsync(_importResult.ProcessingScope);
-            _importResult.DeferredMultiPunchDayCount = _importResult.ProcessingReview?.Days
-                .Count(d => d.HasMultiplePunches && d.IsPending) ?? 0;
-            Snackbar.Add(result.Message,
-                result.Success ? Severity.Success : Severity.Warning);
-        }
-        catch (Exception)
-        {
-            Snackbar.Add("تعذر تطبيق اختيارات معالجة البصمات حاليًا. تواصل مع مدير النظام.", Severity.Error);
-        }
-        finally
-        {
-            _isApplyingProcessing = false;
         }
     }
 

@@ -94,22 +94,12 @@ public sealed class MyProfileService
         }
 
         var monthStart = new DateTime(today.Year, today.Month, 1);
+        if (employee.BioEmployeeId is int bioId)
         {
-            // الكود الداخلي الفريد للسجلات الجديدة وكود البصمة
-            // القديم للسجلات القديمة معًا (الكود قد يتكرر بين
-            // الفروع، والداخلي وحده يخص هذا الموظف يقينًا).
-            var attCodes = AttendanceIdentity.CodesForEmployee(ownId, employee.BioEmployeeId);
-            var internalCode = AttendanceIdentity.InternalCode(ownId);
-            var attendance = (await db.Attendances.AsNoTracking()
-                .Where(a => attCodes.Contains(a.BiometricCode) && a.LogDate >= monthStart && a.LogDate <= today)
+            var attendance = await db.Attendances.AsNoTracking()
+                .Where(a => a.BiometricCode == bioId && a.LogDate >= monthStart && a.LogDate <= today)
                 .OrderByDescending(a => a.LogDate)
-                .ToListAsync())
-                // سجل واحد لكل يوم بتقديم الداخلي على القديم،
-                // فلا تتضاعف أيام الحضور والساعات والتأخير.
-                .GroupBy(a => a.LogDate.Date)
-                .Select(g => g.OrderByDescending(a => a.BiometricCode == internalCode).First())
-                .OrderByDescending(a => a.LogDate)
-                .ToList();
+                .ToListAsync();
             result.Attendance = attendance.Select(a => new MyProfileAttendanceDto
             {
                 Date = a.LogDate,

@@ -276,16 +276,13 @@ namespace COCOBOLOERPNEW.Services
                 return (false, "الرقم القومي مسجل بالفعل لموظف آخر", null);
             }
 
-            // التحقق من كود البصمة المكرر داخل الفرع نفسه فقط:
-            // الكود قد يتكرر بين الفروع، ومن بلا فرع لا يُقارن إلا
-            // بمن بلا فرع (مساواة EF للقيم الفارغة تحقق ذلك).
+            // التحقق من كود البصمة المكرر
             if (dto.BioEmployeeId.HasValue)
             {
-                var bioExists = await _db.Employees.AnyAsync(e =>
-                    e.BioEmployeeId == dto.BioEmployeeId && e.BranchId == dto.BranchId);
+                var bioExists = await _db.Employees.AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId);
                 if (bioExists)
                 {
-                    return (false, "كود البصمة مسجل بالفعل لموظف آخر في نفس الفرع", null);
+                    return (false, "كود البصمة مسجل بالفعل لموظف آخر", null);
                 }
             }
 
@@ -401,18 +398,14 @@ namespace COCOBOLOERPNEW.Services
                 return (false, "الرقم القومي مسجل بالفعل لموظف آخر");
             }
 
-            // التحقق من كود البصمة المكرر داخل الفرع نفسه فقط
-            // (باستثناء الموظف الحالي): الكود قد يتكرر بين الفروع،
-            // ومن بلا فرع لا يُقارن إلا بمن بلا فرع.
+            // التحقق من كود البصمة المكرر (باستثناء الموظف الحالي)
             if (dto.BioEmployeeId.HasValue)
             {
                 var bioExists = await _db.Employees
-                    .AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId
-                                && e.BranchId == dto.BranchId
-                                && e.EmployeeId != employeeId);
+                    .AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId && e.EmployeeId != employeeId);
                 if (bioExists)
                 {
-                    return (false, "كود البصمة مسجل بالفعل لموظف آخر في نفس الفرع");
+                    return (false, "كود البصمة مسجل بالفعل لموظف آخر");
                 }
             }
 
