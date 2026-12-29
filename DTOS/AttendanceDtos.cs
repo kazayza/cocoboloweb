@@ -271,6 +271,7 @@ public class AttendanceFilterDto
 public class AttendanceEditDto
 {
     public int AttendanceId { get; set; }
+    public int? EmployeeId { get; set; }
     public int BiometricCode { get; set; }
     public DateTime LogDate { get; set; }
     public TimeOnly? TimeIn { get; set; }
@@ -380,12 +381,10 @@ public class BiometricLogDto
 {
     public int BiometricLogId { get; set; }
     public int BiometricCode { get; set; }
-    public int? DeviceBiometricCode { get; set; }
+    public int? BranchBiometricCode { get; set; }
     public int? EmployeeId { get; set; }
     public string? EmployeeName { get; set; }
     public string? Department { get; set; }
-    public int? DeviceId { get; set; }
-    public string? DeviceName { get; set; }
     public int? BranchId { get; set; }
     public string? BranchName { get; set; }
     public DateTime LogDate { get; set; }
@@ -414,7 +413,6 @@ public class BiometricLogFilterDto
     public DateTime? DateFrom { get; set; }
     public DateTime? DateTo { get; set; }
     public int? BiometricCode { get; set; }
-    public int? DeviceId { get; set; }
     public int? BranchId { get; set; }
     public string? Status { get; set; }
     public string? SearchText { get; set; }
@@ -449,23 +447,15 @@ public class DailyManualAttendanceDto
 public class BiometricImportOptionsDto
 {
     public int? SpecificBiometricCode { get; set; }
-    public int? DeviceId { get; set; }
+    public int? BranchId { get; set; }
     public bool ProcessAfterImport { get; set; } = true;
     public bool GenerateDailyCoverage { get; set; } = false;
     public List<BiometricCodeLinkDto> Links { get; set; } = new();
 }
 public class BiometricCodeLinkDto
 {
-    public int DeviceBiometricCode { get; set; }
+    public int BiometricCode { get; set; }
     public int EmployeeId { get; set; }
-}
-public class BiometricDeviceDto
-{
-    public int DeviceId { get; set; }
-    public string DeviceName { get; set; } = "";
-    public int? BranchId { get; set; }
-    public string? BranchName { get; set; }
-    public string Display => BranchName == null ? DeviceName : $"{DeviceName} — {BranchName}";
 }
 public class BiometricImportPreviewDto
 {
@@ -486,7 +476,7 @@ public class BiometricImportPreviewDto
 }
 public class BiometricImportPreviewCodeDto
 {
-    public int DeviceBiometricCode { get; set; }
+    public int BiometricCode { get; set; }
     public int Count { get; set; }
     public int? EmployeeId { get; set; }
     public string? EmployeeName { get; set; }
@@ -494,7 +484,8 @@ public class BiometricImportPreviewCodeDto
     public string StatusDisplay => Status switch
     {
         "Linked" => "مرتبط",
-        "Suggested" => "مقترح من فرع الجهاز",
+        "Suggested" => "مقترح من موظفي الفرع",
+        "BranchMismatch" => "موظف من فرع آخر",
         "Ambiguous" => "مكرر غير محسوم",
         _ => "غير مرتبط"
     };

@@ -1870,28 +1870,37 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     // ✅ نحسب أيام العمل أولاً (حتى لو مفيش BiometricCode)
     var workDays = await GetWorkingDaysAsync(employeeId, month);
 
-    // ✅ جيب كود البصمة: من الشيفت أولاً، ومن Employee.BioEmployeeId كبديل
-    int? bioCode = shift?.BiometricCode;
-    if (bioCode == null)
-    {
-        bioCode = await _db.Employees.AsNoTracking()
-            .Where(e => e.EmployeeId == employeeId)
-            .Select(e => e.BioEmployeeId)
-            .FirstOrDefaultAsync();
-    }
-
-    // ✅ لو مفيش كود بصمة خالص → نرجع workDays صحيحة مع presentDays = 0
-    if (bioCode == null)
-        return (workDays, 0, 0, false);
+    // ✅ أكواد حضور الموظف: الكود الداخلي الفريد (10000000+EmployeeId)
+    //    للسجلات الجديدة، وكود الشيفت وكود البصمة القديمين للسجلات
+    //    القديمة — كود البصمة قد يتكرر بين الفروع فلا يُعتمد وحده.
+    var bioCode = await _db.Employees.AsNoTracking()
+        .Where(e => e.EmployeeId == employeeId)
+        .Select(e => e.BioEmployeeId)
+        .FirstOrDefaultAsync();
+    var attCodes = AttendanceIdentity.CodesForEmployee(employeeId, bioCode);
+    if (shift?.BiometricCode is int shiftCode && !attCodes.Contains(shiftCode))
+        attCodes.Add(shiftCode);
 
     // ── الحضور الفعلي من Attendance ──────────────────────────
+    // حتى بلا كود بصمة قديم يُبحث بالكود الداخلي وحده: سجلاته
+    // تخص هذا الموظف وحده، وغيابها يعني presentDays = 0 كما كان.
     var attRecords = await _db.Attendances.AsNoTracking()
-        .Where(a => a.BiometricCode == bioCode.Value
+        .Where(a => attCodes.Contains(a.BiometricCode)
                  && a.LogDate >= monthStart
                  && a.LogDate < monthEnd
                  && a.TimeIn != null)
-        .Select(a => new { a.LogDate, a.LateMinutes })
+        .Select(a => new { a.BiometricCode, a.LogDate, a.LateMinutes })
         .ToListAsync();
+
+    // سجل واحد لكل يوم: الداخلي يقدَّم على القديم حتى لا يُحتسب
+    // اليوم مرتين (حضورًا وتأخيرًا) عند وجود السجلين معًا.
+    var internalCode = AttendanceIdentity.InternalCode(employeeId);
+    attRecords = attRecords
+        .GroupBy(a => a.LogDate.Date)
+        .Select(g => g.OrderByDescending(a => a.BiometricCode == internalCode)
+                      .ThenByDescending(a => a.LateMinutes ?? 0)
+                      .First())
+        .ToList();
 
     // ── أيام الراحة (فقط لو مسجلة في الشيفت) ────────────────
     var offDays = new List<DayOfWeek>();

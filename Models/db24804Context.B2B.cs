@@ -12,8 +12,6 @@ public partial class db24804Context
     public virtual DbSet<ProductFactoryAlternativeImage> ProductFactoryAlternativeImages { get; set; }
     public virtual DbSet<OpportunityClosureApprovalRequest> OpportunityClosureApprovalRequests { get; set; }
     public virtual DbSet<Branch> Branches { get; set; }
-    public virtual DbSet<BiometricDevice> BiometricDevices { get; set; }
-    public virtual DbSet<EmployeeBiometricCode> EmployeeBiometricCodes { get; set; }
 
     partial void OnModelCreatingPartial(ModelBuilder modelBuilder)
     {
@@ -276,34 +274,6 @@ public partial class db24804Context
                 .HasConstraintName("FK_Branches_Employees_Manager");
         });
 
-        modelBuilder.Entity<BiometricDevice>(entity =>
-        {
-            entity.HasKey(e => e.DeviceId);
-            entity.ToTable("BiometricDevices");
-            entity.Property(e => e.DeviceId).HasColumnName("DeviceID");
-            entity.Property(e => e.BranchId).HasColumnName("BranchID");
-            entity.Property(e => e.DeviceName).HasMaxLength(100);
-            entity.Property(e => e.CreatedBy).HasMaxLength(100);
-            entity.Property(e => e.CreatedAt).HasColumnType("datetime");
-            entity.HasOne(e => e.Branch).WithMany().HasForeignKey(e => e.BranchId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_BiometricDevices_Branches");
-        });
-        modelBuilder.Entity<EmployeeBiometricCode>(entity =>
-        {
-            entity.HasKey(e => e.Id);
-            entity.ToTable("EmployeeBiometricCodes");
-            entity.Property(e => e.Id).HasColumnName("ID");
-            entity.Property(e => e.DeviceId).HasColumnName("DeviceID");
-            entity.Property(e => e.EmployeeId).HasColumnName("EmployeeID");
-            entity.Property(e => e.CreatedBy).HasMaxLength(100);
-            entity.Property(e => e.CreatedAt).HasColumnType("datetime");
-            entity.HasIndex(e => new { e.DeviceId, e.DeviceBiometricCode }).IsUnique()
-                .HasFilter("[IsActive] = 1").HasDatabaseName("UX_EmployeeBiometricCodes_Device_Code");
-            entity.HasOne(e => e.Device).WithMany().HasForeignKey(e => e.DeviceId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_EmployeeBiometricCodes_Devices");
-            entity.HasOne(e => e.Employee).WithMany().HasForeignKey(e => e.EmployeeId)
-                .OnDelete(DeleteBehavior.Restrict).HasConstraintName("FK_EmployeeBiometricCodes_Employees");
-        });
         modelBuilder.Entity<ExecutionOrder>(entity =>
         {
             entity.HasKey(e => e.ExecutionOrderId);

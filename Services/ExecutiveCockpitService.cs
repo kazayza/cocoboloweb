@@ -780,6 +780,37 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         return new TrendResult(trend, forecast, lastMonthSales, forecastPct);
     }
 
+    // أكواد البصمة القديمة المشتركة بين أكثر من موظف على مستوى
+    // الشركة كلها (لا الفرع المعروض وحده): سجل قديم بأحدها لا
+    // يُنسب لموظف بعينه، لأن صاحبه قد يكون نظيره في فرع آخر.
+    // السجلات الجديدة بالكود الداخلي الفريد لا تتأثر بهذا.
+    private static async Task<HashSet<int>> SharedBioCodesAsync(db24804Context db)
+    {
+        var codes = await db.Employees.AsNoTracking()
+            .Where(e => e.EndDate == null && e.BioEmployeeId != null)
+            .Select(e => e.BioEmployeeId!.Value)
+            .ToListAsync();
+        return codes.GroupBy(c => c)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet();
+    }
+
+    // سجل حضور اليوم لموظف بعينه: الكود الداخلي أولًا، ثم كود
+    // البصمة القديم بشرط ألا يكون مشتركًا مع موظف آخر.
+    private static bool TryTodayAttendance<T>(
+        IReadOnlyDictionary<int, T> attByCode, HashSet<int> sharedBioCodes,
+        int employeeId, int? bioEmployeeId, out T att)
+    {
+        if (attByCode.TryGetValue(AttendanceIdentity.InternalCode(employeeId), out att))
+            return true;
+        if (bioEmployeeId.HasValue && !sharedBioCodes.Contains(bioEmployeeId.Value)
+            && attByCode.TryGetValue(bioEmployeeId.Value, out att))
+            return true;
+        att = default!;
+        return false;
+    }
+
     // ─── الفريق + لوحة المدير العام ──────────────────────────
     private async Task<TeamResult> TeamAsync(Ranges ranges, CockpitBranchScope scope)
     {
@@ -849,6 +880,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
             .ToListAsync();
         var attByBio = attToday.GroupBy(a => a.BiometricCode)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.LateMinutes).First());
+        var sharedBioCodes = await SharedBioCodesAsync(db);
 
         var salesByEmp = await ScopeTx(db.Transactions.AsNoTracking()
             .Where(t => t.TransactionType == TransactionTypes.Sale
@@ -894,8 +926,8 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
             else if (e.Status == EmployeeStatuses.Suspended) attText = "موقوف";
             else if (e.Status == EmployeeStatuses.OnLeave) attText = "بالإجازة";
             else if (e.Status == EmployeeStatuses.Resigned) attText = "مستقيل";
-            else if (e.BioEmployeeId.HasValue && attByBio.TryGetValue(e.BioEmployeeId.Value, out var att))
-                attText = (att.LateMinutes ?? 0) > 15 ? "متأخر" : "حاضر";
+            else if (TryTodayAttendance(attByBio, sharedBioCodes, e.EmployeeId, e.BioEmployeeId, out var att))
+                attText = (att!.LateMinutes ?? 0) > 15 ? "متأخر" : "حاضر";
 
             salesDict.TryGetValue(e.EmployeeId, out var sl);
             var monthSalesEmp = sl?.Total ?? 0m;
@@ -2001,7 +2033,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         var empHrQuery = db.Employees.AsNoTracking().Where(e => e.EndDate == null);
         if (scope.IsScoped) empHrQuery = empHrQuery.Where(e => e.BranchId == scope.BranchId);
         var employees = await empHrQuery
-            .Select(e => new { e.Status, e.BioEmployeeId, e.IsPermanentlyExempt })
+            .Select(e => new { e.EmployeeId, e.Status, e.BioEmployeeId, e.IsPermanentlyExempt })
             .ToListAsync();
         var active = employees.Where(e => e.Status == EmployeeStatuses.Active).ToList();
 
@@ -2017,22 +2049,26 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         // حضور اليوم (نفس عتبة التأخير في قسم الفريق: +15 دقيقة)
         // ⭐ أساس الحضور = نشط + له كود بصمة + غير معفى من البصمة؛ المعفى
         //    لا يُحتسب حاضرًا ولا غائبًا حتى لو وُجد له سجل بصمة اليوم.
+        // ⭐ العدّ بالموظف لا بالكود: نطاق الفرع من موظفي الفرع أنفسهم،
+        //    وكل موظف يُطابَق بكوده الداخلي الفريد أو كود بصمته القديم
+        //    إن لم يكن مشتركًا مع موظف آخر — فلا يختلط نظيرا فرعين
+        //    بكود واحد، ولا يحجب معفىً سجلَّ غير معفى يشاركه الكود.
         var attTodayAll = await db.Attendances.AsNoTracking()
             .Where(a => a.LogDate == today)
             .Select(a => new { a.BiometricCode, a.LateMinutes })
             .ToListAsync();
-        var bioSet = scope.IsScoped
-            ? active.Where(e => e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true).Select(e => e.BioEmployeeId!.Value).ToHashSet()
-            : null;
-        var exemptCodes = active
-            .Where(e => e.BioEmployeeId.HasValue && e.IsPermanentlyExempt == true)
-            .Select(e => e.BioEmployeeId!.Value).ToHashSet();
-        var attToday = bioSet == null
-            ? attTodayAll.Where(a => !exemptCodes.Contains(a.BiometricCode)).ToList()
-            : attTodayAll.Where(a => bioSet.Contains(a.BiometricCode)).ToList();
-        dto.PresentToday = attToday.Select(a => a.BiometricCode).Distinct().Count();
-        dto.LateToday = attToday.GroupBy(a => a.BiometricCode)
-            .Count(g => g.Max(x => x.LateMinutes ?? 0) > 15);
+        var attByCode = attTodayAll.GroupBy(a => a.BiometricCode)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.LateMinutes).First());
+        var sharedBioCodes = await SharedBioCodesAsync(db);
+        dto.PresentToday = 0;
+        dto.LateToday = 0;
+        foreach (var e in active.Where(e => e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true))
+        {
+            if (!TryTodayAttendance(attByCode, sharedBioCodes, e.EmployeeId, e.BioEmployeeId, out var att))
+                continue;
+            dto.PresentToday++;
+            if ((att!.LateMinutes ?? 0) > 15) dto.LateToday++;
+        }
         var withBio = active.Count(e => e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true);
         dto.AttendanceBase = withBio;
         dto.NoBiometricCount = active.Count(e => !e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true);

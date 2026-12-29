@@ -23,10 +23,8 @@ public interface IAttendanceService
     Task<BiometricProcessPreview> PreviewBiometricProcessAsync(DateTime from, DateTime to, int? employeeId);
     Task<BiometricProcessDayResult> ProcessBiometricDayAsync(DateTime date, int? employeeId, bool includeManual, bool payrollConfirmed, string currentUserName);
     Task<BiometricImportResultDto> ImportBiometricLogsAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options, string currentUserName);
-    Task<List<BiometricDeviceDto>> GetBiometricDevicesAsync();
-    Task<(bool Success, string Message, int? DeviceId)> CreateBiometricDeviceAsync(string deviceName, int? branchId, string currentUserName);
     Task<BiometricImportPreviewDto> PreviewBiometricImportAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options);
-    Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(int deviceId, int deviceBiometricCode, int employeeId, string currentUserName);
+    Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(int branchId, int biometricCode, int employeeId, string currentUserName);
     Task<byte[]> GetBiometricImportTemplateAsync();
     
     // ═══════════════ بصمتي ═══════════════

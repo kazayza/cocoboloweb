@@ -276,13 +276,16 @@ namespace COCOBOLOERPNEW.Services
                 return (false, "الرقم القومي مسجل بالفعل لموظف آخر", null);
             }
 
-            // التحقق من كود البصمة المكرر
+            // التحقق من كود البصمة المكرر داخل الفرع نفسه فقط:
+            // الكود قد يتكرر بين الفروع، ومن بلا فرع لا يُقارن إلا
+            // بمن بلا فرع (مساواة EF للقيم الفارغة تحقق ذلك).
             if (dto.BioEmployeeId.HasValue)
             {
-                var bioExists = await _db.Employees.AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId);
+                var bioExists = await _db.Employees.AnyAsync(e =>
+                    e.BioEmployeeId == dto.BioEmployeeId && e.BranchId == dto.BranchId);
                 if (bioExists)
                 {
-                    return (false, "كود البصمة مسجل بالفعل لموظف آخر", null);
+                    return (false, "كود البصمة مسجل بالفعل لموظف آخر في نفس الفرع", null);
                 }
             }
 
@@ -398,14 +401,18 @@ namespace COCOBOLOERPNEW.Services
                 return (false, "الرقم القومي مسجل بالفعل لموظف آخر");
             }
 
-            // التحقق من كود البصمة المكرر
+            // التحقق من كود البصمة المكرر داخل الفرع نفسه فقط
+            // (باستثناء الموظف الحالي): الكود قد يتكرر بين الفروع،
+            // ومن بلا فرع لا يُقارن إلا بمن بلا فرع.
             if (dto.BioEmployeeId.HasValue)
             {
                 var bioExists = await _db.Employees
-                    .AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId && e.EmployeeId != employeeId);
+                    .AnyAsync(e => e.BioEmployeeId == dto.BioEmployeeId
+                                && e.BranchId == dto.BranchId
+                                && e.EmployeeId != employeeId);
                 if (bioExists)
                 {
-                    return (false, "كود البصمة مسجل بالفعل لموظف آخر");
+                    return (false, "كود البصمة مسجل بالفعل لموظف آخر في نفس الفرع");
                 }
             }
 
@@ -706,7 +713,7 @@ namespace COCOBOLOERPNEW.Services
                     .Or(StringExtensions.PhoneContains<Employee>(x => x.MobilePhone, term.PhoneDigits())));
             }
 
-            return await query
+            var items = await query
                 .Where(e => e.Status == EmployeeStatuses.Active)
                 .OrderBy(e => e.FullName)
                 .Take(maxResults)
@@ -720,9 +727,30 @@ namespace COCOBOLOERPNEW.Services
                     NationalId = e.NationalId,
                     MobilePhone = e.MobilePhone,
                     CurrentSalaryBase = e.CurrentSalaryBase,
-                    Status = e.Status
+                    Status = e.Status,
+                    // الفرع جزء من هوية كود البصمة (قد يتكرر بين
+                    // الفروع) فلا بد أن يرافق الكود في نتائج البحث.
+                    BranchId = e.BranchId
                 })
                 .ToListAsync();
+
+            // ملء اسم الفرع عبر قاموس (نفس نمط GetEmployeesAsync)
+            if (items.Any(x => x.BranchId.HasValue))
+            {
+                var branchIds = items.Where(x => x.BranchId.HasValue).Select(x => x.BranchId!.Value).Distinct().ToList();
+                var names = await _db.Branches.AsNoTracking()
+                    .Where(b => branchIds.Contains(b.BranchId))
+                    .Select(b => new { b.BranchId, b.BranchNameAr })
+                    .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr);
+
+                foreach (var item in items)
+                {
+                    if (item.BranchId.HasValue && names.TryGetValue(item.BranchId.Value, out var name))
+                        item.BranchName = name;
+                }
+            }
+
+            return items;
         }
     }
 }

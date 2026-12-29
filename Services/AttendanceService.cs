@@ -33,7 +33,16 @@ public class AttendanceService : IAttendanceService
             query = query.Where(a => a.LogDate <= filter.DateTo.Value.Date);
 
         if (filter.BiometricCode.HasValue)
-            query = query.Where(a => a.BiometricCode == filter.BiometricCode.Value);
+        {
+            var codeEmployees = await _db.Employees.AsNoTracking()
+                .Where(e => e.BioEmployeeId == filter.BiometricCode.Value
+                            && (!filter.BranchId.HasValue || e.BranchId == filter.BranchId.Value))
+                .Select(e => e.EmployeeId)
+                .ToListAsync();
+            var codes = codeEmployees.Select(AttendanceIdentity.InternalCode).ToList();
+            codes.Add(filter.BiometricCode.Value);
+            query = query.Where(a => codes.Contains(a.BiometricCode));
+        }
 
         if (!string.IsNullOrWhiteSpace(filter.Status))
             query = query.Where(a => a.Status == filter.Status);
@@ -52,7 +61,7 @@ public class AttendanceService : IAttendanceService
             filter.EmployeeId.HasValue ||
             filter.BranchId.HasValue)
         {
-            var employeesQuery = _db.Employees.AsNoTracking().Where(e => e.BioEmployeeId.HasValue);
+            var employeesQuery = _db.Employees.AsNoTracking().AsQueryable();
 
             if (!string.IsNullOrWhiteSpace(filter.SearchText))
             {
@@ -73,10 +82,13 @@ public class AttendanceService : IAttendanceService
             if (filter.BranchId.HasValue)
                 employeesQuery = employeesQuery.Where(e => e.BranchId == filter.BranchId.Value);
 
-            matchingBiometricCodes = await employeesQuery
-                .Where(e => e.BioEmployeeId.HasValue)
-                .Select(e => e.BioEmployeeId!.Value)
+            var matchingEmployees = await employeesQuery
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId })
                 .ToListAsync();
+            matchingBiometricCodes = matchingEmployees
+                .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
+                .Distinct()
+                .ToList();
 
             if (matchingBiometricCodes.Any())
                 query = query.Where(a => matchingBiometricCodes.Contains(a.BiometricCode));
@@ -165,15 +177,28 @@ public class AttendanceService : IAttendanceService
             query = query.Where(a => a.LogDate <= filter.DateTo.Value.Date);
 
         if (filter.BiometricCode.HasValue)
-            query = query.Where(a => a.BiometricCode == filter.BiometricCode.Value);
+        {
+            var codeEmployees = await _db.Employees.AsNoTracking()
+                .Where(e => e.BioEmployeeId == filter.BiometricCode.Value
+                            && (!filter.BranchId.HasValue || e.BranchId == filter.BranchId.Value))
+                .Select(e => e.EmployeeId)
+                .ToListAsync();
+            var codes = codeEmployees.Select(AttendanceIdentity.InternalCode).ToList();
+            codes.Add(filter.BiometricCode.Value);
+            query = query.Where(a => codes.Contains(a.BiometricCode));
+        }
 
         // ⭐ فلتر الفرع — تقييد السجلات بأكواد بصمة موظفي الفرع
         if (filter.BranchId.HasValue)
         {
-            var branchBiometricCodes = await _db.Employees.AsNoTracking()
-                .Where(e => e.BranchId == filter.BranchId.Value && e.BioEmployeeId.HasValue)
-                .Select(e => e.BioEmployeeId!.Value)
+            var branchEmployees = await _db.Employees.AsNoTracking()
+                .Where(e => e.BranchId == filter.BranchId.Value)
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId })
                 .ToListAsync();
+            var branchBiometricCodes = branchEmployees
+                .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
+                .Distinct()
+                .ToList();
 
             if (!branchBiometricCodes.Any())
                 return new AttendanceStatisticsDto();
@@ -324,7 +349,7 @@ public class AttendanceService : IAttendanceService
         // 3. حسب القسم
         var employeesWithDept = await _db.Employees.AsNoTracking()
             .Where(e => e.Status == "نشط" && e.BioEmployeeId.HasValue)
-            .Select(e => new { e.BioEmployeeId, e.Department })
+            .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.Department })
             .ToListAsync();
 
         var attendanceInPeriod = await _db.Attendances.AsNoTracking()
@@ -335,7 +360,7 @@ public class AttendanceService : IAttendanceService
             .GroupBy(e => e.Department ?? "بدون قسم")
             .Select(g =>
             {
-                var deptCodes = g.Select(e => e.BioEmployeeId!.Value).ToList();
+                var deptCodes = g.SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId)).ToHashSet();
                 var deptAttendance = attendanceInPeriod.Where(a => deptCodes.Contains(a.BiometricCode)).ToList();
                 var workingRecords = deptAttendance.Where(IsWorkingAttendanceRecord).ToList();
                 var presentCount = workingRecords.Count(IsPresentAttendanceRecord);
@@ -386,7 +411,11 @@ public class AttendanceService : IAttendanceService
 
         var ranks = employees.Select(emp =>
         {
-            var empAttendance = attendanceData.Where(a => a.BiometricCode == emp.BioEmployeeId!.Value).ToList();
+            var empCodes = AttendanceIdentity.CodesForEmployee(emp.EmployeeId, emp.BioEmployeeId).ToHashSet();
+            var empAttendance = attendanceData.Where(a => empCodes.Contains(a.BiometricCode))
+                .GroupBy(a => a.LogDate.Date)
+                .Select(g => g.OrderByDescending(a => AttendanceIdentity.IsInternalCode(a.BiometricCode)).First())
+                .ToList();
             var presentDays = empAttendance.Count(IsPresentAttendanceRecord);
             var explicitAbsence = empAttendance.Count(IsAbsentAttendanceRecord);
 
@@ -416,21 +445,28 @@ public class AttendanceService : IAttendanceService
             .Take(10)
             .ToListAsync();
 
-        var biometricCodes = logs.Select(l => l.BiometricCode).Distinct().ToList();
+        var employeeIds = logs.Where(l => l.EmployeeId.HasValue).Select(l => l.EmployeeId!.Value).Distinct().ToList();
+        var biometricCodes = logs.Select(l => l.BranchBiometricCode ?? l.BiometricCode).Distinct().ToList();
         var employees = await _db.Employees.AsNoTracking()
-            .Where(e => e.BioEmployeeId.HasValue && biometricCodes.Contains(e.BioEmployeeId.Value))
-            .Select(e => new { e.BioEmployeeId, e.FullName, e.Department })
+            .Where(e => employeeIds.Contains(e.EmployeeId)
+                        || (e.BioEmployeeId.HasValue && biometricCodes.Contains(e.BioEmployeeId.Value)))
+            .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId, e.FullName, e.Department })
             .ToListAsync();
 
         var result = logs.Select(l =>
         {
-            var emp = employees.FirstOrDefault(e => e.BioEmployeeId == l.BiometricCode);
-            var isFirstLog = !logs.Any(x => x.BiometricCode == l.BiometricCode && x.LogTime < l.LogTime);
+            var branchCode = l.BranchBiometricCode ?? l.BiometricCode;
+            var emp = l.EmployeeId.HasValue
+                ? employees.FirstOrDefault(e => e.EmployeeId == l.EmployeeId.Value)
+                : employees.Where(e => e.BioEmployeeId == branchCode
+                                       && (!l.BranchId.HasValue || e.BranchId == l.BranchId.Value)).ToList() is { Count: 1 } one ? one[0] : null;
+            var isFirstLog = !logs.Any(x => x.EmployeeId == l.EmployeeId && x.BranchId == l.BranchId
+                                            && (x.BranchBiometricCode ?? x.BiometricCode) == branchCode && x.LogTime < l.LogTime);
             
             return new RecentAttendanceLog
             {
-                BiometricCode = l.BiometricCode,
-                EmployeeName = emp?.FullName ?? $"كود: {l.BiometricCode}",
+                BiometricCode = branchCode,
+                EmployeeName = emp?.FullName ?? $"كود: {branchCode}",
                 Department = emp?.Department,
                 LogTime = l.LogTime,
                 LogType = isFirstLog ? "حضور" : "انصراف",
@@ -481,7 +517,8 @@ public class AttendanceService : IAttendanceService
                 attendance.EarlyLeaveMinutes
             };
 
-            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(dto.BiometricCode, dto.LogDate);
+            var employeeId = dto.EmployeeId ?? AttendanceIdentity.EmployeeIdFromInternalCode(attendance.BiometricCode);
+            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(employeeId, dto.BiometricCode, dto.LogDate);
             ApplyAttendanceEditValues(attendance, dto, expectedIn, expectedOut);
 
             await _db.SaveChangesAsync();
@@ -510,19 +547,32 @@ public class AttendanceService : IAttendanceService
 
     public async Task<(bool Success, string Message, int? AttendanceId)> UpsertAttendanceAsync(AttendanceEditDto dto, string currentUserName)
     {
-        if (dto.BiometricCode <= 0)
-            return (false, "كود البصمة مطلوب.", null);
+        if (!dto.EmployeeId.HasValue && dto.BiometricCode <= 0)
+            return (false, "اختر الموظف أولًا.", null);
 
-        var employeeExists = await _db.Employees.AsNoTracking()
-            .AnyAsync(e => e.BioEmployeeId == dto.BiometricCode);
-        if (!employeeExists)
-            return (false, "الموظف المرتبط بكود البصمة غير موجود.", null);
+        var employees = await _db.Employees.AsNoTracking()
+            .Where(e => (dto.EmployeeId.HasValue && e.EmployeeId == dto.EmployeeId.Value)
+                        || (!dto.EmployeeId.HasValue && e.BioEmployeeId == dto.BiometricCode))
+            .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId })
+            .ToListAsync();
+        if (employees.Count == 0)
+            return (false, "الموظف غير موجود.", null);
+        if (employees.Count > 1)
+            return (false, "كود البصمة مكرر بين أكثر من فرع؛ اختر الموظف نفسه حتى لا يختلط الحضور.", null);
+
+        var employee = employees[0];
+        var internalCode = AttendanceIdentity.InternalCode(employee.EmployeeId);
+        var codes = AttendanceIdentity.CodesForEmployee(employee.EmployeeId, employee.BioEmployeeId);
 
         try
         {
             var attendance = dto.AttendanceId > 0
                 ? await _db.Attendances.FirstOrDefaultAsync(a => a.AttendanceId == dto.AttendanceId)
-                : await _db.Attendances.FirstOrDefaultAsync(a => a.BiometricCode == dto.BiometricCode && a.LogDate.Date == dto.LogDate.Date);
+                : (await _db.Attendances
+                    .Where(a => codes.Contains(a.BiometricCode) && a.LogDate.Date == dto.LogDate.Date)
+                    .ToListAsync())
+                    .OrderByDescending(a => a.BiometricCode == internalCode)
+                    .FirstOrDefault();
 
             var isNew = attendance == null;
             object? oldData = null;
@@ -531,7 +581,7 @@ public class AttendanceService : IAttendanceService
             {
                 attendance = new Attendance
                 {
-                    BiometricCode = dto.BiometricCode,
+                    BiometricCode = internalCode,
                     LogDate = dto.LogDate.Date
                 };
                 _db.Attendances.Add(attendance);
@@ -549,10 +599,10 @@ public class AttendanceService : IAttendanceService
                 };
             }
 
-            attendance.BiometricCode = dto.BiometricCode;
+            attendance.BiometricCode = internalCode;
             attendance.LogDate = dto.LogDate.Date;
 
-            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(dto.BiometricCode, dto.LogDate);
+            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(employee.EmployeeId, employee.BioEmployeeId ?? dto.BiometricCode, dto.LogDate);
             ApplyAttendanceEditValues(attendance, dto, expectedIn, expectedOut);
 
             await _db.SaveChangesAsync();
@@ -643,7 +693,9 @@ public class AttendanceService : IAttendanceService
             .ToListAsync();
 
         // جلب سجلات الحضور
-        var biometricCodes = employees.Select(e => e.BioEmployeeId!.Value).ToList();
+        var biometricCodes = employees
+            .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
+            .Distinct().ToList();
         
         var attendanceRecords = await _db.Attendances.AsNoTracking()
             .Where(a => a.LogDate >= filter.DateFrom.Date && 
@@ -659,8 +711,11 @@ public class AttendanceService : IAttendanceService
                 ? (filter.DateTo.Date - filter.DateFrom.Date).Days + 1
                 : await GetWorkingDaysForEmployeeAsync(emp.EmployeeId, filter.DateFrom, filter.DateTo);
 
+            var empCodes = AttendanceIdentity.CodesForEmployee(emp.EmployeeId, emp.BioEmployeeId).ToHashSet();
             var empAttendance = attendanceRecords
-                .Where(a => a.BiometricCode == emp.BioEmployeeId!.Value)
+                .Where(a => empCodes.Contains(a.BiometricCode))
+                .GroupBy(a => a.LogDate.Date)
+                .Select(g => g.OrderByDescending(a => AttendanceIdentity.IsInternalCode(a.BiometricCode)).First())
                 .ToList();
 
             var presentDays = empAttendance.Count(IsPresentAttendanceRecord);
@@ -859,16 +914,38 @@ public class AttendanceService : IAttendanceService
         if (filter.DateTo.HasValue)
             query = query.Where(b => b.LogDate <= filter.DateTo.Value.Date);
         if (filter.BiometricCode.HasValue)
-            query = query.Where(b => b.BiometricCode == filter.BiometricCode.Value
-                                     || b.DeviceBiometricCode == filter.BiometricCode.Value);
-        if (filter.DeviceId.HasValue)
-            query = query.Where(b => b.DeviceId == filter.DeviceId.Value);
+            query = query.Where(b => b.BranchBiometricCode == filter.BiometricCode.Value
+                                     || (b.BranchBiometricCode == null && b.BiometricCode == filter.BiometricCode.Value));
+        // بصمة قديمة بلا موظف/فرع لا تُنسب إلا إذا كان كودها غير مكرر.
+        var uniqueLegacyCodes = (await _db.Employees.AsNoTracking()
+                .Where(e => e.BioEmployeeId.HasValue)
+                .Select(e => e.BioEmployeeId!.Value)
+                .ToListAsync())
+            .GroupBy(c => c).Where(g => g.Count() == 1).Select(g => g.Key).ToList();
         if (filter.BranchId.HasValue)
-            query = query.Where(b => b.BranchId == filter.BranchId.Value);
+        {
+            var branchEmployees = await _db.Employees.AsNoTracking()
+                .Where(e => e.BranchId == filter.BranchId.Value)
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId })
+                .ToListAsync();
+            var branchEmployeeIds = branchEmployees.Select(e => e.EmployeeId).ToList();
+            var branchUniqueCodes = branchEmployees
+                .Where(e => e.BioEmployeeId.HasValue && uniqueLegacyCodes.Contains(e.BioEmployeeId.Value))
+                .Select(e => e.BioEmployeeId!.Value).ToList();
+            query = query.Where(b => b.BranchId == filter.BranchId.Value
+                                     || (b.BranchId == null && b.EmployeeId.HasValue
+                                         && branchEmployeeIds.Contains(b.EmployeeId.Value))
+                                     || (b.BranchId == null && !b.EmployeeId.HasValue
+                                         && branchUniqueCodes.Contains(b.BranchBiometricCode ?? b.BiometricCode)));
+        }
         if (filter.Status == "Linked")
-            query = query.Where(b => b.ImportStatus == "Linked" || b.ImportStatus == null);
+            query = query.Where(b => b.ImportStatus == "Linked" || b.EmployeeId.HasValue
+                                     || (b.ImportStatus == null
+                                         && uniqueLegacyCodes.Contains(b.BranchBiometricCode ?? b.BiometricCode)));
         else if (filter.Status == "Unlinked")
-            query = query.Where(b => b.ImportStatus == "Unlinked" || b.ImportStatus == "Ambiguous");
+            query = query.Where(b => b.ImportStatus == "Unlinked" || b.ImportStatus == "Ambiguous"
+                                     || (b.ImportStatus == null && !b.EmployeeId.HasValue
+                                         && !uniqueLegacyCodes.Contains(b.BranchBiometricCode ?? b.BiometricCode)));
 
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
@@ -878,18 +955,13 @@ public class AttendanceService : IAttendanceService
                     .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText))))
                 .Select(e => e.EmployeeId)
                 .ToListAsync();
-            var bioCodes = await _db.Employees.AsNoTracking()
-                .Where(e => empIds.Contains(e.EmployeeId) && e.BioEmployeeId.HasValue)
-                .Select(e => e.BioEmployeeId!.Value)
-                .ToListAsync();
-            var deviceIds = await _db.BiometricDevices.AsNoTracking()
-                .Where(d => d.DeviceName.Contains(searchText))
-                .Select(d => d.DeviceId)
+            var branchIds = await _db.Branches.AsNoTracking()
+                .Where(b => b.BranchNameAr.Contains(searchText))
+                .Select(b => b.BranchId)
                 .ToListAsync();
             query = query.Where(b =>
                 (b.EmployeeId.HasValue && empIds.Contains(b.EmployeeId.Value))
-                || bioCodes.Contains(b.BiometricCode)
-                || (b.DeviceId.HasValue && deviceIds.Contains(b.DeviceId.Value))
+                || (b.BranchId.HasValue && branchIds.Contains(b.BranchId.Value))
                 || (b.SourceFile != null && b.SourceFile.Contains(searchText))
                 || (b.ImportError != null && b.ImportError.Contains(searchText)));
         }
@@ -903,10 +975,9 @@ public class AttendanceService : IAttendanceService
             .Select(b => new BiometricLogDto
             {
                 BiometricLogId = b.BiometricLogId,
-                BiometricCode = b.BiometricCode,
-                DeviceBiometricCode = b.DeviceBiometricCode,
+                BiometricCode = b.BranchBiometricCode ?? b.BiometricCode,
+                BranchBiometricCode = b.BranchBiometricCode,
                 EmployeeId = b.EmployeeId,
-                DeviceId = b.DeviceId,
                 BranchId = b.BranchId,
                 LogDate = b.LogDate,
                 LogTime = b.LogTime,
@@ -917,55 +988,45 @@ public class AttendanceService : IAttendanceService
             .ToListAsync();
 
         var employeeIds = items.Where(i => i.EmployeeId.HasValue).Select(i => i.EmployeeId!.Value).Distinct().ToList();
-        var employeesById = await _db.Employees.AsNoTracking()
-            .Where(e => employeeIds.Contains(e.EmployeeId))
-            .Select(e => new { e.EmployeeId, e.FullName, e.Department, e.BranchId })
-            .ToDictionaryAsync(e => e.EmployeeId);
-        var bioCodes2 = items.Where(i => !i.EmployeeId.HasValue).Select(i => i.BiometricCode).Distinct().ToList();
-        var employeesByBio = (await _db.Employees.AsNoTracking()
-            .Where(e => e.BioEmployeeId.HasValue && bioCodes2.Contains(e.BioEmployeeId.Value))
+        var legacyCodes = items.Where(i => !i.EmployeeId.HasValue).Select(i => i.BiometricCode).Distinct().ToList();
+        var employees = await _db.Employees.AsNoTracking()
+            .Where(e => employeeIds.Contains(e.EmployeeId)
+                        || (e.BioEmployeeId.HasValue && legacyCodes.Contains(e.BioEmployeeId.Value)))
             .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.FullName, e.Department, e.BranchId })
-            .ToListAsync())
-            .GroupBy(e => e.BioEmployeeId!.Value)
-            .Where(g => g.Count() == 1)
-            .ToDictionary(g => g.Key, g => g.First());
-        var deviceIds2 = items.Where(i => i.DeviceId.HasValue).Select(i => i.DeviceId!.Value).Distinct().ToList();
-        var devices = await _db.BiometricDevices.AsNoTracking()
-            .Where(d => deviceIds2.Contains(d.DeviceId))
-            .Select(d => new { d.DeviceId, d.DeviceName, d.BranchId })
-            .ToDictionaryAsync(d => d.DeviceId);
-        var branchIds = items.Where(i => i.BranchId.HasValue).Select(i => i.BranchId!.Value)
-            .Concat(employeesById.Values.Where(e => e.BranchId.HasValue).Select(e => e.BranchId!.Value))
+            .ToListAsync();
+        var branchIds2 = items.Where(i => i.BranchId.HasValue).Select(i => i.BranchId!.Value)
+            .Concat(employees.Where(e => e.BranchId.HasValue).Select(e => e.BranchId!.Value))
             .Distinct().ToList();
         var branches = await _db.Branches.AsNoTracking()
-            .Where(b => branchIds.Contains(b.BranchId))
+            .Where(b => branchIds2.Contains(b.BranchId))
             .Select(b => new { b.BranchId, b.BranchNameAr })
             .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr);
 
         foreach (var item in items)
         {
-            if (item.EmployeeId.HasValue && employeesById.TryGetValue(item.EmployeeId.Value, out var emp))
+            var emp = item.EmployeeId.HasValue
+                ? employees.FirstOrDefault(e => e.EmployeeId == item.EmployeeId.Value)
+                : employees.Where(e => e.BioEmployeeId == item.BiometricCode
+                                       && (!item.BranchId.HasValue || e.BranchId == item.BranchId.Value))
+                    .ToList() is { Count: 1 } one ? one[0] : null;
+            if (emp != null)
             {
+                item.EmployeeId = emp.EmployeeId;
                 item.EmployeeName = emp.FullName;
                 item.Department = emp.Department;
                 item.BranchId ??= emp.BranchId;
-            }
-            else if (item.ImportStatus == null && employeesByBio.TryGetValue(item.BiometricCode, out var legacy))
-            {
-                item.EmployeeId = legacy.EmployeeId;
-                item.EmployeeName = legacy.FullName;
-                item.Department = legacy.Department;
-                item.BranchId ??= legacy.BranchId;
-            }
-            if (item.DeviceId.HasValue && devices.TryGetValue(item.DeviceId.Value, out var dev))
-            {
-                item.DeviceName = dev.DeviceName;
-                item.BranchId ??= dev.BranchId;
+                if (item.ImportStatus == null)
+                    item.ImportStatus = "Linked";
             }
             if (item.BranchId.HasValue && branches.TryGetValue(item.BranchId.Value, out var branchName))
                 item.BranchName = branchName;
-            if (item.ImportStatus == null && item.EmployeeName == null)
-                item.ImportError ??= "كود البصمة غير مرتبط بموظف.";
+            if (item.EmployeeName == null)
+            {
+                item.ImportStatus ??= "Unlinked";
+                item.ImportError ??= item.BranchId.HasValue
+                    ? $"كود {item.BiometricCode} غير مرتبط بموظف في هذا الفرع."
+                    : $"كود {item.BiometricCode} غير مرتبط بموظف، ولم يُحدد فرعه.";
+            }
         }
 
         return new PagedResult<BiometricLogDto>
@@ -1025,7 +1086,7 @@ public class AttendanceService : IAttendanceService
         bool generateCoverage,
         bool payrollConfirmed,
         string currentUserName,
-        IReadOnlyCollection<int>? onlyBioCodes = null)
+        IReadOnlyCollection<int>? onlyEmployeeIds = null)
     {
         var result = new BiometricProcessDayResult { Date = date.Date };
         if (date.Date > DateTime.Today)
@@ -1052,10 +1113,10 @@ public class AttendanceService : IAttendanceService
             }
 
             var employees = tracked.Items;
-            if (onlyBioCodes is { Count: > 0 })
+            if (onlyEmployeeIds is { Count: > 0 })
             {
-                var set = onlyBioCodes.ToHashSet();
-                employees = employees.Where(e => set.Contains(e.BioEmployeeId)).ToList();
+                var set = onlyEmployeeIds.ToHashSet();
+                employees = employees.Where(e => set.Contains(e.EmployeeId)).ToList();
             }
 
             if (employees.Count == 0)
@@ -1065,75 +1126,111 @@ public class AttendanceService : IAttendanceService
                 return result;
             }
 
-            // جدول الحضور مفتاحه كود البصمة وحده؛ لو الكود الداخلي نفسه
-            // مسجل لموظفين (بيانات قديمة أو إدخال مباشر) فالمعالجة ستخلط
-            // حضورهما في سجل واحد. نقف ونسمّي الكود والموظفين بدل الخلط.
-            var duplicateCodes = employees
-                .GroupBy(e => e.BioEmployeeId)
-                .Where(g => g.Count() > 1)
-                .ToList();
-            if (duplicateCodes.Any())
+            var employeeIds = employees.Select(e => e.EmployeeId).ToList();
+            var bioCodes = employees.Select(e => e.BioEmployeeId).Distinct().ToList();
+            var allCodes = employees
+                .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
+                .Distinct().ToList();
+
+            // البصمة الجديدة مرتبطة بالموظف وفرعه. البصمة القديمة بلا موظف
+            // لا تُنسب إلا إذا حسمها الفرع أو كان كودها غير مكرر.
+            var rawLogs = await _db.BiometricLogs.AsNoTracking()
+                .Where(b => b.LogDate.Date == date.Date
+                        && (b.ImportStatus == null || b.ImportStatus == "Linked")
+                        && ((b.EmployeeId.HasValue && employeeIds.Contains(b.EmployeeId.Value))
+                            || (!b.EmployeeId.HasValue && bioCodes.Contains(b.BranchBiometricCode ?? b.BiometricCode))))
+                .OrderBy(b => b.LogTime)
+                .ToListAsync();
+            var logsByEmployee = new Dictionary<int, List<BiometricLog>>();
+            foreach (var log in rawLogs)
             {
-                result.Message = "توقفت المعالجة: كود البصمة الداخلي مكرر بين أكثر من موظف (" +
-                    string.Join("؛ ", duplicateCodes.Select(g =>
-                        $"كود {g.Key}: {string.Join("، ", g.Select(e => e.FullName))}")) +
-                    "). صحّح كود كل موظف أولًا حتى لا يختلط الحضور.";
-                return result;
+                int? ownerId = log.EmployeeId;
+                if (!ownerId.HasValue)
+                {
+                    var branchCode = log.BranchBiometricCode ?? log.BiometricCode;
+                    var candidates = employees.Where(e => e.BioEmployeeId == branchCode
+                        && (!log.BranchId.HasValue || e.BranchId == log.BranchId.Value)).ToList();
+                    if (candidates.Count == 1)
+                        ownerId = candidates[0].EmployeeId;
+                }
+                if (!ownerId.HasValue || !employeeIds.Contains(ownerId.Value))
+                    continue;
+                if (!logsByEmployee.TryGetValue(ownerId.Value, out var list))
+                    logsByEmployee[ownerId.Value] = list = new List<BiometricLog>();
+                list.Add(log);
             }
 
-            var bioCodes = employees.Select(e => e.BioEmployeeId).Distinct().ToList();
-
-            var logs = await _db.BiometricLogs.AsNoTracking()
-                .Where(b => b.LogDate.Date == date.Date && bioCodes.Contains(b.BiometricCode)
-                        && (b.ImportStatus == null || b.ImportStatus == "Linked"))
-                .OrderBy(b => b.BiometricCode)
-                .ThenBy(b => b.LogTime)
-                .ToListAsync();
-
             var shifts = await _db.EmployeeShifts.AsNoTracking()
-                .Where(s => s.BiometricCode.HasValue
-                         && bioCodes.Contains(s.BiometricCode.Value)
+                .Where(s => employeeIds.Contains(s.EmployeeId)
                          && s.EffectiveFrom <= date
                          && (s.EffectiveTo == null || s.EffectiveTo >= date))
                 .OrderByDescending(s => s.EffectiveFrom)
-                .Select(s => new { s.BiometricCode, s.StartTime, s.EndTime, s.OffDay1, s.OffDay2, s.EffectiveFrom })
+                .Select(s => new { s.EmployeeId, s.StartTime, s.EndTime, s.OffDay1, s.OffDay2, s.EffectiveFrom })
                 .ToListAsync();
 
             var approvedExemptions = (await _db.DailyExemptions
-                    .Where(x => x.ExemptionDate.Date == date.Date && bioCodes.Contains(x.BioEmployeeId))
+                    .Where(x => x.ExemptionDate.Date == date.Date
+                        && ((x.EmployeeId.HasValue && employeeIds.Contains(x.EmployeeId.Value))
+                            || (!x.EmployeeId.HasValue && bioCodes.Contains(x.BioEmployeeId))))
                     .ToListAsync())
                 .Where(x => ExemptionStatus.InferStatus(x.Status, x.ApprovedBy) == ExemptionStatus.Approved)
                 .ToList();
-            var exemptionCodes = approvedExemptions.Select(x => x.BioEmployeeId).ToHashSet();
+            var exemptionEmployeeIds = new HashSet<int>();
+            foreach (var exemption in approvedExemptions)
+            {
+                if (exemption.EmployeeId.HasValue)
+                    exemptionEmployeeIds.Add(exemption.EmployeeId.Value);
+                else
+                {
+                    var candidates = employees.Where(e => e.BioEmployeeId == exemption.BioEmployeeId).ToList();
+                    if (candidates.Count == 1)
+                    {
+                        exemption.EmployeeId = candidates[0].EmployeeId;
+                        exemptionEmployeeIds.Add(candidates[0].EmployeeId);
+                    }
+                }
+            }
 
             var existingRecords = await _db.Attendances
-                .Where(a => a.LogDate.Date == date.Date && bioCodes.Contains(a.BiometricCode))
+                .Where(a => a.LogDate.Date == date.Date && allCodes.Contains(a.BiometricCode))
                 .ToListAsync();
-            // سجلات مكررة لنفس الكود واليوم (بيانات قديمة) لا تعطّل المعالجة
-            var existingByCode = existingRecords
-                .GroupBy(a => a.BiometricCode)
-                .ToDictionary(g => g.Key, g => g.OrderBy(a => a.AttendanceId).First());
+            var existingByEmployee = new Dictionary<int, Attendance>();
+            foreach (var employee in employees)
+            {
+                var internalCode = AttendanceIdentity.InternalCode(employee.EmployeeId);
+                var existing = existingRecords
+                    .Where(a => a.BiometricCode == internalCode
+                                || (a.BiometricCode == employee.BioEmployeeId
+                                    && employees.Count(e => e.BioEmployeeId == employee.BioEmployeeId) == 1))
+                    .OrderByDescending(a => a.BiometricCode == internalCode)
+                    .ThenBy(a => a.AttendanceId)
+                    .FirstOrDefault();
+                if (existing != null)
+                    existingByEmployee[employee.EmployeeId] = existing;
+            }
             var manualIds = includeManual
                 ? new HashSet<int>()
                 : await GetManualAttendanceIdsAsync(existingRecords.Select(a => a.AttendanceId));
 
             var punched = new HashSet<int>();
 
-            foreach (var group in logs.GroupBy(l => l.BiometricCode))
+            foreach (var employee in employees)
             {
-                var bioCode = group.Key;
-                existingByCode.TryGetValue(bioCode, out var existing);
+                if (!logsByEmployee.TryGetValue(employee.EmployeeId, out var dayLogs) || dayLogs.Count == 0)
+                    continue;
+
+                existingByEmployee.TryGetValue(employee.EmployeeId, out var existing);
                 if (existing != null && manualIds.Contains(existing.AttendanceId))
                 {
                     result.ManualSkipped++;
-                    punched.Add(bioCode);
+                    punched.Add(employee.EmployeeId);
                     continue;
                 }
 
-                var dayLogs = group.OrderBy(l => l.LogTime).ToList();
+                dayLogs = dayLogs.OrderBy(l => l.LogTime).ToList();
                 var timeIn = dayLogs.First().LogTime;
                 var timeOut = dayLogs.Count > 1 ? dayLogs.Last().LogTime : (TimeOnly?)null;
-                var shift = shifts.FirstOrDefault(s => s.BiometricCode == bioCode);
+                var shift = shifts.FirstOrDefault(s => s.EmployeeId == employee.EmployeeId);
                 var expectedIn = shift?.StartTime ?? new TimeOnly(8, 0);
                 var expectedOut = shift?.EndTime ?? new TimeOnly(17, 0);
                 var lateMinutes = timeIn > expectedIn ? (int)(timeIn - expectedIn).TotalMinutes : 0;
@@ -1150,11 +1247,16 @@ public class AttendanceService : IAttendanceService
 
                 if (existing == null)
                 {
-                    existing = new Attendance { BiometricCode = bioCode, LogDate = date.Date };
+                    existing = new Attendance
+                    {
+                        BiometricCode = AttendanceIdentity.InternalCode(employee.EmployeeId),
+                        LogDate = date.Date
+                    };
                     _db.Attendances.Add(existing);
-                    existingByCode[bioCode] = existing;
+                    existingByEmployee[employee.EmployeeId] = existing;
                 }
 
+                existing.BiometricCode = AttendanceIdentity.InternalCode(employee.EmployeeId);
                 existing.TimeIn = timeIn;
                 existing.TimeOut = timeOut;
                 existing.TotalHours = totalHours;
@@ -1162,7 +1264,7 @@ public class AttendanceService : IAttendanceService
                 existing.EarlyLeaveMinutes = earlyLeaveMinutes;
                 existing.Status = lateMinutes > 0 ? AttendanceStatus.Late : AttendanceStatus.Present;
                 result.PunchUpdated++;
-                punched.Add(bioCode);
+                punched.Add(employee.EmployeeId);
             }
 
             if (generateCoverage)
@@ -1172,23 +1274,23 @@ public class AttendanceService : IAttendanceService
 
                 foreach (var employee in employees)
                 {
-                    if (punched.Contains(employee.BioEmployeeId))
+                    if (punched.Contains(employee.EmployeeId))
                         continue;
 
-                    existingByCode.TryGetValue(employee.BioEmployeeId, out var existing);
+                    existingByEmployee.TryGetValue(employee.EmployeeId, out var existing);
                     if (existing != null && manualIds.Contains(existing.AttendanceId))
                     {
                         result.ManualSkipped++;
                         continue;
                     }
 
-                    if (existing != null && exemptionCodes.Contains(employee.BioEmployeeId)
+                    if (existing != null && exemptionEmployeeIds.Contains(employee.EmployeeId)
                         && existing.Status is AttendanceStatus.Errand or AttendanceStatus.Permission or AttendanceStatus.EarlyLeave)
                     {
                         continue;
                     }
 
-                    var shift = shifts.FirstOrDefault(s => s.BiometricCode == employee.BioEmployeeId);
+                    var shift = shifts.FirstOrDefault(s => s.EmployeeId == employee.EmployeeId);
                     var isOffDay = IsEmployeeOffDay(date, shift?.OffDay1, shift?.OffDay2);
                     var status = isHoliday
                         ? AttendanceStatus.Holiday
@@ -1198,11 +1300,11 @@ public class AttendanceService : IAttendanceService
                     {
                         existing = new Attendance
                         {
-                            BiometricCode = employee.BioEmployeeId,
+                            BiometricCode = AttendanceIdentity.InternalCode(employee.EmployeeId),
                             LogDate = date.Date
                         };
                         _db.Attendances.Add(existing);
-                        existingByCode[employee.BioEmployeeId] = existing;
+                        existingByEmployee[employee.EmployeeId] = existing;
                         result.CoverageCreated++;
                     }
                     else
@@ -1210,6 +1312,7 @@ public class AttendanceService : IAttendanceService
                         result.CoverageUpdated++;
                     }
 
+                    existing.BiometricCode = AttendanceIdentity.InternalCode(employee.EmployeeId);
                     existing.TimeIn = null;
                     existing.TimeOut = null;
                     existing.TotalHours = null;
@@ -1224,7 +1327,8 @@ public class AttendanceService : IAttendanceService
 
             foreach (var exemption in approvedExemptions)
             {
-                if (existingByCode.TryGetValue(exemption.BioEmployeeId, out var row)
+                if (exemption.EmployeeId.HasValue
+                    && existingByEmployee.TryGetValue(exemption.EmployeeId.Value, out var row)
                     && manualIds.Contains(row.AttendanceId))
                     continue;
                 await CreateOrUpdateExemptionAttendanceAsync(exemption);
@@ -1305,7 +1409,7 @@ public class AttendanceService : IAttendanceService
             r.PayrollMonth == month && r.Status != "Cancelled" && r.Status != "Rejected");
     }
 
-    private async Task<(List<(int EmployeeId, int BioEmployeeId, string FullName)> Items, string? Error)> LoadTrackedEmployeesAsync(int? employeeId)
+    private async Task<(List<(int EmployeeId, int BioEmployeeId, string FullName, int? BranchId)> Items, string? Error)> LoadTrackedEmployeesAsync(int? employeeId)
     {
         // ⭐ استبعاد المعفيين من البصمة نهائيًا (IsPermanentlyExempt) من المصدر نفسه:
         // كل مسارات المعالجة التلقائية (يوم واحد/فترة/استيراد) تمر من هنا، فلا يُنشأ
@@ -1318,7 +1422,7 @@ public class AttendanceService : IAttendanceService
             query = query.Where(e => e.EmployeeId == employeeId.Value);
 
         var items = await query
-            .Select(e => new { e.EmployeeId, Bio = e.BioEmployeeId!.Value, e.FullName })
+            .Select(e => new { e.EmployeeId, Bio = e.BioEmployeeId!.Value, e.FullName, e.BranchId })
             .ToListAsync();
 
         if (employeeId.HasValue && items.Count == 0)
@@ -1331,7 +1435,7 @@ public class AttendanceService : IAttendanceService
             return (new(), "الموظف غير موجود، أو غير نشط، أو غير مربوط بكود بصمة.");
         }
 
-        return (items.Select(e => (e.EmployeeId, e.Bio, e.FullName)).ToList(), null);
+        return (items.Select(e => (e.EmployeeId, e.Bio, e.FullName, e.BranchId)).ToList(), null);
     }
 
     private async Task<HashSet<int>> GetManualAttendanceIdsAsync(IEnumerable<int> attendanceIds)
@@ -1358,165 +1462,113 @@ public class AttendanceService : IAttendanceService
         return manual;
     }
 
-    public async Task<List<BiometricDeviceDto>> GetBiometricDevicesAsync()
-    {
-        var devices = await _db.BiometricDevices.AsNoTracking()
-            .Where(d => d.IsActive)
-            .OrderBy(d => d.DeviceName)
-            .Select(d => new { d.DeviceId, d.DeviceName, d.BranchId })
-            .ToListAsync();
-        var branchIds = devices.Where(d => d.BranchId.HasValue).Select(d => d.BranchId!.Value).Distinct().ToList();
-        var branches = await _db.Branches.AsNoTracking()
-            .Where(b => branchIds.Contains(b.BranchId))
-            .Select(b => new { b.BranchId, b.BranchNameAr })
-            .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr);
-        return devices.Select(d => new BiometricDeviceDto
-        {
-            DeviceId = d.DeviceId,
-            DeviceName = d.DeviceName,
-            BranchId = d.BranchId,
-            BranchName = d.BranchId.HasValue && branches.TryGetValue(d.BranchId.Value, out var n) ? n : null
-        }).ToList();
-    }
-
-    public async Task<(bool Success, string Message, int? DeviceId)> CreateBiometricDeviceAsync(string deviceName, int? branchId, string currentUserName)
-    {
-        deviceName = (deviceName ?? "").Trim();
-        if (deviceName.Length == 0) return (false, "اكتب اسم الجهاز.", null);
-        if (branchId.HasValue && !await _db.Branches.AnyAsync(b => b.BranchId == branchId.Value))
-            return (false, "الفرع المختار غير موجود.", null);
-        var existing = await _db.BiometricDevices.AsNoTracking()
-            .FirstOrDefaultAsync(d => d.IsActive && d.DeviceName == deviceName && d.BranchId == branchId);
-        if (existing != null) return (true, "الجهاز موجود بالفعل وتم اختياره.", existing.DeviceId);
-        var device = new BiometricDevice
-        {
-            DeviceName = deviceName,
-            BranchId = branchId,
-            IsActive = true,
-            CreatedAt = DateTime.Now,
-            CreatedBy = currentUserName
-        };
-        _db.BiometricDevices.Add(device);
-        await _db.SaveChangesAsync();
-        await _audit.LogAsync("BiometricDevice", "Create", device.DeviceId.ToString(), null,
-            new { device.DeviceName, device.BranchId }, currentUserName);
-        return (true, "تمت إضافة الجهاز.", device.DeviceId);
-    }
-
     private sealed class ResolvedCode
     {
         public int? EmployeeId { get; set; }
         public string? EmployeeName { get; set; }
-        public int? InternalCode { get; set; }
         public string Status { get; set; } = "Unlinked";
     }
 
-    private async Task<(BiometricDevice? Device, Dictionary<int, ResolvedCode> Map)> ResolveCodesAsync(
+    private async Task<(Branch? Branch, Dictionary<int, ResolvedCode> Map)> ResolveCodesAsync(
         List<int> codes, BiometricImportOptionsDto options)
     {
-        BiometricDevice? device = null;
-        if (options.DeviceId.HasValue)
-            device = await _db.BiometricDevices.AsNoTracking()
-                .FirstOrDefaultAsync(d => d.DeviceId == options.DeviceId.Value && d.IsActive);
+        Branch? branch = null;
+        if (options.BranchId.HasValue)
+            branch = await _db.Branches.AsNoTracking()
+                .FirstOrDefaultAsync(b => b.BranchId == options.BranchId.Value && b.IsActive);
 
-        var mappings = new Dictionary<int, int>();
-        if (device != null)
-        {
-            mappings = await _db.EmployeeBiometricCodes.AsNoTracking()
-                .Where(m => m.DeviceId == device.DeviceId && m.IsActive && codes.Contains(m.DeviceBiometricCode))
-                .ToDictionaryAsync(m => m.DeviceBiometricCode, m => m.EmployeeId);
-        }
         var linkMap = (options.Links ?? new())
-            .GroupBy(l => l.DeviceBiometricCode)
+            .GroupBy(l => l.BiometricCode)
             .ToDictionary(g => g.Key, g => g.Last().EmployeeId);
-
-        var employeeIds = mappings.Values.Concat(linkMap.Values).Distinct().ToList();
-        var byId = await _db.Employees.AsNoTracking()
-            .Where(e => employeeIds.Contains(e.EmployeeId))
+        var linkedEmployeeIds = linkMap.Values.Distinct().ToList();
+        var linkedEmployees = await _db.Employees.AsNoTracking()
+            .Where(e => linkedEmployeeIds.Contains(e.EmployeeId))
             .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
             .ToDictionaryAsync(e => e.EmployeeId);
-        var byBio = await _db.Employees.AsNoTracking()
-            .Where(e => e.BioEmployeeId.HasValue && codes.Contains(e.BioEmployeeId.Value))
-            .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
-            .ToListAsync();
+        var branchEmployees = branch == null
+            ? new List<(int EmployeeId, string FullName, int? BioEmployeeId, int? BranchId)>()
+            : (await _db.Employees.AsNoTracking()
+                .Where(e => e.BranchId == branch.BranchId && e.BioEmployeeId.HasValue
+                            && codes.Contains(e.BioEmployeeId.Value))
+                .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
+                .ToListAsync())
+                .Select(e => (e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId)).ToList();
 
         var map = new Dictionary<int, ResolvedCode>();
         foreach (var code in codes)
         {
-            ResolvedCode FromEmployee(int employeeId, string status)
-            {
-                if (!byId.TryGetValue(employeeId, out var emp))
-                    return new ResolvedCode { Status = "Unlinked" };
-                return new ResolvedCode
-                {
-                    EmployeeId = emp.EmployeeId,
-                    EmployeeName = emp.FullName,
-                    InternalCode = emp.BioEmployeeId ?? (100000 + emp.EmployeeId),
-                    Status = status
-                };
-            }
-
-            if (linkMap.TryGetValue(code, out var linkEmp))
-            {
-                map[code] = FromEmployee(linkEmp, "Linked");
-                continue;
-            }
-            if (mappings.TryGetValue(code, out var mapEmp))
-            {
-                map[code] = FromEmployee(mapEmp, "Linked");
-                continue;
-            }
-            var candidates = byBio.Where(e => e.BioEmployeeId == code).ToList();
-            if (device?.BranchId != null)
-                candidates = candidates.Where(e => e.BranchId == device.BranchId).ToList();
-
-            if (candidates.Count == 1)
-            {
-                var c = candidates[0];
-                map[code] = new ResolvedCode
-                {
-                    EmployeeId = c.EmployeeId,
-                    EmployeeName = c.FullName,
-                    InternalCode = c.BioEmployeeId,
-                    Status = device == null ? "Linked" : "Suggested"
-                };
-            }
-            else if (candidates.Count > 1)
-            {
-                map[code] = new ResolvedCode { Status = "Ambiguous" };
-            }
-            else
+            if (branch == null)
             {
                 map[code] = new ResolvedCode { Status = "Unlinked" };
+                continue;
             }
+
+            if (linkMap.TryGetValue(code, out var linkedId))
+            {
+                if (!linkedEmployees.TryGetValue(linkedId, out var linked))
+                {
+                    map[code] = new ResolvedCode { Status = "Unlinked" };
+                    continue;
+                }
+                if (linked.BranchId.HasValue && linked.BranchId.Value != branch.BranchId)
+                {
+                    map[code] = new ResolvedCode
+                    {
+                        EmployeeId = linked.EmployeeId,
+                        EmployeeName = linked.FullName,
+                        Status = "BranchMismatch"
+                    };
+                    continue;
+                }
+                var conflict = branchEmployees.Any(e => e.BioEmployeeId == code && e.EmployeeId != linkedId);
+                map[code] = conflict
+                    ? new ResolvedCode { Status = "Ambiguous" }
+                    : new ResolvedCode
+                    {
+                        EmployeeId = linked.EmployeeId,
+                        EmployeeName = linked.FullName,
+                        Status = "Linked"
+                    };
+                continue;
+            }
+
+            var candidates = branchEmployees.Where(e => e.BioEmployeeId == code).ToList();
+            map[code] = candidates.Count switch
+            {
+                1 => new ResolvedCode
+                {
+                    EmployeeId = candidates[0].EmployeeId,
+                    EmployeeName = candidates[0].FullName,
+                    Status = "Suggested"
+                },
+                > 1 => new ResolvedCode { Status = "Ambiguous" },
+                _ => new ResolvedCode { Status = "Unlinked" }
+            };
         }
-        return (device, map);
+        return (branch, map);
     }
 
     private async Task<HashSet<string>> ExistingPunchKeysAsync(
-        List<ImportedBiometricRow> rows, int? deviceId)
+        List<ImportedBiometricRow> rows, int? branchId, Dictionary<int, ResolvedCode> resolved)
     {
-        if (!rows.Any()) return new HashSet<string>();
+        if (!rows.Any() || !branchId.HasValue) return new HashSet<string>();
         var codes = rows.Select(r => r.BiometricCode).Distinct().ToList();
+        var employeeIds = resolved.Values.Where(r => r.EmployeeId.HasValue)
+            .Select(r => r.EmployeeId!.Value).Distinct().ToList();
         var min = rows.Min(r => r.LogDate.Date);
         var max = rows.Max(r => r.LogDate.Date);
-        if (deviceId.HasValue)
-        {
-            var existing = await _db.BiometricLogs.AsNoTracking()
-                .Where(b => b.DeviceId == deviceId.Value
-                            && b.DeviceBiometricCode.HasValue
-                            && codes.Contains(b.DeviceBiometricCode.Value)
-                            && b.LogDate >= min && b.LogDate <= max)
-                .Select(b => new { Code = b.DeviceBiometricCode!.Value, Date = b.LogDate.Date, b.LogTime })
-                .ToListAsync();
-            return existing.Select(x => $"{x.Code}|{x.Date:yyyyMMdd}|{x.LogTime:HHmmss}").ToHashSet();
-        }
-        var legacy = await _db.BiometricLogs.AsNoTracking()
-            .Where(b => b.DeviceId == null && codes.Contains(b.BiometricCode)
-                        && b.LogDate >= min && b.LogDate <= max)
-            .Select(b => new { Code = b.BiometricCode, Date = b.LogDate.Date, b.LogTime })
+        var existing = await _db.BiometricLogs.AsNoTracking()
+            .Where(b => b.LogDate >= min && b.LogDate <= max
+                        && ((b.BranchId == branchId.Value
+                             && b.BranchBiometricCode.HasValue
+                             && codes.Contains(b.BranchBiometricCode.Value))
+                            || (b.BranchId == null && b.EmployeeId.HasValue
+                                && employeeIds.Contains(b.EmployeeId.Value)
+                                && b.BranchBiometricCode.HasValue
+                                && codes.Contains(b.BranchBiometricCode.Value))))
+            .Select(b => new { Code = b.BranchBiometricCode!.Value, Date = b.LogDate.Date, b.LogTime })
             .ToListAsync();
-        return legacy.Select(x => $"{x.Code}|{x.Date:yyyyMMdd}|{x.LogTime:HHmmss}").ToHashSet();
+        return existing.Select(x => $"{x.Code}|{x.Date:yyyyMMdd}|{x.LogTime:HHmmss}").ToHashSet();
     }
 
     private static string PunchKey(ImportedBiometricRow r)
@@ -1545,13 +1597,13 @@ public class AttendanceService : IAttendanceService
             preview.ToDate = unique.Max(r => r.LogDate.Date);
 
             var codes = unique.Select(r => r.BiometricCode).Distinct().ToList();
-            var (device, resolved) = await ResolveCodesAsync(codes, options);
-            if (options.DeviceId.HasValue && device == null)
-                preview.Warnings.Add("الجهاز المختار غير موجود أو غير نشط.");
-            if (device == null)
-                preview.Warnings.Add("لم يُختر جهاز بصمة؛ سيُربط الكود بالموظف صاحب نفس كود البصمة، وهذا لا يحسم تكرار الأكواد بين الفروع.");
+            var (branch, resolved) = await ResolveCodesAsync(codes, options);
+            if (!options.BranchId.HasValue)
+                preview.Warnings.Add("اختر فرع الملف أولًا؛ كود البصمة يُحسم داخل الفرع لأن الكود نفسه قد يتكرر في فرع آخر.");
+            else if (branch == null)
+                preview.Warnings.Add("الفرع المختار غير موجود أو غير نشط.");
 
-            var existing = await ExistingPunchKeysAsync(unique, device?.DeviceId);
+            var existing = await ExistingPunchKeysAsync(unique, branch?.BranchId, resolved);
             preview.AlreadyExisting = unique.Count(r => existing.Contains(PunchKey(r)));
             preview.NewRows = unique.Count - preview.AlreadyExisting;
 
@@ -1560,7 +1612,7 @@ public class AttendanceService : IAttendanceService
                 var res = resolved[group.Key];
                 preview.Codes.Add(new BiometricImportPreviewCodeDto
                 {
-                    DeviceBiometricCode = group.Key,
+                    BiometricCode = group.Key,
                     Count = group.Count(),
                     EmployeeId = res.EmployeeId,
                     EmployeeName = res.EmployeeName,
@@ -1569,13 +1621,13 @@ public class AttendanceService : IAttendanceService
                     LastPunch = group.Max(r => r.LogDate.Date + r.LogTime.ToTimeSpan())
                 });
                 if (res.Status is "Linked" or "Suggested") preview.LinkedRows += group.Count();
-                else if (res.Status == "Ambiguous") preview.AmbiguousRows += group.Count();
+                else if (res.Status is "Ambiguous" or "BranchMismatch") preview.AmbiguousRows += group.Count();
                 else preview.UnlinkedRows += group.Count();
             }
             if (preview.UnlinkedRows > 0)
-                preview.Warnings.Add($"يوجد {preview.UnlinkedRows} بصمة بأكواد غير مرتبطة بموظف على هذا الجهاز؛ اربطها من المعاينة أو ستُحفظ للمراجعة دون معالجة.");
+                preview.Warnings.Add($"يوجد {preview.UnlinkedRows} بصمة بأكواد غير مرتبطة بموظف في هذا الفرع؛ اربط كل كود بموظفه من المعاينة أو ستُحفظ للمراجعة دون معالجة.");
             if (preview.AmbiguousRows > 0)
-                preview.Warnings.Add("يوجد كود مكرر غير محسوم؛ اختر الموظف الصحيح لهذا الجهاز قبل الاستيراد.");
+                preview.Warnings.Add("يوجد كود يحتاج حسمًا داخل الفرع؛ اختر الموظف الصحيح من موظفي هذا الفرع قبل الاستيراد.");
         }
         catch (Exception ex)
         {
@@ -1586,59 +1638,42 @@ public class AttendanceService : IAttendanceService
     }
 
     public async Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(
-        int deviceId, int deviceBiometricCode, int employeeId, string currentUserName)
+        int branchId, int biometricCode, int employeeId, string currentUserName)
     {
-        var device = await _db.BiometricDevices.FirstOrDefaultAsync(d => d.DeviceId == deviceId && d.IsActive);
-        if (device == null) return (false, "الجهاز غير موجود.", 0);
+        var branch = await _db.Branches.AsNoTracking()
+            .FirstOrDefaultAsync(b => b.BranchId == branchId && b.IsActive);
+        if (branch == null) return (false, "الفرع غير موجود.", 0);
         var employee = await _db.Employees.FirstOrDefaultAsync(e => e.EmployeeId == employeeId);
         if (employee == null) return (false, "الموظف غير موجود.", 0);
+        if (employee.BranchId.HasValue && employee.BranchId.Value != branchId)
+            return (false, "الموظف مرتبط بفرع آخر؛ اختر موظفًا من هذا الفرع.", 0);
+        var conflict = await _db.Employees.AsNoTracking().AnyAsync(e =>
+            e.BranchId == branchId && e.BioEmployeeId == biometricCode && e.EmployeeId != employeeId);
+        if (conflict)
+            return (false, "كود البصمة مرتبط بموظف آخر في نفس الفرع.", 0);
 
-        var internalCode = await EnsureInternalCodeAsync(employee);
-        var mappings = await _db.EmployeeBiometricCodes
-            .Where(m => m.DeviceId == deviceId && m.DeviceBiometricCode == deviceBiometricCode && m.IsActive)
-            .ToListAsync();
-        foreach (var m in mappings.Where(m => m.EmployeeId != employeeId))
-            m.IsActive = false;
-        if (!mappings.Any(m => m.EmployeeId == employeeId))
-        {
-            _db.EmployeeBiometricCodes.Add(new EmployeeBiometricCode
-            {
-                DeviceId = deviceId,
-                DeviceBiometricCode = deviceBiometricCode,
-                EmployeeId = employeeId,
-                IsActive = true,
-                CreatedAt = DateTime.Now,
-                CreatedBy = currentUserName
-            });
-        }
+        employee.BranchId ??= branchId;
+        employee.BioEmployeeId = biometricCode;
 
         var logs = await _db.BiometricLogs
-            .Where(b => b.DeviceId == deviceId
-                        && b.DeviceBiometricCode == deviceBiometricCode
+            .Where(b => b.BranchId == branchId
+                        && (b.BranchBiometricCode == biometricCode
+                            || (b.BranchBiometricCode == null && b.BiometricCode == biometricCode))
                         && b.ImportStatus != "Linked")
             .ToListAsync();
         foreach (var log in logs)
         {
             log.EmployeeId = employeeId;
-            log.BiometricCode = internalCode;
-            log.BranchId = device.BranchId;
+            log.BiometricCode = AttendanceIdentity.InternalCode(employeeId);
+            log.BranchBiometricCode = biometricCode;
+            log.BranchId = branchId;
             log.ImportStatus = "Linked";
             log.ImportError = null;
         }
         await _db.SaveChangesAsync();
-        await _audit.LogAsync("EmployeeBiometricCode", "Link", $"{deviceId}:{deviceBiometricCode}", null,
-            new { deviceId, deviceBiometricCode, employeeId, UpdatedLogs = logs.Count }, currentUserName);
-        return (true, $"تم ربط الكود {deviceBiometricCode} على الجهاز بالموظف {employee.FullName} وتحديث {logs.Count} بصمة.", logs.Count);
-    }
-
-    private async Task<int> EnsureInternalCodeAsync(Employee employee)
-    {
-        if (employee.BioEmployeeId.HasValue) return employee.BioEmployeeId.Value;
-        var candidate = 100000 + employee.EmployeeId;
-        while (await _db.Employees.AnyAsync(e => e.BioEmployeeId == candidate && e.EmployeeId != employee.EmployeeId))
-            candidate++;
-        employee.BioEmployeeId = candidate;
-        return candidate;
+        await _audit.LogAsync("BiometricCode", "Link", $"{branchId}:{biometricCode}", null,
+            new { branchId, biometricCode, employeeId, UpdatedLogs = logs.Count }, currentUserName);
+        return (true, $"تم ربط الكود {biometricCode} في فرع {branch.BranchNameAr} بالموظف {employee.FullName} وتحديث {logs.Count} بصمة.", logs.Count);
     }
 
     public async Task<BiometricImportResultDto> ImportBiometricLogsAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options, string currentUserName)
@@ -1646,6 +1681,13 @@ public class AttendanceService : IAttendanceService
         var result = new BiometricImportResultDto();
         try
         {
+            if (!options.BranchId.HasValue)
+            {
+                result.Errors.Add("اختر فرع الملف قبل الاستيراد.");
+                result.ErrorCount++;
+                return result;
+            }
+
             var parsed = await ParseBiometricImportRowsAsync(fileStream, fileName, options);
             result.TotalRows = parsed.Rows.Count + parsed.Errors.Count;
             result.Errors.AddRange(parsed.Errors.Take(20));
@@ -1662,49 +1704,34 @@ public class AttendanceService : IAttendanceService
                 result.Warnings.Add("تم تجاهل بصمات مكررة داخل الملف نفسه.");
 
             var codes = uniqueRows.Select(x => x.BiometricCode).Distinct().ToList();
-            var (device, resolved) = await ResolveCodesAsync(codes, options);
-            if (options.DeviceId.HasValue && device == null)
+            var (branch, resolved) = await ResolveCodesAsync(codes, options);
+            if (branch == null)
             {
-                result.Errors.Add("الجهاز المختار غير موجود أو غير نشط.");
+                result.Errors.Add("الفرع المختار غير موجود أو غير نشط.");
                 result.ErrorCount++;
                 return result;
             }
 
-            // تثبيت الربط: اختيارات المعاينة والمقترح من فرع الجهاز
-            if (device != null)
+            // تثبيت ربط الموظف بفرعه وكوده داخل الفرع من اختيارات المعاينة
+            // أو من موظف الفرع صاحب الكود نفسه.
+            foreach (var code in codes)
             {
-                foreach (var code in codes)
+                var res = resolved[code];
+                if (!res.EmployeeId.HasValue || res.Status is not ("Linked" or "Suggested"))
+                    continue;
+                var employee = await _db.Employees.FirstOrDefaultAsync(e => e.EmployeeId == res.EmployeeId.Value);
+                if (employee == null)
                 {
-                    var res = resolved[code];
-                    if (res.EmployeeId.HasValue && res.Status is "Linked" or "Suggested")
-                    {
-                        var employee = await _db.Employees.FirstOrDefaultAsync(e => e.EmployeeId == res.EmployeeId.Value);
-                        if (employee != null)
-                            res.InternalCode = await EnsureInternalCodeAsync(employee);
-                        var exists = await _db.EmployeeBiometricCodes.AnyAsync(m =>
-                            m.DeviceId == device.DeviceId && m.DeviceBiometricCode == code
-                            && m.EmployeeId == res.EmployeeId.Value && m.IsActive);
-                        if (!exists)
-                        {
-                            var others = await _db.EmployeeBiometricCodes
-                                .Where(m => m.DeviceId == device.DeviceId && m.DeviceBiometricCode == code && m.IsActive)
-                                .ToListAsync();
-                            foreach (var o in others) o.IsActive = false;
-                            _db.EmployeeBiometricCodes.Add(new EmployeeBiometricCode
-                            {
-                                DeviceId = device.DeviceId,
-                                DeviceBiometricCode = code,
-                                EmployeeId = res.EmployeeId.Value,
-                                IsActive = true,
-                                CreatedAt = DateTime.Now,
-                                CreatedBy = currentUserName
-                            });
-                        }
-                    }
+                    res.EmployeeId = null;
+                    res.EmployeeName = null;
+                    res.Status = "Unlinked";
+                    continue;
                 }
+                employee.BranchId ??= branch.BranchId;
+                employee.BioEmployeeId = code;
             }
 
-            var existingSet = await ExistingPunchKeysAsync(uniqueRows, device?.DeviceId);
+            var existingSet = await ExistingPunchKeysAsync(uniqueRows, branch.BranchId, resolved);
             var toInsert = new List<BiometricLog>();
             foreach (var row in uniqueRows)
             {
@@ -1716,15 +1743,15 @@ public class AttendanceService : IAttendanceService
                 }
                 existingSet.Add(key);
                 var res = resolved[row.BiometricCode];
-                var linked = res.EmployeeId.HasValue && res.InternalCode.HasValue
-                             && res.Status is "Linked" or "Suggested";
+                var linked = res.EmployeeId.HasValue && res.Status is "Linked" or "Suggested";
                 toInsert.Add(new BiometricLog
                 {
-                    BiometricCode = linked ? res.InternalCode!.Value : row.BiometricCode,
-                    DeviceBiometricCode = row.BiometricCode,
-                    DeviceId = device?.DeviceId,
+                    BiometricCode = linked
+                        ? AttendanceIdentity.InternalCode(res.EmployeeId!.Value)
+                        : row.BiometricCode,
+                    BranchBiometricCode = row.BiometricCode,
                     EmployeeId = linked ? res.EmployeeId : null,
-                    BranchId = device?.BranchId,
+                    BranchId = branch.BranchId,
                     LogDate = row.LogDate.Date,
                     LogTime = row.LogTime,
                     SourceFile = fileName.Length > 260 ? fileName[..260] : fileName,
@@ -1733,8 +1760,10 @@ public class AttendanceService : IAttendanceService
                     ImportStatus = linked ? "Linked" : res.Status,
                     ImportError = linked ? null
                         : res.Status == "Ambiguous"
-                            ? $"كود {row.BiometricCode} مكرر على أكثر من موظف ولم يُحسم لهذا الجهاز."
-                            : $"كود {row.BiometricCode} غير مرتبط بموظف على هذا الجهاز."
+                            ? $"كود {row.BiometricCode} مرتبط بأكثر من موظف في هذا الفرع ولم يُحسم."
+                            : res.Status == "BranchMismatch"
+                                ? $"الكود {row.BiometricCode} رُبط بموظف من فرع آخر؛ اختر موظفًا من هذا الفرع."
+                                : $"كود {row.BiometricCode} غير مرتبط بموظف في هذا الفرع."
                 });
                 if (!linked)
                 {
@@ -1744,6 +1773,8 @@ public class AttendanceService : IAttendanceService
                 }
             }
 
+            if (toInsert.Any() || _db.ChangeTracker.HasChanges())
+                await _db.SaveChangesAsync();
             if (toInsert.Any())
             {
                 _db.BiometricLogs.AddRange(toInsert);
@@ -1773,7 +1804,8 @@ public class AttendanceService : IAttendanceService
                         var partial = await ProcessDayCoreAsync(
                             dateGroup.Key, employeeId: null, includeManual: false,
                             generateCoverage: false, payrollConfirmed: false, currentUserName,
-                            onlyBioCodes: dateGroup.Select(x => x.BiometricCode).Distinct().ToList());
+                            onlyEmployeeIds: dateGroup.Where(x => x.EmployeeId.HasValue)
+                                .Select(x => x.EmployeeId!.Value).Distinct().ToList());
                         if (!partial.Success)
                             result.Warnings.Add(partial.Message);
                     }
@@ -1784,7 +1816,7 @@ public class AttendanceService : IAttendanceService
                 new
                 {
                     fileName,
-                    DeviceId = device?.DeviceId,
+                    BranchId = branch.BranchId,
                     result.TotalRows,
                     result.ImportedCount,
                     result.SkippedCount,
@@ -1886,22 +1918,28 @@ public class AttendanceService : IAttendanceService
         var employee = await _db.Employees.AsNoTracking()
             .FirstOrDefaultAsync(e => e.EmployeeId == appUser.EmployeeId.Value);
 
-        if (employee?.BioEmployeeId == null)
+        if (employee == null)
             return new List<AttendanceListDto>();
 
         var targetMonth = month ?? DateTime.Today;
         var startDate = new DateTime(targetMonth.Year, targetMonth.Month, 1);
         var endDate = startDate.AddMonths(1).AddDays(-1);
 
-        var items = await _db.Attendances.AsNoTracking()
-            .Where(a => a.BiometricCode == employee.BioEmployeeId.Value &&
+        var codes = AttendanceIdentity.CodesForEmployee(employee.EmployeeId, employee.BioEmployeeId);
+        var records = await _db.Attendances.AsNoTracking()
+            .Where(a => codes.Contains(a.BiometricCode) &&
                         a.LogDate >= startDate &&
                         a.LogDate <= endDate)
+            .OrderByDescending(a => a.LogDate)
+            .ToListAsync();
+        var items = records
+            .GroupBy(a => a.LogDate.Date)
+            .Select(g => g.OrderByDescending(a => AttendanceIdentity.IsInternalCode(a.BiometricCode)).First())
             .OrderByDescending(a => a.LogDate)
             .Select(a => new AttendanceListDto
             {
                 AttendanceId = a.AttendanceId,
-                BiometricCode = a.BiometricCode,
+                BiometricCode = employee.BioEmployeeId ?? a.BiometricCode,
                 EmployeeId = employee.EmployeeId,
                 EmployeeName = employee.FullName,
                 Department = employee.Department,
@@ -1914,7 +1952,7 @@ public class AttendanceService : IAttendanceService
                 EarlyLeaveMinutes = a.EarlyLeaveMinutes,
                 PenaltyHours = a.PenaltyHours
             })
-            .ToListAsync();
+            .ToList();
 
         return items;
     }
@@ -1970,7 +2008,7 @@ public class AttendanceService : IAttendanceService
         {
             ".xlsx" or ".xls" => await ParseBiometricRowsFromExcelAsync(fileStream, options),
             ".csv" or ".txt" or ".dat" => await ParseBiometricRowsFromDelimitedAsync(fileStream, options),
-            _ => throw new Exception("نوع الملف غير مدعوم. استخدم ملف جهاز البصمة dat أو xlsx أو csv أو txt")
+            _ => throw new Exception("نوع الملف غير مدعوم. استخدم ملف البصمة dat أو xlsx أو csv أو txt")
         };
     }
 
@@ -2117,12 +2155,17 @@ public class AttendanceService : IAttendanceService
 
 
 
-    private async Task<(TimeOnly StartTime, TimeOnly EndTime)> GetExpectedShiftWindowAsync(int biometricCode, DateTime date)
+    private async Task<(TimeOnly StartTime, TimeOnly EndTime)> GetExpectedShiftWindowAsync(
+        int? employeeId, int biometricCode, DateTime date)
     {
-        var shift = await _db.EmployeeShifts.AsNoTracking()
-            .Where(s => s.BiometricCode == biometricCode
-                     && s.EffectiveFrom <= date
-                     && (s.EffectiveTo == null || s.EffectiveTo >= date))
+        var query = _db.EmployeeShifts.AsNoTracking()
+            .Where(s => s.EffectiveFrom <= date
+                     && (s.EffectiveTo == null || s.EffectiveTo >= date));
+        query = employeeId.HasValue
+            ? query.Where(s => s.EmployeeId == employeeId.Value)
+            : query.Where(s => s.BiometricCode == biometricCode);
+        var shift = await query
+            .OrderByDescending(s => s.EffectiveFrom)
             .Select(s => new { s.StartTime, s.EndTime })
             .FirstOrDefaultAsync();
 
@@ -2176,19 +2219,28 @@ public class AttendanceService : IAttendanceService
 
     private async Task FillEmployeeData(List<AttendanceListDto> items)
     {
-        var biometricCodes = items.Select(i => i.BiometricCode).Distinct().ToList();
-        
+        var internalEmployeeIds = items
+            .Select(i => AttendanceIdentity.EmployeeIdFromInternalCode(i.BiometricCode))
+            .Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList();
+        var legacyCodes = items.Where(i => !AttendanceIdentity.IsInternalCode(i.BiometricCode))
+            .Select(i => i.BiometricCode).Distinct().ToList();
         var employees = await _db.Employees.AsNoTracking()
-            .Where(e => e.BioEmployeeId.HasValue && biometricCodes.Contains(e.BioEmployeeId.Value))
+            .Where(e => internalEmployeeIds.Contains(e.EmployeeId)
+                        || (e.BioEmployeeId.HasValue && legacyCodes.Contains(e.BioEmployeeId.Value)))
             .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.FullName, e.Department })
             .ToListAsync();
 
         foreach (var item in items)
         {
-            var emp = employees.FirstOrDefault(e => e.BioEmployeeId == item.BiometricCode);
+            var internalId = AttendanceIdentity.EmployeeIdFromInternalCode(item.BiometricCode);
+            var emp = internalId.HasValue
+                ? employees.FirstOrDefault(e => e.EmployeeId == internalId.Value)
+                : employees.Where(e => e.BioEmployeeId == item.BiometricCode).ToList() is { Count: 1 } one ? one[0] : null;
             item.EmployeeId = emp?.EmployeeId;
             item.EmployeeName = emp?.FullName ?? $"كود: {item.BiometricCode}";
             item.Department = emp?.Department;
+            if (emp?.BioEmployeeId.HasValue == true)
+                item.BiometricCode = emp.BioEmployeeId.Value;
         }
     }
 
@@ -2311,7 +2363,7 @@ public class AttendanceService : IAttendanceService
         {
             var emp = item.EmployeeId.HasValue
                 ? employees.FirstOrDefault(e => e.EmployeeId == item.EmployeeId.Value)
-                : employees.FirstOrDefault(e => e.BioEmployeeId == item.BioEmployeeId);
+                : employees.Where(e => e.BioEmployeeId == item.BioEmployeeId).ToList() is { Count: 1 } one ? one[0] : null;
 
             var normalizedStatus = ExemptionStatus.InferStatus(item.Status, item.ApprovedBy);
 
@@ -2476,7 +2528,7 @@ public class AttendanceService : IAttendanceService
 
             query = query.Where(e =>
                 (e.EmployeeId.HasValue && employeeIds.Contains(e.EmployeeId.Value)) ||
-                bioIds.Contains(e.BioEmployeeId));
+                (!e.EmployeeId.HasValue && bioIds.Contains(e.BioEmployeeId)));
         }
 
         return query;
@@ -2496,7 +2548,8 @@ public class AttendanceService : IAttendanceService
 
         // التحقق من عدم وجود استثناء لنفس اليوم (مش المرفوض)
         var exists = await _db.DailyExemptions.AnyAsync(e =>
-            e.BioEmployeeId == employee.BioEmployeeId.Value &&
+            ((e.EmployeeId.HasValue && e.EmployeeId.Value == dto.EmployeeId)
+             || (!e.EmployeeId.HasValue && e.BioEmployeeId == employee.BioEmployeeId.Value)) &&
             e.ExemptionDate.Date == dto.ExemptionDate.Date &&
             e.Status != ExemptionStatus.Rejected);
         if (exists)
@@ -2671,12 +2724,18 @@ public class AttendanceService : IAttendanceService
         var normalizedStatus = ExemptionStatus.InferStatus(exemption.Status, exemption.ApprovedBy);
         if (normalizedStatus == ExemptionStatus.Approved)
         {
-            var relatedAttendance = await _db.Attendances.FirstOrDefaultAsync(a =>
-                a.BiometricCode == exemption.BioEmployeeId &&
-                a.LogDate.Date == exemption.ExemptionDate.Date &&
-                (a.Status == AttendanceStatus.Errand ||
-                 a.Status == AttendanceStatus.Permission ||
-                 a.Status == AttendanceStatus.EarlyLeave));
+            var codes = exemption.EmployeeId.HasValue
+                ? AttendanceIdentity.CodesForEmployee(exemption.EmployeeId.Value, exemption.BioEmployeeId)
+                : new List<int> { exemption.BioEmployeeId };
+            var relatedAttendance = (await _db.Attendances
+                .Where(a => codes.Contains(a.BiometricCode) &&
+                    a.LogDate.Date == exemption.ExemptionDate.Date &&
+                    (a.Status == AttendanceStatus.Errand ||
+                     a.Status == AttendanceStatus.Permission ||
+                     a.Status == AttendanceStatus.EarlyLeave))
+                .ToListAsync())
+                .OrderByDescending(a => AttendanceIdentity.IsInternalCode(a.BiometricCode))
+                .FirstOrDefault();
 
             if (relatedAttendance != null)
                 _db.Attendances.Remove(relatedAttendance);
@@ -2700,21 +2759,31 @@ public class AttendanceService : IAttendanceService
     {
         var date = exemption.ExemptionDate.Date;
 
-        // جيب شيفت الموظف
-        var shift = await _db.EmployeeShifts.AsNoTracking()
-            .Where(s => s.BiometricCode == exemption.BioEmployeeId
-                     && s.EffectiveFrom <= date
-                     && (s.EffectiveTo == null || s.EffectiveTo >= date))
+        // جيب شيفت الموظف نفسه؛ الكود وحده قد يتكرر بين الفروع
+        var shiftQuery = _db.EmployeeShifts.AsNoTracking()
+            .Where(s => s.EffectiveFrom <= date
+                     && (s.EffectiveTo == null || s.EffectiveTo >= date));
+        shiftQuery = exemption.EmployeeId.HasValue
+            ? shiftQuery.Where(s => s.EmployeeId == exemption.EmployeeId.Value)
+            : shiftQuery.Where(s => s.BiometricCode == exemption.BioEmployeeId);
+        var shift = await shiftQuery
+            .OrderByDescending(s => s.EffectiveFrom)
             .Select(s => new { s.StartTime, s.EndTime })
             .FirstOrDefaultAsync();
 
         var startTime = shift?.StartTime ?? new TimeOnly(8, 0);
         var endTime = shift?.EndTime ?? new TimeOnly(17, 0);
 
-        // هل في سجل حضور موجود بالفعل (من البصمة)؟
-        var existing = await _db.Attendances.FirstOrDefaultAsync(a =>
-            a.BiometricCode == exemption.BioEmployeeId &&
-            a.LogDate.Date == date);
+        var codes = exemption.EmployeeId.HasValue
+            ? AttendanceIdentity.CodesForEmployee(exemption.EmployeeId.Value, exemption.BioEmployeeId)
+            : new List<int> { exemption.BioEmployeeId };
+        var existing = (await _db.Attendances
+            .Where(a => codes.Contains(a.BiometricCode) && a.LogDate.Date == date)
+            .ToListAsync())
+            .OrderByDescending(a => AttendanceIdentity.IsInternalCode(a.BiometricCode))
+            .FirstOrDefault();
+        if (existing != null && exemption.EmployeeId.HasValue)
+            existing.BiometricCode = AttendanceIdentity.InternalCode(exemption.EmployeeId.Value);
 
         var isErrand = ExemptionReasonCodes.IsErrandType(exemption.ReasonCode);
         var isPermission = ExemptionReasonCodes.IsPermissionType(exemption.ReasonCode);
@@ -2754,7 +2823,9 @@ public class AttendanceService : IAttendanceService
             // مفيش سجل حضور → نعمل سجل جديد
             var attendance = new Attendance
             {
-                BiometricCode = exemption.BioEmployeeId,
+                BiometricCode = exemption.EmployeeId.HasValue
+                    ? AttendanceIdentity.InternalCode(exemption.EmployeeId.Value)
+                    : exemption.BioEmployeeId,
                 LogDate = date,
                 LateMinutes = 0,
                 EarlyLeaveMinutes = 0
@@ -2828,15 +2899,19 @@ public class AttendanceService : IAttendanceService
 
     private async Task<string> GetEmployeeNameForExemptionAsync(DailyExemption exemption)
     {
-        var employeeName = await _db.Employees.AsNoTracking()
-            .Where(e => (exemption.EmployeeId.HasValue && e.EmployeeId == exemption.EmployeeId.Value)
-                     || (e.BioEmployeeId.HasValue && e.BioEmployeeId.Value == exemption.BioEmployeeId))
+        if (exemption.EmployeeId.HasValue)
+        {
+            var name = await _db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == exemption.EmployeeId.Value)
+                .Select(e => e.FullName)
+                .FirstOrDefaultAsync();
+            if (!string.IsNullOrWhiteSpace(name)) return name;
+        }
+        var names = await _db.Employees.AsNoTracking()
+            .Where(e => e.BioEmployeeId == exemption.BioEmployeeId)
             .Select(e => e.FullName)
-            .FirstOrDefaultAsync();
-
-        return string.IsNullOrWhiteSpace(employeeName)
-            ? $"كود: {exemption.BioEmployeeId}"
-            : employeeName!;
+            .ToListAsync();
+        return names.Count == 1 ? names[0] : $"كود: {exemption.BioEmployeeId}";
     }
 
     private async Task NotifyExemptionManagersAsync(string title, string message, string actor, int exemptionId)
