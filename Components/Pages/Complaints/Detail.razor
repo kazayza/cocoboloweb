@@ -1081,7 +1081,8 @@ else
     private async Task OnFileUploadedAsync(IBrowserFile? file)
     {
         if (file is null || _detail is null) return;
-        if (file.Size > 10 * 1024 * 1024)
+        var isImage = ImageUploadHelper.IsImage(file.Name, file.ContentType);
+        if (!isImage && file.Size > 10 * 1024 * 1024)
         {
             Snackbar.Add("حجم الملف يتجاوز 10 ميجا", Severity.Warning);
             return;
@@ -1090,12 +1091,22 @@ else
         _isUploading = true;
         try
         {
-            using var ms = new MemoryStream();
-            await file.OpenReadStream(11 * 1024 * 1024).CopyToAsync(ms);
-            var bytes = ms.ToArray();
+            string name = file.Name; string? type = file.ContentType; byte[] bytes;
+            if (isImage)
+            {
+                var image = await ImageUploadHelper.ReadAsync(file);
+                if (image == null) { Snackbar.Add("تعذر تجهيز الصورة.", Severity.Warning); return; }
+                name = image.FileName; type = image.MimeType; bytes = image.Bytes;
+            }
+            else
+            {
+                using var ms = new MemoryStream();
+                await file.OpenReadStream(11 * 1024 * 1024).CopyToAsync(ms);
+                bytes = ms.ToArray();
+            }
 
             var (ok, msg, _) = await ComplaintService.UploadAttachmentAsync(
-                _detail.ComplaintId, file.Name, bytes, file.ContentType, _currentUserId);
+                _detail.ComplaintId, name, bytes, type, _currentUserId);
 
             Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
             if (ok) await LoadDetailAsync();

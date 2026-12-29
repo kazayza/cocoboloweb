@@ -352,17 +352,32 @@ public class B2BRequestService : IB2BRequestService
         foreach (var file in files.Take(10))
         {
             if (file.Size <= 0) continue;
-            if (file.Size > 10 * 1024 * 1024)
+            var isImage = ImageUploadHelper.IsImage(file.Name, file.ContentType);
+            if (!isImage && file.Size > 10 * 1024 * 1024)
                 return (false, $"الملف {file.Name} يتجاوز الحد الأقصى 10MB");
 
             var safeOriginal = Path.GetFileName(file.Name);
-            var ext = Path.GetExtension(safeOriginal);
-            var stored = $"{Guid.NewGuid():N}{ext}";
-            var absolutePath = Path.Combine(absoluteFolder, stored);
-
-            await using var stream = file.OpenReadStream(10 * 1024 * 1024);
-            await using var fs = new FileStream(absolutePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await stream.CopyToAsync(fs);
+            string ext; string? contentType = file.ContentType; long storedSize;
+            var storedNameOnly = $"{Guid.NewGuid():N}";
+            string stored;
+            if (isImage)
+            {
+                var image = await ImageUploadHelper.ReadAsync(file);
+                if (image == null) return (false, $"تعذر تجهيز الصورة {file.Name}");
+                safeOriginal = image.FileName; ext = image.Extension;
+                contentType = image.MimeType; storedSize = image.Bytes.Length;
+                stored = storedNameOnly + ext;
+                await File.WriteAllBytesAsync(Path.Combine(absoluteFolder, stored), image.Bytes);
+            }
+            else
+            {
+                ext = Path.GetExtension(safeOriginal);
+                stored = storedNameOnly + ext;
+                storedSize = file.Size;
+                await using var stream = file.OpenReadStream(10 * 1024 * 1024);
+                await using var fs = new FileStream(Path.Combine(absoluteFolder, stored), FileMode.Create, FileAccess.Write, FileShare.None);
+                await stream.CopyToAsync(fs);
+            }
 
             db.B2BRequestAttachments.Add(new B2BRequestAttachment
             {
@@ -370,8 +385,8 @@ public class B2BRequestService : IB2BRequestService
                 FileName = safeOriginal,
                 StoredFileName = stored,
                 RelativePath = "/" + relativeFolder.Replace('\\', '/') + "/" + stored,
-                ContentType = file.ContentType,
-                FileSizeBytes = file.Size,
+                ContentType = contentType,
+                FileSizeBytes = storedSize,
                 UploadedAt = DateTime.Now,
                 UploadedBy = currentUserName
             });

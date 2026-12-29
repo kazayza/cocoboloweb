@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.AspNetCore.Hosting;
@@ -1242,16 +1242,13 @@ public async Task<(bool Success, string Message, int? AlternativeId)> SaveFactor
             if (file.Size <= 0)
                 continue;
 
-            if (file.Size > 5 * 1024 * 1024)
-                return (false, $"الصورة {file.Name} تتجاوز الحد الأقصى 5MB", entity.AlternativeId);
+            var image = await ImageUploadHelper.ReadAsync(file);
+            if (image == null)
+                return (false, $"تعذر تجهيز الصورة {file.Name}", entity.AlternativeId);
 
-            var ext = Path.GetExtension(file.Name);
-            var storedName = $"{Guid.NewGuid():N}{ext}";
+            var storedName = $"{Guid.NewGuid():N}{image.Extension}";
             var absolutePath = Path.Combine(absoluteFolder, storedName);
-
-            await using var source = file.OpenReadStream(5 * 1024 * 1024);
-            await using var target = new FileStream(absolutePath, FileMode.Create, FileAccess.Write, FileShare.None);
-            await source.CopyToAsync(target);
+            await File.WriteAllBytesAsync(absolutePath, image.Bytes);
 
             _context.ProductFactoryAlternativeImages.Add(new ProductFactoryAlternativeImage
             {
