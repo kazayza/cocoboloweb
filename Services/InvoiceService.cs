@@ -1310,7 +1310,7 @@ public class InvoiceService : IInvoiceService
             }
             catch
             {
-                internalNote = " ولم يبدأ أمر التنفيذ الداخلي بعد؛ يبدأ من شاشة «طلبات الفروع من المصنع».";
+                internalNote = " ولم يبدأ أمر التنفيذ الداخلي بعد؛ يبدأ من أمر تشغيل الفاتورة في «أوامر التشغيل» بالبحث بكلمة «المصنع».";
             }
             await SendPurchaseSupplyNotificationAsync(purchaseTransaction, currentUserName);
 
@@ -1828,13 +1828,13 @@ public class InvoiceService : IInvoiceService
                 if (!string.IsNullOrWhiteSpace(reset.ExecutionUsername))
                     await _notify.AddAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
                         reset.ExecutionUsername, currentUserName,
-                        $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                        $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
                 await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
                     SystemRoles.FactoryManager, currentUserName,
-                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                    $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
                 await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
                     SystemRoles.ProductionManager, currentUserName,
-                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                    $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
             }
 
             var newSnapshot = new
@@ -3306,7 +3306,7 @@ public class InvoiceService : IInvoiceService
                           + "\nراجعوا الجوب أوردر الداخلي وأسندوا مهندس التنفيذ؛ خطة الإنتاج تبدأ بعد اعتماد الفرع الطالب.";
 
             // ⭐ الضغط على الإشعار يفتح الجوب أوردر الداخلي للطلب
-            var jobOrderForm = $"factory/internal-orders/{transaction.TransactionId}";
+            var jobOrderForm = $"sales/invoices/{transaction.TransactionId}/job-order";
             await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, actor,
                 jobOrderForm, "Transactions", transaction.TransactionId);
             await _notify.NotifyRoleAsync(title, message, "factory", actor,

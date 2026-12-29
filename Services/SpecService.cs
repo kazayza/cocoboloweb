@@ -61,13 +61,13 @@ public class SpecService : ISpecService
                 if (!string.IsNullOrWhiteSpace(reset.ExecutionUsername))
                     await _notify.AddAsync("إعادة مراجعة طلب فرع داخلي", message,
                         reset.ExecutionUsername, actor,
-                        $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                        $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
                 await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", message,
                     SystemRoles.FactoryManager, actor,
-                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                    $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
                 await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", message,
                     SystemRoles.ProductionManager, actor,
-                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                    $"sales/invoices/{reset.TransactionId}/job-order", "Transactions", reset.TransactionId);
             }
         }
         catch { /* حفظ المواصفات نفسه تم؛ إعادة الجولة لا تلغيه */ }

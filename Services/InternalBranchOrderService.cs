@@ -296,7 +296,7 @@ VALUES (@tx, @status, @by, GETDATE(), @days, @due, @kind, @branch, @phase, 1)",
             var preBranch = await ResolveBranchIdAsync(db, invoice);
             if (preBranch is > 0 && preBranch == await FactoryBranchIdAsync(db))
                 return (true, "");
-            return (false, "لا يمكن الاستلام بعد. افتح «طلبات الفروع من المصنع» لبدء دورة التصنيع لهذه الفاتورة أولًا.");
+            return (false, "لا يمكن الاستلام بعد. افتح أمر تشغيل هذه الفاتورة من «أوامر التشغيل» بالبحث بكلمة «المصنع» لبدء دورة التصنيع أولًا.");
         }
 
         var row = await ReadOrderRowAsync(db, invoice.TransactionId);
@@ -304,7 +304,7 @@ VALUES (@tx, @status, @by, GETDATE(), @days, @due, @kind, @branch, @phase, 1)",
         if (row != null && row.BranchId == await FactoryBranchIdAsync(db))
             return (true, "");
         if (row == null)
-            return (false, "لا يمكن الاستلام بعد. افتح «طلبات الفروع من المصنع» لبدء دورة التصنيع لهذه الفاتورة أولًا.");
+            return (false, "لا يمكن الاستلام بعد. افتح أمر تشغيل هذه الفاتورة من «أوامر التشغيل» بالبحث بكلمة «المصنع» لبدء دورة التصنيع أولًا.");
         if (row.Status == StatusCancelled)
             return (false, "أمر التنفيذ الداخلي لهذه الفاتورة ملغي، فلا استلام لها.");
         if (row.Status != StatusApproved)
@@ -1925,7 +1925,7 @@ VALUES (@id, @round, @kind, @body, @by)",
         try
         {
             await _notify.NotifyRoleAsync(title, message, role, Username,
-                $"factory/internal-orders/{transactionId}", "Transactions", transactionId);
+                $"sales/invoices/{transactionId}/job-order", "Transactions", transactionId);
         }
         catch { /* الإجراء محفوظ حتى لو فشل الإشعار */ }
     }
@@ -1935,7 +1935,7 @@ VALUES (@id, @round, @kind, @body, @by)",
         try
         {
             await _notify.AddAsync(title, message, username, Username,
-                $"factory/internal-orders/{transactionId}", "Transactions", transactionId);
+                $"sales/invoices/{transactionId}/job-order", "Transactions", transactionId);
         }
         catch { /* الإجراء محفوظ حتى لو فشل الإشعار */ }
     }

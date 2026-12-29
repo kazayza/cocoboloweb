@@ -16,6 +16,8 @@
 @inject IJSRuntime JS
 @inject ISnackbar Snackbar
 @inject JobOrderEngineerService Engineers
+@inject InternalBranchOrderService Internal
+@inject IInvoiceService InvoiceService
 
 <PageTitle>أمر تشغيل الفاتورة</PageTitle>
 
@@ -51,11 +53,14 @@ else
                                OnClick="GoBackToJobOrders">
                         رجوع لأوامر التشغيل
                     </MudButton>
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary"
-                               StartIcon="@Icons.Material.Filled.Print"
-                               OnClick="OpenPrintPageAsync">
-                        طباعة أمر التشغيل
-                    </MudButton>
+                    @if (!_isInternal)
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.Print"
+                                   OnClick="OpenPrintPageAsync">
+                            طباعة أمر التشغيل
+                        </MudButton>
+                    }
                 </div>
             </div>
         </div>
@@ -77,12 +82,201 @@ else
 
         <MudPaper Class="ijo-summary-box" Elevation="0">
             <div class="ijo-summary-grid">
-                <div class="ijo-summary-item"><span>العميل</span><strong>@_invoice.PartyName</strong></div>
+                <div class="ijo-summary-item"><span>@(_isInternal ? "المصنع — الفرع الطالب" : "العميل")</span><strong>@(_isInternal && _internalView != null ? $"المصنع — فرع {_internalView.BranchName}" : _invoice.PartyName)</strong></div>
                 <div class="ijo-summary-item"><span>التاريخ</span><strong>@_invoice.TransactionDate.ToString("yyyy/MM/dd")</strong></div>
                 <div class="ijo-summary-item"><span>الموظف</span><strong>@(_invoice.EmpName ?? "-")</strong></div>
                 <div class="ijo-summary-item"><span>تاريخ التنفيذ المتوقع</span><strong>@(_displayDueDate?.ToString("yyyy/MM/dd") ?? "-")</strong></div>
             </div>
         </MudPaper>
+
+
+        @if (_isInternal && _internalView is { Found: true })
+        {
+            <MudPaper Class="ijo-summary-box" Elevation="0">
+                <div class="ijo-title-row">
+                    <h2>طلب الفرع من المصنع — دورة التصنيع</h2>
+                    <span class="ijo-chip @(_internalView.Received ? "ok" : "")">@_internalView.StateText</span>
+                </div>
+                <div class="ijo-summary-grid">
+                    <div class="ijo-summary-item"><span>فاتورة الشراء</span><strong>@_internalView.InvoiceNumber</strong></div>
+                    <div class="ijo-summary-item"><span>أمر التنفيذ الداخلي</span><strong>@_internalView.OrderNumber</strong></div>
+                    <div class="ijo-summary-item"><span>الفرع الطالب</span><strong>@_internalView.BranchName</strong></div>
+                    <div class="ijo-summary-item"><span>مخزن الاستلام</span><strong>@_internalView.WarehouseName</strong></div>
+                    <div class="ijo-summary-item"><span>موعد التسليم</span><strong>@(_internalView.DueDate?.ToString("yyyy/MM/dd") ?? "يُحدد عند اعتماد الفرع")</strong></div>
+                    @if (_internalView.GrandTotal.HasValue)
+                    {
+                        <div class="ijo-summary-item"><span>إجمالي فاتورة الشراء</span><strong>@_internalView.GrandTotal.Value.ToString("N2") ج</strong></div>
+                    }
+                    <div class="ijo-summary-item"><span>مهندس التصميم</span><strong>@(_internalView.DesignName ?? "غير مسند")</strong></div>
+                    <div class="ijo-summary-item"><span>مهندس التنفيذ</span><strong>@(_internalView.ExecutionName ?? "غير مسند")</strong></div>
+                    <div class="ijo-summary-item"><span>خطة الإنتاج</span><strong>@_internalView.PlanText</strong></div>
+                    @if (_internalView.BranchApprovedAt.HasValue)
+                    {
+                        <div class="ijo-summary-item"><span>اعتماد الفرع</span><strong>@_internalView.BranchApprovedBy — @_internalView.BranchApprovedAt.Value.ToString("yyyy/MM/dd")</strong></div>
+                    }
+                </div>
+                <ol class="ijo-steps">
+                    <li class="@InternalStepClass(1)">مراجعة مهندس التنفيذ</li>
+                    <li class="@InternalStepClass(2)">مدير المصنع ومدير الإنتاج</li>
+                    <li class="@InternalStepClass(3)">اعتماد الفرع الطالب</li>
+                    <li class="@InternalStepClass(4)">خطة الإنتاج والمراحل</li>
+                    <li class="@InternalStepClass(5)">الاستلام في مخزن الفرع</li>
+                </ol>
+                @if (_internalView.OrderId == null && !_internalView.Received)
+                {
+                    <div class="ijo-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_internalSaving"
+                                   StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="StartInternalCycle">بدء دورة التصنيع</MudButton>
+                    </div>
+                }
+                else if (_internalView.Status == InternalBranchOrderService.StatusApproved && _internalView.OrderId is > 0)
+                {
+                    <div class="ijo-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.AccountTree" OnClick="OpenInternalPlan">خطة الإنتاج والمراحل</MudButton>
+                        @if (_internalView.CanReceive)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" Disabled="@_internalSaving"
+                                       StartIcon="@Icons.Material.Filled.Inventory2" OnClick="ReceiveInternal">تأكيد الاستلام في مخزن الفرع</MudButton>
+                        }
+                        else if (!_internalView.Received)
+                        {
+                            <span class="ijo-quiet">الاستلام يُفتح بعد حفظ الخطة واكتمال كل المراحل واعتمادها.</span>
+                        }
+                    </div>
+                }
+            </MudPaper>
+
+            @if (_internalView.Lines.Any(l => l.Components.Count > 0 || !string.IsNullOrWhiteSpace(l.ComponentText) || !string.IsNullOrWhiteSpace(l.SpecText)))
+            {
+                <MudPaper Class="ijo-summary-box" Elevation="0">
+                    <h2 class="ijo-panel-title">المكونات ومواصفاتها وصورها</h2>
+                    @foreach (var line in _internalView.Lines)
+                    {
+                        <div class="ijo-line">
+                            <strong>@line.ProductName@(string.IsNullOrWhiteSpace(line.AlternativeName) ? "" : $" — {line.AlternativeName}")</strong>
+                            @if (!string.IsNullOrWhiteSpace(line.SpecText))
+                            {
+                                <span>@line.SpecText</span>
+                            }
+                            @foreach (var component in line.Components)
+                            {
+                                <div class="ijo-component">
+                                    <span><strong>@component.Name</strong> × @component.Quantity.ToString("0.##")</span>
+                                    @if (!string.IsNullOrWhiteSpace(component.SpecText))
+                                    {
+                                        <span>@component.SpecText</span>
+                                    }
+                                    @if (component.Images.Count > 0)
+                                    {
+                                        <div class="ijo-thumbs">
+                                            @foreach (var image in component.Images)
+                                            {
+                                                <figure>
+                                                    <img src="@image.Url" alt="@component.Name — @image.KindText" />
+                                                    <figcaption>@image.KindText</figcaption>
+                                                </figure>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+                            @if (line.Components.Count == 0 && !string.IsNullOrWhiteSpace(line.ComponentText))
+                            {
+                                <span><b>المكونات:</b> @line.ComponentText</span>
+                            }
+                        </div>
+                    }
+                </MudPaper>
+            }
+
+            @if (_internalView.CanAssign)
+            {
+                <MudPaper Class="ijo-summary-box" Elevation="0">
+                    <h2 class="ijo-panel-title">إسناد المهندسين</h2>
+                    <div class="ijo-form-grid">
+                        <MudSelect T="int?" @bind-Value="_internalDesignId" Label="مهندس التصميم" Variant="Variant.Outlined" Clearable="true">
+                            @foreach (var option in _internalDesignOptions)
+                            {
+                                <MudSelectItem T="int?" Value="@option.EmployeeId">@option.FullName</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudSelect T="int?" @bind-Value="_internalExecutionId" Label="مهندس التنفيذ" Variant="Variant.Outlined" Clearable="true">
+                            @foreach (var option in _internalExecutionOptions)
+                            {
+                                <MudSelectItem T="int?" Value="@option.EmployeeId">@option.FullName</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </div>
+                    <div class="ijo-actions">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_internalSaving" OnClick="AssignInternal">حفظ الإسناد</MudButton>
+                    </div>
+                </MudPaper>
+            }
+
+            @if (_internalView.OrderId != null && _internalView.Status == InternalBranchOrderService.StatusPending)
+            {
+                <MudPaper Class="ijo-summary-box" Elevation="0">
+                    <h2 class="ijo-panel-title">المراجعة والاعتماد</h2>
+                    @if (_internalView.CanNote || _internalView.CanFinish || _internalView.CanCloseFactory || _internalView.CanCloseProduction || _internalView.CanBranchApprove)
+                    {
+                        <MudTextField T="string" @bind-Value="_internalNote" Label="النص" Variant="Variant.Outlined"
+                                      Placeholder="اكتب ملاحظة أو طلب تعديل عند الحاجة" Lines="2" />
+                    }
+                    <div class="ijo-actions">
+                        @if (_internalView.CanFinish)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewFinish)">إنهاء مراجعة مهندس التنفيذ</MudButton>
+                        }
+                        @if (_internalView.CanCloseFactory)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewFactoryClose)">اعتماد مدير المصنع</MudButton>
+                            <MudButton Variant="Variant.Outlined" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewFactoryChange)">طلب تعديل — مدير المصنع</MudButton>
+                        }
+                        @if (_internalView.CanCloseProduction)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewProductionClose)">اعتماد مدير الإنتاج</MudButton>
+                            <MudButton Variant="Variant.Outlined" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewProductionChange)">طلب تعديل — مدير الإنتاج</MudButton>
+                        }
+                        @if (_internalView.CanBranchApprove)
+                        {
+                            <MudButton Variant="Variant.Filled" Color="Color.Success" Disabled="@_internalSaving"
+                                       StartIcon="@Icons.Material.Filled.Verified" OnClick="BranchApproveInternal">اعتماد الفرع الطالب</MudButton>
+                            <MudButton Variant="Variant.Outlined" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewBranchChange)">طلب تعديل من الفرع</MudButton>
+                        }
+                        @if (_internalView.CanNote)
+                        {
+                            <MudButton Variant="Variant.Outlined" Disabled="@_internalSaving"
+                                       OnClick="() => ReviewInternal(InternalBranchOrderService.ReviewNote)">إضافة ملاحظة</MudButton>
+                        }
+                    </div>
+                    @if (!_internalView.CanFinish && !_internalView.CanCloseFactory && !_internalView.CanCloseProduction && !_internalView.CanBranchApprove)
+                    {
+                        <p class="ijo-quiet">الحالة الآن: @_internalView.StateText. الإجراء التالي لصاحبه في الخطوة الظاهرة أعلاه.</p>
+                    }
+                </MudPaper>
+            }
+
+            @if (_internalView.Reviews.Count > 0)
+            {
+                <MudPaper Class="ijo-summary-box" Elevation="0">
+                    <h2 class="ijo-panel-title">سجل المراجعة</h2>
+                    @foreach (var entry in _internalView.Reviews)
+                    {
+                        <article class="ijo-review">
+                            <div><strong>@entry.KindText</strong><span>جولة @entry.RoundNo · @entry.CreatedBy · @entry.CreatedAt.ToString("yyyy/MM/dd HH:mm")</span></div>
+                            <p>@entry.Body</p>
+                        </article>
+                    }
+                </MudPaper>
+            }
+        }
 
         <div class="ijo-items-list">
             @foreach (var item in _items)
@@ -201,6 +395,31 @@ else
     .ijo-summary-item span { color:#64748b; font-size:.75rem; }
     .ijo-summary-item strong { color:#0f172a; font-size:.9rem; }
 
+    .ijo-title-row { display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap; margin-bottom:.8rem; }
+    .ijo-title-row h2, .ijo-panel-title { margin:0 0 .8rem; font-size:1.05rem; font-weight:800; color:var(--mud-palette-text-primary); }
+    .ijo-title-row h2 { margin:0; }
+    .ijo-chip { background:var(--gold-subtle); color:var(--mud-palette-text-primary); border-radius:999px; padding:.25rem .8rem; font-size:.8rem; font-weight:800; white-space:nowrap; }
+    .ijo-chip.ok { background:var(--mud-palette-success); color:var(--mud-palette-success-text, #fff); }
+    .ijo-steps { display:flex; flex-wrap:wrap; gap:.4rem; list-style:none; padding:0; margin:1rem 0 0; }
+    .ijo-steps li { border:1px solid var(--mud-palette-divider); border-radius:999px; padding:.35rem .9rem; font-size:.82rem; font-weight:700; color:var(--mud-palette-text-secondary); }
+    .ijo-steps li.on { border-color:var(--gold); color:var(--mud-palette-text-primary); background:var(--gold-subtle); }
+    .ijo-steps li.done { border-color:var(--mud-palette-success); color:var(--mud-palette-success); }
+    .ijo-actions { display:flex; align-items:center; gap:.6rem; flex-wrap:wrap; margin-top:1rem; }
+    .ijo-quiet { color:var(--mud-palette-text-secondary); font-size:.88rem; }
+    .ijo-form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
+    .ijo-line { display:flex; flex-direction:column; gap:.35rem; padding:.7rem 0; border-bottom:1px solid var(--mud-palette-divider); color:var(--mud-palette-text-primary); }
+    .ijo-line:last-child { border-bottom:0; }
+    .ijo-line > span { color:var(--mud-palette-text-secondary); font-size:.9rem; }
+    .ijo-component { display:flex; flex-direction:column; gap:.25rem; padding:.55rem .7rem; border:1px solid var(--mud-palette-divider); border-radius:12px; background:var(--mud-palette-background); }
+    .ijo-component span { color:var(--mud-palette-text-secondary); font-size:.88rem; }
+    .ijo-thumbs { display:flex; flex-wrap:wrap; gap:.5rem; }
+    .ijo-thumbs figure { margin:0; width:96px; }
+    .ijo-thumbs img { width:96px; height:72px; object-fit:cover; border-radius:10px; border:1px solid var(--mud-palette-divider); }
+    .ijo-thumbs figcaption { font-size:.72rem; text-align:center; color:var(--mud-palette-text-secondary); }
+    .ijo-review { padding:.7rem 0; border-bottom:1px solid var(--mud-palette-divider); }
+    .ijo-review div { display:flex; justify-content:space-between; gap:1rem; flex-wrap:wrap; }
+    .ijo-review span { color:var(--mud-palette-text-secondary); font-size:.8rem; }
+    .ijo-review p { margin:.3rem 0 0; color:var(--mud-palette-text-primary); }
     .ijo-items-list { display:flex; flex-direction:column; gap:1rem; }
     .ijo-item-card { background:#fff; border:1px solid #e2e8f0; border-radius:22px; padding:1rem; box-shadow:0 8px 20px rgba(15,23,42,.05); }
     .ijo-item-top { display:grid; grid-template-columns:180px 1fr; gap:1rem; align-items:start; }
@@ -251,6 +470,15 @@ else
     private bool _showImagePreview;
     private string? _previewImageUrl;
     private string _previewImageTitle = "";
+    private bool _isInternal;
+    private bool _internalSaving;
+    private string _userName = "System";
+    private InternalBranchOrderService.OrderView? _internalView;
+    private List<InternalBranchOrderService.EngineerOption> _internalDesignOptions = new();
+    private List<InternalBranchOrderService.EngineerOption> _internalExecutionOptions = new();
+    private int? _internalDesignId;
+    private int? _internalExecutionId;
+    private string _internalNote = "";
 
     protected override async Task OnInitializedAsync()
     {
@@ -265,6 +493,7 @@ else
                    || user.IsInRole(SystemRoles.FactoryManager)
                    || user.IsInRole("factory")
                    || user.HasClaim("Permission", "frm_JobOrders:View");
+        _userName = user.Identity?.Name ?? "System";
         if (!_canView)
         {
             await using var gateDb = await DbFactory.CreateDbContextAsync();
@@ -274,6 +503,16 @@ else
             if (partyId is int pid)
                 _canView = await Engineers.IsAssignedToSeatAsync(pid, user.Identity?.Name, JobOrderEngineerService.DesignSeat)
                     || await Engineers.IsAssignedToSeatAsync(pid, user.Identity?.Name, JobOrderEngineerService.ExecutionSeat);
+            if (!_canView)
+            {
+                // طلب فرع من المصنع: صاحب الفرع الطالب أو المهندس المسند يفتحه من نفس الشاشة.
+                var probe = await Internal.GetAsync(InvoiceId);
+                if (probe.Found)
+                {
+                    _internalView = probe;
+                    _canView = true;
+                }
+            }
         }
 
         // ⭐ إخفاء تاريخ الاستحقاق لغير المستثنين — نفس قاعدة شاشات التسليمات وأوامر التشغيل (عرض فقط)
@@ -287,6 +526,9 @@ else
         }
 
         await LoadAsync();
+        // فاتورة المصنع الداخلية لا تُعرض إلا ضمن نطاق الفرع/الإسناد الذي تحدده الخدمة.
+        if (_isInternal && _internalView is not { Found: true })
+            _canView = false;
         _isLoading = false;
     }
 
@@ -319,6 +561,7 @@ else
                                  DueDate = t.DueDate,
                                  Notes = t.Notes,
                                  InvoiceStatus = t.InvoiceStatus,
+                                 ReferenceType = t.ReferenceType,
                                  TransactionType = t.TransactionType
                              }).FirstOrDefaultAsync();
 
@@ -391,7 +634,88 @@ else
         }).ToList();
 
         _maxPeriodDays = _items.Where(x => x.Period.HasValue).Select(x => x.Period!.Value).DefaultIfEmpty(0).Max();
+
+        _isInternal = string.Equals(_invoice.TransactionType, TransactionTypes.Purchase, StringComparison.OrdinalIgnoreCase)
+            && _invoice.PartyId == SystemConstants.DefaultSupplierId
+            && string.Equals(_invoice.ReferenceType, "PurchaseInvoice", StringComparison.OrdinalIgnoreCase);
+        if (_isInternal)
+            await LoadInternalAsync();
     }
+
+    private async Task LoadInternalAsync()
+    {
+        _internalView = await Internal.GetAsync(InvoiceId);
+        _internalDesignId = _internalView.DesignEmployeeId;
+        _internalExecutionId = _internalView.ExecutionEmployeeId;
+        if (_internalView.CanAssign)
+        {
+            _internalDesignOptions = await Internal.EngineerOptionsAsync(SystemRoles.DesignEngineer);
+            _internalExecutionOptions = await Internal.EngineerOptionsAsync(SystemRoles.ExecutionEngineer);
+        }
+    }
+
+    private int InternalCurrentStep()
+    {
+        if (_internalView == null) return 1;
+        if (_internalView.Received) return 6;
+        if (_internalView.Status == InternalBranchOrderService.StatusApproved) return 4;
+        return _internalView.Phase switch
+        {
+            InternalBranchOrderService.PhaseWaiting => 2,
+            InternalBranchOrderService.PhaseFollowUp => 3,
+            _ => 1
+        };
+    }
+
+    private string InternalStepClass(int step)
+    {
+        var current = InternalCurrentStep();
+        if (_internalView?.Status == InternalBranchOrderService.StatusApproved
+            && _internalView.StagesTotal > 0 && _internalView.StagesDone == _internalView.StagesTotal && step == 4)
+            return "done";
+        return step < current ? "done" : step == current ? "on" : "";
+    }
+
+    private void OpenInternalPlan()
+    {
+        if (_internalView?.OrderId is > 0)
+            Navigation.NavigateTo($"/factory/production-plans/{_internalView.OrderId}");
+    }
+
+    private async Task RunInternal(Func<Task<(bool Ok, string Message)>> action)
+    {
+        if (_internalSaving) return;
+        _internalSaving = true;
+        try
+        {
+            var result = await action();
+            Snackbar.Add(result.Message, result.Ok ? Severity.Success : Severity.Warning);
+            if (result.Ok)
+            {
+                _internalNote = "";
+                await LoadAsync();
+            }
+        }
+        finally { _internalSaving = false; }
+    }
+
+    private Task StartInternalCycle() => RunInternal(async () =>
+    {
+        var result = await Internal.EnsureOrderAsync(InvoiceId, _userName);
+        return (result.Ok, result.Message);
+    });
+
+    private Task AssignInternal() => RunInternal(() => Internal.AssignEngineersAsync(InvoiceId, _internalDesignId, _internalExecutionId));
+
+    private Task ReviewInternal(string kind) => RunInternal(() => Internal.AddReviewAsync(InvoiceId, kind, _internalNote));
+
+    private Task BranchApproveInternal() => RunInternal(() => Internal.BranchApproveAsync(InvoiceId));
+
+    private Task ReceiveInternal() => RunInternal(async () =>
+    {
+        var result = await InvoiceService.ReceivePurchaseInvoiceAsync(InvoiceId, _userName);
+        return (result.Success, result.Message);
+    });
 
     private async Task OpenPdfAsync(InvoiceJobOrderItemVm item)
     {

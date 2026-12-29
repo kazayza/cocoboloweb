@@ -103,7 +103,7 @@ else
             <div class="jo-filter-grid single-row">
                 <MudTextField T="string"
                               @bind-Value="_searchText"
-                              Label="بحث باسم العميل / رقم الفاتورة / التليفون"
+                              Label="بحث باسم العميل / المصنع / رقم الفاتورة / التليفون"
                               Variant="Variant.Outlined"
                               Adornment="Adornment.Start"
                               AdornmentIcon="@Icons.Material.Filled.Search"
@@ -314,7 +314,7 @@ else
                                     </MudTooltip>
                                 }
                             }
-                            @if (context.IsPurchase && _canOpenPurchaseJobOrder)
+                            @if (context.IsPurchase && (_canOpenPurchaseJobOrder || context.PartyId == SystemConstants.DefaultSupplierId))
                             {
                                 <MudTooltip Text="فتح أمر التشغيل">
                                     <MudIconButton Icon="@Icons.Material.Filled.Factory"
@@ -789,19 +789,19 @@ else
                 AlternativeItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
             });
 
-            var rows = await projected
+            // البحث قبل حد العرض: بحث «المصنع» يجب أن يجد فواتيره ولو كانت أقدم من أحدث 400 أمر.
+            var ordered = projected
                 .OrderByDescending(x => x.TransactionDate)
-                .ThenByDescending(x => x.TransactionId)
-                .Take(400)
-                .ToListAsync();
+                .ThenByDescending(x => x.TransactionId);
+            var rows = string.IsNullOrWhiteSpace(_searchText)
+                ? await ordered.Take(400).ToListAsync()
+                : await ordered.ToListAsync();
 
             if (!string.IsNullOrWhiteSpace(_searchText))
             {
                 var term = _searchText.Trim();
-                rows = rows.Where(x =>
-                        (x.ReferenceNumber ?? string.Empty).ContainsArabic(term)
-                        || (x.PartyName ?? string.Empty).ContainsArabic(term)
-                        || (x.Phone ?? string.Empty).ContainsArabic(term))
+                rows = rows.Where(x => MatchesSearch(term, x.ReferenceNumber ?? string.Empty, x.PartyName ?? string.Empty, x.Phone, x.PartyId, x.IsPurchase))
+                    .Take(400)
                     .ToList();
             }
 
@@ -837,6 +837,8 @@ else
                 .Select(t => new JobOrderCountVm
                 {
                     ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
+                    PartyId = t.PartyId,
+                    TransactionType = t.TransactionType,
                     PartyName = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.PartyName).FirstOrDefault() ?? "",
                     Phone = db.Parties.Where(p => p.PartyId == t.PartyId).Select(p => p.Phone).FirstOrDefault(),
                     IsDelivered = t.IsDelivered == true,
@@ -846,10 +848,7 @@ else
                 })
                 .ToListAsync();
 
-            countRows = countRows.Where(x =>
-                    x.ReferenceNumber.ContainsArabic(term)
-                    || x.PartyName.ContainsArabic(term)
-                    || (x.Phone ?? string.Empty).ContainsArabic(term))
+            countRows = countRows.Where(x => MatchesSearch(term, x.ReferenceNumber, x.PartyName, x.Phone, x.PartyId, x.IsPurchase))
                 .ToList();
 
             _countAll = countRows.Count;
@@ -969,6 +968,15 @@ else
         {
         }
     }
+
+    // البحث بكلمة «المصنع» مكان العميل: فواتير شراء المصنع (كوده 11) تظهر في نفس القائمة.
+    private static bool IsFactorySearch(string term) => "المصنع".ContainsArabic(term);
+
+    private static bool MatchesSearch(string term, string reference, string partyName, string? phone, int partyId, bool isPurchase) =>
+        reference.ContainsArabic(term)
+        || partyName.ContainsArabic(term)
+        || (phone ?? string.Empty).ContainsArabic(term)
+        || (IsFactorySearch(term) && isPurchase && partyId == SystemConstants.DefaultSupplierId);
 
     private async Task OnSearchDebouncedAsync() => await LoadAsync();
 
@@ -1104,6 +1112,7 @@ else
             var projected = query.Select(t => new JobOrderRowVm
             {
                 TransactionId = t.TransactionId,
+                PartyId = t.PartyId,
                 ReferenceNumber = t.ReferenceNumber ?? $"#{t.TransactionId}",
                 TransactionType = t.TransactionType,
                 TransactionDate = t.TransactionDate,
@@ -1117,19 +1126,18 @@ else
                 AlternativeItemsCount = db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId && d.SelectedAlternativeId != null)
             });
 
-            var rows = await projected
+            var ordered = projected
                 .OrderByDescending(x => x.TransactionDate)
-                .ThenByDescending(x => x.TransactionId)
-                .Take(400)
-                .ToListAsync();
+                .ThenByDescending(x => x.TransactionId);
+            var rows = string.IsNullOrWhiteSpace(_searchText)
+                ? await ordered.Take(400).ToListAsync()
+                : await ordered.ToListAsync();
 
             if (!string.IsNullOrWhiteSpace(_searchText))
             {
                 var term = _searchText.Trim();
-                rows = rows.Where(x =>
-                        (x.ReferenceNumber ?? string.Empty).ContainsArabic(term)
-                        || (x.PartyName ?? string.Empty).ContainsArabic(term)
-                        || (x.Phone ?? string.Empty).ContainsArabic(term))
+                rows = rows.Where(x => MatchesSearch(term, x.ReferenceNumber ?? string.Empty, x.PartyName ?? string.Empty, x.Phone, x.PartyId, x.IsPurchase))
+                    .Take(400)
                     .ToList();
             }
 
@@ -1589,6 +1597,9 @@ else
 
     private sealed class JobOrderCountVm
     {
+        public int PartyId { get; set; }
+        public string TransactionType { get; set; } = TransactionTypes.Sale;
+        public bool IsPurchase => string.Equals(TransactionType, TransactionTypes.Purchase, StringComparison.OrdinalIgnoreCase);
         public string ReferenceNumber { get; set; } = "";
         public string PartyName { get; set; } = "";
         public string? Phone { get; set; }
