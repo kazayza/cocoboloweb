@@ -164,12 +164,25 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         return (from?.AddDays(b), to?.AddDays(b));
     }
 
+
+    /// <summary>
+    /// الفاتورة الملغية لا تظهر في التسليمات أصلًا — لا في القائمة ولا
+    /// العدّادات ولا الإجماليات ولا البحث ولا الطباعة/التصدير (كلها من
+    /// هذه الصفوف). الـView لا يحمل InvoiceStatus، فالاستبعاد بفحص
+    /// المعاملة نفسها. كانت الملغية تظهر «متأخرة» ولا يُكشف إلغاؤها
+    /// إلا عند محاولة الحفظ.
+    /// </summary>
+    private static IQueryable<VwSalesDeliveryStatus> ExcludeCancelled(
+        db24804Context db, IQueryable<VwSalesDeliveryStatus> query) =>
+        query.Where(x => !db.Transactions.Any(t =>
+            t.TransactionId == x.TransactionId
+            && t.InvoiceStatus == InvoiceStatuses.Cancelled));
+
     public async Task<List<VwSalesDeliveryStatus>> GetAllAsync()
     {
         if (CurrentUserBlockedFromView) return new List<VwSalesDeliveryStatus>();
         using var db = await _factory.CreateDbContextAsync();
-        var rows = await db.VwSalesDeliveryStatuses
-            .AsNoTracking()
+        var rows = await ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking())
             .OrderByDescending(x => x.TransactionDate)
             .ToListAsync();
 
@@ -198,7 +211,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         if (!seeReal)
             (dateFrom, dateTo) = ShiftDueDateRange(dateFrom, dateTo, dateFilterType);
 
-        var query = db.VwSalesDeliveryStatuses.AsNoTracking().AsQueryable();
+        var query = ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking());
 
         if (!string.IsNullOrWhiteSpace(partyName))
         {
@@ -442,8 +455,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
     {
         if (CurrentUserBlockedFromView) return null;
         using var db = await _factory.CreateDbContextAsync();
-        var row = await db.VwSalesDeliveryStatuses
-            .AsNoTracking()
+        var row = await ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking())
             .FirstOrDefaultAsync(x => x.TransactionId == transactionId);
 
         if (row != null && !CurrentUserSeesRealDate)
@@ -479,8 +491,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         if (CurrentUserBlockedFromDetails) return null;
         using var db = await _factory.CreateDbContextAsync();
 
-        var transaction = await db.VwSalesDeliveryStatuses
-            .AsNoTracking()
+        var transaction = await ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking())
             .FirstOrDefaultAsync(x => x.TransactionId == transactionId);
 
         if (transaction == null) return null;
@@ -2486,6 +2497,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         var t = await db.Transactions.AsNoTracking()
             .FirstOrDefaultAsync(x => x.TransactionId == transactionId);
         if (t == null) return (false, "الفاتورة غير موجودة.");
+        if (t.InvoiceStatus == InvoiceStatuses.Cancelled)
+            return (false, "لا يمكن منح إذن تسليم لفاتورة ملغية.");
         if (t.IsDelivered == true) return (false, "الفاتورة مسلَّمة بالفعل.");
         if (t.GrandTotal - t.PaidAmount <= 0)
             return (false, "لا توجد مبالغ متبقية — يمكن التسليم مباشرة بدون إذن.");
@@ -2593,7 +2606,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         var toExcl = realTo?.Date.AddDays(1);
 
         // مرشحون: كل غير المسلَّمة في الـView (نفس قاعدة الكشف القديم)
-        var candidates = await db.VwSalesDeliveryStatuses.AsNoTracking()
+        var candidates = await ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking())
             .Where(x => x.DeliveryStatus != "تم التسليم")
             .OrderBy(x => x.TransactionId)
             .Take(500)
@@ -2693,7 +2706,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
             to = to?.AddDays(b);
         }
 
-        var q = db.VwSalesDeliveryStatuses.AsNoTracking()
+        var q = ExcludeCancelled(db, db.VwSalesDeliveryStatuses.AsNoTracking())
             .Where(x => x.DeliveryStatus != "تم التسليم");
 
         if (from.HasValue) q = q.Where(x => x.DueDate >= from.Value);

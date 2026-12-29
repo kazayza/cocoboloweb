@@ -136,7 +136,7 @@ public class PurchaseReceiptStatusService : IPurchaseReceiptStatusService
         return db.Transactions.AsNoTracking()
             .Where(t => t.TransactionType == TransactionTypes.Purchase)
             .Where(t => t.ReferenceType == "PurchaseInvoice")
-            .Where(t => t.InvoiceStatus != InvoiceStatuses.Cancelled);
+            .Where(t => t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled); // الملغية لا تظهر في الاستلامات أصلًا
     }
 
     private static IQueryable<Transaction> ApplyDateFilter(
