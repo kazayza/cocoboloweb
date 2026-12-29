@@ -1674,17 +1674,29 @@ public class AttendanceService : IAttendanceService
         try
         {
             await EnsureBiometricLogSchemaAsync();
+            if (IsInvalidDateRange(options))
+            {
+                preview.Warnings.Add("تاريخ البداية بعد تاريخ النهاية؛ صحّح الفترة أولًا.");
+                return preview;
+            }
             var parsed = await ParseBiometricImportRowsAsync(fileStream, fileName, options);
-            preview.TotalRows = parsed.Rows.Count + parsed.Errors.Count;
+            preview.TotalRows = parsed.Rows.Count + parsed.ExcludedByDateRows + parsed.Errors.Count;
             preview.ValidRows = parsed.Rows.Count;
+            preview.ExcludedByDateRows = parsed.ExcludedByDateRows;
+            preview.FileFromDate = parsed.FileFromDate;
+            preview.FileToDate = parsed.FileToDate;
             preview.ParseErrorCount = parsed.Errors.Count;
             preview.Errors = parsed.Errors.Take(20).ToList();
+            if (parsed.ExcludedByDateRows > 0)
+                preview.Warnings.Add($"استُبعدت {parsed.ExcludedByDateRows} بصمة خارج الفترة المختارة؛ لن تُستورد ولن تُعالج.");
 
             var unique = parsed.Rows.GroupBy(PunchKey).Select(g => g.First()).ToList();
             preview.DuplicateInFile = parsed.Rows.Count - unique.Count;
             if (!unique.Any())
             {
-                preview.Warnings.Add("لا توجد بصمات صالحة في الملف.");
+                preview.Warnings.Add(parsed.ExcludedByDateRows > 0
+                    ? "لا توجد بصمات داخل الفترة المختارة."
+                    : "لا توجد بصمات صالحة في الملف.");
                 return preview;
             }
             preview.FromDate = unique.Min(r => r.LogDate.Date);
@@ -1783,14 +1795,26 @@ public class AttendanceService : IAttendanceService
                 result.ErrorCount++;
                 return result;
             }
+            if (IsInvalidDateRange(options))
+            {
+                result.Errors.Add("تاريخ البداية بعد تاريخ النهاية؛ صحّح الفترة أولًا.");
+                result.ErrorCount++;
+                return result;
+            }
 
             var parsed = await ParseBiometricImportRowsAsync(fileStream, fileName, options);
-            result.TotalRows = parsed.Rows.Count + parsed.Errors.Count;
+            result.TotalRows = parsed.Rows.Count + parsed.ExcludedByDateRows + parsed.Errors.Count;
+            result.ExcludedByDateRows = parsed.ExcludedByDateRows;
+            result.SkippedCount += parsed.ExcludedByDateRows;
+            if (parsed.ExcludedByDateRows > 0)
+                result.Warnings.Add($"استُبعدت {parsed.ExcludedByDateRows} بصمة خارج الفترة المختارة؛ لم تُستورد ولم تُعالج.");
             result.Errors.AddRange(parsed.Errors.Take(20));
             result.ErrorCount += parsed.Errors.Count;
             if (!parsed.Rows.Any())
             {
-                result.Warnings.Add("لم يتم العثور على أي بصمات صالحة داخل الملف.");
+                result.Warnings.Add(parsed.ExcludedByDateRows > 0
+                    ? "لا توجد بصمات داخل الفترة المختارة."
+                    : "لم يتم العثور على أي بصمات صالحة داخل الملف.");
                 return result;
             }
 
@@ -1920,7 +1944,10 @@ public class AttendanceService : IAttendanceService
                     result.UnlinkedCount,
                     options.ProcessAfterImport,
                     options.GenerateDailyCoverage,
-                    options.SpecificBiometricCode
+                    options.SpecificBiometricCode,
+                    options.DateFrom,
+                    options.DateTo,
+                    result.ExcludedByDateRows
                 },
                 currentUserName);
         }
@@ -2095,18 +2122,44 @@ public class AttendanceService : IAttendanceService
     {
         public List<ImportedBiometricRow> Rows { get; set; } = new();
         public List<string> Errors { get; set; } = new();
+        public int ExcludedByDateRows { get; set; }
+        public DateTime? FileFromDate { get; set; }
+        public DateTime? FileToDate { get; set; }
     }
 
     private async Task<ParsedImport> ParseBiometricImportRowsAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options)
     {
         var extension = Path.GetExtension(fileName)?.ToLowerInvariant();
-        return extension switch
+        var parsed = extension switch
         {
             ".xlsx" or ".xls" => await ParseBiometricRowsFromExcelAsync(fileStream, options),
             ".csv" or ".txt" or ".dat" => await ParseBiometricRowsFromDelimitedAsync(fileStream, options),
             _ => throw new Exception("نوع الملف غير مدعوم. استخدم ملف البصمة dat أو xlsx أو csv أو txt")
         };
+        if (parsed.Rows.Any())
+        {
+            parsed.FileFromDate = parsed.Rows.Min(r => r.LogDate.Date);
+            parsed.FileToDate = parsed.Rows.Max(r => r.LogDate.Date);
+        }
+        // فلتر الفترة داخل الملف: المعاينة والاستيراد يريان الصفوف نفسها،
+        // وما خارج الفترة لا يُحفظ ولا يُعالج.
+        var from = options.DateFrom?.Date;
+        var to = options.DateTo?.Date;
+        if (from.HasValue || to.HasValue)
+        {
+            var kept = parsed.Rows
+                .Where(r => (!from.HasValue || r.LogDate.Date >= from.Value)
+                            && (!to.HasValue || r.LogDate.Date <= to.Value))
+                .ToList();
+            parsed.ExcludedByDateRows = parsed.Rows.Count - kept.Count;
+            parsed.Rows = kept;
+        }
+        return parsed;
     }
+
+    private static bool IsInvalidDateRange(BiometricImportOptionsDto options)
+        => options.DateFrom.HasValue && options.DateTo.HasValue
+           && options.DateFrom.Value.Date > options.DateTo.Value.Date;
 
     private async Task<ParsedImport> ParseBiometricRowsFromDelimitedAsync(Stream fileStream, BiometricImportOptionsDto options)
     {

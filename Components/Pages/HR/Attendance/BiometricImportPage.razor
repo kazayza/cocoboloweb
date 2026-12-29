@@ -84,6 +84,38 @@
                                 </MudAlert>
                             }
 
+                            <MudGrid Spacing="2" Class="mb-1">
+                                <MudItem xs="6">
+                                    <MudDatePicker Label="من تاريخ"
+                                                   Date="_options.DateFrom"
+                                                   DateChanged="OnDateFromChanged"
+                                                   Variant="Variant.Outlined"
+                                                   Margin="Margin.Dense"
+                                                   Editable="true"
+                                                   Clearable="true"
+                                                   DateFormat="yyyy/MM/dd" />
+                                </MudItem>
+                                <MudItem xs="6">
+                                    <MudDatePicker Label="إلى تاريخ"
+                                                   Date="_options.DateTo"
+                                                   DateChanged="OnDateToChanged"
+                                                   Variant="Variant.Outlined"
+                                                   Margin="Margin.Dense"
+                                                   Editable="true"
+                                                   Clearable="true"
+                                                   DateFormat="yyyy/MM/dd" />
+                                </MudItem>
+                            </MudGrid>
+                            <MudText Typo="Typo.caption" Color="Color.Secondary" Class="d-block mb-3">
+                                فترة الاستيراد من داخل الملف. اتركهما فارغين لاستيراد الملف كله؛ ما خارج الفترة لا يُستورد ولا يُعالج.
+                            </MudText>
+                            @if (_options.DateFrom.HasValue && _options.DateTo.HasValue && _options.DateFrom.Value.Date > _options.DateTo.Value.Date)
+                            {
+                                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+                                    تاريخ البداية بعد تاريخ النهاية؛ صحّح الفترة أولًا.
+                                </MudAlert>
+                            }
+
                             <MudAutocomplete T="EmployeeListDto"
                                              Label="موظف محدد (اختياري)"
                                              Variant="Variant.Outlined"
@@ -224,11 +256,21 @@
                                     <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">مكررة بالملف: @_preview.DuplicateInFile</MudChip>
                                     <MudChip T="string" Color="Color.Default" Variant="Variant.Outlined">موجودة قبلًا: @_preview.AlreadyExisting</MudChip>
                                     <MudChip T="string" Color="Color.Error" Variant="Variant.Outlined">أخطاء قراءة: @_preview.ParseErrorCount</MudChip>
+                                    @if (_preview.ExcludedByDateRows > 0)
+                                    {
+                                        <MudChip T="string" Color="Color.Warning" Variant="Variant.Outlined">خارج الفترة: @_preview.ExcludedByDateRows</MudChip>
+                                    }
                                 </div>
+                                @if (_preview.FileFromDate.HasValue)
+                                {
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-1">
+                                        فترة الملف: @_preview.FileFromDate.Value.ToString("yyyy/MM/dd") إلى @_preview.FileToDate?.ToString("yyyy/MM/dd")
+                                    </MudText>
+                                }
                                 @if (_preview.FromDate.HasValue)
                                 {
                                     <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mb-2">
-                                        الفترة: @_preview.FromDate.Value.ToString("yyyy/MM/dd") إلى @_preview.ToDate?.ToString("yyyy/MM/dd")
+                                        سيُستورد من: @_preview.FromDate.Value.ToString("yyyy/MM/dd") إلى @_preview.ToDate?.ToString("yyyy/MM/dd")
                                     </MudText>
                                 }
                                 @foreach (var w in _preview.Warnings)
@@ -267,10 +309,10 @@
                                 <MudButton Variant="Variant.Text" Color="Color.Default" Href="/attendance/logs">العودة للسجلات</MudButton>
                                 @if (_importResult == null && !_isImporting)
                                 {
-                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Preview" Disabled="@(_fileBytes == null || !_options.BranchId.HasValue || _isPreviewing)" OnClick="PreviewAsync">
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Preview" Disabled="@(_fileBytes == null || !_options.BranchId.HasValue || _isPreviewing || HasInvalidDateRange)" OnClick="PreviewAsync">
                                         @(_isPreviewing ? "جاري المعاينة..." : "معاينة")
                                     </MudButton>
-                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudUpload" Disabled="@(_fileBytes == null || !_options.BranchId.HasValue)" OnClick="ExecuteImportAsync">
+                                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.CloudUpload" Disabled="@(_fileBytes == null || !_options.BranchId.HasValue || HasInvalidDateRange)" OnClick="ExecuteImportAsync">
                                         استيراد الآن
                                     </MudButton>
                                 }
@@ -328,6 +370,24 @@
         _preview = null;
         if (_fileBytes != null && branchId.HasValue) await PreviewAsync();
     }
+
+    private async Task OnDateFromChanged(DateTime? date)
+    {
+        _options.DateFrom = date?.Date;
+        _preview = null;
+        if (_fileBytes != null && _options.BranchId.HasValue) await PreviewAsync();
+    }
+
+    private async Task OnDateToChanged(DateTime? date)
+    {
+        _options.DateTo = date?.Date;
+        _preview = null;
+        if (_fileBytes != null && _options.BranchId.HasValue) await PreviewAsync();
+    }
+
+    private bool HasInvalidDateRange =>
+        _options.DateFrom.HasValue && _options.DateTo.HasValue
+        && _options.DateFrom.Value.Date > _options.DateTo.Value.Date;
 
     private async Task<IEnumerable<EmployeeListDto>> SearchAllEmployees(string value, CancellationToken ct)
     {
@@ -440,8 +500,10 @@
     private void ImportAnother()
     {
         var branchId = _options.BranchId;
+        var dateFrom = _options.DateFrom;
+        var dateTo = _options.DateTo;
         ClearFile();
-        _options = new BiometricImportOptionsDto { BranchId = branchId };
+        _options = new BiometricImportOptionsDto { BranchId = branchId, DateFrom = dateFrom, DateTo = dateTo };
         _selectedEmployee = null;
     }
 

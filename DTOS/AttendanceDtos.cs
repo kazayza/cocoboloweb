@@ -448,6 +448,8 @@ public class BiometricImportOptionsDto
 {
     public int? SpecificBiometricCode { get; set; }
     public int? BranchId { get; set; }
+    public DateTime? DateFrom { get; set; }
+    public DateTime? DateTo { get; set; }
     public bool ProcessAfterImport { get; set; } = true;
     public bool GenerateDailyCoverage { get; set; } = false;
     public List<BiometricCodeLinkDto> Links { get; set; } = new();
@@ -468,6 +470,9 @@ public class BiometricImportPreviewDto
     public int UnlinkedRows { get; set; }
     public int AmbiguousRows { get; set; }
     public int ParseErrorCount { get; set; }
+    public int ExcludedByDateRows { get; set; }
+    public DateTime? FileFromDate { get; set; }
+    public DateTime? FileToDate { get; set; }
     public DateTime? FromDate { get; set; }
     public DateTime? ToDate { get; set; }
     public List<BiometricImportPreviewCodeDto> Codes { get; set; } = new();
@@ -499,6 +504,7 @@ public class BiometricImportResultDto
     public int ImportedCount { get; set; }
     public int SkippedCount { get; set; }
     public int ErrorCount { get; set; }
+    public int ExcludedByDateRows { get; set; }
     public List<DateTime> ImportedDates { get; set; } = new();
     public int UnlinkedCount { get; set; }
     public List<int> UnlinkedCodes { get; set; } = new();
