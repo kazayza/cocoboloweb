@@ -1,5 +1,6 @@
 @page "/attendance/logs"
 @implements IDisposable
+@using COCOBOLOERPNEW.Components.Pages.HR.Attendance.Components
 @using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
 @using Microsoft.AspNetCore.Components.Authorization
@@ -43,6 +44,13 @@
                                            StartIcon="@Icons.Material.Filled.CloudUpload"
                                            Href="/attendance/import">
                                     استيراد ملف بصمة
+                                </MudButton>
+                                <MudButton Variant="Variant.Filled"
+                                           Color="Color.Primary"
+                                           StartIcon="@Icons.Material.Filled.FactCheck"
+                                           OnClick="ToggleProcessingReviewAsync"
+                                           Disabled="_isLoadingProcessingReview">
+                                    @(_isLoadingProcessingReview ? "جاري تجهيز المراجعة..." : "مراجعة المعالجة موظفًا موظفًا")
                                 </MudButton>
                                 <MudButton Variant="Variant.Filled"
                                            StartIcon="@Icons.Material.Filled.Sync"
@@ -168,6 +176,16 @@
                 </MudGrid>
             </MudPaper>
             </div>
+
+            @if (_showProcessingReview && _hasProcessPermission)
+            {
+                <div class="mb-4">
+                    <BiometricProcessingReview Review="_processingReview"
+                                               Title="مراجعة معالجة البصمات موظفًا موظفًا"
+                                               IsApplying="_isApplyingProcessing"
+                                               OnApply="ApplyProcessingAsync" />
+                </div>
+            }
 
             @* ═══════════════ DATA TABLE ═══════════════ *@
             <MudPaper Elevation="2" Style="border-radius: 16px; overflow: hidden;">
@@ -376,7 +394,7 @@
 
                 <label class="bp-check">
                     <MudCheckBox T="bool" @bind-Value="_includeManual" Color="Color.Primary" Dense="true" />
-                    <span>شمل السجلات المعدلة يدويًا. من غيرها التصحيح اليدوي يفضل زي ما هو.</span>
+                    <span>شمل السجلات المعدلة يدويًا واستبدالها باختيارات البصمة. من دون هذا الاختيار يبقى التعديل اليدوي كما هو.</span>
                 </label>
 
                 @if (!string.IsNullOrWhiteSpace(_payrollWarning))
@@ -486,6 +504,10 @@
     private bool _isLoading = true;
     private bool _isProcessing;
     private bool _hasProcessPermission;
+    private bool _showProcessingReview;
+    private bool _isLoadingProcessingReview;
+    private bool _isApplyingProcessing;
+    private BiometricProcessingReviewDto? _processingReview;
     
     // Data
     private List<BiometricLogDto> _logs = new();
@@ -667,6 +689,8 @@
             {
                 _loadError = null;
                 await LoadData();
+                if (_showProcessingReview)
+                    await LoadProcessingReviewAsync();
                 if (showLoading)
                     await LoadQuickStats();
                 else
@@ -726,6 +750,76 @@
         await ApplyFilter();
     }
 
+    private BiometricProcessingScopeDto CurrentProcessingScope() => new()
+    {
+        DateFrom = _dateFrom?.Date,
+        DateTo = _dateTo?.Date,
+        BiometricCode = _biometricCode,
+        SearchText = string.IsNullOrWhiteSpace(_searchText) ? null : _searchText.Trim()
+    };
+
+    private async Task ToggleProcessingReviewAsync()
+    {
+        if (_showProcessingReview)
+        {
+            _showProcessingReview = false;
+            return;
+        }
+        _showProcessingReview = true;
+        await LoadProcessingReviewAsync();
+    }
+
+    private async Task LoadProcessingReviewAsync()
+    {
+        _isLoadingProcessingReview = true;
+        try
+        {
+            _processingReview = await AttendanceService
+                .GetBiometricProcessingReviewAsync(CurrentProcessingScope());
+        }
+        catch (Exception)
+        {
+            _processingReview = new BiometricProcessingReviewDto
+            {
+                Scope = CurrentProcessingScope(),
+                Message = "تعذر تجهيز مراجعة معالجة البصمات حاليًا. تواصل مع مدير النظام."
+            };
+        }
+        finally
+        {
+            _isLoadingProcessingReview = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ApplyProcessingAsync(BiometricProcessingApplyRequestDto request)
+    {
+        if (_isApplyingProcessing) return;
+        _isApplyingProcessing = true;
+        try
+        {
+            var authState = await AuthState.GetAuthenticationStateAsync();
+            var userName = authState.User.Identity?.Name ?? "System";
+            var result = await AttendanceService.ApplyBiometricProcessingAsync(request, userName);
+            if (result.Review != null)
+                _processingReview = result.Review;
+            else
+                await LoadProcessingReviewAsync();
+            Snackbar.Add(result.Message,
+                result.Success ? Severity.Success : Severity.Warning);
+            await LoadData();
+        }
+        catch (Exception)
+        {
+            Snackbar.Add("تعذر تطبيق اختيارات معالجة البصمات حاليًا. تواصل مع مدير النظام.", Severity.Error);
+        }
+        finally
+        {
+            _isApplyingProcessing = false;
+            StateHasChanged();
+        }
+    }
+
     private void OpenProcessDialog()
     {
         _scope = _dateFrom.HasValue && _dateTo.HasValue && _dateFrom.Value.Date != _dateTo.Value.Date ? "period" : "day";
@@ -769,10 +863,10 @@
 
     private string ScopeHint => _scope switch
     {
-        "day" => "هيعالج اليوم المختار لكل الموظفين المربوطين بالبصمة.",
-        "period" => "هيعالج الفترة دي لكل الموظفين. الحد 31 يوم.",
-        "month" => "هيعالج الشهر من أوله لحد آخر يوم فيه، أو لحد النهاردة لو الشهر لسه شغال.",
-        "employee" => "هيعالج الموظف المختار بس، جوه الفترة اللي فوق.",
+        "day" => "يعالج اليوم المختار لكل الموظفين المرتبطين بالبصمة.",
+        "period" => "يعالج هذه الفترة لكل الموظفين. الحد الأقصى 31 يومًا.",
+        "month" => "يعالج الشهر من أوله إلى آخر يوم فيه، أو إلى اليوم إن كان الشهر جاريًا.",
+        "employee" => "يعالج الموظف المختار فقط، داخل الفترة المحددة.",
         _ => ""
     };
 
@@ -889,7 +983,7 @@
                 skipped += day.ManualSkipped;
             }
 
-            _processSummary = $"خلصت: {punch} من البصمة، {created} سجل جديد، {updated} محدّث، {skipped} تعديل يدوي متخطى.";
+            _processSummary = $"اكتملت المعالجة: {punch} من البصمة، {created} سجل جديد، {updated} محدّث، {skipped} تعديل يدوي متخطى.";
             if (failed.Count > 0)
                 _processSummary += " تعذر: " + string.Join(" | ", failed.Take(3));
 

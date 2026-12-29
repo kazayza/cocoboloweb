@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
 
-public class AttendanceService : IAttendanceService
+public partial class AttendanceService : IAttendanceService
 {
     private readonly db24804Context _db;
     private readonly IAuditService _audit;
@@ -1048,7 +1048,7 @@ public class AttendanceService : IAttendanceService
             LockedPayrollMonths = locked,
             Message = locked.Count == 0
                 ? $"المعاينة: {range.DayCount} يوم، {employees.Items.Count} موظف."
-                : $"فيه مسير رواتب في: {string.Join("، ", locked)}. جداول الرواتب لن تتغير، لكن لازم تأكيد قبل المعالجة."
+                : string.Join(" ", locked.Select(month => $"لشهر {month} مسيّر رواتب قائم. توقفت المعالجة حتى تؤكد المتابعة، ولم تتغير جداول الرواتب."))
         };
     }
 
@@ -1718,31 +1718,61 @@ public class AttendanceService : IAttendanceService
             result.ImportedCount = toInsert.Count;
             result.ImportedDates = toInsert.Select(x => x.LogDate.Date).Distinct().OrderBy(x => x).ToList();
 
-            if (options.ProcessAfterImport && toInsert.Any())
+            // مراجعة ما بعد الاستيراد تظهر دائمًا قبل مغادرة الصفحة،
+            // موظفًا موظفًا ويومًا يومًا، حتى لو كانت البصمات موجودة
+            // قبلًا. الاستيراد وحده لا يحدّث الحضور؛ التحديث بتطبيق
+            // صريح، أو تلقائيًا لأيام البصمة الواحدة فقط إن فعّلها.
+            var linkedRows = uniqueRows.Where(r => resolved[r.BiometricCode].IsLinked).ToList();
+            if (linkedRows.Any())
             {
-                if (options.GenerateDailyCoverage)
+                var scope = new BiometricProcessingScopeDto
                 {
-                    foreach (var date in result.ImportedDates)
-                    {
-                        var processResult = await ProcessBiometricLogsAsync(date, currentUserName);
-                        if (!processResult.Success)
-                            result.Warnings.Add($"تعذر معالجة تاريخ {date:yyyy/MM/dd}: {processResult.Message}");
-                    }
-                }
-                else
+                    BranchId = branch.BranchId,
+                    EmployeeId = options.SelectedEmployeeId,
+                    RestrictToEmployeeIds = true,
+                    EmployeeIds = linkedRows
+                        .Select(r => resolved[r.BiometricCode].EmployeeId!.Value)
+                        .Distinct().ToList(),
+                    DateFrom = linkedRows.Min(r => r.LogDate.Date),
+                    DateTo = linkedRows.Max(r => r.LogDate.Date),
+                    GenerateDailyCoverage = options.ProcessAfterImport && options.GenerateDailyCoverage,
+                    ExcludedBiometricCodes = unlinkedCodes,
+                    CoverageDates = linkedRows.Select(r => r.LogDate.Date).Distinct().ToList()
+                };
+                result.ProcessingScope = scope;
+                result.ProcessingReview = await GetBiometricProcessingReviewAsync(scope);
+                result.DeferredMultiPunchDayCount = result.ProcessingReview.Days
+                    .Count(d => d.HasMultiplePunches && d.IsPending);
+
+                if (options.ProcessAfterImport)
                 {
-                    foreach (var dateGroup in toInsert.GroupBy(x => x.LogDate.Date))
+                    var singleChoices = result.ProcessingReview.Days
+                        .Where(d => d.Punches.Count == 1 && d.IsPending && !d.IsManual)
+                        .Select(d => new BiometricPunchChoiceDto
+                        {
+                            EmployeeId = d.EmployeeId,
+                            Date = d.Date,
+                            CheckInLogId = d.SelectedCheckInLogId,
+                            CheckOutLogId = null
+                        }).ToList();
+                    if (singleChoices.Any() || scope.GenerateDailyCoverage)
                     {
-                        var partial = await ProcessDayCoreAsync(
-                            dateGroup.Key,
-                            employeeId: null,
-                            includeManual: false,
-                            generateCoverage: false,
-                            payrollConfirmed: false,
-                            currentUserName,
-                            onlyBioCodes: dateGroup.Select(x => x.BiometricCode).Distinct().ToList());
-                        if (!partial.Success)
-                            result.Warnings.Add(partial.Message);
+                        var applied = await ApplyBiometricProcessingAsync(
+                            new BiometricProcessingApplyRequestDto
+                            {
+                                Scope = scope,
+                                Choices = singleChoices,
+                                IncludeManual = false,
+                                PayrollConfirmed = false
+                            }, currentUserName);
+                        result.ProcessingMessage = applied.Message;
+                        result.AutoProcessedDayCount = applied.PunchUpdated;
+                        if (applied.Review != null)
+                            result.ProcessingReview = applied.Review;
+                        result.DeferredMultiPunchDayCount = result.ProcessingReview.Days
+                            .Count(d => d.HasMultiplePunches && d.IsPending);
+                        if (!applied.Success)
+                            result.Warnings.Add(applied.Message);
                     }
                 }
             }

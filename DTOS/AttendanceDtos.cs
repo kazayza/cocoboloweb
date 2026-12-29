@@ -494,6 +494,11 @@ public class BiometricImportResultDto
     public int ErrorCount { get; set; }
     public int ExcludedByDateRows { get; set; }
     public List<DateTime> ImportedDates { get; set; } = new();
+    public string? ProcessingMessage { get; set; }
+    public int AutoProcessedDayCount { get; set; }
+    public int DeferredMultiPunchDayCount { get; set; }
+    public BiometricProcessingScopeDto? ProcessingScope { get; set; }
+    public BiometricProcessingReviewDto? ProcessingReview { get; set; }
     public List<string> Warnings { get; set; } = new();
     public List<string> Errors { get; set; } = new();
 }
@@ -586,3 +591,117 @@ public class BiometricProcessDayResult
     public int ManualSkipped { get; set; }
 }
 
+
+// ═══════════════════════════════════════════════════════════
+// مراجعة معالجة البصمة موظفًا موظفًا على الجداول القديمة فقط
+// (جدول البصمة الخام وجدول الحضور؛ بلا جداول أو أعمدة إضافية)
+// ═══════════════════════════════════════════════════════════
+public class BiometricProcessingScopeDto
+{
+    public DateTime? DateFrom { get; set; }
+    public DateTime? DateTo { get; set; }
+    public int? BranchId { get; set; }
+    public int? EmployeeId { get; set; }
+    public bool RestrictToEmployeeIds { get; set; }
+    public List<int> EmployeeIds { get; set; } = new();
+    public int? BiometricCode { get; set; }
+    public string? SearchText { get; set; }
+    public bool GenerateDailyCoverage { get; set; }
+    public List<int> ExcludedBiometricCodes { get; set; } = new();
+    public List<DateTime> CoverageDates { get; set; } = new();
+}
+
+public class BiometricPunchChoiceDto
+{
+    public int EmployeeId { get; set; }
+    public DateTime Date { get; set; }
+    public int CheckInLogId { get; set; }
+    public int? CheckOutLogId { get; set; }
+}
+
+public class BiometricProcessingApplyRequestDto
+{
+    public BiometricProcessingScopeDto Scope { get; set; } = new();
+    public List<BiometricPunchChoiceDto> Choices { get; set; } = new();
+    public bool IncludeManual { get; set; }
+    public bool PayrollConfirmed { get; set; }
+}
+
+public class BiometricProcessingPunchDto
+{
+    public int BiometricLogId { get; set; }
+    public TimeOnly LogTime { get; set; }
+    public string LogTimeDisplay => LogTime.ToString("HH:mm:ss");
+}
+
+public class BiometricProcessingDayDto
+{
+    public int EmployeeId { get; set; }
+    public string EmployeeName { get; set; } = "";
+    public string? Department { get; set; }
+    public int? BranchId { get; set; }
+    public string? BranchName { get; set; }
+    public int BiometricCode { get; set; }
+    public DateTime Date { get; set; }
+    public List<BiometricProcessingPunchDto> Punches { get; set; } = new();
+    public int SelectedCheckInLogId { get; set; }
+    public int? SelectedCheckOutLogId { get; set; }
+    public bool IsManual { get; set; }
+    public bool IsProcessed { get; set; }
+    public TimeOnly? ExistingTimeIn { get; set; }
+    public TimeOnly? ExistingTimeOut { get; set; }
+    public string? ExistingStatus { get; set; }
+    public bool HasMultiplePunches => Punches.Count > 1;
+    public bool NeedsChoice => Punches.Count > 2 && !IsProcessed;
+    public bool IsPending => !IsProcessed;
+}
+
+public class BiometricProcessingExcludedDto
+{
+    public int? BranchId { get; set; }
+    public string? BranchName { get; set; }
+    public int BiometricCode { get; set; }
+    public string? EmployeeName { get; set; }
+    public DateTime Date { get; set; }
+    public int PunchCount { get; set; }
+    public string Reason { get; set; } = "";
+}
+
+public class BiometricProcessingReviewDto
+{
+    public bool Ok { get; set; }
+    public bool CanProcess { get; set; }
+    public string Message { get; set; } = "";
+    public BiometricProcessingScopeDto Scope { get; set; } = new();
+    public string ScopeSummary { get; set; } = "";
+    public DateTime? DateFrom { get; set; }
+    public DateTime? DateTo { get; set; }
+    public string? BranchName { get; set; }
+    public string? EmployeeName { get; set; }
+    public int EmployeeCount { get; set; }
+    public int CoverageEmployeeCount { get; set; }
+    public int EmployeeDayCount { get; set; }
+    public int MultiPunchDayCount { get; set; }
+    public int SinglePunchDayCount { get; set; }
+    public int PendingDayCount { get; set; }
+    public int PendingChoiceDayCount { get; set; }
+    public int ManualDayCount { get; set; }
+    public List<string> LockedPayrollMonths { get; set; } = new();
+    public bool NeedsPayrollConfirmation => LockedPayrollMonths.Count > 0;
+    public List<BiometricProcessingDayDto> Days { get; set; } = new();
+    public List<BiometricProcessingExcludedDto> Excluded { get; set; } = new();
+}
+
+public class BiometricProcessingApplyResultDto
+{
+    public bool Success { get; set; }
+    public bool NeedsPayrollConfirmation { get; set; }
+    public string Message { get; set; } = "";
+    public int PunchUpdated { get; set; }
+    public int CoverageCreated { get; set; }
+    public int CoverageUpdated { get; set; }
+    public int ManualSkipped { get; set; }
+    public int ExcludedPunchCount { get; set; }
+    public List<string> LockedPayrollMonths { get; set; } = new();
+    public BiometricProcessingReviewDto? Review { get; set; }
+}
