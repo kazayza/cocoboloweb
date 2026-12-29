@@ -2777,9 +2777,13 @@ public class InvoiceService : IInvoiceService
         List<ProductLookupDto> products;
         if (!hasSearch)
         {
+            // عرض السعر لا يخصم ولا يحجز مخزوناً: الرصيد معلومة فقط، لا شرط لظهور المنتج العام.
+            // أصحاب الرصيد الموجب أولاً حتى لا يضيعوا وسط الكتالوج، ثم الترتيب بالاسم.
             products = await query
-                .Where(p => db.StockLevels.Any(s => s.ProductId == p.ProductId && s.Quantity > 0))
-                .OrderBy(p => p.ProductName)
+                .OrderByDescending(p => (db.StockLevels
+                    .Where(s => s.ProductId == p.ProductId)
+                    .Sum(s => (int?)s.Quantity) ?? 0) > 0)
+                .ThenBy(p => p.ProductName)
                 .Take(max)
                 .Select(p => new ProductLookupDto
                 {
@@ -2806,14 +2810,23 @@ public class InvoiceService : IInvoiceService
         else
         {
             var names = await query
-                .Select(p => new { p.ProductId, p.ProductName, p.ProductDescription })
+                .Select(p => new
+                {
+                    p.ProductId,
+                    p.ProductName,
+                    p.ProductDescription,
+                    AvailableStock = db.StockLevels
+                        .Where(s => s.ProductId == p.ProductId)
+                        .Sum(s => (int?)s.Quantity) ?? 0
+                })
                 .ToListAsync();
 
             var ids = names
                 .Where(p => (p.ProductName ?? "").ContainsArabic(term!)
                             || (p.ProductDescription ?? "").ContainsArabic(term!)
                             || (numeric && p.ProductId == searchId))
-                .OrderBy(p => p.ProductName)
+                .OrderByDescending(p => p.AvailableStock > 0)
+                .ThenBy(p => p.ProductName)
                 .Take(max)
                 .Select(p => p.ProductId)
                 .ToList();

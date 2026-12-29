@@ -606,7 +606,7 @@ else
 
                     @if (!_isReadOnly && _form.PartyId.HasValue && _availableProducts.Any())
                     {
-                        <!-- ⭐ شريط فلترة اختيار الأصناف: المصدر (العميل/المخزن) + بحث سريع -->
+                        <!-- ⭐ شريط فلترة اختيار الأصناف: المصدر (العميل/منتجات عامة) + بحث سريع -->
                         <div class="product-picker-toolbar">
                             <div class="source-tabs">
                                 <button type="button"
@@ -617,7 +617,7 @@ else
                                 <button type="button"
                                         class='source-tab @(_productSourceFilter == "stock" ? "active" : "")'
                                         @onclick='() => SetProductSource("stock")'>
-                                    من المخزن
+                                    منتجات عامة
                                 </button>
                                 <button type="button"
                                         class='source-tab @(_productSourceFilter == "all" ? "active" : "")'
@@ -642,7 +642,7 @@ else
                     {
                         <div class="empty-items">
                             <MudIcon Icon="@Icons.Material.Filled.Inventory" Size="Size.Large" />
-                            <p>لا توجد منتجات متاحة لهذا العميل ولا أصناف رصيد بالمخازن</p>
+                            <p>لا توجد منتجات متاحة لهذا العميل ولا منتجات عامة</p>
                         </div>
                     }
                     else if (!_isReadOnly && _form.PartyId.HasValue && _availableProducts.Any() && !_displayProducts.Any())
@@ -678,7 +678,7 @@ else
                                         <strong class="product-card-name">@prod.ProductName</strong>
                                         @if (prod.IsShowroomProduct)
                                         {
-                                            <span class="prod-source-chip showroom">📦 من المخزون — الرصيد: @prod.AvailableStock</span>
+                                            <span class="prod-source-chip showroom">📦 منتج عام — الرصيد: @prod.AvailableStock</span>
                                             @if (!string.IsNullOrWhiteSpace(prod.StockDetails))
                                             {
                                                 <span class="product-card-desc">@prod.StockDetails</span>
@@ -822,7 +822,7 @@ else
                                         <strong>@context.ProductName</strong>
                                         @if (context.IsShowroomProduct)
                                         {
-                                            <div class="prod-source-chip showroom">📦 من المخزون — الرصيد: @context.AvailableStock</div>
+                                            <div class="prod-source-chip showroom">📦 منتج عام — الرصيد: @context.AvailableStock</div>
                                             @if (!string.IsNullOrWhiteSpace(context.StockDetails))
                                             {
                                                 <div class="product-table-desc">@context.StockDetails</div>
@@ -3070,7 +3070,7 @@ else
     }
 }
 
-/* ⭐ شارة «من المخزون» لأصناف صالة العرض (غير المرتبطة بعميل) */
+/* ⭐ شارة «منتج عام» للأصناف غير المرتبطة بعميل — الرصيد معلومة فقط في عرض السعر */
 .prod-source-chip {
     display: inline-flex;
     align-items: center;
@@ -3569,17 +3569,18 @@ else
             // ⭐ منتجات العميل المخصصة (غير المباعة بعد)
             var partyProducts = await InvoiceService.SearchProductsForPartyAsync(partyId, search, search == null ? 200 : 100) ?? new();
 
-            // ⭐ غير مربوط بعميل، من أي مخزن. البحث يرجع للقاعدة مش لأول 300 اسم.
-            var showroomProducts = await InvoiceService.SearchQuotationStockProductsAsync(search, search == null ? 300 : 80) ?? new();
+            // ⭐ منتجات عامة غير مربوطة بعميل — الرصيد معلومة فقط، لا شرط لظهورها في عرض السعر. البحث يرجع للقاعدة مش لأول 300 اسم.
+            var generalProducts = await InvoiceService.SearchQuotationStockProductsAsync(search, search == null ? 300 : 80) ?? new();
 
             if (_form.PartyId != partyId || (token.HasValue && token.Value != _productSearchToken))
                 return;
 
             _availableProducts = partyProducts
-                .Concat(showroomProducts)
+                .Concat(generalProducts)
                 .GroupBy(p => p.ProductId)
                 .Select(g => g.First())
-                .OrderBy(p => p.IsShowroomProduct)      // منتجات العميل أولاً ثم المخزون
+                .OrderBy(p => p.IsShowroomProduct)      // منتجات العميل أولاً ثم المنتجات العامة
+                .ThenByDescending(p => p.IsShowroomProduct && p.AvailableStock > 0) // أصحاب الرصيد أولاً داخل العامة
                 .ThenBy(p => p.ProductName)
                 .ToList();
 
@@ -3589,7 +3590,7 @@ else
             if (search == null && _availableProducts.Count == 0)
             {
                 Snackbar.Add(
-                    "لا توجد منتجات متاحة (لا منتجات مرتبطة بهذا العميل ولا أصناف رصيد في المخزون).",
+                    "لا توجد منتجات متاحة (لا منتجات مرتبطة بهذا العميل ولا منتجات عامة).",
                     Severity.Warning);
             }
         }
@@ -3604,7 +3605,7 @@ else
         }
     }
 
-    /// <summary>تبديل فلتر المصدر (مخصص للعميل / من المخزن / الكل) وإعادة التصفية فوراً.</summary>
+    /// <summary>تبديل فلتر المصدر (مخصص للعميل / منتجات عامة / الكل) وإعادة التصفية فوراً.</summary>
     private void SetProductSource(string source)
     {
         _productSourceFilter = source;
