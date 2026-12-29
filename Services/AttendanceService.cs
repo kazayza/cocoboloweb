@@ -18,6 +18,94 @@ public class AttendanceService : IAttendanceService
         _notify = notify;
     }
 
+    // أعمدة ربط البصمة بالفرع والموظف أُضيفت للكود قبل أن تصل لقاعدة
+    // البيانات الحية، فكانت شاشة البصمات الخام تفشل برسالة أعمدة غير
+    // موجودة. الإصلاح إضافة فقط: يضيف العمود الناقص عند أول استخدام،
+    // ولا يحذف ولا يعدل أي بصمة قائمة، فلا يتوقف العمل على تشغيل سكربت.
+    private static readonly SemaphoreSlim BiometricSchemaLock = new(1, 1);
+    private static bool _biometricSchemaVerified;
+    private static DateTime _biometricSchemaRetryAfterUtc = DateTime.MinValue;
+
+    private async Task EnsureBiometricLogSchemaAsync()
+    {
+        if (_biometricSchemaVerified)
+            return;
+        if (DateTime.UtcNow < _biometricSchemaRetryAfterUtc)
+            throw new InvalidOperationException("تعذر تجهيز سجلات البصمة حاليًا. تواصل مع مدير النظام.");
+
+        await BiometricSchemaLock.WaitAsync();
+        try
+        {
+            if (_biometricSchemaVerified)
+                return;
+
+            // كل خطوة في أمر مستقل حتى يرى SQL Server الأعمدة المضافة
+            // قبل إنشاء العلاقات والقيد عليها.
+            string[] steps =
+            {
+                @"IF COL_LENGTH('dbo.BiometricLog', 'DeviceBiometricCode') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD DeviceBiometricCode INT NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'EmployeeID') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD EmployeeID INT NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'BranchID') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD BranchID INT NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'SourceFile') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD SourceFile NVARCHAR(260) NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'ImportedBy') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD ImportedBy NVARCHAR(100) NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'ImportedAt') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD ImportedAt DATETIME NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'ImportStatus') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD ImportStatus NVARCHAR(30) NULL;",
+                @"IF COL_LENGTH('dbo.BiometricLog', 'ImportError') IS NULL
+                      ALTER TABLE dbo.BiometricLog ADD ImportError NVARCHAR(500) NULL;"
+            };
+            foreach (var step in steps)
+                await _db.Database.ExecuteSqlRawAsync(step);
+
+            // العلاقات وقيد منع التكرار تحسينات: فشل أي منها (بيانات
+            // قديمة مكررة مثلًا) لا يوقف الشاشة، ومنع التكرار موجود
+            // أيضًا في كود الاستيراد.
+            string[] optionalSteps =
+            {
+                @"IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BiometricLog_Employees')
+                      ALTER TABLE dbo.BiometricLog WITH NOCHECK
+                          ADD CONSTRAINT FK_BiometricLog_Employees
+                          FOREIGN KEY (EmployeeID) REFERENCES dbo.Employees(EmployeeID);",
+                @"IF NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_BiometricLog_Branches')
+                      ALTER TABLE dbo.BiometricLog WITH NOCHECK
+                          ADD CONSTRAINT FK_BiometricLog_Branches
+                          FOREIGN KEY (BranchID) REFERENCES dbo.Branches(BranchID);",
+                @"IF NOT EXISTS (SELECT 1 FROM sys.indexes
+                                 WHERE name = N'UX_BiometricLog_Branch_Code_DateTime'
+                                   AND object_id = OBJECT_ID(N'dbo.BiometricLog'))
+                      CREATE UNIQUE INDEX UX_BiometricLog_Branch_Code_DateTime
+                          ON dbo.BiometricLog(BranchID, DeviceBiometricCode, LogDate, LogTime)
+                          WHERE BranchID IS NOT NULL AND DeviceBiometricCode IS NOT NULL;"
+            };
+            foreach (var step in optionalSteps)
+            {
+                try { await _db.Database.ExecuteSqlRawAsync(step); }
+                catch { /* لا تصل رسالة قاعدة البيانات للمستخدم */ }
+            }
+
+            _biometricSchemaVerified = true;
+        }
+        catch (InvalidOperationException)
+        {
+            throw;
+        }
+        catch
+        {
+            _biometricSchemaRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
+            throw new InvalidOperationException("تعذر تجهيز سجلات البصمة حاليًا. تواصل مع مدير النظام.");
+        }
+        finally
+        {
+            BiometricSchemaLock.Release();
+        }
+    }
+
     // ════════════════════════════════════════════════════════════
     //  جلب قائمة الحضور
     // ════════════════════════════════════════════════════════════
@@ -437,6 +525,7 @@ public class AttendanceService : IAttendanceService
 
     private async Task<List<RecentAttendanceLog>> GetRecentLogsAsync()
     {
+        await EnsureBiometricLogSchemaAsync();
         var today = DateTime.Today;
         
         var logs = await _db.BiometricLogs.AsNoTracking()
@@ -479,6 +568,7 @@ public class AttendanceService : IAttendanceService
 
     private async Task<List<HourlyDistribution>> GetTodayHourlyDistributionAsync()
     {
+        await EnsureBiometricLogSchemaAsync();
         var today = DateTime.Today;
         
         var logs = await _db.BiometricLogs.AsNoTracking()
@@ -908,6 +998,7 @@ public class AttendanceService : IAttendanceService
     // ════════════════════════════════════════════════════════════
     public async Task<PagedResult<BiometricLogDto>> GetBiometricLogsAsync(BiometricLogFilterDto filter)
     {
+        await EnsureBiometricLogSchemaAsync();
         var query = _db.BiometricLogs.AsNoTracking().AsQueryable();
         if (filter.DateFrom.HasValue)
             query = query.Where(b => b.LogDate >= filter.DateFrom.Value.Date);
@@ -1105,6 +1196,7 @@ public class AttendanceService : IAttendanceService
 
         try
         {
+            await EnsureBiometricLogSchemaAsync();
             var tracked = await LoadTrackedEmployeesAsync(employeeId);
             if (!string.IsNullOrEmpty(tracked.Error))
             {
@@ -1353,9 +1445,9 @@ public class AttendanceService : IAttendanceService
                 (result.ManualSkipped > 0 ? $"، وتخطي {result.ManualSkipped} تعديل يدوي" : "");
             return result;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            result.Message = $"حدث خطأ في {date:yyyy/MM/dd}: {ex.Message}";
+            result.Message = $"تعذر معالجة بصمات {date:yyyy/MM/dd} حاليًا. تواصل مع مدير النظام.";
             return result;
         }
     }
@@ -1552,6 +1644,7 @@ public class AttendanceService : IAttendanceService
         List<ImportedBiometricRow> rows, int? branchId, Dictionary<int, ResolvedCode> resolved)
     {
         if (!rows.Any() || !branchId.HasValue) return new HashSet<string>();
+        await EnsureBiometricLogSchemaAsync();
         var codes = rows.Select(r => r.BiometricCode).Distinct().ToList();
         var employeeIds = resolved.Values.Where(r => r.EmployeeId.HasValue)
             .Select(r => r.EmployeeId!.Value).Distinct().ToList();
@@ -1580,6 +1673,7 @@ public class AttendanceService : IAttendanceService
         var preview = new BiometricImportPreviewDto();
         try
         {
+            await EnsureBiometricLogSchemaAsync();
             var parsed = await ParseBiometricImportRowsAsync(fileStream, fileName, options);
             preview.TotalRows = parsed.Rows.Count + parsed.Errors.Count;
             preview.ValidRows = parsed.Rows.Count;
@@ -1629,9 +1723,9 @@ public class AttendanceService : IAttendanceService
             if (preview.AmbiguousRows > 0)
                 preview.Warnings.Add("يوجد كود يحتاج حسمًا داخل الفرع؛ اختر الموظف الصحيح من موظفي هذا الفرع قبل الاستيراد.");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            preview.Errors.Add(ex.Message);
+            preview.Errors.Add("تعذرت معاينة ملف البصمة حاليًا. تواصل مع مدير النظام.");
             preview.ParseErrorCount++;
         }
         return preview;
@@ -1640,6 +1734,7 @@ public class AttendanceService : IAttendanceService
     public async Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(
         int branchId, int biometricCode, int employeeId, string currentUserName)
     {
+        await EnsureBiometricLogSchemaAsync();
         var branch = await _db.Branches.AsNoTracking()
             .FirstOrDefaultAsync(b => b.BranchId == branchId && b.IsActive);
         if (branch == null) return (false, "الفرع غير موجود.", 0);
@@ -1681,6 +1776,7 @@ public class AttendanceService : IAttendanceService
         var result = new BiometricImportResultDto();
         try
         {
+            await EnsureBiometricLogSchemaAsync();
             if (!options.BranchId.HasValue)
             {
                 result.Errors.Add("اختر فرع الملف قبل الاستيراد.");
@@ -1828,9 +1924,9 @@ public class AttendanceService : IAttendanceService
                 },
                 currentUserName);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            result.Errors.Add(ex.Message);
+            result.Errors.Add("تعذر استيراد ملف البصمة حاليًا. تواصل مع مدير النظام.");
             result.ErrorCount++;
         }
         return result;
