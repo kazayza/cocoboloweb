@@ -81,3 +81,11 @@ SELECT CASE WHEN OBJECT_ID(N'dbo.BiometricDevices', N'U') IS NOT NULL
              AND COL_LENGTH('dbo.BiometricLog', 'DeviceID') IS NOT NULL
             THEN 'Biometric devices: OK' ELSE 'Biometric devices: MISSING' END AS Result;
 GO
+-- تقرير فقط: كود بصمة داخلي مكرر بين موظفين يخلط الحضور لأن جدول
+-- الحضور مفتاحه الكود وحده. أي صف يظهر هنا يجب تصحيحه قبل المعالجة.
+SELECT BioEmployeeID, COUNT(*) AS EmployeeCount
+FROM dbo.Employees
+WHERE BioEmployeeID IS NOT NULL
+GROUP BY BioEmployeeID
+HAVING COUNT(*) > 1;
+GO

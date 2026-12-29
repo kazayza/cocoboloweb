@@ -1065,6 +1065,22 @@ public class AttendanceService : IAttendanceService
                 return result;
             }
 
+            // جدول الحضور مفتاحه كود البصمة وحده؛ لو الكود الداخلي نفسه
+            // مسجل لموظفين (بيانات قديمة أو إدخال مباشر) فالمعالجة ستخلط
+            // حضورهما في سجل واحد. نقف ونسمّي الكود والموظفين بدل الخلط.
+            var duplicateCodes = employees
+                .GroupBy(e => e.BioEmployeeId)
+                .Where(g => g.Count() > 1)
+                .ToList();
+            if (duplicateCodes.Any())
+            {
+                result.Message = "توقفت المعالجة: كود البصمة الداخلي مكرر بين أكثر من موظف (" +
+                    string.Join("؛ ", duplicateCodes.Select(g =>
+                        $"كود {g.Key}: {string.Join("، ", g.Select(e => e.FullName))}")) +
+                    "). صحّح كود كل موظف أولًا حتى لا يختلط الحضور.";
+                return result;
+            }
+
             var bioCodes = employees.Select(e => e.BioEmployeeId).Distinct().ToList();
 
             var logs = await _db.BiometricLogs.AsNoTracking()
@@ -1093,7 +1109,10 @@ public class AttendanceService : IAttendanceService
             var existingRecords = await _db.Attendances
                 .Where(a => a.LogDate.Date == date.Date && bioCodes.Contains(a.BiometricCode))
                 .ToListAsync();
-            var existingByCode = existingRecords.ToDictionary(a => a.BiometricCode, a => a);
+            // سجلات مكررة لنفس الكود واليوم (بيانات قديمة) لا تعطّل المعالجة
+            var existingByCode = existingRecords
+                .GroupBy(a => a.BiometricCode)
+                .ToDictionary(g => g.Key, g => g.OrderBy(a => a.AttendanceId).First());
             var manualIds = includeManual
                 ? new HashSet<int>()
                 : await GetManualAttendanceIdsAsync(existingRecords.Select(a => a.AttendanceId));
