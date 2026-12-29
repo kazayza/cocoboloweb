@@ -1041,11 +1041,24 @@ public class AttendanceService : IAttendanceService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var searchText = filter.SearchText.Trim();
-            var matchedEmployees = await _db.Employees.AsNoTracking()
-                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
-                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText))))
-                .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId })
+            // كل كلمة في البحث يجب أن توجد في الاسم أو القسم، بتوحيد عربي؛
+            // فلا تمنع المسافات الزائدة أو «ى/ي» و«ة/ه» والهمزات ظهور الموظف.
+            var searchTokens = searchText
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.NormalizeForSearch())
+                .Where(t => t.Length > 0)
+                .Distinct()
+                .ToList();
+            var employeeCandidates = await _db.Employees.AsNoTracking()
+                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchTokens[0]))
+                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchTokens[0]))))
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId, e.FullName, e.Department })
                 .ToListAsync();
+            var matchedEmployees = employeeCandidates
+                .Where(e => searchTokens.All(token =>
+                    e.FullName.NormalizeForSearch().Contains(token)
+                    || (e.Department ?? "").NormalizeForSearch().Contains(token)))
+                .ToList();
             var empIds = matchedEmployees.Select(e => e.EmployeeId).ToList();
             var matchedCodes = matchedEmployees
                 .Where(e => e.BioEmployeeId.HasValue)
@@ -1069,8 +1082,11 @@ public class AttendanceService : IAttendanceService
                     .ToListAsync();
                 foreach (var candidate in candidates)
                 {
+                    // الموظف الذي لا فرع له في بياناته صاحب محتمل لكوده في فرع
+                    // البصمة؛ وإن وُجد صاحب آخر محسوم يبقى الكود غامضًا فلا يُنسب.
                     var owners = codeOwners.Where(e => e.BioEmployeeId == candidate.Code
                                                        && (!candidate.BranchId.HasValue
+                                                           || !e.BranchId.HasValue
                                                            || e.BranchId == candidate.BranchId.Value))
                         .ToList();
                     if (owners.Count == 1 && empIds.Contains(owners[0].EmployeeId))
@@ -1131,7 +1147,8 @@ public class AttendanceService : IAttendanceService
             var emp = item.EmployeeId.HasValue
                 ? employees.FirstOrDefault(e => e.EmployeeId == item.EmployeeId.Value)
                 : employees.Where(e => e.BioEmployeeId == item.BiometricCode
-                                       && (!item.BranchId.HasValue || e.BranchId == item.BranchId.Value))
+                                       && (!item.BranchId.HasValue || !e.BranchId.HasValue
+                                           || e.BranchId == item.BranchId.Value))
                     .ToList() is { Count: 1 } one ? one[0] : null;
             if (emp != null)
             {
