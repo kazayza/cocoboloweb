@@ -1162,7 +1162,7 @@ public class AttendanceService : IAttendanceService
             LockedPayrollMonths = locked,
             Message = locked.Count == 0
                 ? $"المعاينة: {range.DayCount} يوم، {employees.Items.Count} موظف."
-                : $"فيه مسير رواتب في: {string.Join("، ", locked)}. جداول الرواتب لن تتغير، لكن لازم تأكيد قبل المعالجة."
+                : $"يوجد مسيّر رواتب للأشهر التالية: {string.Join("، ", locked)}. لن تتغير جداول الرواتب، لكن يلزم تأكيدك قبل بدء المعالجة."
         };
     }
 
@@ -1190,7 +1190,7 @@ public class AttendanceService : IAttendanceService
         if (!payrollConfirmed && await IsPayrollMonthLockedAsync(month, employeeId))
         {
             result.NeedsPayrollConfirmation = true;
-            result.Message = $"شهر {month} له مسير رواتب. المعالجة تقف لحد التأكيد، وجداول الرواتب لم تتغير.";
+            result.Message = $"لشهر {month} مسيّر رواتب قائم. توقفت المعالجة حتى تؤكد المتابعة، ولم تتغير جداول الرواتب.";
             return result;
         }
 
