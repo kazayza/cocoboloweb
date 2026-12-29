@@ -515,13 +515,21 @@ public partial class AttendanceService : IAttendanceService
         var biometricCodes = logs.Select(l => l.BiometricCode).Distinct().ToList();
         var employees = await _db.Employees.AsNoTracking()
             .Where(e => e.BioEmployeeId.HasValue && biometricCodes.Contains(e.BioEmployeeId.Value))
-            .Select(e => new { e.BioEmployeeId, e.FullName, e.Department })
+            .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.FullName, e.Department })
             .ToListAsync();
+        var shiftByEmployee = await LoadShiftWindowsByEmployeeAsync(
+            employees.Select(e => e.EmployeeId), today);
 
         var result = logs.Select(l =>
         {
-            var emp = employees.FirstOrDefault(e => e.BioEmployeeId == l.BiometricCode);
+            var owners = employees.Where(e => e.BioEmployeeId == l.BiometricCode).ToList();
+            var emp = owners.FirstOrDefault();
             var isFirstLog = !logs.Any(x => x.BiometricCode == l.BiometricCode && x.LogTime < l.LogTime);
+            // التأخير من بداية وردية الموظف نفسه فقط؛ كود مكرر بين
+            // موظفين أو وردية غير معروفة لا يُحسب تأخيرًا من ساعة ثابتة.
+            var shiftWindow = owners.Count == 1
+                && shiftByEmployee.TryGetValue(owners[0].EmployeeId, out var ownerShift)
+                ? ownerShift : null;
             
             return new RecentAttendanceLog
             {
@@ -530,7 +538,7 @@ public partial class AttendanceService : IAttendanceService
                 Department = emp?.Department,
                 LogTime = l.LogTime,
                 LogType = isFirstLog ? "حضور" : "انصراف",
-                IsLate = isFirstLog && l.LogTime > new TimeOnly(8, 0)
+                IsLate = isFirstLog && shiftWindow != null && l.LogTime > shiftWindow.Start
             };
         }).ToList();
 
@@ -577,8 +585,8 @@ public partial class AttendanceService : IAttendanceService
                 attendance.EarlyLeaveMinutes
             };
 
-            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(dto.BiometricCode, dto.LogDate);
-            ApplyAttendanceEditValues(attendance, dto, expectedIn, expectedOut);
+            var shiftWindow = await ResolveShiftWindowForCodeAsync(dto.BiometricCode, dto.LogDate);
+            ApplyAttendanceEditValues(attendance, dto, shiftWindow);
 
             await _db.SaveChangesAsync();
 
@@ -648,8 +656,8 @@ public partial class AttendanceService : IAttendanceService
             attendance.BiometricCode = dto.BiometricCode;
             attendance.LogDate = dto.LogDate.Date;
 
-            var (expectedIn, expectedOut) = await GetExpectedShiftWindowAsync(dto.BiometricCode, dto.LogDate);
-            ApplyAttendanceEditValues(attendance, dto, expectedIn, expectedOut);
+            var shiftWindow = await ResolveShiftWindowForCodeAsync(dto.BiometricCode, dto.LogDate);
+            ApplyAttendanceEditValues(attendance, dto, shiftWindow);
 
             await _db.SaveChangesAsync();
 
@@ -1111,14 +1119,21 @@ public partial class AttendanceService : IAttendanceService
                 .ThenBy(b => b.LogTime)
                 .ToListAsync();
 
-            var shifts = await _db.EmployeeShifts.AsNoTracking()
-                .Where(s => s.BiometricCode.HasValue
-                         && bioCodes.Contains(s.BiometricCode.Value)
-                         && s.EffectiveFrom <= date
-                         && (s.EffectiveTo == null || s.EffectiveTo >= date))
-                .OrderByDescending(s => s.EffectiveFrom)
-                .Select(s => new { s.BiometricCode, s.StartTime, s.EndTime, s.OffDay1, s.OffDay2, s.EffectiveFrom })
-                .ToListAsync();
+            // الوردية تخص الموظف برقمه، لا كود البصمة: الكود قد يتكرر
+            // بين فرعين، وصف الوردية قد يحمل كودًا قديمًا أو فارغًا.
+            var shiftByEmployee = await LoadShiftWindowsByEmployeeAsync(
+                employees.Select(e => e.EmployeeId), date);
+
+            ShiftWindow? ShiftForCode(int code)
+            {
+                var windows = employees
+                    .Where(e => e.BioEmployeeId == code)
+                    .Select(e => shiftByEmployee.TryGetValue(e.EmployeeId, out var w) ? w : null)
+                    .ToList();
+                return windows.Count > 0 && windows.All(w => w != null)
+                       && windows.Distinct().Count() == 1
+                    ? windows[0] : null;
+            }
 
             var approvedExemptions = (await _db.DailyExemptions
                     .Where(x => x.ExemptionDate.Date == date.Date && bioCodes.Contains(x.BioEmployeeId))
@@ -1151,12 +1166,13 @@ public partial class AttendanceService : IAttendanceService
                 var dayLogs = group.OrderBy(l => l.LogTime).ToList();
                 var timeIn = dayLogs.First().LogTime;
                 var timeOut = dayLogs.Count > 1 ? dayLogs.Last().LogTime : (TimeOnly?)null;
-                var shift = shifts.FirstOrDefault(s => s.BiometricCode == bioCode);
-                var expectedIn = shift?.StartTime ?? new TimeOnly(8, 0);
-                var expectedOut = shift?.EndTime ?? new TimeOnly(17, 0);
-                var lateMinutes = timeIn > expectedIn ? (int)(timeIn - expectedIn).TotalMinutes : 0;
-                var earlyLeaveMinutes = timeOut.HasValue && timeOut.Value < expectedOut
-                    ? (int)(expectedOut - timeOut.Value).TotalMinutes
+                var shiftWindow = ShiftForCode(bioCode);
+                // بلا وردية معروفة للموظف لا نخترع بداية 8 صباحًا:
+                // بصمة قبل العاشرة لوردية تبدأ العاشرة ليست تأخيرًا.
+                var lateMinutes = shiftWindow != null && timeIn > shiftWindow.Start
+                    ? (int)(timeIn - shiftWindow.Start).TotalMinutes : 0;
+                var earlyLeaveMinutes = shiftWindow != null && timeOut.HasValue && timeOut.Value < shiftWindow.End
+                    ? (int)(shiftWindow.End - timeOut.Value).TotalMinutes
                     : 0;
                 decimal? totalHours = null;
                 if (timeOut.HasValue)
@@ -1206,8 +1222,8 @@ public partial class AttendanceService : IAttendanceService
                         continue;
                     }
 
-                    var shift = shifts.FirstOrDefault(s => s.BiometricCode == employee.BioEmployeeId);
-                    var isOffDay = IsEmployeeOffDay(date, shift?.OffDay1, shift?.OffDay2);
+                    shiftByEmployee.TryGetValue(employee.EmployeeId, out var employeeShift);
+                    var isOffDay = IsEmployeeOffDay(date, employeeShift?.OffDay1, employeeShift?.OffDay2);
                     var status = isHoliday
                         ? AttendanceStatus.Holiday
                         : isOffDay ? AttendanceStatus.OffDay : AttendanceStatus.Absent;
@@ -2143,19 +2159,107 @@ public partial class AttendanceService : IAttendanceService
 
 
 
-    private async Task<(TimeOnly StartTime, TimeOnly EndTime)> GetExpectedShiftWindowAsync(int biometricCode, DateTime date)
-    {
-        var shift = await _db.EmployeeShifts.AsNoTracking()
-            .Where(s => s.BiometricCode == biometricCode
-                     && s.EffectiveFrom <= date
-                     && (s.EffectiveTo == null || s.EffectiveTo >= date))
-            .Select(s => new { s.StartTime, s.EndTime })
-            .FirstOrDefaultAsync();
+    // ════════════════════════════════════════════════════════════
+    //  وردية الموظف لحساب التأخير والانصراف المبكر
+    //  الوردية مرتبطة بالموظف برقمه (EmployeeId). البحث بكود
+    //  البصمة وحده كان يلتقط وردية موظف آخر عند تكرار الكود بين
+    //  فرعين، أو لا يجد الوردية إن كان كودها فارغًا/قديمًا أو
+    //  تاريخ سريانها بعد يوم البصمة، فيفترض بداية 8 صباحًا ويحسب
+    //  تأخيرًا على موظف ورديته العاشرة وبصم قبلها.
+    // ════════════════════════════════════════════════════════════
+    private sealed record ShiftWindow(TimeOnly Start, TimeOnly End, byte? OffDay1, byte? OffDay2);
 
-        return (shift?.StartTime ?? new TimeOnly(8, 0), shift?.EndTime ?? new TimeOnly(17, 0));
+    private static ShiftWindow? PickShiftWindow(IEnumerable<EmployeeShift> shifts, DateTime date)
+    {
+        var day = date.Date;
+        var list = shifts.ToList();
+        // السارية في اليوم أولًا (بالتاريخ فقط، لا بساعة إنشاء الصف)،
+        // ثم آخر وردية بدأت قبله، ثم أول وردية تبدأ بعده: وردية
+        // سُجلت اليوم لموظف بصماته في أول الشهر هي ورديته، ولا
+        // يصح استبدالها ببداية ثابتة مخترعة.
+        var picked = list
+                .Where(s => s.EffectiveFrom.Date <= day
+                            && (s.EffectiveTo == null || s.EffectiveTo.Value.Date >= day))
+                .OrderByDescending(s => s.EffectiveFrom.Date)
+                .ThenByDescending(s => s.EmployeeShiftId)
+                .FirstOrDefault()
+            ?? list
+                .Where(s => s.EffectiveFrom.Date <= day)
+                .OrderByDescending(s => s.EffectiveFrom.Date)
+                .ThenByDescending(s => s.EmployeeShiftId)
+                .FirstOrDefault()
+            ?? list
+                .OrderBy(s => s.EffectiveFrom.Date)
+                .ThenBy(s => s.EmployeeShiftId)
+                .FirstOrDefault();
+        return picked == null
+            ? null
+            : new ShiftWindow(picked.StartTime, picked.EndTime, picked.OffDay1, picked.OffDay2);
     }
 
-    private static void ApplyAttendanceEditValues(Attendance attendance, AttendanceEditDto dto, TimeOnly expectedIn, TimeOnly expectedOut)
+    private async Task<Dictionary<int, List<EmployeeShift>>> LoadShiftsByEmployeeAsync(
+        IEnumerable<int> employeeIds)
+    {
+        var ids = employeeIds.Distinct().ToList();
+        if (ids.Count == 0) return new();
+        var shifts = await _db.EmployeeShifts.AsNoTracking()
+            .Where(s => ids.Contains(s.EmployeeId))
+            .ToListAsync();
+        return shifts.GroupBy(s => s.EmployeeId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+    }
+
+    private async Task<Dictionary<int, ShiftWindow>> LoadShiftWindowsByEmployeeAsync(
+        IEnumerable<int> employeeIds, DateTime date)
+    {
+        var byEmployee = await LoadShiftsByEmployeeAsync(employeeIds);
+        var result = new Dictionary<int, ShiftWindow>();
+        foreach (var (employeeId, shifts) in byEmployee)
+        {
+            var window = PickShiftWindow(shifts, date);
+            if (window != null) result[employeeId] = window;
+        }
+        return result;
+    }
+
+    private async Task<ShiftWindow?> ResolveShiftWindowForCodeAsync(int biometricCode, DateTime date)
+    {
+        var ownerIds = await _db.Employees.AsNoTracking()
+            .Where(e => e.BioEmployeeId == biometricCode)
+            .Select(e => e.EmployeeId)
+            .ToListAsync();
+        if (ownerIds.Count == 0)
+        {
+            // كود بلا موظف حالي: صفوف وردية تحمل الكود ولا تخص إلا
+            // موظفًا واحدًا يمكن نسبتها إليه، غير ذلك غامض.
+            var codeShifts = await _db.EmployeeShifts.AsNoTracking()
+                .Where(s => s.BiometricCode == biometricCode)
+                .ToListAsync();
+            return codeShifts.Select(s => s.EmployeeId).Distinct().Count() == 1
+                ? PickShiftWindow(codeShifts, date)
+                : null;
+        }
+        var windows = await LoadShiftWindowsByEmployeeAsync(ownerIds, date);
+        var resolved = ownerIds
+            .Select(id => windows.TryGetValue(id, out var w) ? w : null)
+            .ToList();
+        // كود مكرر: لا ننسب وردية أحدهم للآخر؛ لا تأخير إلا إن
+        // اتفقت ورديات أصحاب الكود جميعًا.
+        return resolved.All(w => w != null) && resolved.Distinct().Count() == 1
+            ? resolved[0]
+            : null;
+    }
+
+    public async Task<(TimeOnly? Start, TimeOnly? End)> GetEmployeeShiftWindowAsync(
+        int employeeId, DateTime date)
+    {
+        var windows = await LoadShiftWindowsByEmployeeAsync(new[] { employeeId }, date);
+        return windows.TryGetValue(employeeId, out var window)
+            ? (window.Start, window.End)
+            : (null, null);
+    }
+
+    private static void ApplyAttendanceEditValues(Attendance attendance, AttendanceEditDto dto, ShiftWindow? shiftWindow)
     {
         var status = dto.Status ?? AttendanceStatus.Present;
         attendance.Status = status;
@@ -2178,10 +2282,10 @@ public partial class AttendanceService : IAttendanceService
         attendance.EarlyLeaveMinutes = 0;
         attendance.PenaltyHours = 0;
 
-        if (attendance.TimeIn.HasValue)
+        if (attendance.TimeIn.HasValue && shiftWindow != null)
         {
-            attendance.LateMinutes = attendance.TimeIn.Value > expectedIn
-                ? (int)(attendance.TimeIn.Value - expectedIn).TotalMinutes
+            attendance.LateMinutes = attendance.TimeIn.Value > shiftWindow.Start
+                ? (int)(attendance.TimeIn.Value - shiftWindow.Start).TotalMinutes
                 : 0;
         }
 
@@ -2191,8 +2295,8 @@ public partial class AttendanceService : IAttendanceService
             if (duration < TimeSpan.Zero) duration += TimeSpan.FromHours(24);
             attendance.TotalHours = (decimal)duration.TotalHours;
 
-            attendance.EarlyLeaveMinutes = attendance.TimeOut.Value < expectedOut
-                ? (int)(expectedOut - attendance.TimeOut.Value).TotalMinutes
+            attendance.EarlyLeaveMinutes = shiftWindow != null && attendance.TimeOut.Value < shiftWindow.End
+                ? (int)(shiftWindow.End - attendance.TimeOut.Value).TotalMinutes
                 : 0;
         }
 
@@ -2726,16 +2830,11 @@ public partial class AttendanceService : IAttendanceService
     {
         var date = exemption.ExemptionDate.Date;
 
-        // جيب شيفت الموظف
-        var shift = await _db.EmployeeShifts.AsNoTracking()
-            .Where(s => s.BiometricCode == exemption.BioEmployeeId
-                     && s.EffectiveFrom <= date
-                     && (s.EffectiveTo == null || s.EffectiveTo >= date))
-            .Select(s => new { s.StartTime, s.EndTime })
-            .FirstOrDefaultAsync();
+        // جيب شيفت الموظف نفسه برقمه لا بكود البصمة المكرر
+        var shiftWindow = await ResolveShiftWindowForCodeAsync(exemption.BioEmployeeId, date);
 
-        var startTime = shift?.StartTime ?? new TimeOnly(8, 0);
-        var endTime = shift?.EndTime ?? new TimeOnly(17, 0);
+        var startTime = shiftWindow?.Start ?? new TimeOnly(8, 0);
+        var endTime = shiftWindow?.End ?? new TimeOnly(17, 0);
 
         // هل في سجل حضور موجود بالفعل (من البصمة)؟
         var existing = await _db.Attendances.FirstOrDefaultAsync(a =>

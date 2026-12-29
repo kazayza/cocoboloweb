@@ -22,6 +22,8 @@ public interface IAttendanceService
     // ═══════════════ سجلات البصمة الخام ═══════════════
     Task<PagedResult<BiometricLogDto>> GetBiometricLogsAsync(BiometricLogFilterDto filter);
     Task<(bool Success, string Message)> ProcessBiometricLogsAsync(DateTime date, string currentUserName);
+    // بداية ونهاية وردية الموظف نفسه في يوم، لمعاينة التأخير قبل الحفظ
+    Task<(TimeOnly? Start, TimeOnly? End)> GetEmployeeShiftWindowAsync(int employeeId, DateTime date);
     Task<BiometricProcessPreview> PreviewBiometricProcessAsync(DateTime from, DateTime to, int? employeeId);
     Task<BiometricProcessDayResult> ProcessBiometricDayAsync(DateTime date, int? employeeId, bool includeManual, bool payrollConfirmed, string currentUserName);
     Task<BiometricProcessingReviewDto> GetBiometricProcessingReviewAsync(BiometricProcessingScopeDto scope);

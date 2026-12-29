@@ -646,6 +646,8 @@
     private EmployeeListDto? _selectedEmployee;
     private TimeSpan? _timeIn;
     private TimeSpan? _timeOut;
+    private TimeSpan? _shiftStart;
+    private TimeSpan? _shiftEnd;
     private string _status = AttendanceStatus.Present;
     private string? _reason;
     private int? _currentAttendanceId;
@@ -734,13 +736,15 @@
         }
     }
 
-    private int PreviewLateMinutes => DisableTimeInputs || !_timeIn.HasValue
+    // المعاينة من وردية الموظف المختار نفسه، لا من 8 صباحًا ثابتة:
+    // وردية العاشرة وبصمة قبلها ليست تأخيرًا.
+    private int PreviewLateMinutes => DisableTimeInputs || !_timeIn.HasValue || !_shiftStart.HasValue
         ? 0
-        : Math.Max(0, (int)(_timeIn.Value - new TimeSpan(8, 0, 0)).TotalMinutes);
+        : Math.Max(0, (int)(_timeIn.Value - _shiftStart.Value).TotalMinutes);
 
-    private int PreviewEarlyLeaveMinutes => DisableTimeInputs || !_timeOut.HasValue
+    private int PreviewEarlyLeaveMinutes => DisableTimeInputs || !_timeOut.HasValue || !_shiftEnd.HasValue
         ? 0
-        : Math.Max(0, (int)(new TimeSpan(17, 0, 0) - _timeOut.Value).TotalMinutes);
+        : Math.Max(0, (int)(_shiftEnd.Value - _timeOut.Value).TotalMinutes);
 
     private string PreviewHoursDisplay => PreviewHours.HasValue ? $"{PreviewHours.Value:F1} ساعة" : "—";
     private string PreviewLateDisplay => PreviewLateMinutes > 0 ? $"{PreviewLateMinutes} دقيقة" : "—";
@@ -793,9 +797,16 @@
     {
         if (_selectedEmployee?.EmployeeId == null || !_selectedDate.HasValue)
         {
+            _shiftStart = null;
+            _shiftEnd = null;
             ResetEditorValues();
             return;
         }
+
+        var (shiftStart, shiftEnd) = await AttendanceService.GetEmployeeShiftWindowAsync(
+            _selectedEmployee.EmployeeId, _selectedDate.Value.Date);
+        _shiftStart = shiftStart?.ToTimeSpan();
+        _shiftEnd = shiftEnd?.ToTimeSpan();
 
         var result = await AttendanceService.GetAttendanceAsync(new AttendanceFilterDto
         {

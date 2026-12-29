@@ -276,13 +276,9 @@ public partial class AttendanceService
                 .ToDictionary(g => g.Key, g => g.First());
             var manualIds = await GetManualAttendanceIdsAsync(existingRows.Select(a => a.AttendanceId));
 
-            var shifts = codes.Count == 0
-                ? new()
-                : await _db.EmployeeShifts.AsNoTracking()
-                    .Where(s => s.BiometricCode.HasValue && codes.Contains(s.BiometricCode.Value))
-                    .OrderByDescending(s => s.EffectiveFrom)
-                    .Select(s => new { s.BiometricCode, s.StartTime, s.EndTime, s.EffectiveFrom, s.EffectiveTo })
-                    .ToListAsync();
+            // وردية كل موظف برقمه، لا بكود البصمة المكرر بين الفروع
+            var shiftsByEmployee = await LoadShiftsByEmployeeAsync(
+                review.Days.Select(d => d.EmployeeId));
 
             foreach (var choice in choices)
             {
@@ -297,15 +293,15 @@ public partial class AttendanceService
                 var checkOut = choice.CheckOutLogId.HasValue
                     ? day.Punches.First(p => p.BiometricLogId == choice.CheckOutLogId.Value)
                     : null;
-                var shift = shifts.FirstOrDefault(s => s.BiometricCode == day.BiometricCode
-                                                       && s.EffectiveFrom <= day.Date
-                                                       && (s.EffectiveTo == null || s.EffectiveTo >= day.Date));
-                var expectedIn = shift?.StartTime ?? new TimeOnly(8, 0);
-                var expectedOut = shift?.EndTime ?? new TimeOnly(17, 0);
-                var late = checkIn.LogTime > expectedIn
-                    ? (int)(checkIn.LogTime - expectedIn).TotalMinutes : 0;
-                var early = checkOut != null && checkOut.LogTime < expectedOut
-                    ? (int)(expectedOut - checkOut.LogTime).TotalMinutes : 0;
+                var shiftWindow = shiftsByEmployee.TryGetValue(day.EmployeeId, out var employeeShifts)
+                    ? PickShiftWindow(employeeShifts, day.Date)
+                    : null;
+                // بلا وردية معروفة لا تأخير مخترع من 8 صباحًا؛
+                // وردية العاشرة وبصمة قبلها حضور في موعده.
+                var late = shiftWindow != null && checkIn.LogTime > shiftWindow.Start
+                    ? (int)(checkIn.LogTime - shiftWindow.Start).TotalMinutes : 0;
+                var early = shiftWindow != null && checkOut != null && checkOut.LogTime < shiftWindow.End
+                    ? (int)(shiftWindow.End - checkOut.LogTime).TotalMinutes : 0;
 
                 if (existing == null)
                 {
