@@ -1049,9 +1049,10 @@ public class AttendanceService : IAttendanceService
                 .Where(t => t.Length > 0)
                 .Distinct()
                 .ToList();
+            // مطابقة الاسم في الذاكرة لا بـLIKE داخل قاعدة البيانات: جدول
+            // الموظفين صغير، والبحث الحي أرجع صفرًا لموظف ظاهر في القائمة
+            // نفسها، فلا نعتمد على ترجمة LIKE/التوحيد في SQL هنا.
             var employeeCandidates = await _db.Employees.AsNoTracking()
-                .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchTokens[0]))
-                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchTokens[0]))))
                 .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId, e.FullName, e.Department })
                 .ToListAsync();
             var matchedEmployees = employeeCandidates
@@ -1094,12 +1095,18 @@ public class AttendanceService : IAttendanceService
                 }
             }
 
-            var branchIds = await _db.Branches.AsNoTracking()
-                .Where(b => b.BranchNameAr.Contains(searchText))
+            var internalCodes = empIds
+                .Select(id => AttendanceIdentity.InternalCode(id)).ToList();
+            var branchIds = (await _db.Branches.AsNoTracking()
+                    .Select(b => new { b.BranchId, b.BranchNameAr })
+                    .ToListAsync())
+                .Where(b => searchTokens.All(token =>
+                    b.BranchNameAr.NormalizeForSearch().Contains(token)))
                 .Select(b => b.BranchId)
-                .ToListAsync();
+                .ToList();
             query = query.Where(b =>
                 (b.EmployeeId.HasValue && empIds.Contains(b.EmployeeId.Value))
+                || internalCodes.Contains(b.BiometricCode)
                 || legacyLogIds.Contains(b.BiometricLogId)
                 || (b.BranchId.HasValue && branchIds.Contains(b.BranchId.Value))
                 || (b.SourceFile != null && b.SourceFile.Contains(searchText))
