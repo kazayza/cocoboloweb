@@ -1041,17 +1041,50 @@ public class AttendanceService : IAttendanceService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var searchText = filter.SearchText.Trim();
-            var empIds = await _db.Employees.AsNoTracking()
+            var matchedEmployees = await _db.Employees.AsNoTracking()
                 .Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
                     .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText))))
-                .Select(e => e.EmployeeId)
+                .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId })
                 .ToListAsync();
+            var empIds = matchedEmployees.Select(e => e.EmployeeId).ToList();
+            var matchedCodes = matchedEmployees
+                .Where(e => e.BioEmployeeId.HasValue)
+                .Select(e => e.BioEmployeeId!.Value)
+                .Distinct()
+                .ToList();
+
+            // البصمات القديمة قد لا تحمل EmployeeId؛ تُنسب بالكود داخل فرعها فقط،
+            // أو بالكود وحده إن لم يكن مكررًا بين الموظفين.
+            var legacyLogIds = new List<int>();
+            if (matchedCodes.Count > 0)
+            {
+                var codeOwners = await _db.Employees.AsNoTracking()
+                    .Where(e => e.BioEmployeeId.HasValue && matchedCodes.Contains(e.BioEmployeeId.Value))
+                    .Select(e => new { e.EmployeeId, e.BioEmployeeId, e.BranchId })
+                    .ToListAsync();
+                var candidates = await query
+                    .Where(b => !b.EmployeeId.HasValue
+                                && matchedCodes.Contains(b.BranchBiometricCode ?? b.BiometricCode))
+                    .Select(b => new { b.BiometricLogId, b.BranchId, Code = b.BranchBiometricCode ?? b.BiometricCode })
+                    .ToListAsync();
+                foreach (var candidate in candidates)
+                {
+                    var owners = codeOwners.Where(e => e.BioEmployeeId == candidate.Code
+                                                       && (!candidate.BranchId.HasValue
+                                                           || e.BranchId == candidate.BranchId.Value))
+                        .ToList();
+                    if (owners.Count == 1 && empIds.Contains(owners[0].EmployeeId))
+                        legacyLogIds.Add(candidate.BiometricLogId);
+                }
+            }
+
             var branchIds = await _db.Branches.AsNoTracking()
                 .Where(b => b.BranchNameAr.Contains(searchText))
                 .Select(b => b.BranchId)
                 .ToListAsync();
             query = query.Where(b =>
                 (b.EmployeeId.HasValue && empIds.Contains(b.EmployeeId.Value))
+                || legacyLogIds.Contains(b.BiometricLogId)
                 || (b.BranchId.HasValue && branchIds.Contains(b.BranchId.Value))
                 || (b.SourceFile != null && b.SourceFile.Contains(searchText))
                 || (b.ImportError != null && b.ImportError.Contains(searchText)));

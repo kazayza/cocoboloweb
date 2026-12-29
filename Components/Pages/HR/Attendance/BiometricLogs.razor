@@ -1,4 +1,5 @@
 @page "/attendance/logs"
+@implements IDisposable
 @using COCOBOLOERPNEW.DTOs
 @using COCOBOLOERPNEW.Services
 @using Microsoft.AspNetCore.Components.Authorization
@@ -125,7 +126,8 @@
                     <MudItem xs="12" md="3">
                         <MudTextField T="string"
                                       Label="بحث (موظف / فرع / ملف / خطأ)"
-                                      @bind-Value="_searchText"
+                                      Value="_searchText"
+                                      ValueChanged="OnSearchTextChanged"
                                       Variant="Variant.Outlined"
                                       Margin="Margin.Dense"
                                       Immediate="true"
@@ -541,6 +543,10 @@
     private int? _biometricCode;
     private int? _branchId;
     private string? _status;
+    private CancellationTokenSource? _searchCts;
+    private int _searchVersion;
+    private bool _disposed;
+    private readonly SemaphoreSlim _loadGate = new(1, 1);
     private List<BranchOptionDto> _branches = new();
     private bool _showLinkDialog;
     private bool _isLinking;
@@ -661,39 +667,93 @@
         _employeeCount = _logs.Select(l => l.EmployeeId.HasValue ? $"e{l.EmployeeId}" : $"{l.BranchId}:{l.BiometricCode}").Distinct().Count();
     }
 
-        private async Task ApplyFilter()
+    private Task ApplyFilter() => ApplyFilterCore(showLoading: true, searchVersion: null);
+
+    private void OnSearchTextChanged(string? value)
     {
-        _currentPage = 1;
-        _isLoading = true;
-        StateHasChanged();
+        _searchText = value;
+        var version = ++_searchVersion;
+        _searchCts?.Cancel();
+        _searchCts = new CancellationTokenSource();
+        _ = SearchAfterTypingAsync(version, _searchCts.Token);
+    }
 
-        // ✅ تمرير الـ SearchText للفلتر
-        _filter.DateFrom = _dateFrom;
-        _filter.DateTo = _dateTo;
-        _filter.BiometricCode = _biometricCode;
-        _filter.BranchId = _branchId;
-        _filter.Status = _status;
-        _filter.SearchText = _searchText;
-
+    private async Task SearchAfterTypingAsync(int version, CancellationToken token)
+    {
         try
         {
-            _loadError = null;
-            await LoadData();
-            await LoadQuickStats();
+            await Task.Delay(350, token);
+            if (version != _searchVersion)
+                return;
+            await InvokeAsync(() => ApplyFilterCore(showLoading: false, searchVersion: version));
         }
-        catch (Exception)
+        catch (OperationCanceledException)
         {
-            _loadError = "تعذر تحميل البصمات الخام حاليًا. تواصل مع مدير النظام.";
+            // كتابة أحدث ألغت هذا البحث.
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+            // أُغلقت الشاشة أثناء انتظار البحث.
+        }
+    }
+
+    private void CancelPendingSearch()
+    {
+        _searchVersion++;
+        _searchCts?.Cancel();
+    }
+
+    private async Task ApplyFilterCore(bool showLoading, int? searchVersion)
+    {
+        await _loadGate.WaitAsync();
+        try
+        {
+            if (_disposed || (searchVersion.HasValue && searchVersion.Value != _searchVersion))
+                return;
+
+            _currentPage = 1;
+            if (showLoading)
+            {
+                _isLoading = true;
+                StateHasChanged();
+            }
+
+            _filter.DateFrom = _dateFrom;
+            _filter.DateTo = _dateTo;
+            _filter.BiometricCode = _biometricCode;
+            _filter.BranchId = _branchId;
+            _filter.Status = _status;
+            _filter.SearchText = _searchText;
+
+            try
+            {
+                _loadError = null;
+                await LoadData();
+                if (showLoading)
+                    await LoadQuickStats();
+                else
+                    _employeeCount = _logs.Select(l => l.EmployeeId.HasValue ? $"e{l.EmployeeId}" : $"{l.BranchId}:{l.BiometricCode}").Distinct().Count();
+            }
+            catch (Exception)
+            {
+                _loadError = "تعذر تحميل البصمات الخام حاليًا. تواصل مع مدير النظام.";
+            }
+            finally
+            {
+                if (showLoading)
+                    _isLoading = false;
+                StateHasChanged();
+            }
         }
         finally
         {
-            _isLoading = false;
-            StateHasChanged();
+            _loadGate.Release();
         }
     }
 
     private async Task ResetFilters()
     {
+        CancelPendingSearch();
         _dateFrom = DateTime.Today.AddDays(-29);
         _dateTo = DateTime.Today;
         _searchText = null;
@@ -701,25 +761,36 @@
         _branchId = null;
         _status = null;
         _filter = new BiometricLogFilterDto { DateFrom = _dateFrom, DateTo = _dateTo };
-        
+
         await ApplyFilter();
     }
 
     private async Task HandleKeyUp(KeyboardEventArgs e)
     {
         if (e.Key == "Enter")
-            await ApplyFilter();
+        {
+            CancelPendingSearch();
+            await ApplyFilterCore(showLoading: false, searchVersion: null);
+        }
     }
 
     private async Task OnPageChanged(int page)
     {
-        _currentPage = page;
-        _isLoading = true;
-        StateHasChanged();
+        await _loadGate.WaitAsync();
+        try
+        {
+            _currentPage = page;
+            _isLoading = true;
+            StateHasChanged();
 
-        try { await LoadData(); }
-        catch (Exception) { _loadError = "تعذر تحميل البصمات الخام حاليًا. تواصل مع مدير النظام."; }
-        finally { _isLoading = false; StateHasChanged(); }
+            try { await LoadData(); }
+            catch (Exception) { _loadError = "تعذر تحميل البصمات الخام حاليًا. تواصل مع مدير النظام."; }
+            finally { _isLoading = false; StateHasChanged(); }
+        }
+        finally
+        {
+            _loadGate.Release();
+        }
     }
 
     private async Task OnPageSizeChanged(int size)
@@ -727,6 +798,13 @@
         _filter.PageSize = size;
         _currentPage = 1;
         await ApplyFilter();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
     }
 
     private void OpenProcessDialog()
