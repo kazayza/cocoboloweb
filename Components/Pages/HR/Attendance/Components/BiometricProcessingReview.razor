@@ -1,0 +1,478 @@
+@namespace COCOBOLOERPNEW.Components.Pages.HR.Attendance.Components
+@using COCOBOLOERPNEW.DTOs
+
+@* لوحة مراجعة معالجة البصمة المشتركة بين الاستيراد وسجل
+   البصمات الخام: النطاق يصلها جاهزًا من اختيار الشاشة، وهي
+   تعرض كل بصمات اليوم وتجمع اختيار الدخول والانصراف فقط. *@
+
+@if (Review == null)
+{
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+        جاري تجهيز مراجعة المعالجة داخل النطاق المختار...
+    </MudAlert>
+}
+else
+{
+    <div class="bpr-panel">
+        <div class="bpr-head">
+            <div>
+                <MudText Typo="Typo.h6" Class="font-weight-bold">@Title</MudText>
+                @if (!string.IsNullOrWhiteSpace(Review.ScopeSummary))
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">@Review.ScopeSummary</MudText>
+                }
+            </div>
+            @if (Review.PendingDayCount > 0)
+            {
+                <MudChip T="string" Color="Color.Warning" Variant="Variant.Filled">
+                    بانتظار المعالجة: @Review.PendingDayCount يوم
+                </MudChip>
+            }
+            else if (Review.EmployeeDayCount > 0)
+            {
+                <MudChip T="string" Color="Color.Success" Variant="Variant.Filled">
+                    لا أيام معلقة في هذا النطاق
+                </MudChip>
+            }
+        </div>
+
+        <div class="d-flex flex-wrap gap-2 my-3">
+            <MudChip T="string" Variant="Variant.Outlined" Color="Color.Primary">الموظفون: @Review.EmployeeCount</MudChip>
+            <MudChip T="string" Variant="Variant.Outlined" Color="Color.Primary">أيام الموظفين: @Review.EmployeeDayCount</MudChip>
+            <MudChip T="string" Variant="Variant.Outlined" Color="Color.Warning">بصمات متعددة: @Review.MultiPunchDayCount</MudChip>
+            <MudChip T="string" Variant="Variant.Outlined" Color="Color.Info">بصمة واحدة: @Review.SinglePunchDayCount</MudChip>
+            @if (Review.PendingChoiceDayCount > 0)
+            {
+                <MudChip T="string" Variant="Variant.Outlined" Color="Color.Error">تحتاج اختيارًا بين أكثر من بصمتين: @Review.PendingChoiceDayCount</MudChip>
+            }
+            @if (Review.ManualDayCount > 0)
+            {
+                <MudChip T="string" Variant="Variant.Outlined" Color="Color.Default">معدلة يدويًا: @Review.ManualDayCount</MudChip>
+            }
+            @if (Review.Excluded.Count > 0)
+            {
+                <MudChip T="string" Variant="Variant.Outlined" Color="Color.Error">
+                    مستبعدة غير محسومة: @Review.Excluded.Sum(x => x.PunchCount) بصمة
+                </MudChip>
+            }
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(Review.Message))
+        {
+            <MudAlert Severity="@(Review.CanProcess ? Severity.Info : Severity.Warning)"
+                      Variant="Variant.Outlined" Dense="true" Class="mb-3">
+                @Review.Message
+            </MudAlert>
+        }
+
+        @if (Review.Excluded.Count > 0)
+        {
+            <MudExpansionPanels Elevation="0" Class="mb-3">
+                <MudExpansionPanel Text="@($"البصمات المستبعدة من المعالجة ({Review.Excluded.Sum(x => x.PunchCount)})")">
+                    @foreach (var item in Review.Excluded.Take(100))
+                    {
+                        <MudText Typo="Typo.body2" Class="mb-1">
+                            كود @item.BiometricCode
+                            @(string.IsNullOrWhiteSpace(item.BranchName) ? "" : $"في {item.BranchName}")
+                            @(string.IsNullOrWhiteSpace(item.EmployeeName) ? "" : $"— {item.EmployeeName}")
+                            — @item.Date.ToString("yyyy/MM/dd") — @item.PunchCount بصمة: @item.Reason
+                        </MudText>
+                    }
+                    @if (Review.Excluded.Count > 100)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Secondary">
+                            ويوجد @(Review.Excluded.Count - 100) مجموعة مستبعدة أخرى؛ ضيّق النطاق لعرضها.
+                        </MudText>
+                    }
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+        }
+
+        @if (Review.CanProcess && Review.Days.Count > 0)
+        {
+            <div class="bpr-tools">
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="bpr-filter @(_filter == "all" ? "is-on" : "")" @onclick="@(() => SetFilter("all"))">الكل</button>
+                    <button type="button" class="bpr-filter @(_filter == "pending" ? "is-on" : "")" @onclick="@(() => SetFilter("pending"))">بانتظار المعالجة</button>
+                    <button type="button" class="bpr-filter @(_filter == "multi" ? "is-on" : "")" @onclick="@(() => SetFilter("multi"))">بصمات متعددة</button>
+                    <button type="button" class="bpr-filter @(_filter == "single" ? "is-on" : "")" @onclick="@(() => SetFilter("single"))">بصمة واحدة</button>
+                    @if (Review.ManualDayCount > 0)
+                    {
+                        <button type="button" class="bpr-filter @(_filter == "manual" ? "is-on" : "")" @onclick="@(() => SetFilter("manual"))">معدلة يدويًا</button>
+                    }
+                </div>
+                @if (Review.MultiPunchDayCount > 0)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.DoneAll" OnClick="UseFirstAndLastForAll">
+                        اعتماد الأولى دخولًا والأخيرة انصرافًا للكل
+                    </MudButton>
+                }
+            </div>
+
+            <div class="bpr-days">
+                @foreach (var day in VisibleDays)
+                {
+                    var selection = SelectionFor(day); var invalid = IsInvalid(day, selection);
+                    var existingOutText = day.ExistingTimeOut.HasValue ? "— " + day.ExistingTimeOut.Value.ToString("HH:mm:ss") : "— بلا انصراف";
+                    <div class="bpr-day @(day.IsPending ? "is-pending" : "") @(invalid ? "is-invalid" : "")">
+                        <div class="bpr-day-head">
+                            <div>
+                                <strong>@day.EmployeeName</strong>
+                                <span class="bpr-muted">
+                                    — @day.Date.ToString("yyyy/MM/dd")
+                                    @(string.IsNullOrWhiteSpace(day.BranchName) ? "" : $"— {day.BranchName}")
+                                    — كود @day.BiometricCode
+                                    @(string.IsNullOrWhiteSpace(day.Department) ? "" : $"— {day.Department}")
+                                </span>
+                            </div>
+                            <div class="d-flex flex-wrap gap-1">
+                                @if (day.IsManual)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">معدل يدويًا</MudChip>
+                                }
+                                @if (day.IsProcessed && !selection.Dirty)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Success">تمت معالجته</MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning">بانتظار التطبيق</MudChip>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="bpr-punches">
+                            <span class="bpr-muted">كل البصمات:</span>
+                            @foreach (var punch in day.Punches)
+                            {
+                                <span class="bpr-punch @(punch.BiometricLogId == selection.CheckInLogId ? "is-in" : "") @(punch.BiometricLogId == selection.CheckOutLogId ? "is-out" : "")">
+                                    @punch.LogTimeDisplay
+                                </span>
+                            }
+                            @if (day.ExistingTimeIn.HasValue)
+                            {
+                                <span class="bpr-muted">
+                                    الحضور الحالي: @day.ExistingTimeIn.Value.ToString("HH:mm:ss")
+                                    @existingOutText
+                                </span>
+                            }
+                        </div>
+
+                        <MudGrid Spacing="2">
+                            <MudItem xs="12" sm="6">
+                                <MudSelect T="int" Label="بصمة الدخول" Value="selection.CheckInLogId"
+                                           ValueChanged="@(value => OnCheckInChanged(day, value))"
+                                           Variant="Variant.Outlined" Margin="Margin.Dense">
+                                    @foreach (var punch in day.Punches)
+                                    {
+                                        <MudSelectItem T="int" Value="@punch.BiometricLogId">@punch.LogTimeDisplay</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </MudItem>
+                            <MudItem xs="12" sm="6">
+                                @if (day.Punches.Count > 1)
+                                {
+                                    <MudSelect T="int?" Label="بصمة الانصراف" Value="selection.CheckOutLogId"
+                                               ValueChanged="@(value => OnCheckOutChanged(day, value))"
+                                               Variant="Variant.Outlined" Margin="Margin.Dense">
+                                        @foreach (var punch in day.Punches)
+                                        {
+                                            <MudSelectItem T="int?" Value="@((int?)punch.BiometricLogId)">@punch.LogTimeDisplay</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                }
+                                else
+                                {
+                                    <MudTextField T="string" Label="بصمة الانصراف" Value="@("لا انصراف لبصمة واحدة")"
+                                                  Variant="Variant.Outlined" Margin="Margin.Dense" ReadOnly="true" />
+                                }
+                            </MudItem>
+                        </MudGrid>
+                        @if (invalid)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Error" Class="mt-1 d-block">
+                                يجب أن تكون بصمة الانصراف بعد بصمة الدخول.
+                            </MudText>
+                        }
+                    </div>
+                }
+                @if (FilteredDays.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="pa-3">
+                        لا توجد أيام في هذا العرض.
+                    </MudText>
+                }
+            </div>
+
+            @if (FilteredDays.Count > _showCount)
+            {
+                <div class="text-center mt-2">
+                    <MudButton Variant="Variant.Text" Color="Color.Primary" OnClick="ShowMore">
+                        عرض المزيد (@(_showCount) من @FilteredDays.Count)
+                    </MudButton>
+                </div>
+            }
+        }
+
+        @if (Review.CanProcess)
+        {
+            @if (Review.ManualDayCount > 0)
+            {
+                <label class="bpr-check">
+                    <MudCheckBox T="bool" @bind-Value="_includeManual" Color="Color.Primary" Dense="true" />
+                    <span>شمل السجلات المعدلة يدويًا واستبدلها باختيارات البصمة. من دون هذا الاختيار يبقى التعديل اليدوي كما هو.</span>
+                </label>
+            }
+
+            @if (Review.NeedsPayrollConfirmation)
+            {
+                @foreach (var month in Review.LockedPayrollMonths)
+                {
+                    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                        لشهر @month مسيّر رواتب قائم. توقفت المعالجة حتى تؤكد المتابعة، ولم تتغير جداول الرواتب.
+                    </MudAlert>
+                }
+                <label class="bpr-check">
+                    <MudCheckBox T="bool" @bind-Value="_payrollConfirmed" Color="Color.Primary" Dense="true" />
+                    <span>أؤكد متابعة المعالجة. جداول الرواتب لن تتغير.</span>
+                </label>
+            }
+
+            @if (InvalidEligibleCount > 0)
+            {
+                <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mt-3">
+                    يوجد @InvalidEligibleCount يوم اختيار الانصراف فيه لا يلي الدخول؛ صحّحه قبل التطبيق.
+                </MudAlert>
+            }
+
+            <div class="bpr-actions">
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    سيُطبق على @EligibleCount يوم داخل النطاق المعروض فقط
+                    @(Review.Scope.GenerateDailyCoverage ? "، مع التغطية اليومية المفعلة صراحة" : "").
+                </MudText>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Sync"
+                           Disabled="@(!CanApply)" OnClick="ApplyAsync">
+                    @(IsApplying ? "جاري التطبيق..." : "تطبيق اختيارات المعالجة")
+                </MudButton>
+            </div>
+        }
+    </div>
+}
+
+<style>
+    .bpr-panel {
+        border: 1px solid var(--gold-border);
+        background: var(--mud-palette-surface);
+        border-radius: 16px;
+        padding: 16px;
+    }
+    .bpr-head, .bpr-day-head, .bpr-actions {
+        display: flex; align-items: flex-start; justify-content: space-between;
+        gap: 12px; flex-wrap: wrap;
+    }
+    .bpr-muted { color: var(--mud-palette-text-secondary); font-size: .85rem; }
+    .bpr-tools {
+        display: flex; align-items: center; justify-content: space-between;
+        gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .bpr-filter {
+        border: 1px solid var(--gold-border);
+        background: var(--mud-palette-background);
+        color: var(--mud-palette-text-primary);
+        border-radius: 10px; padding: 7px 12px; font-weight: 600; cursor: pointer;
+    }
+    .bpr-filter.is-on {
+        background: var(--gold); color: var(--mud-palette-drawer-background);
+        border-color: var(--gold);
+    }
+    .bpr-days { max-height: 560px; overflow-y: auto; padding-inline-end: 4px; }
+    .bpr-day {
+        border: 1px solid var(--mud-palette-divider);
+        border-inline-start: 4px solid var(--mud-palette-success);
+        background: var(--mud-palette-background);
+        border-radius: 12px; padding: 12px; margin-bottom: 10px;
+    }
+    .bpr-day.is-pending { border-inline-start-color: var(--mud-palette-warning); }
+    .bpr-day.is-invalid { border-color: var(--mud-palette-error); }
+    .bpr-punches {
+        display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0;
+    }
+    .bpr-punch {
+        border: 1px solid var(--mud-palette-divider);
+        background: var(--mud-palette-surface);
+        color: var(--mud-palette-text-primary);
+        border-radius: 999px; padding: 3px 10px; font-weight: 700; direction: ltr;
+    }
+    .bpr-punch.is-in { border-color: var(--mud-palette-success); color: var(--mud-palette-success); }
+    .bpr-punch.is-out { border-color: var(--gold); color: var(--gold-dark); }
+    .bpr-check {
+        display: flex; align-items: flex-start; gap: 4px; margin-top: 10px;
+        color: var(--mud-palette-text-primary); font-size: .9rem;
+    }
+    .bpr-actions { align-items: center; margin-top: 14px; }
+</style>
+
+@code {
+    [Parameter] public BiometricProcessingReviewDto? Review { get; set; }
+    [Parameter] public string Title { get; set; } = "مراجعة معالجة البصمات قبل مغادرة الصفحة";
+    [Parameter] public bool IsApplying { get; set; }
+    [Parameter] public EventCallback<BiometricProcessingApplyRequestDto> OnApply { get; set; }
+
+    private sealed class Selection
+    {
+        public int CheckInLogId { get; set; }
+        public int? CheckOutLogId { get; set; }
+        public bool Dirty { get; set; }
+    }
+
+    private BiometricProcessingReviewDto? _lastReview;
+    private readonly Dictionary<string, Selection> _selections = new();
+    private string _filter = "pending";
+    private int _showCount = 100;
+    private bool _includeManual;
+    private bool _payrollConfirmed;
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_lastReview, Review))
+            return;
+        _lastReview = Review;
+        _selections.Clear();
+        _includeManual = false;
+        _payrollConfirmed = false;
+        _showCount = 100;
+        _filter = Review?.PendingDayCount > 0 ? "pending" : "all";
+        if (Review == null)
+            return;
+        foreach (var day in Review.Days)
+        {
+            _selections[Key(day)] = new Selection
+            {
+                CheckInLogId = day.SelectedCheckInLogId,
+                CheckOutLogId = day.SelectedCheckOutLogId
+            };
+        }
+    }
+
+    private static string Key(BiometricProcessingDayDto day)
+        => $"{day.EmployeeId}|{day.Date:yyyyMMdd}";
+
+    private Selection SelectionFor(BiometricProcessingDayDto day)
+    {
+        if (!_selections.TryGetValue(Key(day), out var selection))
+        {
+            selection = new Selection
+            {
+                CheckInLogId = day.SelectedCheckInLogId,
+                CheckOutLogId = day.SelectedCheckOutLogId
+            };
+            _selections[Key(day)] = selection;
+        }
+        return selection;
+    }
+
+    private List<BiometricProcessingDayDto> FilteredDays => Review == null
+        ? new List<BiometricProcessingDayDto>()
+        : Review.Days.Where(day => _filter switch
+        {
+            "pending" => day.IsPending || SelectionFor(day).Dirty,
+            "multi" => day.HasMultiplePunches,
+            "single" => day.Punches.Count == 1,
+            "manual" => day.IsManual,
+            _ => true
+        }).ToList();
+
+    private List<BiometricProcessingDayDto> VisibleDays
+        => FilteredDays.Take(_showCount).ToList();
+
+    private IEnumerable<BiometricProcessingDayDto> EligibleDays => Review == null
+        ? Enumerable.Empty<BiometricProcessingDayDto>()
+        : Review.Days.Where(day =>
+            (day.IsPending || SelectionFor(day).Dirty)
+            && (!day.IsManual || _includeManual));
+
+    private int EligibleCount => EligibleDays.Count();
+
+    private int InvalidEligibleCount => EligibleDays
+        .Count(day => IsInvalid(day, SelectionFor(day)));
+
+    private bool CanApply => !IsApplying
+                             && Review?.CanProcess == true
+                             && InvalidEligibleCount == 0
+                             && (EligibleCount > 0 || Review.Scope.GenerateDailyCoverage)
+                             && (!Review.NeedsPayrollConfirmation || _payrollConfirmed);
+
+    private static bool IsInvalid(BiometricProcessingDayDto day, Selection selection)
+    {
+        var checkIn = day.Punches.FirstOrDefault(p => p.BiometricLogId == selection.CheckInLogId);
+        var checkOut = selection.CheckOutLogId.HasValue
+            ? day.Punches.FirstOrDefault(p => p.BiometricLogId == selection.CheckOutLogId.Value)
+            : null;
+        return checkIn == null
+               || (day.Punches.Count > 1 && checkOut == null)
+               || (day.Punches.Count == 1 && checkOut != null)
+               || (checkOut != null && checkOut.LogTime <= checkIn.LogTime);
+    }
+
+    private void SetFilter(string filter)
+    {
+        _filter = filter;
+        _showCount = 100;
+    }
+
+    private void ShowMore() => _showCount += 100;
+
+    private void OnCheckInChanged(BiometricProcessingDayDto day, int value)
+    {
+        var selection = SelectionFor(day);
+        selection.CheckInLogId = value;
+        selection.Dirty = true;
+    }
+
+    private void OnCheckOutChanged(BiometricProcessingDayDto day, int? value)
+    {
+        var selection = SelectionFor(day);
+        selection.CheckOutLogId = value;
+        selection.Dirty = true;
+    }
+
+    private void UseFirstAndLastForAll()
+    {
+        if (Review == null)
+            return;
+        foreach (var day in Review.Days.Where(d => d.Punches.Count > 1))
+        {
+            var selection = SelectionFor(day);
+            selection.CheckInLogId = day.Punches.First().BiometricLogId;
+            selection.CheckOutLogId = day.Punches.Last().BiometricLogId;
+            selection.Dirty = true;
+        }
+        _filter = "multi";
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (Review == null || !CanApply)
+            return;
+        var request = new BiometricProcessingApplyRequestDto
+        {
+            Scope = Review.Scope,
+            IncludeManual = _includeManual,
+            PayrollConfirmed = _payrollConfirmed,
+            Choices = EligibleDays.Select(day =>
+            {
+                var selection = SelectionFor(day);
+                return new BiometricPunchChoiceDto
+                {
+                    EmployeeId = day.EmployeeId,
+                    Date = day.Date,
+                    CheckInLogId = selection.CheckInLogId,
+                    CheckOutLogId = selection.CheckOutLogId
+                };
+            }).ToList()
+        };
+        await OnApply.InvokeAsync(request);
+    }
+}

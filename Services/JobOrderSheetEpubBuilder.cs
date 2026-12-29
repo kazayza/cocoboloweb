@@ -314,6 +314,7 @@ public static class JobOrderSheetEpubBuilder
                 FieldRow(b, "المقاس", c.Size, "field-size");
                 FieldRow(b, "المتغيرات", c.Variables, null);
                 FieldRow(b, "الاستبعادات", c.Exclusions, "field-excl");
+                PendingRow(b, c.PendingValues);
                 b.Append("</section>");
             }
         }
@@ -361,6 +362,7 @@ public static class JobOrderSheetEpubBuilder
                 FieldRow(b, "المقاس", block.Size, "field-size");
                 DetailLines(b, block.Lines, productImages, images);
                 FieldRow(b, "الاستبعادات", block.Exclusions, "field-excl");
+                PendingRow(b, block.PendingValues);
                 if (!Img(b, block.PiecePhotoUrl, productImages, images, block.Title, hero: false))
                     Img(b, block.ImageUrl, productImages, images,
                         string.IsNullOrWhiteSpace(block.ImageCaption) ? block.Title : block.ImageCaption, hero: false);
@@ -425,6 +427,7 @@ public static class JobOrderSheetEpubBuilder
             if (!Img(b, sec.ImageUrl, productImages, images, kind + " — " + sec.Name, hero: true))
                 EmptyFrame(b, "لا يوجد " + kind + " مرفق لهذه القطعة");
             FieldRow(b, "الخامات والمتغيرات", sec.Variables, null);
+            PendingRow(b, sec.PendingValues);
             b.Append("</section>");
         }
 
@@ -614,6 +617,13 @@ public static class JobOrderSheetEpubBuilder
         if (cells.Count > 0) CellsTable(b, cells);
     }
 
+    private static void PendingRow(StringBuilder b, string pendingValues)
+    {
+        if (string.IsNullOrWhiteSpace(pendingValues)) return;
+        b.Append("<div class=\"pending-alert\">تنبيه: بانتظار تحديد قيمة: ")
+         .Append(E(pendingValues.Trim())).Append(" — ليست قيمة نهائية</div>");
+    }
+
     private static void DetailLines(StringBuilder b, List<SheetDetailLine> lines,
         IReadOnlyDictionary<int, byte[]>? productImages, Dictionary<int, string> images)
     {
@@ -623,7 +633,7 @@ public static class JobOrderSheetEpubBuilder
             b.Append("<table class=\"kv\">");
             foreach (var line in rows)
             {
-                b.Append("<tr><th>").Append(E(line.Label)).Append("</th><td class=\"bidi\">")
+                b.Append("<tr><th>").Append(E(line.Label)).Append(line.IsPending ? "</th><td class=\"bidi field-pending\">" : "</th><td class=\"bidi\">")
                  .Append(E(string.IsNullOrWhiteSpace(line.Value) ? "—" : line.Value.Trim())).Append("</td></tr>");
             }
             b.Append("</table>");
@@ -978,6 +988,8 @@ public static class JobOrderSheetEpubBuilder
         .field-label { color: #8A7A52; font-weight: 700; }
         .field-size { font-size: 1.08em; font-weight: 800; color: #14243C; }
         .field-excl { color: #8A7A52; font-size: 0.94em; }
+        .field-pending { color: #B42318; font-weight: 800; }
+        .pending-alert { background: #FEF3F2; border: 1px solid #B42318; border-radius: 10px; color: #B42318; font-weight: 800; padding: 0.6em 0.9em; margin: 0.5em 0; }
         .lead { font-size: 1.05em; color: #14243C; margin: 0.6em 0; }
         .callout {
           background: #FAF6ED; border: 1px solid #E5D9BE; border-right: 4px solid #C9A227;

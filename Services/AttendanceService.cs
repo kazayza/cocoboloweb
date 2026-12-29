@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using ClosedXML.Excel;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
 
-public class AttendanceService : IAttendanceService
+public partial class AttendanceService : IAttendanceService
 {
     private readonly db24804Context _db;
     private readonly IAuditService _audit;
@@ -106,6 +107,140 @@ public class AttendanceService : IAttendanceService
         }
     }
 
+    private sealed record EmployeeMatch(
+        int EmployeeId, int? BioEmployeeId, string FullName,
+        string? Department, int? BranchId, string? NationalId);
+
+    // مطابقة اسم الموظف في الذاكرة بتوحيد عربي، نفس إصلاح بحث
+    // البصمات الخام: كل كلمة في البحث يجب أن توجد في الاسم أو
+    // القسم أو الرقم القومي، فلا تمنع المسافات الزائدة أو ترتيب
+    // الكلمات أو «ى/ي» و«ة/ه» والهمزات ظهور الموظف، ولا نعتمد
+    // على ترجمة LIKE/التوحيد داخل قاعدة البيانات (جدول الموظفين
+    // صغير). تُستخدم في سجل الحضور وإحصائياته واقتراحات البحث.
+    private async Task<List<EmployeeMatch>> MatchEmployeesAsync(
+        string? searchText, string? department, int? employeeId, int? branchId,
+        bool includeNationalId = true, CancellationToken cancellationToken = default)
+    {
+        var employees = await _db.Employees.AsNoTracking()
+            .Select(e => new EmployeeMatch(
+                e.EmployeeId, e.BioEmployeeId, e.FullName,
+                e.Department, e.BranchId, e.NationalId))
+            .ToListAsync(cancellationToken);
+
+        IEnumerable<EmployeeMatch> matched = employees;
+        if (employeeId.HasValue)
+            matched = matched.Where(e => e.EmployeeId == employeeId.Value);
+        if (!string.IsNullOrWhiteSpace(department))
+            matched = matched.Where(e => e.Department == department);
+        if (branchId.HasValue)
+            matched = matched.Where(e => e.BranchId == branchId.Value);
+
+        if (!string.IsNullOrWhiteSpace(searchText))
+        {
+            var searchTokens = searchText.Trim()
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(t => t.NormalizeForSearch())
+                .Where(t => t.Length > 0)
+                .Distinct()
+                .ToList();
+            if (searchTokens.Count == 0)
+                return new List<EmployeeMatch>();
+            matched = matched.Where(e => searchTokens.All(token =>
+                e.FullName.NormalizeForSearch().Contains(token)
+                || (e.Department ?? "").NormalizeForSearch().Contains(token)
+                || (includeNationalId
+                    && ((e.NationalId ?? "").NormalizeForSearch().Contains(token)
+                        || (token.PhoneDigits().Length >= 3
+                            && (e.NationalId ?? "").PhoneDigits().Contains(token.PhoneDigits()))))));
+        }
+
+        return matched.ToList();
+    }
+
+    // اقتراحات أسماء الموظفين أثناء الكتابة في حقل بحث سجل
+    // الحضور بالاسم أو القسم، وكل الموظفين لا النشطين
+    // فقط لأن السجل يعرض حضور من ترك العمل أيضًا. لا تُعاد
+    // بيانات حساسة (رقم قومي/راتب) مع الاقتراح.
+    public async Task<List<EmployeeListDto>> SearchAttendanceEmployeesAsync(
+        string searchText, ClaimsPrincipal? user, int? branchId = null, int maxResults = 20,
+        CancellationToken cancellationToken = default)
+    {
+        // نفس بوابة عرض سجل الحضور في الشاشة، مفروضة في الخدمة:
+        // الاقتراحات لا تكشف أسماء الموظفين لمن لا يرى السجل أصلًا.
+        if (string.IsNullOrWhiteSpace(searchText)
+            || !AppAuthorization.HasClaimOrRole(user,
+                new[] { "frm_Attendance:View" },
+                new[] { "Account", "AccountManager", "HrManager", "HRManager" }))
+            return new List<EmployeeListDto>();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // عنوان الحقل «بحث (اسم / قسم)»: الاقتراحات بالاسم والقسم
+        // فقط، ولا يُطابَق الرقم القومي هنا.
+        var matched = await MatchEmployeesAsync(
+            searchText, null, null, branchId,
+            includeNationalId: false, cancellationToken: cancellationToken);
+        var items = matched
+            .OrderBy(e => e.FullName)
+            .Take(maxResults)
+            .Select(e => new EmployeeListDto
+            {
+                EmployeeId = e.EmployeeId,
+                FullName = e.FullName,
+                Department = e.Department,
+                BioEmployeeId = e.BioEmployeeId,
+                BranchId = e.BranchId
+            })
+            .ToList();
+
+        if (items.Any(x => x.BranchId.HasValue))
+        {
+            var branchIds = items.Where(x => x.BranchId.HasValue)
+                .Select(x => x.BranchId!.Value).Distinct().ToList();
+            var names = await _db.Branches.AsNoTracking()
+                .Where(b => branchIds.Contains(b.BranchId))
+                .Select(b => new { b.BranchId, b.BranchNameAr })
+                .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr, cancellationToken);
+            foreach (var item in items)
+            {
+                if (item.BranchId.HasValue && names.TryGetValue(item.BranchId.Value, out var name))
+                    item.BranchName = name;
+            }
+        }
+
+        return items;
+    }
+
+    // أكواد سجلات الحضور للموظفين المطابقين: الكود الداخلي دائمًا،
+    // أما كود البصمة الخام فيُضاف فقط إذا كان كل مالكيه داخل
+    // المطابقين. الكود قد يتكرر بين الفروع وسجل الحضور لا يحمل
+    // فرعًا، فإضافته عند اختيار موظف واحد تسحب حضور موظف فرع آخر
+    // بنفس الكود؛ عندها يبقى الكود الداخلي وحده هو المفتاح الآمن.
+    private async Task<List<int>> ResolveAttendanceCodesAsync(List<EmployeeMatch> matchingEmployees)
+    {
+        var codes = matchingEmployees
+            .Select(e => AttendanceIdentity.InternalCode(e.EmployeeId))
+            .ToHashSet();
+        var rawCodes = matchingEmployees
+            .Where(e => e.BioEmployeeId.HasValue)
+            .Select(e => e.BioEmployeeId!.Value)
+            .Distinct()
+            .ToList();
+        if (rawCodes.Count == 0)
+            return codes.ToList();
+
+        var owners = await _db.Employees.AsNoTracking()
+            .Where(e => e.BioEmployeeId.HasValue && rawCodes.Contains(e.BioEmployeeId.Value))
+            .Select(e => new { e.EmployeeId, Bio = e.BioEmployeeId!.Value })
+            .ToListAsync();
+        var matchingIds = matchingEmployees.Select(e => e.EmployeeId).ToHashSet();
+        foreach (var group in owners.GroupBy(o => o.Bio))
+        {
+            if (group.All(o => matchingIds.Contains(o.EmployeeId)))
+                codes.Add(group.Key);
+        }
+        return codes.ToList();
+    }
+
     // ════════════════════════════════════════════════════════════
     //  جلب قائمة الحضور
     // ════════════════════════════════════════════════════════════
@@ -149,34 +284,11 @@ public class AttendanceService : IAttendanceService
             filter.EmployeeId.HasValue ||
             filter.BranchId.HasValue)
         {
-            var employeesQuery = _db.Employees.AsNoTracking().AsQueryable();
-
-            if (!string.IsNullOrWhiteSpace(filter.SearchText))
-            {
-                var searchText = filter.SearchText.Trim();
-                employeesQuery = employeesQuery.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
-                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText)))
-                    .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(searchText)))
-                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, searchText.PhoneDigits())));
-            }
-
-            if (!string.IsNullOrWhiteSpace(filter.Department))
-                employeesQuery = employeesQuery.Where(e => e.Department == filter.Department);
-
-            if (filter.EmployeeId.HasValue)
-                employeesQuery = employeesQuery.Where(e => e.EmployeeId == filter.EmployeeId.Value);
-
-            // ⭐ فلتر الفرع (اختياري — Null = كل الفروع)
-            if (filter.BranchId.HasValue)
-                employeesQuery = employeesQuery.Where(e => e.BranchId == filter.BranchId.Value);
-
-            var matchingEmployees = await employeesQuery
-                .Select(e => new { e.EmployeeId, e.BioEmployeeId })
-                .ToListAsync();
-            matchingBiometricCodes = matchingEmployees
-                .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
-                .Distinct()
-                .ToList();
+            // المطابقة في الذاكرة بتوحيد عربي (نفس بحث البصمات
+            // الخام والاقتراحات)، وتشمل فلتر الفرع الاختياري.
+            var matchingEmployees = await MatchEmployeesAsync(
+                filter.SearchText, filter.Department, filter.EmployeeId, filter.BranchId);
+            matchingBiometricCodes = await ResolveAttendanceCodesAsync(matchingEmployees);
 
             if (matchingBiometricCodes.Any())
                 query = query.Where(a => matchingBiometricCodes.Contains(a.BiometricCode));
@@ -276,22 +388,22 @@ public class AttendanceService : IAttendanceService
             query = query.Where(a => codes.Contains(a.BiometricCode));
         }
 
-        // ⭐ فلتر الفرع — تقييد السجلات بأكواد بصمة موظفي الفرع
-        if (filter.BranchId.HasValue)
+        // الإحصائيات تتبع نفس بحث السجل واختيار الموظف والقسم
+        // والفرع، بنفس المطابقة في الذاكرة، حتى لا تعرض بطاقات
+        // الشاشة أرقام كل الموظفين والسجل يعرض موظفًا واحدًا.
+        if (!string.IsNullOrWhiteSpace(filter.SearchText) ||
+            !string.IsNullOrWhiteSpace(filter.Department) ||
+            filter.EmployeeId.HasValue ||
+            filter.BranchId.HasValue)
         {
-            var branchEmployees = await _db.Employees.AsNoTracking()
-                .Where(e => e.BranchId == filter.BranchId.Value)
-                .Select(e => new { e.EmployeeId, e.BioEmployeeId })
-                .ToListAsync();
-            var branchBiometricCodes = branchEmployees
-                .SelectMany(e => AttendanceIdentity.CodesForEmployee(e.EmployeeId, e.BioEmployeeId))
-                .Distinct()
-                .ToList();
+            var matchingEmployees = await MatchEmployeesAsync(
+                filter.SearchText, filter.Department, filter.EmployeeId, filter.BranchId);
+            var matchingBiometricCodes = await ResolveAttendanceCodesAsync(matchingEmployees);
 
-            if (!branchBiometricCodes.Any())
+            if (!matchingBiometricCodes.Any())
                 return new AttendanceStatisticsDto();
 
-            query = query.Where(a => branchBiometricCodes.Contains(a.BiometricCode));
+            query = query.Where(a => matchingBiometricCodes.Contains(a.BiometricCode));
         }
 
         var records = await query.ToListAsync();
@@ -847,6 +959,7 @@ public class AttendanceService : IAttendanceService
             DateFrom = filter.DateFrom,
             DateTo = filter.DateTo,
             BiometricCode = filter.BiometricCode,
+            EmployeeId = filter.EmployeeId,
             Department = filter.Department,
             Status = filter.Status,
             SearchText = filter.SearchText,
@@ -1724,6 +1837,39 @@ public class AttendanceService : IAttendanceService
     private static string PunchKey(ImportedBiometricRow r)
         => $"{r.BiometricCode}|{r.LogDate:yyyyMMdd}|{r.LogTime:HHmmss}";
 
+    // الموظف المحدد في شاشة الاستيراد يقيّد النطاق كله: فرعه
+    // وكوده يجب أن يطابقا اختيار الشاشة، ولا يتسع الاستيراد أو
+    // المعالجة إلى موظف آخر يحمل الكود نفسه في فرع آخر.
+    private async Task<string?> PrepareImportSelectionAsync(BiometricImportOptionsDto options)
+    {
+        if (!options.SelectedEmployeeId.HasValue)
+            return null;
+        var employee = await _db.Employees.AsNoTracking()
+            .Where(e => e.EmployeeId == options.SelectedEmployeeId.Value)
+            .Select(e => new { e.EmployeeId, e.FullName, e.BioEmployeeId, e.BranchId })
+            .FirstOrDefaultAsync();
+        if (employee == null)
+            return "الموظف المحدد غير موجود.";
+        if (!employee.BioEmployeeId.HasValue)
+            return "الموظف المحدد غير مربوط بكود بصمة.";
+        if (options.BranchId.HasValue
+            && employee.BranchId.HasValue
+            && employee.BranchId.Value != options.BranchId.Value)
+            return "الموظف المحدد لا ينتمي إلى فرع الملف المختار.";
+        if (options.SpecificBiometricCode.HasValue
+            && options.SpecificBiometricCode.Value != employee.BioEmployeeId.Value)
+            return "كود البصمة المختار لا يخص الموظف المحدد.";
+        options.SpecificBiometricCode ??= employee.BioEmployeeId.Value;
+        options.Links ??= new List<BiometricCodeLinkDto>();
+        options.Links.RemoveAll(l => l.BiometricCode == employee.BioEmployeeId.Value);
+        options.Links.Add(new BiometricCodeLinkDto
+        {
+            BiometricCode = employee.BioEmployeeId.Value,
+            EmployeeId = employee.EmployeeId
+        });
+        return null;
+    }
+
     public async Task<BiometricImportPreviewDto> PreviewBiometricImportAsync(
         Stream fileStream, string fileName, BiometricImportOptionsDto options)
     {
@@ -1734,6 +1880,12 @@ public class AttendanceService : IAttendanceService
             if (IsInvalidDateRange(options))
             {
                 preview.Warnings.Add("تاريخ البداية بعد تاريخ النهاية؛ صحّح الفترة أولًا.");
+                return preview;
+            }
+            var selectionError = await PrepareImportSelectionAsync(options);
+            if (selectionError != null)
+            {
+                preview.Warnings.Add(selectionError);
                 return preview;
             }
             var parsed = await ParseBiometricImportRowsAsync(fileStream, fileName, options);
@@ -1787,6 +1939,20 @@ public class AttendanceService : IAttendanceService
                 else if (res.Status is "Ambiguous" or "BranchMismatch") preview.AmbiguousRows += group.Count();
                 else preview.UnlinkedRows += group.Count();
             }
+            var linkedDays = unique
+                .Where(r => resolved[r.BiometricCode].EmployeeId.HasValue
+                            && resolved[r.BiometricCode].Status is "Linked" or "Suggested")
+                .GroupBy(r => (resolved[r.BiometricCode].EmployeeId!.Value, r.LogDate.Date))
+                .ToList();
+            preview.LinkedEmployeeCount = linkedDays
+                .Select(g => g.Key.Item1).Distinct().Count();
+            preview.EmployeeDayCount = linkedDays.Count;
+            preview.MultiPunchDayCount = linkedDays.Count(g => g.Count() > 1);
+            preview.SinglePunchDayCount = linkedDays.Count(g => g.Count() == 1);
+            if (preview.MultiPunchDayCount > 0)
+                preview.Warnings.Add(
+                    $"يوجد {preview.MultiPunchDayCount} يوم موظف به بصمات متعددة؛ " +
+                    "بعد الاستيراد ستظهر كل بصماته لاختيار الدخول والانصراف قبل مغادرة الصفحة.");
             if (preview.UnlinkedRows > 0)
                 preview.Warnings.Add($"يوجد {preview.UnlinkedRows} بصمة بأكواد غير مرتبطة بموظف في هذا الفرع؛ اربط كل كود بموظفه من المعاينة أو ستُحفظ للمراجعة دون معالجة.");
             if (preview.AmbiguousRows > 0)
@@ -1855,6 +2021,13 @@ public class AttendanceService : IAttendanceService
             if (IsInvalidDateRange(options))
             {
                 result.Errors.Add("تاريخ البداية بعد تاريخ النهاية؛ صحّح الفترة أولًا.");
+                result.ErrorCount++;
+                return result;
+            }
+            var selectionError = await PrepareImportSelectionAsync(options);
+            if (selectionError != null)
+            {
+                result.Errors.Add(selectionError);
                 result.ErrorCount++;
                 return result;
             }
@@ -1962,31 +2135,88 @@ public class AttendanceService : IAttendanceService
             if (result.UnlinkedCount > 0)
                 result.Warnings.Add($"حُفظت {result.UnlinkedCount} بصمة غير مرتبطة للمراجعة (أكواد: {string.Join("، ", result.UnlinkedCodes)}) ولم تُعالج في الحضور.");
 
-            var linkedInserted = toInsert.Where(x => x.ImportStatus == "Linked").ToList();
-            if (options.ProcessAfterImport && linkedInserted.Any())
+            // نطاق المعالجة هو اختيار الاستيراد نفسه: الفرع والفترة
+            // والموظف أو الكود المحدد والموظفون المرتبطون في الملف.
+            // أيام البصمة الواحدة تُعالج تلقائيًا إن اخترت ذلك، أما
+            // الأيام متعددة البصمات فتتوقف للاختيار في لوحة المراجعة
+            // قبل مغادرة الصفحة، ولا تُحسم أولى/أخيرة من نفسها.
+            var linkedRows = uniqueRows
+                .Where(r => resolved[r.BiometricCode].EmployeeId.HasValue
+                            && resolved[r.BiometricCode].Status is "Linked" or "Suggested")
+                .ToList();
+            var processingScope = new BiometricProcessingScopeDto
             {
-                if (options.GenerateDailyCoverage)
-                {
-                    foreach (var date in linkedInserted.Select(x => x.LogDate.Date).Distinct())
+                DateFrom = options.DateFrom?.Date ?? uniqueRows.Min(r => r.LogDate.Date),
+                DateTo = options.DateTo?.Date ?? uniqueRows.Max(r => r.LogDate.Date),
+                BranchId = branch.BranchId,
+                EmployeeId = options.SelectedEmployeeId,
+                RestrictToEmployeeIds = true,
+                EmployeeIds = linkedRows
+                    .Select(r => resolved[r.BiometricCode].EmployeeId!.Value)
+                    .Distinct().ToList(),
+                BiometricCode = options.SpecificBiometricCode,
+                GenerateDailyCoverage = options.GenerateDailyCoverage,
+                ExcludedBiometricCodes = uniqueRows
+                    .Where(r => !(resolved[r.BiometricCode].EmployeeId.HasValue
+                                  && resolved[r.BiometricCode].Status is "Linked" or "Suggested"))
+                    .Select(r => r.BiometricCode).Distinct().ToList(),
+                CoverageDates = linkedRows.Select(r => r.LogDate.Date)
+                    .Distinct().OrderBy(d => d).ToList()
+            };
+            result.ProcessingScope = processingScope;
+
+            var reviewBeforeAuto = await GetBiometricProcessingReviewAsync(processingScope);
+            if (options.ProcessAfterImport && reviewBeforeAuto.CanProcess)
+            {
+                var singleChoices = reviewBeforeAuto.Days
+                    .Where(d => d.Punches.Count == 1 && d.IsPending)
+                    .Select(d => new BiometricPunchChoiceDto
                     {
-                        var processResult = await ProcessBiometricLogsAsync(date, currentUserName);
-                        if (!processResult.Success)
-                            result.Warnings.Add($"تعذر معالجة تاريخ {date:yyyy/MM/dd}: {processResult.Message}");
-                    }
+                        EmployeeId = d.EmployeeId,
+                        Date = d.Date,
+                        CheckInLogId = d.SelectedCheckInLogId,
+                        CheckOutLogId = null
+                    })
+                    .ToList();
+                if (singleChoices.Count > 0 || options.GenerateDailyCoverage)
+                {
+                    var autoResult = await ApplyBiometricProcessingAsync(
+                        new BiometricProcessingApplyRequestDto
+                        {
+                            Scope = processingScope,
+                            Choices = singleChoices,
+                            IncludeManual = false,
+                            PayrollConfirmed = false
+                        }, currentUserName);
+                    result.AutoProcessedDayCount = autoResult.PunchUpdated;
+                    result.ProcessingMessage = autoResult.Message;
+                    if (!autoResult.Success)
+                        result.Warnings.Add(autoResult.Message);
                 }
                 else
                 {
-                    foreach (var dateGroup in linkedInserted.GroupBy(x => x.LogDate.Date))
-                    {
-                        var partial = await ProcessDayCoreAsync(
-                            dateGroup.Key, employeeId: null, includeManual: false,
-                            generateCoverage: false, payrollConfirmed: false, currentUserName,
-                            onlyEmployeeIds: dateGroup.Where(x => x.EmployeeId.HasValue)
-                                .Select(x => x.EmployeeId!.Value).Distinct().ToList());
-                        if (!partial.Success)
-                            result.Warnings.Add(partial.Message);
-                    }
+                    result.ProcessingMessage =
+                        "لا توجد أيام بصمة واحدة جديدة للمعالجة التلقائية في هذا النطاق.";
                 }
+            }
+            else if (!options.ProcessAfterImport)
+            {
+                result.ProcessingMessage =
+                    "لم تُعالج البصمات تلقائيًا؛ راجع الأيام في لوحة المعالجة وطبّق اختياراتك قبل مغادرة الصفحة.";
+            }
+            else if (!reviewBeforeAuto.CanProcess)
+            {
+                result.ProcessingMessage = reviewBeforeAuto.Message;
+            }
+
+            result.ProcessingReview =
+                await GetBiometricProcessingReviewAsync(processingScope);
+            result.DeferredMultiPunchDayCount = result.ProcessingReview.Days
+                .Count(d => d.HasMultiplePunches && d.IsPending);
+            if (result.DeferredMultiPunchDayCount > 0)
+            {
+                result.Warnings.Add(
+                    $"يوجد {result.DeferredMultiPunchDayCount} يوم موظف به بصمات متعددة بانتظار اختيار الدخول والانصراف في لوحة المعالجة أدناه.");
             }
 
             await _audit.LogAsync("BiometricLog", "Import", fileName, null,
@@ -2002,9 +2232,12 @@ public class AttendanceService : IAttendanceService
                     options.ProcessAfterImport,
                     options.GenerateDailyCoverage,
                     options.SpecificBiometricCode,
+                    options.SelectedEmployeeId,
                     options.DateFrom,
                     options.DateTo,
-                    result.ExcludedByDateRows
+                    result.ExcludedByDateRows,
+                    result.AutoProcessedDayCount,
+                    result.DeferredMultiPunchDayCount
                 },
                 currentUserName);
         }

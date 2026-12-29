@@ -249,6 +249,11 @@ public static class JobOrderSheetPdfBuilder
                     if (!string.IsNullOrWhiteSpace(comp.Exclusions))
                         box.Item().PaddingTop(4).PaddingRight(31)
                             .Text("الاستبعادات: " + comp.Exclusions).FontSize(9.5f).FontColor(Label);
+                    if (!string.IsNullOrWhiteSpace(comp.PendingValues))
+                        box.Item().PaddingTop(5).PaddingRight(31).Border(0.8f).BorderColor(Red)
+                            .Background(RedBg).Padding(5)
+                            .Text("تنبيه: بانتظار تحديد قيمة: " + comp.PendingValues + " — ليست قيمة نهائية")
+                            .FontSize(10).Bold().FontColor(Red);
                 });
         }
         if (!string.IsNullOrWhiteSpace(page.ManufacturingNotes))
@@ -270,7 +275,7 @@ public static class JobOrderSheetPdfBuilder
                         {
                             row.AutoItem().AlignMiddle().Text(line.Label).FontSize(11).Bold().FontColor(Ink);
                             row.RelativeItem().PaddingRight(12).AlignMiddle()
-                                .Text(line.Value).FontSize(11).FontColor(Body);
+                                .Text(line.Value).FontSize(11).FontColor(line.IsPending ? Red : Body);
                             var shot = images.Load(line.ImageUrl);
                             if (shot != null)
                                 row.AutoItem().Element(x => RoundedImage(x, 58, 44, shot, 6, Cream));
@@ -306,7 +311,7 @@ public static class JobOrderSheetPdfBuilder
                                             row.RelativeItem().Column(text =>
                                             {
                                                 text.Item().Text(line.Label).FontSize(9).FontColor(Label);
-                                                text.Item().Text(line.Value).FontSize(12).Bold().FontColor(Ink);
+                                                text.Item().Text(line.Value).FontSize(12).Bold().FontColor(line.IsPending ? Red : Ink);
                                             });
                                             var shot = images.Load(line.ImageUrl);
                                             if (shot != null)
@@ -316,6 +321,11 @@ public static class JobOrderSheetPdfBuilder
                                 if (!string.IsNullOrWhiteSpace(block.Exclusions))
                                     lines.Item().PaddingTop(4)
                                         .Text("الاستبعادات: " + block.Exclusions).FontSize(9.5f).FontColor(Label);
+                                if (!string.IsNullOrWhiteSpace(block.PendingValues))
+                                    lines.Item().PaddingTop(5).Border(0.8f).BorderColor(Red)
+                                        .Background(RedBg).Padding(5)
+                                        .Text("تنبيه: بانتظار تحديد قيمة: " + block.PendingValues + " — ليست قيمة نهائية")
+                                        .FontSize(10).Bold().FontColor(Red);
                             });
                             var photo = images.Load(block.PiecePhotoUrl) ?? images.Load(block.ImageUrl);
                             if (photo != null)
@@ -374,6 +384,11 @@ public static class JobOrderSheetPdfBuilder
                 if (!string.IsNullOrWhiteSpace(section.Variables))
                     box.Item().PaddingTop(5)
                         .Text("الخامات والمتغيرات: " + section.Variables).FontSize(10.5f).FontColor(Body);
+                if (!string.IsNullOrWhiteSpace(section.PendingValues))
+                    box.Item().PaddingTop(5).Border(0.8f).BorderColor(Red)
+                        .Background(RedBg).Padding(5)
+                        .Text("تنبيه: بانتظار تحديد قيمة: " + section.PendingValues + " — ليست قيمة نهائية")
+                        .FontSize(10).Bold().FontColor(Red);
             });
         }
     }

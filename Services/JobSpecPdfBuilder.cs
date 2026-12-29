@@ -1,3 +1,4 @@
+using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using Microsoft.EntityFrameworkCore;
 using QuestPDF.Fluent;
@@ -282,8 +283,11 @@ public static class JobSpecPdfBuilder
                 var split = line.IndexOf(':');
                 var label = split < 0 ? "بيان" : line[..split].Trim();
                 var value = split < 0 ? line : line[(split + 1)..].Trim();
+                var pending = SpecVariableRules.IsPending(value);
                 table.Cell().BorderBottom(0.3f).BorderColor("#EEE").Padding(2).Text(label).FontSize(8).FontColor(Colors.Grey.Darken2);
-                table.Cell().BorderBottom(0.3f).BorderColor("#EEE").Padding(2).Text(value).FontSize(8);
+                var valueCell = table.Cell().BorderBottom(0.3f).BorderColor("#EEE").Padding(2)
+                    .Text(pending ? SpecVariableRules.PendingText + " — ليست قيمة نهائية" : value).FontSize(8);
+                if (pending) valueCell.Bold().FontColor("#B42318");
             }
         });
     }

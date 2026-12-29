@@ -290,10 +290,15 @@ public class FactoryReportsService
             .ToDictionary(g => g.Key, g => g.OrderBy(s => s.SortOrder).ToList());
         var invoiceById = invoices.ToDictionary(i => i.TransactionId);
 
+        var internalNames = await InternalBranchOrderService.DisplayNamesAsync(
+            db, invoices.Select(i => i.TransactionId).ToList());
         string ClientOf(int orderId)
         {
             var o = orders.FirstOrDefault(x => x.ExecutionOrderId == orderId);
             if (o == null || !invoiceById.TryGetValue(o.TransactionId, out var inv)) return "—";
+            // طلب داخلي باسم فرعه الطالب لا باسم «المصنع».
+            if (internalNames.TryGetValue(inv.TransactionId, out var internalName))
+                return internalName;
             return parties.TryGetValue(inv.PartyId, out var n) ? n : "—";
         }
         string InvoiceRefOf(int orderId)

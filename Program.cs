@@ -203,6 +203,7 @@ builder.Services.AddScoped<FactoryReportsService>();
 builder.Services.AddScoped<ManufacturingDashboardService>();
 builder.Services.AddScoped<PartyStatementService>(); // كشف حساب العملاء والموردين
 builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع
+builder.Services.AddScoped<InternalBranchOrderService>(); // طلب الفرع الداخلي من المصنع: فاتورة الشراء تدخل دورة التصنيع
 builder.Services.AddScoped<IProductionStageImageService, ProductionStageImageService>(); // 📷 إرفاق صورة المرحلة (نجارة/منتج نهائي)
 if (!disableBackgroundServices) builder.Services.AddHostedService<ProductionStageClockService>();
 if (!disableBackgroundServices) builder.Services.AddHostedService<GeneralTaskReminderService>(); // ⏰ تذكير التكليفات العامة قبل الموعد + تنبيه التأخر + تصعيد ٣ أيام للمدير العام

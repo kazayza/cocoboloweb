@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using COCOBOLOERPNEW.DTOs;
 
 namespace COCOBOLOERPNEW.Services;
@@ -6,6 +7,7 @@ public interface IAttendanceService
 {
     // ═══════════════ الحضور ═══════════════
     Task<PagedResult<AttendanceListDto>> GetAttendanceAsync(AttendanceFilterDto filter);
+    Task<List<EmployeeListDto>> SearchAttendanceEmployeesAsync(string searchText, ClaimsPrincipal? user, int? branchId = null, int maxResults = 20, CancellationToken cancellationToken = default);
     Task<AttendanceListDto?> GetAttendanceByIdAsync(int attendanceId);
     Task<AttendanceStatisticsDto> GetStatisticsAsync(AttendanceFilterDto filter);
     Task<(bool Success, string Message)> UpdateAttendanceAsync(AttendanceEditDto dto, string currentUserName);
@@ -22,6 +24,8 @@ public interface IAttendanceService
     Task<(bool Success, string Message)> ProcessBiometricLogsAsync(DateTime date, string currentUserName);
     Task<BiometricProcessPreview> PreviewBiometricProcessAsync(DateTime from, DateTime to, int? employeeId);
     Task<BiometricProcessDayResult> ProcessBiometricDayAsync(DateTime date, int? employeeId, bool includeManual, bool payrollConfirmed, string currentUserName);
+    Task<BiometricProcessingReviewDto> GetBiometricProcessingReviewAsync(BiometricProcessingScopeDto scope);
+    Task<BiometricProcessingApplyResultDto> ApplyBiometricProcessingAsync(BiometricProcessingApplyRequestDto request, string currentUserName);
     Task<BiometricImportResultDto> ImportBiometricLogsAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options, string currentUserName);
     Task<BiometricImportPreviewDto> PreviewBiometricImportAsync(Stream fileStream, string fileName, BiometricImportOptionsDto options);
     Task<(bool Success, string Message, int UpdatedLogs)> LinkBiometricCodeAsync(int branchId, int biometricCode, int employeeId, string currentUserName);

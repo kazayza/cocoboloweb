@@ -714,6 +714,12 @@ public class ProductionStageScheduleService
         return note;
     }
 
+    // اسم الفرع الطالب لطلبات الفروع الداخلية بدل اسم «المصنع» في الإشعارات والمتابعة.
+    // مصدر الفرع الوحيد فرع الأمر الداخلي نفسه.
+    private static Task<Dictionary<int, string>> InternalBranchNamesAsync(
+        db24804Context db, IReadOnlyCollection<int> transactionIds) =>
+        InternalBranchOrderService.DisplayNamesAsync(db, transactionIds);
+
     public async Task RunDueAsync(DateTime now)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -727,7 +733,10 @@ public class ProductionStageScheduleService
             where stage.PlannedEnd != null
                 && plan.Status == "Saved"
                 && order.Status == "Approved"
-                && invoice.TransactionType == TransactionTypes.Sale
+                && (invoice.TransactionType == TransactionTypes.Sale
+                    || (invoice.TransactionType == TransactionTypes.Purchase
+                        && invoice.PartyId == SystemConstants.DefaultSupplierId
+                        && invoice.ReferenceType == "PurchaseInvoice"))
                 && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
             select new DueStage
             {
@@ -735,6 +744,8 @@ public class ProductionStageScheduleService
                 PlanId = stage.PlanId,
                 OrderId = plan.ExecutionOrderId,
                 PartyId = party.PartyId,
+                TransactionId = invoice.TransactionId,
+                IsInternal = invoice.TransactionType == TransactionTypes.Purchase,
                 Name = stage.StageName,
                 Customer = party.PartyName ?? "عميل",
                 WorkerUserId = stage.WorkerUserId,
@@ -748,6 +759,11 @@ public class ProductionStageScheduleService
                 Penalty2At = stage.Penalty2At,
                 Penalty4At = stage.Penalty4At
             }).ToListAsync();
+        var internalNames = await InternalBranchNamesAsync(db,
+            rows.Where(r => r.IsInternal).Select(r => r.TransactionId).Distinct().ToList());
+        foreach (var row in rows.Where(r => r.IsInternal))
+            if (internalNames.TryGetValue(row.TransactionId, out var internalName))
+                row.Customer = internalName;
         await WarnExecutionApprovalDelayAsync(db, rows, now);
         foreach (var row in rows)
         {
@@ -759,7 +775,7 @@ public class ProductionStageScheduleService
             var number = $"EXE-{row.OrderId:D5}";
             if (row.WarningAt == null && now >= warnAt)
                 await StampAsync(db, row, "WarningAt", "اقتراب نهاية المرحلة",
-                    $"{number}: بقي أقل من 48 ساعة على نهاية مرحلة {row.Name} للعميل {row.Customer}، وآخر موعد للإنهاء {row.PlannedEnd:yyyy/MM/dd}. "
+                    $"{number}: بقي أقل من 48 ساعة على نهاية مرحلة {row.Name} {row.CustomerLabel}، وآخر موعد للإنهاء {row.PlannedEnd:yyyy/MM/dd}. "
                     + "إن تعذر التنفيذ، قدّم طلب تعذر قبل نهاية المدة موضحًا السبب؛ طلب التعذر المقبول يوقف جزاء التأخر. "
                     + "أما انتهاء المدة دون إنهاء ودون طلب تعذر فيعني تطبيق جزاء يوم على مسؤول المرحلة، ثم جزاءات إضافية مع استمرار التأخر. "
                     + "سُجل هذا التنبيه تكليفًا من النظام في مهام مسؤول المرحلة.");
@@ -769,7 +785,7 @@ public class ProductionStageScheduleService
                 await EnsureSystemTaskAsync(db, row, number);
             if (row.ActualEnd == null && row.Status != "Done" && row.DeadlineNoticeAt == null && now >= deadline)
                 await StampAsync(db, row, "DeadlineNoticeAt", "انتهت مدة المرحلة",
-                    $"{number}: انتهت مدة مرحلة {row.Name} للعميل {row.Customer} في {row.PlannedEnd:yyyy/MM/dd}، ولم يُسجل إنهاؤها ولم يوجد طلب تعذر مقبول قبل نهاية المدة. "
+                    $"{number}: انتهت مدة مرحلة {row.Name} {row.CustomerLabel} في {row.PlannedEnd:yyyy/MM/dd}، ولم يُسجل إنهاؤها ولم يوجد طلب تعذر مقبول قبل نهاية المدة. "
                     + "يُطبق جزاء يوم على مسؤول المرحلة، وإن استمر عدم التنفيذ 48 ساعة أخرى يُطبق جزاء إضافي على مسؤول المرحلة وجزاء يوم على مدير الإنتاج ومدير المصنع.");
             if (row.Penalty1At == null && now >= deadline && (row.ActualEnd == null || row.ActualEnd.Value >= deadline))
                 await PenalizeAsync(db, row, "Penalty1At", 1m, deadline, onlyOpen: false);
@@ -842,11 +858,21 @@ WHERE ExecutionEmployeeId IS NOT NULL";
         {
             if (opened) await connection.CloseAsync();
         }
-        if (seats.Count == 0) return;
+        // مقعد الطلب الداخلي مسند على أمره نفسه لا على عميل.
+        var internalSeats = new Dictionary<int, int>();
+        foreach (var row in candidates.Where(r => r.IsInternal))
+        {
+            var info = await InternalBranchOrderService.InfoByOrderAsync(db, row.OrderId);
+            if (info?.ExecutionEmployeeId is > 0)
+                internalSeats[row.OrderId] = info.ExecutionEmployeeId.Value;
+        }
+        if (seats.Count == 0 && internalSeats.Count == 0) return;
 
         var employeeIds = candidates
-            .Where(row => seats.ContainsKey(row.PartyId))
-            .Select(row => seats[row.PartyId])
+            .Select(row => row.IsInternal
+                ? internalSeats.TryGetValue(row.OrderId, out var internalSeat) ? internalSeat : 0
+                : seats.TryGetValue(row.PartyId, out var seat) ? seat : 0)
+            .Where(id => id > 0)
             .Distinct()
             .ToList();
         if (employeeIds.Count == 0) return;
@@ -878,7 +904,10 @@ WHERE ExecutionEmployeeId IS NOT NULL";
 
         foreach (var row in candidates)
         {
-            if (!seats.TryGetValue(row.PartyId, out var employeeId)
+            var employeeId = row.IsInternal
+                ? internalSeats.TryGetValue(row.OrderId, out var internalSeat) ? internalSeat : 0
+                : seats.TryGetValue(row.PartyId, out var seat) ? seat : 0;
+            if (employeeId <= 0
                 || !usernameByEmployee.TryGetValue(employeeId, out var username))
                 continue;
             var alreadySent = sent.Any(notification =>
@@ -889,7 +918,7 @@ WHERE ExecutionEmployeeId IS NOT NULL";
             if (alreadySent) continue;
 
             var number = $"EXE-{row.OrderId:D5}";
-            var message = $"{number}: مرحلة {row.Name} للعميل {row.Customer} انتهت في "
+            var message = $"{number}: مرحلة {row.Name} {row.CustomerLabel} انتهت في "
                 + $"{row.ActualEnd:yyyy/MM/dd}، واكتملت اعتمادات الجودة ومدير الإنتاج ومدير المصنع. "
                 + "اعتمادك وحده باقٍ، وهو يمنع بدء المرحلة التالية. "
                 + "سيتم تنفيذ الجزاء عليك بسبب التأخر في الاعتماد. اعتمد المرحلة الآن.";
@@ -1074,7 +1103,7 @@ WHERE ExecutionEmployeeId IS NOT NULL";
             var roleName = string.Equals((manager.Role ?? string.Empty).Replace(" ", string.Empty),
                     SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase)
                 ? "مدير الإنتاج" : "مدير المصنع";
-            var reason = $"استمر عدم تنفيذ مرحلة {row.Name} في أمر {number} للعميل {row.Customer} 48 ساعة بعد انتهاء مدتها في {row.PlannedEnd:yyyy/MM/dd} "
+            var reason = $"استمر عدم تنفيذ مرحلة {row.Name} في أمر {number} {row.CustomerLabel} 48 ساعة بعد انتهاء مدتها في {row.PlannedEnd:yyyy/MM/dd} "
                 + $"دون إنهاء ودون طلب تعذر مقبول. طُبق جزاء يوم واحد من الراتب على {roleName}.";
             int? penaltyId = null;
             if (manager.EmployeeId is int employeeId)
@@ -1105,7 +1134,7 @@ WHERE ExecutionEmployeeId IS NOT NULL";
         db.CrmTasks.Add(new CrmTask
         {
             AssignedTo = assignee,
-            TaskDescription = $"تكليف من النظام: إنهاء مرحلة {row.Name} في أمر {number} للعميل {row.Customer} قبل نهاية {row.PlannedEnd:yyyy/MM/dd}. "
+            TaskDescription = $"تكليف من النظام: إنهاء مرحلة {row.Name} في أمر {number} {row.CustomerLabel} قبل نهاية {row.PlannedEnd:yyyy/MM/dd}. "
                 + "إن تعذر التنفيذ، قدّم طلب تعذر قبل نهاية المدة موضحًا السبب؛ طلب التعذر المقبول يوقف جزاء التأخر. "
                 + "انتهاء المدة دون إنهاء ودون طلب تعذر يعني جزاء يوم على مسؤول المرحلة، وجزاءات إضافية مع استمرار التأخر.",
             DueDate = row.PlannedEnd.Date,
@@ -1145,7 +1174,7 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         var marked = await ExecAsync(db, sql, ("@id", row.StageId), ("@due", dueAt));
         if (marked != 1) return;
         var number = $"EXE-{row.OrderId:D5}";
-        var reason = $"تأخر مرحلة {row.Name} في أمر {number} للعميل {row.Customer} عن موعدها {row.PlannedEnd:yyyy/MM/dd} دون إنهاء ودون طلب تعذر مقبول قبل نهاية المدة. "
+        var reason = $"تأخر مرحلة {row.Name} في أمر {number} {row.CustomerLabel} عن موعدها {row.PlannedEnd:yyyy/MM/dd} دون إنهاء ودون طلب تعذر مقبول قبل نهاية المدة. "
             + $"طُبق جزاء {days:0} يوم من الراتب على مسؤول المرحلة بتاريخ الاستحقاق {dueAt:yyyy/MM/dd}.";
         // بعد 48 ساعة من انتهاء المدة دون تنفيذ: جزاء يوم على مدير
         // الإنتاج ومدير المصنع، مرة واحدة لكل مرحلة (مرتبط بختم
@@ -1209,7 +1238,10 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
                 join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
                 where plan.Status == "Saved"
                     && order.Status == "Approved"
-                    && invoice.TransactionType == TransactionTypes.Sale
+                    && (invoice.TransactionType == TransactionTypes.Sale
+                        || (invoice.TransactionType == TransactionTypes.Purchase
+                            && invoice.PartyId == SystemConstants.DefaultSupplierId
+                            && invoice.ReferenceType == "PurchaseInvoice"))
                     && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
                 select new StageFollowRow
                 {
@@ -1243,6 +1275,16 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
             snapshot.StagesUnavailable = true;
             return snapshot;
         }
+        // طلبات الفروع الداخلية في المتابعة باسم الفرع الطالب لا «المصنع».
+        try
+        {
+            var internalFollowNames = await InternalBranchNamesAsync(db,
+                allRaw.Select(r => r.TransactionId).Distinct().ToList());
+            foreach (var row in allRaw)
+                if (internalFollowNames.TryGetValue(row.TransactionId, out var internalFollowName))
+                    row.CustomerName = internalFollowName;
+        }
+        catch { /* اسم الفرع تحسين عرض، لا يعطّل المتابعة */ }
         // مراحل خطط الصيانة في المتابعة نفسها بعلامة «صيانة» — بلا مبالغ.
         // استعلامات بسيطة وربط في الذاكرة: الربط السابق في استعلام واحد كان
         // يفشل صامتًا فلا تظهر مراحل الصيانة أصلًا في المتابعة وخطة القسم.
@@ -1628,8 +1670,11 @@ WHERE StageId = @id AND {column} IS NULL AND (ActualEnd IS NULL OR ActualEnd >= 
         public int PlanId { get; set; }
         public int OrderId { get; set; }
         public int PartyId { get; set; }
+        public int TransactionId { get; set; }
+        public bool IsInternal { get; set; }
         public string Name { get; set; } = "";
         public string Customer { get; set; } = "";
+        public string CustomerLabel => IsInternal ? Customer : $"للعميل {Customer}";
         public int? WorkerUserId { get; set; }
         public DateTime? PlannedStart { get; set; }
         public DateTime PlannedEnd { get; set; }

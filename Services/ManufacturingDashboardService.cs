@@ -173,6 +173,8 @@ public class ManufacturingDashboardService
             .Where(p => partyIds.Contains(p.PartyId))
             .Select(p => new { p.PartyId, p.PartyName })
             .ToDictionaryAsync(p => p.PartyId, p => p.PartyName);
+        // طلب داخلي باسم فرعه الطالب لا باسم «المصنع».
+        var internalNames = await InternalBranchOrderService.DisplayNamesAsync(db, txIds);
 
         pulse.DeliveriesThisWeek = orders.Count(o =>
             o.DueDate.Date >= today && o.DueDate.Date < today.AddDays(7)
@@ -228,7 +230,9 @@ public class ManufacturingDashboardService
             {
                 PlanId = plan.PlanId,
                 ExecutionOrderId = plan.ExecutionOrderId,
-                Client = parties.TryGetValue(invoice.PartyId, out var name) ? name : "—",
+                Client = internalNames.TryGetValue(invoice.TransactionId, out var internalName)
+                    ? internalName
+                    : parties.TryGetValue(invoice.PartyId, out var name) ? name : "—",
                 Stage = current?.StageName ?? "—",
                 Responsible = MissingApprover(current),
                 Days = Math.Max(overrun, lateDays),

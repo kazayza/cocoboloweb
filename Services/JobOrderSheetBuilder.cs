@@ -409,7 +409,8 @@ public static class JobOrderSheetBuilder
                     Qty = FormatQty(quantity) + " قطعة",
                     Size = ownFacts.Size,
                     Variables = ownFacts.Variables,
-                    Exclusions = ownFacts.Exclusions
+                    Exclusions = ownFacts.Exclusions,
+                    PendingValues = ownFacts.PendingValues
                 });
             }
             else
@@ -425,7 +426,8 @@ public static class JobOrderSheetBuilder
                         Qty = FormatQty(piece.Quantity) + " قطعة",
                         Size = facts.Size,
                         Variables = facts.Variables,
-                        Exclusions = facts.Exclusions
+                        Exclusions = facts.Exclusions,
+                        PendingValues = facts.PendingValues
                     });
                 }
             }
@@ -479,7 +481,7 @@ public static class JobOrderSheetBuilder
                     {
                         No = 0, Name = product.Name,
                         Qty = FormatQty(quantity) + " قطعة",
-                        Size = ownFacts.Size, Variables = ownFacts.Variables,
+                        Size = ownFacts.Size, Variables = ownFacts.Variables, PendingValues = ownFacts.PendingValues,
                         ImageUrl = "/api/job-order-images/" + productJobImageId
                     });
                 }
@@ -500,7 +502,7 @@ public static class JobOrderSheetBuilder
                         {
                             No = i + 1, Name = PieceLabel(piece),
                             Qty = FormatQty(piece.Quantity) + " قطعة",
-                            Size = facts.Size, Variables = facts.Variables,
+                            Size = facts.Size, Variables = facts.Variables, PendingValues = facts.PendingValues,
                             ImageUrl = "/api/job-order-images/" + jobImageId
                         });
                     }
@@ -510,7 +512,7 @@ public static class JobOrderSheetBuilder
                         {
                             No = i + 1, Name = PieceLabel(piece),
                             Qty = FormatQty(piece.Quantity) + " قطعة",
-                            Size = facts.Size, Variables = facts.Variables, ImageUrl = null
+                            Size = facts.Size, Variables = facts.Variables, PendingValues = facts.PendingValues, ImageUrl = null
                         });
                     }
                     else
@@ -520,7 +522,7 @@ public static class JobOrderSheetBuilder
                             {
                                 No = i + 1, Name = PieceLabel(piece),
                                 Qty = FormatQty(piece.Quantity) + " قطعة",
-                                Size = facts.Size, Variables = facts.Variables, ImageUrl = shot.Url
+                                Size = facts.Size, Variables = facts.Variables, PendingValues = facts.PendingValues, ImageUrl = shot.Url
                             });
                     }
                 }
@@ -608,13 +610,14 @@ public static class JobOrderSheetBuilder
         public string Size = "";
         public string Variables = "";
         public string Exclusions = "";
+        public string PendingValues = "";
     }
 
     /// <summary>Full file size (all dimensions joined), variables as text, and the «بدون» exclusions.</summary>
     private static PieceFacts Facts(List<SpecQuestionDto> questions, List<SpecAnswerDto> answers)
     {
         var items = SpecItems(questions, answers);
-        var sizeItems = items.Where(x => IsSizeLabel(x.Label) && !IsNoneValue(x.Value)).ToList();
+        var sizeItems = items.Where(x => IsSizeLabel(x.Label) && !IsNoneValue(x.Value) && !IsPendingValue(x.Value)).ToList();
         var order = new[] { "الطول", "العرض", "الارتفاع", "العمق", "القطر" };
         var ordered = sizeItems
             .OrderBy(x =>
@@ -625,9 +628,16 @@ public static class JobOrderSheetBuilder
             .Select(x => StripUnit(x.Value))
             .Where(x => x.Length > 0)
             .ToList();
+        // «بانتظار تحديد القيمة» ليست قيمة: تخرج من المتغيرات
+        // وتُجمع أسماؤها وحدها لتنبيه واضح على الورقة.
         var variables = items
-            .Where(x => !IsSizeLabel(x.Label) && !IsNoneValue(x.Value) && !IsExclusion(x.Value))
+            .Where(x => !IsSizeLabel(x.Label) && !IsNoneValue(x.Value) && !IsPendingValue(x.Value) && !IsExclusion(x.Value))
             .Select(x => x.Label + ": " + x.Value.Trim())
+            .ToList();
+        var pendingValues = items
+            .Where(x => IsPendingValue(x.Value))
+            .Select(x => x.Label.Trim())
+            .Distinct()
             .ToList();
         var exclusions = items
             .Where(x => IsExclusion(x.Value))
@@ -638,7 +648,8 @@ public static class JobOrderSheetBuilder
         {
             Size = ordered.Count == 0 ? "" : string.Join(" × ", ordered) + " سم",
             Variables = string.Join(" · ", variables),
-            Exclusions = string.Join(" · ", exclusions)
+            Exclusions = string.Join(" · ", exclusions),
+            PendingValues = string.Join("، ", pendingValues)
         };
     }
 
@@ -953,9 +964,9 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
         foreach (var item in SpecItems(questions, productAnswers))
         {
             if (IsNoneValue(item.Value) || IsSizeLabel(item.Label)) continue;
-            var line = new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() };
+            var line = PendingLine(item.Label, item.Value);
             var shot = productShots?.FirstOrDefault(x => x.QuestionId == item.QuestionId);
-            if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = item.Label + ": " + item.Value.Trim(); }
+            if (shot != null) { line.ImageUrl = shot.Path; line.ImageCaption = item.Label + ": " + line.Value; }
             specLines.Add(line);
         }
         if (specLines.Count > 0)
@@ -983,6 +994,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     Title = PieceLabel(piece),
                     Size = facts.Size,
                     Exclusions = facts.Exclusions,
+                    PendingValues = facts.PendingValues,
                     Note = piece.Quantity > 0 ? FormatQty(piece.Quantity) + " قطعة" : null
                 };
 
@@ -992,7 +1004,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     && !string.IsNullOrWhiteSpace(linkedName))
                     lines.Add(new SheetDetailLine { Label = "المنتج المرتبط", Value = linkedName.Trim() });
 
-                foreach (var item in items.Where(x => !IsSizeLabel(x.Label) && !IsExclusion(x.Value)))
+                foreach (var item in items.Where(x => !IsSizeLabel(x.Label) && !IsPendingValue(x.Value) && !IsExclusion(x.Value)))
                 {
                     var line = new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() };
                     var shot = varShots?.FirstOrDefault(x => x.QuestionId == item.QuestionId);
@@ -1050,7 +1062,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     lines.Add(new SheetDetailLine { Label = "المدة", Value = altPeriod + " يوم" });
                 if (alternativeAnswers.TryGetValue(alternative.AlternativeId, out var altAnswers))
                     foreach (var item in SpecItems(questions, altAnswers).Where(x => !IsNoneValue(x.Value)))
-                        lines.Add(new SheetDetailLine { Label = item.Label, Value = item.Value.Trim() });
+                        lines.Add(PendingLine(item.Label, item.Value));
                 card.Lines = lines;
                 if (altImagesById.TryGetValue(alternative.AlternativeId, out var altShots) && altShots.Count > 0)
                 {
@@ -1097,6 +1109,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
         var height = 58.0 + block.Lines.Count * 34.0;   // head + size line + variable rows with photos
         if (!string.IsNullOrWhiteSpace(block.PiecePhotoUrl)) height = Math.Max(height, 150);
         if (!string.IsNullOrWhiteSpace(block.Exclusions)) height += 20;
+        if (!string.IsNullOrWhiteSpace(block.PendingValues)) height += 24;
         return height + 12;
     }
 
@@ -1194,6 +1207,19 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             || NoneValues.Any(n => string.Equals(new string(n.Where(c => !char.IsWhiteSpace(c)).ToArray()), compact, StringComparison.OrdinalIgnoreCase));
     }
 
+    private static bool IsPendingValue(string? value) => SpecVariableRules.IsPending(value);
+
+    private static SheetDetailLine PendingLine(string label, string value)
+    {
+        var pending = IsPendingValue(value);
+        return new SheetDetailLine
+        {
+            Label = label,
+            Value = pending ? SpecVariableRules.PendingText + " — ليست قيمة نهائية" : value.Trim(),
+            IsPending = pending
+        };
+    }
+
     private static readonly string[] SizeLabels = { "الطول", "العرض", "الارتفاع", "العمق", "القطر", "طول", "عرض", "ارتفاع", "عمق", "قطر" };
 
     /// <summary>A size answer is recognised by its label, not by the question's data type.</summary>
@@ -1241,6 +1267,13 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
     /// <summary>One row of the "المقاسات والخامات" table: a piece with its size and materials.</summary>
     public sealed record PieceRow(string Piece, string Size, string Materials);
 
+    private static string WithPendingWarning(string materials, string pendingValues)
+    {
+        if (string.IsNullOrWhiteSpace(pendingValues)) return materials;
+        var warning = "تنبيه: بانتظار تحديد قيمة: " + pendingValues + " — ليست قيمة نهائية";
+        return string.IsNullOrWhiteSpace(materials) ? warning : materials + " · " + warning;
+    }
+
     /// <summary>Piece-level rows for the read-only table on the order page. Same data the sheet prints, kept structured.</summary>
     public static async Task<List<PieceRow>> BuildPiecesAsync(db24804Context db, ISpecService specs, IReadOnlyList<int> productIds)
     {
@@ -1275,7 +1308,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
             if (pieces.Count == 0)
             {
                 var own = Facts(questions, productAnswers.TryGetValue(product.ProductId, out var pa) ? pa : new List<SpecAnswerDto>());
-                rows.Add(new PieceRow(product.ProductName ?? "المنتج", own.Size, own.Variables));
+                rows.Add(new PieceRow(product.ProductName ?? "المنتج", own.Size, WithPendingWarning(own.Variables, own.PendingValues)));
                 continue;
             }
             foreach (var piece in pieces)
@@ -1286,7 +1319,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     : (piece.SpecNote ?? "").Trim();
                 rows.Add(new PieceRow(
                     string.IsNullOrWhiteSpace(piece.ComponentName) ? "قطعة" : piece.ComponentName,
-                    facts.Size, materials));
+                    facts.Size, WithPendingWarning(materials, facts.PendingValues)));
             }
         }
         return rows;

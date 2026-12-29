@@ -1,5 +1,8 @@
 @namespace COCOBOLOERPNEW.Components.Pages.HR.Attendance.Components
 @using COCOBOLOERPNEW.DTOs
+@using COCOBOLOERPNEW.Services
+@inject IAttendanceService AttendanceService
+@inject AuthenticationStateProvider AuthState
 
 <MudPaper Class="pa-4 mb-4" Elevation="2" Style="border-radius: 16px;">
     <div class="att-filter-row">
@@ -28,7 +31,8 @@
         <MudSelect T="int?"
                    Class="afr-field"
                    Label="الفرع"
-                   @bind-Value="_branchId"
+                   Value="_branchId"
+                   ValueChanged="OnBranchChanged"
                    Variant="Variant.Outlined"
                    Margin="Margin.Dense"
                    Clearable="true"
@@ -39,19 +43,39 @@
             }
         </MudSelect>
 
-        @* البحث *@
-        <MudTextField T="string"
-                      Class="afr-search"
-                      Label="بحث (اسم / قسم)"
-                      @bind-Value="_searchText"
-                      Variant="Variant.Outlined"
-                      Margin="Margin.Dense"
-                      Adornment="Adornment.Start"
-                      AdornmentIcon="@Icons.Material.Filled.Search"
-                      Clearable="true"
-                      Immediate="true"
-                      OnKeyUp="HandleKeyUp"
-                      Placeholder="ابحث..." />
+        @* البحث: أثناء الكتابة تظهر أسماء الموظفين المطابقة
+           للاختيار منها، ويبقى البحث الحر بالاسم أو القسم
+           بزر البحث أو Enter كما كان. *@
+        <MudAutocomplete T="EmployeeListDto"
+                         Class="afr-search"
+                         Label="بحث (اسم / قسم)"
+                         Value="_selectedEmployee"
+                         ValueChanged="OnEmployeeSelected"
+                         Text="@_searchText"
+                         TextChanged="OnSearchTextChanged"
+                         SearchFunc="SearchEmployees"
+                         ToStringFunc="@(e => e?.FullName ?? string.Empty)"
+                         Variant="Variant.Outlined"
+                         Margin="Margin.Dense"
+                         Adornment="Adornment.Start"
+                         AdornmentIcon="@Icons.Material.Filled.Search"
+                         Clearable="true"
+                         CoerceText="false"
+                         ResetValueOnEmptyText="true"
+                         MinCharacters="1"
+                         DebounceInterval="300"
+                         OnKeyUp="HandleKeyUp"
+                         Placeholder="ابحث...">
+            <ItemTemplate Context="emp">
+                <div class="afr-emp-option">
+                    <strong>@emp.FullName</strong>
+                    <small>@EmployeeOptionDetail(emp)</small>
+                </div>
+            </ItemTemplate>
+            <NoItemsTemplate>
+                <MudText Typo="Typo.body2" Class="pa-2">لا يوجد موظف مطابق</MudText>
+            </NoItemsTemplate>
+        </MudAutocomplete>
 
         @* الحالة *@
         <MudSelect T="string"
@@ -157,9 +181,11 @@
     private DateTime? _dateFrom;
     private DateTime? _dateTo;
     private string? _searchText;
+    private EmployeeListDto? _selectedEmployee;
     private string? _status;
     private string? _quickFilter;
     private int? _branchId;
+    private readonly SemaphoreSlim _searchGate = new(1, 1);
 
     protected override void OnInitialized()
     {
@@ -174,6 +200,81 @@
     {
         if (e.Key == "Enter")
             await ExecuteSearch();
+    }
+
+    // اقتراحات الأسماء أثناء الكتابة بالاسم أو القسم،
+    // ومقيدة بالفرع المختار في الفلاتر إن وُجد.
+    private async Task<IEnumerable<EmployeeListDto>> SearchEmployees(string value, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return Enumerable.Empty<EmployeeListDto>();
+        try
+        {
+            var user = (await AuthState.GetAuthenticationStateAsync()).User;
+            return await AttendanceService.SearchAttendanceEmployeesAsync(value, user, _branchId, 20, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return Enumerable.Empty<EmployeeListDto>();
+        }
+    }
+
+    private async Task OnBranchChanged(int? branchId)
+    {
+        _branchId = branchId;
+        // موظف مختار من فرع آخر (أو بلا فرع) لا يبقى مختارًا بعد
+        // تغيير الفرع، وإلا عاد البحث بلا نتائج أو بموظف خارج الفرع.
+        if (branchId.HasValue && _selectedEmployee != null
+            && _selectedEmployee.BranchId != branchId.Value)
+        {
+            _selectedEmployee = null;
+            _searchText = null;
+            await ExecuteSearch();
+        }
+    }
+
+    private static string EmployeeOptionDetail(EmployeeListDto emp)
+    {
+        var parts = new[] { emp.Department, emp.BranchName }
+            .Where(p => !string.IsNullOrWhiteSpace(p));
+        var detail = string.Join(" — ", parts);
+        return string.IsNullOrWhiteSpace(detail) ? "بدون قسم" : detail;
+    }
+
+    private async Task OnSearchTextChanged(string? value)
+    {
+        _searchText = value;
+        // تعديل النص بعد اختيار موظف يلغي الاختيار، فيعود
+        // البحث حرًا بالنص المكتوب.
+        if (_selectedEmployee != null && value != _selectedEmployee.FullName)
+            _selectedEmployee = null;
+        // مسح الحقل بعد بحث مطبق يعيد البحث فورًا بلا نص وبلا
+        // موظف مختار، فلا تبقى نتائج البحث السابق على الشاشة.
+        if (string.IsNullOrWhiteSpace(value)
+            && (Filter.EmployeeId.HasValue || !string.IsNullOrWhiteSpace(Filter.SearchText)))
+        {
+            _searchText = null;
+            _selectedEmployee = null;
+            await ExecuteSearch();
+        }
+    }
+
+    private async Task OnEmployeeSelected(EmployeeListDto? employee)
+    {
+        var hadSelection = _selectedEmployee != null;
+        _selectedEmployee = employee;
+        if (employee == null)
+        {
+            // زر المسح في الحقل: إلغاء الاختيار يعيد البحث فورًا.
+            if (hadSelection)
+            {
+                _searchText = null;
+                await ExecuteSearch();
+            }
+            return;
+        }
+        _searchText = employee.FullName;
+        await ExecuteSearch();
     }
 
     private async Task OnQuickFilterChanged(string value)
@@ -212,13 +313,25 @@
 
     private async Task ExecuteSearch()
     {
-        Filter.DateFrom = _dateFrom;
-        Filter.DateTo = _dateTo;
-        Filter.SearchText = _searchText;
-        Filter.Status = _status;
-        Filter.BranchId = _branchId;
+        // Enter أثناء فتح قائمة الاقتراحات قد يطلق بحث النص
+        // وبحث الموظف المختار معًا؛ التسلسل يمنع تداخلهما
+        // ويجعل بحث الاختيار هو الأخير.
+        await _searchGate.WaitAsync();
+        try
+        {
+            Filter.DateFrom = _dateFrom;
+            Filter.DateTo = _dateTo;
+            Filter.SearchText = _searchText;
+            Filter.EmployeeId = _selectedEmployee?.EmployeeId;
+            Filter.Status = _status;
+            Filter.BranchId = _branchId;
 
-        await OnSearch.InvokeAsync();
+            await OnSearch.InvokeAsync();
+        }
+        finally
+        {
+            _searchGate.Release();
+        }
     }
 
     private async Task ResetAll()
@@ -226,6 +339,7 @@
         _dateFrom = null;
         _dateTo = null;
         _searchText = null;
+        _selectedEmployee = null;
         _status = null;
         _quickFilter = null;
         _branchId = null;
@@ -247,4 +361,6 @@
     .att-filter-row .afr-search { flex: 1.7 1 185px; min-width: 170px; }
     .att-filter-row .afr-btn    { flex: 0 0 auto; height: 40px; min-width: 52px; border-radius: 8px; }
     .att-filter-row .afr-clear  { flex: 0 0 auto; }
+    .afr-emp-option { display: flex; flex-direction: column; line-height: 1.35; }
+    .afr-emp-option small { opacity: .72; }
 </style>

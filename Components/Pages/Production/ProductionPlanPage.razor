@@ -2181,6 +2181,11 @@ else
     private bool _isPeerSender;
     private bool _isExecutionSeat;
     private bool _isDesignSeat;
+    private bool _isInternalOrder;
+    private bool _planGlobalViewer;
+    private int? _userBranchId;
+    private int? _userEmployeeId;
+    private bool _internalBranchDenied;
     private int _partyId;
     private bool _isPeerReviewer;
     private bool _peerEngineersLoaded;
@@ -2608,6 +2613,24 @@ else
         _canView = admin || factory || production || planning || officer
             || salesViewer || user.IsInRole(SystemRoles.HrManager)
             || ScreenPermissions.Has(user, ScreenPermissions.ProductionPlansView);
+        // طلب داخلي: الرؤية العامة للمصنع والإدارة فقط؛ المبيعات ومديرها
+        // وصلاحية العرض وحدها مقيدة بفرع الطالب (عزل فروع).
+        _planGlobalViewer = admin || factory || production || planning || officer
+            || user.IsInRole(SystemRoles.AccountManager)
+            || user.IsInRole(SystemRoles.GeneralManager);
+        try
+        {
+            var me = await Db.Users.AsNoTracking()
+                .Where(u => u.Username == _userName && u.IsActive != false)
+                .Select(u => new { u.EmployeeId, u.DefaultBranchId }).FirstOrDefaultAsync();
+            _userEmployeeId = me?.EmployeeId;
+            if (me?.EmployeeId is int myEmployeeId)
+                _userBranchId = await Db.Employees.AsNoTracking()
+                    .Where(e => e.EmployeeId == myEmployeeId).Select(e => e.BranchId)
+                    .FirstOrDefaultAsync();
+            _userBranchId ??= me?.DefaultBranchId;
+        }
+        catch { _userBranchId = null; }
         _canInvite = admin;
         _canPlan = admin || production;
         _canEditPlan = _canPlan || officer;
@@ -2694,12 +2717,40 @@ else
         var partyId = invoice?.PartyId ?? 0;
         _partyId = partyId;
         var partyName = invoice == null ? "عميل" : await Db.Parties.AsNoTracking().Where(p => p.PartyId == partyId).Select(p => p.PartyName).FirstOrDefaultAsync();
-        _isPeerSender = await IsExecutionSenderAsync(partyId);
-        _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
-        _isDesignSeat = await Reviews.IsDesignSeatHolderAsync(partyId, _userName);
+        // طلب الفرع الداخلي: الاسم اسم الفرع الطالب لا «المصنع»، والمقعدان
+        // مسندان على الأمر نفسه لا على عميل — لا عميل وهمي في الخطة.
+        _isInternalOrder = false;
+        var internalInfo = invoice != null && InternalBranchOrderService.IsInternalInvoice(invoice)
+            ? await InternalBranchOrderService.InfoByOrderAsync(Db, OrderId)
+            : null;
+        if (internalInfo != null)
+        {
+            _isInternalOrder = true;
+            partyName = $"طلب داخلي — فرع {internalInfo.BranchName}";
+            _isExecutionSeat = await InternalBranchOrderService.IsSeatHolderAsync(Db, OrderId, _userName, execution: true);
+            _isDesignSeat = await InternalBranchOrderService.IsSeatHolderAsync(Db, OrderId, _userName, execution: false);
+            _isPeerSender = _isExecutionSeat;
+        }
+        else
+        {
+            _isPeerSender = await IsExecutionSenderAsync(partyId);
+            _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(partyId, _userName);
+            _isDesignSeat = await Reviews.IsDesignSeatHolderAsync(partyId, _userName);
+        }
         _canInvite = _isAdmin || _isPeerSender;
         if ((_canInvite || _isExecutionSeat || _isDesignSeat) && !_canView)
             _assignedViewer = true;
+        _internalBranchDenied = false;
+        if (_isInternalOrder && internalInfo != null && !_planGlobalViewer
+            && !_isExecutionSeat && !_isDesignSeat)
+        {
+            var branchManagerId = await Db.Branches.AsNoTracking()
+                .Where(b => b.BranchId == internalInfo.BranchId)
+                .Select(b => b.ManagerEmployeeId).FirstOrDefaultAsync();
+            _internalBranchDenied = _userBranchId != internalInfo.BranchId
+                && _userEmployeeId != branchManagerId
+                && !string.Equals(invoice?.CreatedBy, _userName, StringComparison.OrdinalIgnoreCase);
+        }
         _peerStatus = _order.PeerReviewStatus;
         _peerBy = _order.PeerReviewBy;
         _peerSentAt = _order.PeerReviewSentAt;
@@ -2727,7 +2778,15 @@ else
         _salesName = invoice?.EmpId is int salesEmpId
             ? await Db.Employees.AsNoTracking().Where(e => e.EmployeeId == salesEmpId).Select(e => e.FullName).FirstOrDefaultAsync()
             : null;
-        try { _executionEngineerName = (await Engineers.GetAsync(partyId, _userName)).ExecutionName; }
+        try
+        {
+            _executionEngineerName = _isInternalOrder
+                ? internalInfo?.ExecutionEmployeeId is int internalExecId
+                    ? await Db.Employees.AsNoTracking().Where(e => e.EmployeeId == internalExecId)
+                        .Select(e => e.FullName).FirstOrDefaultAsync()
+                    : null
+                : (await Engineers.GetAsync(partyId, _userName)).ExecutionName;
+        }
         catch { _executionEngineerName = null; }
         _newStart = _anchor;
         _newEnd = _anchor;
@@ -2753,7 +2812,9 @@ else
             await LoadMeetingAsync();
             if (_plan == null)
             {
-                if (!_canView && !_canInvite && !_isDesignSeat && !IsAttendee && !_isPeerReviewer)
+                if (_internalBranchDenied && !IsAttendee)
+                    _denied = true;
+                else if (!_canView && !_canInvite && !_isDesignSeat && !IsAttendee && !_isPeerReviewer)
                     _denied = true;
                 else if (!_canView)
                     _assignedViewer = true;
@@ -2782,6 +2843,14 @@ else
                     return;
                 }
                 _assignedViewer = true;
+            }
+            else if (_internalBranchDenied
+                     && !_stages.Any(s => s.WorkerUserId == _userId || s.QualityUserId == _userId)
+                     && !IsAttendee)
+            {
+                _denied = true;
+                _stages = new();
+                return;
             }
         }
         catch (Exception ex)
@@ -3034,9 +3103,18 @@ else
             from order in Db.ExecutionOrders.AsNoTracking()
             join invoice in Db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
             join party in Db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
-            where order.Status == "Approved" && invoice.TransactionType == TransactionTypes.Sale && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+            where order.Status == "Approved" && invoice.InvoiceStatus != InvoiceStatuses.Cancelled
+                && (invoice.TransactionType == TransactionTypes.Sale
+                    || (invoice.TransactionType == TransactionTypes.Purchase
+                        && invoice.PartyId == SystemConstants.DefaultSupplierId
+                        && invoice.ReferenceType == "PurchaseInvoice"))
             orderby order.DueDate
-            select new { order.ExecutionOrderId, order.DueDate, order.PeriodDays, order.PeerReviewStatus, order.PeerReviewBy, party.PartyId, party.PartyName }).ToListAsync();
+            select new { order.ExecutionOrderId, order.DueDate, order.PeriodDays, order.PeerReviewStatus, order.PeerReviewBy, party.PartyId, party.PartyName, invoice.TransactionType, invoice.BranchId, invoice.WarehouseId, invoice.CreatedBy }).ToListAsync();
+        // طلبات الفروع الداخلية تظهر باسم الفرع الطالب لا باسم «المصنع».
+        var branchNames = await Db.Branches.AsNoTracking()
+            .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr);
+        var warehouseBranches = await Db.Warehouses.AsNoTracking()
+            .ToDictionaryAsync(w => w.WarehouseId, w => w.BranchId);
         var ids = raw.Select(r => r.ExecutionOrderId).ToList();
         var plans = new Dictionary<int, (int PlanId, string Status)>();
         var stagesByPlan = new Dictionary<int, List<ProductionStage>>();
@@ -3068,7 +3146,7 @@ else
         // التنفيذ المنتظر. كان مسؤول المرحلة يرى مرحلته في المتابعة
         // ويفتح الخطة، لكن خطته لا تظهر في القائمة فبدت صفرًا.
         var attendeeOrderIds = new HashSet<int>();
-        if (!_canView && _userId > 0 && ids.Count > 0)
+        if ((!_canView || !_planGlobalViewer) && _userId > 0 && ids.Count > 0)
         {
             try
             {
@@ -3086,7 +3164,22 @@ else
         {
             var hasPlan = plans.TryGetValue(row.ExecutionOrderId, out var planInfo);
             var stages = hasPlan && stagesByPlan.TryGetValue(planInfo.PlanId, out var found) ? found : new List<ProductionStage>();
+            var isInternalRow = row.TransactionType == TransactionTypes.Purchase;
+            var internalInfo = isInternalRow
+                ? await InternalBranchOrderService.InfoByOrderAsync(Db, row.ExecutionOrderId)
+                : null;
+            if (isInternalRow && internalInfo != null && !_planGlobalViewer
+                && _userBranchId != internalInfo.BranchId
+                && !string.Equals(row.CreatedBy, _userName, StringComparison.OrdinalIgnoreCase)
+                && !(await InternalBranchOrderService.IsSeatHolderAsync(Db, row.ExecutionOrderId, _userName, execution: true)
+                     || await InternalBranchOrderService.IsSeatHolderAsync(Db, row.ExecutionOrderId, _userName, execution: false))
+                && !stages.Any(x => x.WorkerUserId == _userId || x.QualityUserId == _userId)
+                && !attendeeOrderIds.Contains(row.ExecutionOrderId))
+                continue;
             if (!_canView
+                && !(isInternalRow
+                    && (await InternalBranchOrderService.IsSeatHolderAsync(Db, row.ExecutionOrderId, _userName, execution: true)
+                        || await InternalBranchOrderService.IsSeatHolderAsync(Db, row.ExecutionOrderId, _userName, execution: false)))
                 && !await IsDesignSenderAsync(row.PartyId)
                 && !await Reviews.IsExecutionSeatHolderAsync(row.PartyId, _userName)
                 && !stages.Any(x => x.WorkerUserId == _userId || x.QualityUserId == _userId)
@@ -3094,6 +3187,12 @@ else
                 && !(row.PeerReviewStatus == "Pending"
                     && string.Equals(row.PeerReviewBy, _userName, StringComparison.OrdinalIgnoreCase)))
                 continue;
+            // فرع الأمر الداخلي نفسه هو المصدر الوحيد لاسم الفرع.
+            var internalBranchId = internalInfo?.BranchId is > 0
+                ? internalInfo.BranchId
+                : row.BranchId is > 0
+                    ? row.BranchId
+                    : warehouseBranches.TryGetValue(row.WarehouseId, out var rowWarehouseBranch) ? rowWarehouseBranch : null;
             var running = stages.Where(x => ProductionStageStatusRules.IsRunning(x)).ToList();
             // «أُنجز» للمنتهية المعتمدة بالكامل فقط، لا المنتهية المنتظرة.
             var done = ProductionStageStatusRules.CompletedCount(stages);
@@ -3104,7 +3203,9 @@ else
             {
                 OrderId = row.ExecutionOrderId,
                 Number = $"EXE-{row.ExecutionOrderId:D5}",
-                CustomerName = row.PartyName ?? "عميل",
+                CustomerName = isInternalRow
+                    ? $"طلب داخلي — فرع {(internalBranchId is > 0 && branchNames.TryGetValue(internalBranchId.Value, out var internalBranchName) ? internalBranchName : "المعرض")}"
+                    : row.PartyName ?? "عميل",
                 DueDate = row.DueDate,
                 ApprovalDate = row.DueDate.Date.AddDays(-Math.Max(0, row.PeriodDays)),
                 PlanStatus = hasPlan ? planInfo.Status : "",
@@ -3564,6 +3665,8 @@ else
             await NotificationService.NotifyRoleAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة الإنتاج والتصنيع. التواريخ مقفلة.", SystemRoles.HrOperation, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             foreach (var personId in _stages.SelectMany(s => new int?[] { s.WorkerUserId, s.QualityUserId }).Where(id => id is > 0).Distinct())
                 await NotifyUserAsync(personId, "خطة الإنتاج", $"{_number}: تم حفظ الخطة وعيّنتك على مرحلة. تغيير التاريخ بعد الحفظ يحتاج سببًا وموافقة.");
+            foreach (var username in await ExecutionRecipientsAsync())
+                await NotificationService.AddAsync("خطة الإنتاج", $"{_number}: تم حفظ خطة إنتاج {_customer}. التواريخ مقفلة.", username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             Snackbar.Add("تم حفظ الخطة. التواريخ مقفلة، ويمكن بدء المراحل المتاحة.", Severity.Success);
             _seen = -1;
             await LoadAsync();
@@ -3596,6 +3699,18 @@ else
     private bool CanDirectDate(int stageId) =>
         CanDirectDate(_stages.FirstOrDefault(s => s.StageId == stageId));
 
+    // مستلمو مهندس التنفيذ: مقعد الطلب الداخلي على أمره، لا مقعد عميل
+    // «المصنع» — بنفس مستوى إشعارات خطة العميل على الأقل.
+    private async Task<List<string>> ExecutionRecipientsAsync()
+    {
+        if (_isInternalOrder)
+        {
+            var username = await InternalBranchOrderService.ExecutionUsernameByOrderAsync(Db, OrderId);
+            return string.IsNullOrWhiteSpace(username) ? new List<string>() : new List<string> { username };
+        }
+        return await Reviews.ExecutionReviewRecipientsAsync(_partyId);
+    }
+
     private async Task NotifyStagePeopleAsync(ProductionStage stage, string title, string message)
     {
         var sent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3606,7 +3721,7 @@ else
             if (!string.IsNullOrWhiteSpace(username) && sent.Add(username))
                 await NotificationService.AddAsync(title, message, username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
         }
-        foreach (var username in await Reviews.ExecutionReviewRecipientsAsync(_partyId))
+        foreach (var username in await ExecutionRecipientsAsync())
         {
             if (!string.IsNullOrWhiteSpace(username) && sent.Add(username))
                 await NotificationService.AddAsync(title, message, username, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
@@ -3669,7 +3784,7 @@ else
             await NotifyUserAsync(stage.QualityUserId, "اعتماد جودة", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.");
             await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.ProductionManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
             await NotificationService.NotifyRoleAsync("اعتماد المديرين", $"{_number}: مرحلة {stage.StageName} انتهت وتنتظر الاعتمادات الأربعة بأي ترتيب: الجودة، مدير الإنتاج، مدير المصنع، مهندس التنفيذ.", SystemRoles.FactoryManager, _userName, "factory/production-plans", "ExecutionOrders", OrderId);
-            foreach (var username in await Reviews.ExecutionReviewRecipientsAsync(_partyId))
+            foreach (var username in await ExecutionRecipientsAsync())
             {
                 if (string.IsNullOrWhiteSpace(username) || string.Equals(username, _userName, StringComparison.OrdinalIgnoreCase))
                     continue;
@@ -4745,7 +4860,7 @@ else
                         var text = !string.IsNullOrWhiteSpace(answer.TextValue)
                             ? answer.TextValue!.Trim()
                             : answer.OptionId is int oid && options.TryGetValue(oid, out var optionName) ? optionName.Trim() : "";
-                        if (string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNone(text)) continue;
+                        if (string.IsNullOrWhiteSpace(text) || SpecVariableRules.IsNoneOrPending(text)) continue;
                         var listStage = StageForListCode(listCodeByQuestion.TryGetValue(answer.QuestionId, out var lc) ? lc : null);
                         if (answer.OwnerType == SpecOwners.Product)
                         {
@@ -5807,10 +5922,14 @@ else
         if (_saving) return;
         // إعادة فحص خادمية لحظة الاعتماد: الإسناد الحالي هو الحكم،
         // لا حالة الزر عند فتح الصفحة ولا دور الحساب وحده.
-        _isExecutionSeat = await Reviews.IsExecutionSeatHolderAsync(_partyId, _userName);
+        _isExecutionSeat = _isInternalOrder
+            ? await InternalBranchOrderService.IsSeatHolderAsync(Db, OrderId, _userName, execution: true)
+            : await Reviews.IsExecutionSeatHolderAsync(_partyId, _userName);
         if (!_isExecutionSeat)
         {
-            Snackbar.Add("اعتماد مهندس التنفيذ لصاحب مقعد التنفيذ المسند إلى هذا العميل فقط.", Severity.Warning);
+            Snackbar.Add(_isInternalOrder
+                ? "اعتماد مهندس التنفيذ لصاحب مقعد التنفيذ المسند إلى هذا الطلب الداخلي فقط."
+                : "اعتماد مهندس التنفيذ لصاحب مقعد التنفيذ المسند إلى هذا العميل فقط.", Severity.Warning);
             return;
         }
         _saving = true;

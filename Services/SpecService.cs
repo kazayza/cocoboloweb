@@ -2,6 +2,7 @@ using System.Data;
 using System.Linq.Expressions;
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
@@ -9,6 +10,8 @@ namespace COCOBOLOERPNEW.Services;
 public class SpecService : ISpecService
 {
     private readonly IDbContextFactory<db24804Context> _dbFactory;
+    private readonly NotificationService _notify;
+    private readonly IHttpContextAccessor _http;
 
     private static void AddParam(System.Data.Common.DbCommand cmd, string name, object value)
     {
@@ -18,9 +21,56 @@ public class SpecService : ISpecService
         cmd.Parameters.Add(parameter);
     }
 
-    public SpecService(IDbContextFactory<db24804Context> dbFactory)
+    public SpecService(IDbContextFactory<db24804Context> dbFactory,
+        NotificationService notify, IHttpContextAccessor http)
     {
         _dbFactory = dbFactory;
+        _notify = notify;
+        _http = http;
+    }
+
+    /// <summary>
+    /// مواصفات منتج في طلب فرع داخلي منتظر تغيّرت فعلًا: تعود جولته
+    /// لمهندس التنفيذ ويُنبَّه هو والمديران، فلا يعتمد الفرع على مراجعة
+    /// لمواصفات قديمة. المعتمد مجمّد في لقطته ولا يُمس.
+    /// </summary>
+    private async Task ResetInternalReviewAsync(db24804Context db, string ownerType, int ownerId)
+    {
+        try
+        {
+            int? productId = ownerType switch
+            {
+                SpecOwners.Product => ownerId,
+                SpecOwners.Component => await db.ProductComponents.AsNoTracking()
+                    .Where(c => c.ComponentId == ownerId).Select(c => (int?)c.ProductId)
+                    .FirstOrDefaultAsync(),
+                SpecOwners.Alternative => await db.ProductFactoryAlternatives.AsNoTracking()
+                    .Where(a => a.AlternativeId == ownerId).Select(a => (int?)a.ProductId)
+                    .FirstOrDefaultAsync(),
+                _ => null
+            };
+            if (productId is not > 0)
+                return;
+            var actor = _http.HttpContext?.User?.Identity?.Name ?? "System";
+            var resets = await InternalBranchOrderService.ResetPendingForProductsAsync(
+                db, new[] { productId.Value }, actor,
+                "تغيّرت مواصفات منتج في الطلب أثناء المراجعة، فعادت الجولة لمهندس التنفيذ.");
+            foreach (var reset in resets)
+            {
+                var message = $"فاتورة {reset.InvoiceNumber} لفرع {reset.BranchName}: تغيّرت مواصفات منتج في الطلب الداخلي أثناء المراجعة، وعادت الجولة لمهندس التنفيذ.";
+                if (!string.IsNullOrWhiteSpace(reset.ExecutionUsername))
+                    await _notify.AddAsync("إعادة مراجعة طلب فرع داخلي", message,
+                        reset.ExecutionUsername, actor,
+                        $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", message,
+                    SystemRoles.FactoryManager, actor,
+                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", message,
+                    SystemRoles.ProductionManager, actor,
+                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+            }
+        }
+        catch { /* حفظ المواصفات نفسه تم؛ إعادة الجولة لا تلغيه */ }
     }
 
     public async Task<bool> IsReadyAsync()
@@ -165,7 +215,7 @@ public class SpecService : ISpecService
                     .Select(o => o.OptionNameAr)
                     .ToListAsync());
             }
-            return values.Where(x => !string.IsNullOrWhiteSpace(x))
+            return values.Where(x => !string.IsNullOrWhiteSpace(x) && !SpecVariableRules.IsNoneOrPending(x))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(x => x)
                 .ToList();
@@ -183,6 +233,8 @@ public class SpecService : ISpecService
             return (false, "اسم الاختيار مطلوب.", null);
         if (SpecVariableRules.IsNone(name))
             return (false, "لا يوجد إجابة على المنتج، وليست اختيارًا في القائمة.", null);
+        if (SpecVariableRules.IsPending(name))
+            return (false, "بانتظار تحديد القيمة إجابة على المنتج، وليست اختيارًا في القائمة.", null);
         if (name.Length > 100)
             return (false, "اسم الاختيار أطول من اللازم.", null);
         try
@@ -561,7 +613,7 @@ public class SpecService : ISpecService
                             OwnerType = ownerType,
                             OwnerId = item.OwnerId,
                             QuestionId = answer.QuestionId,
-                            OptionId = answer.OptionId,
+                            OptionId = SpecVariableRules.IsNoneOrPending(answer.TextValue) ? null : answer.OptionId,
                             NumberValue = answer.NumberValue,
                             TextValue = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim()
                         });
@@ -628,6 +680,13 @@ public class SpecService : ISpecService
             var existing = await db.SpecAnswers
                 .Where(a => a.OwnerType == ownerType && a.OwnerId == ownerId)
                 .ToListAsync();
+            var changed = answers.Any(answer =>
+            {
+                var row = existing.FirstOrDefault(x => x.QuestionId == answer.QuestionId);
+                var text = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim();
+                return row == null || row.OptionId != answer.OptionId
+                    || row.NumberValue != answer.NumberValue || row.TextValue != text;
+            });
             foreach (var answer in answers)
             {
                 var row = existing.FirstOrDefault(x => x.QuestionId == answer.QuestionId);
@@ -636,11 +695,15 @@ public class SpecService : ISpecService
                     row = new SpecAnswer { OwnerType = ownerType, OwnerId = ownerId, QuestionId = answer.QuestionId };
                     db.SpecAnswers.Add(row);
                 }
-                row.OptionId = answer.OptionId;
+                // «لا يوجد» و«بانتظار تحديد القيمة» إجابتان نصيتان بلا
+                // اختيار من القائمة، مهما أرسلت الشاشة معهما.
+                row.OptionId = SpecVariableRules.IsNoneOrPending(answer.TextValue) ? null : answer.OptionId;
                 row.NumberValue = answer.NumberValue;
                 row.TextValue = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim();
             }
             await db.SaveChangesAsync();
+            if (changed)
+                await ResetInternalReviewAsync(db, ownerType, ownerId);
             return (true, "تم حفظ المتغيرات.");
         }
         catch (Exception ex) when (IsUnavailable(ex))
@@ -663,6 +726,7 @@ public class SpecService : ISpecService
             if (rows.Count == 0) return;
             db.SpecAnswers.RemoveRange(rows);
             await db.SaveChangesAsync();
+            await ResetInternalReviewAsync(db, ownerType, ownerId);
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
@@ -712,8 +776,22 @@ public class SpecService : ISpecService
             var conn = db.Database.GetDbConnection();
             var opened = conn.State != ConnectionState.Open;
             if (opened) await conn.OpenAsync();
+            var imagesChanged = false;
             try
             {
+                var before = new List<string>();
+                await using (var select = conn.CreateCommand())
+                {
+                    select.CommandText = "SELECT QuestionId, ImagePath FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId = @id ORDER BY ImageId";
+                    AddParam(select, "@owner", ownerType);
+                    AddParam(select, "@id", ownerId);
+                    await using var reader = await select.ExecuteReaderAsync();
+                    while (await reader.ReadAsync())
+                        before.Add($"{reader.GetInt32(0)}|{(reader.IsDBNull(1) ? "" : reader.GetString(1))}");
+                }
+                var after = images.Where(i => !string.IsNullOrWhiteSpace(i.Path))
+                    .Select(i => $"{i.QuestionId}|{i.Path.Trim()}").ToList();
+                imagesChanged = !before.SequenceEqual(after);
                 await using var delete = conn.CreateCommand();
                 delete.CommandText = "DELETE FROM dbo.SpecVariableImages WHERE OwnerType = @owner AND OwnerId = @id";
                 AddParam(delete, "@owner", ownerType);
@@ -734,6 +812,8 @@ public class SpecService : ISpecService
                 }
             }
             finally { if (opened) await conn.CloseAsync(); }
+            if (imagesChanged)
+                await ResetInternalReviewAsync(db, ownerType, ownerId);
         }
         catch { }
     }
@@ -750,6 +830,7 @@ public class SpecService : ISpecService
             if (rows.Count == 0) return;
             db.SpecAnswers.RemoveRange(rows);
             await db.SaveChangesAsync();
+            await ResetInternalReviewAsync(db, ownerType, ownerId);
         }
         catch (Exception ex) when (IsUnavailable(ex))
         {
@@ -765,6 +846,8 @@ public class SpecService : ISpecService
             return (false, "اسم الاختيار أطول من اللازم.");
         if (SpecVariableRules.IsNone(name))
             return (false, "لا يوجد إجابة على المنتج، وليست اختيارًا في القائمة.");
+        if (SpecVariableRules.IsPending(name))
+            return (false, "بانتظار تحديد القيمة إجابة على المنتج، وليست اختيارًا في القائمة.");
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync();
@@ -880,7 +963,7 @@ public class SpecService : ISpecService
                 ? new List<SpecAnswer>()
                 : await db.SpecAnswers.Where(a => questionIds.Contains(a.QuestionId)).ToListAsync();
             if (answers.Any(IsRealAnswer))
-                return (false, "النوع مستخدم في منتجات بقيمة حقيقية. عدّل القيمة أو اكتب لا يوجد قبل المسح.");
+                return (false, "النوع مستخدم في منتجات بقيمة حقيقية. عدّل القيمة أو اكتب لا يوجد أو بانتظار تحديد القيمة قبل المسح.");
             list.IsActive = false;
             foreach (var question in questions)
                 question.IsActive = false;
@@ -902,10 +985,11 @@ public class SpecService : ISpecService
 
     private static bool IsRealAnswer(SpecAnswer answer)
     {
-        if (answer.NumberValue.HasValue) return true;
-        if (SpecVariableRules.IsNone(answer.TextValue)) return false;
-        if (!string.IsNullOrWhiteSpace(answer.TextValue)) return true;
-        return answer.OptionId.HasValue;
+        // اختيار محفوظ من القائمة أو رقم قيمة حقيقية حتى لو كان
+        // النص المرافق «لا يوجد» أو «بانتظار تحديد القيمة» في سجل قديم.
+        if (answer.OptionId.HasValue || answer.NumberValue.HasValue) return true;
+        if (SpecVariableRules.IsNoneOrPending(answer.TextValue)) return false;
+        return !string.IsNullOrWhiteSpace(answer.TextValue);
     }
 
     private static async Task<bool> DeactivateQuestionsOnInactiveListsAsync(db24804Context db, List<SpecQuestion>? existing = null)

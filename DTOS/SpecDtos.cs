@@ -75,6 +75,7 @@ public class SpecAnswerDto
 public static class SpecVariableRules
 {
     public const string NoneText = "لا يوجد";
+    public const string PendingText = "بانتظار تحديد القيمة";
 
     public static bool IsNone(string? value)
     {
@@ -82,6 +83,18 @@ public static class SpecVariableRules
         var compact = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
         return string.Equals(compact, "لايوجد", StringComparison.OrdinalIgnoreCase);
     }
+
+    // «بانتظار تحديد القيمة» إجابة مقصودة على المنتج مثل «لا يوجد»: تُحفظ نصًا
+    // بلا اختيار من القائمة، وتُكمل المتغير عند الحفظ، لكنها ليست قيمة حقيقية
+    // ولا تدخل قوائم القيم ولا الترشيحات.
+    public static bool IsPending(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var compact = new string(value.Where(c => !char.IsWhiteSpace(c)).ToArray());
+        return string.Equals(compact, "بانتظارتحديدالقيمة", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsNoneOrPending(string? value) => IsNone(value) || IsPending(value);
 
     public static bool IsCatalogVariable(SpecQuestionDto question)
         => question.ListId.HasValue

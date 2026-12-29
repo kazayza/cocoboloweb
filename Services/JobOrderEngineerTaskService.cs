@@ -683,10 +683,18 @@ WHERE JobOrderImageId = @id AND Status = @ready",
             return null;
         var invoice = await LoadInvoiceAsync(db, row.TransactionId);
         if (invoice == null)
-            return null;
-        var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
-        if (!AccessFor(actor, ctx).CanView)
-            return null;
+        {
+            // ليست فاتورة بيع: صورة طلب فرع داخلي تُفتح برؤية الجوب أوردر
+            // الداخلي نفسه (مصنع/إدارة/محاسب/مقعدان/فرع طالب).
+            if (!await InternalBranchOrderService.CanViewInternalAsync(db, user, row.TransactionId))
+                return null;
+        }
+        else
+        {
+            var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
+            if (!AccessFor(actor, ctx).CanView)
+                return null;
+        }
 
         var fileName = SafeFileName(row.FileName ?? $"job-order-image-{imageId}");
         if (row.Content is { Length: > 0 })

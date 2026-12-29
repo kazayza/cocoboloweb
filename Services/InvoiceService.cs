@@ -1295,10 +1295,27 @@ public class InvoiceService : IInvoiceService
                 purchaseTransaction.TransactionId.ToString(), null, purchaseTransaction, currentUserName);
 
             await SendInvoiceNotificationsAsync(purchaseTransaction, currentUserName, "تم إنشاء فاتورة شراء للمعرض");
+
+            // ⭐ طلب الفرع من المصنع يدخل دورة التصنيع: أمر تنفيذ داخلي باسم
+            // الفرع مرتبط بهذه الفاتورة نفسها — بلا عميل وهمي وبلا فاتورة ثانية.
+            // فشل الإنشاء لا يلغي الفاتورة؛ يبدأ من شاشة طلبات الفروع لاحقًا.
+            string internalNote;
+            try
+            {
+                var ensured = await InternalBranchOrderService.EnsureOrderAsync(
+                    _db, purchaseTransaction.TransactionId, currentUserName);
+                internalNote = ensured.Ok
+                    ? $" وأُنشئ أمر التنفيذ الداخلي EXE-{ensured.OrderId:D5} لمراجعة الجوب أوردر واعتماد الفرع قبل خطة الإنتاج."
+                    : $" ولم يبدأ أمر التنفيذ الداخلي بعد: {ensured.Message}";
+            }
+            catch
+            {
+                internalNote = " ولم يبدأ أمر التنفيذ الداخلي بعد؛ يبدأ من شاشة «طلبات الفروع من المصنع».";
+            }
             await SendPurchaseSupplyNotificationAsync(purchaseTransaction, currentUserName);
 
             return (true,
-                $"تم إنشاء فاتورة الشراء {purchaseTransaction.ReferenceNumber} وسيتم إدخال المخزون عند الاستلام الفعلي.",
+                $"تم إنشاء فاتورة الشراء {purchaseTransaction.ReferenceNumber} وسيتم إدخال المخزون عند الاستلام الفعلي بعد اكتمال التصنيع.{internalNote}",
                 purchaseTransaction.TransactionId,
                 null);
         }
@@ -1322,6 +1339,12 @@ public class InvoiceService : IInvoiceService
     if (transaction.InvoiceStatus == InvoiceStatuses.Cancelled)
         return (false, "لا يمكن تعديل فاتورة ملغية.");
 
+    // طلب الفرع الداخلي: موعد التسليم يحدده اعتماد الفرع، والاستلام
+    // بوابته اكتمال التصنيع — التعديل المحدود لا يغيّرهما أبدًا.
+    if (InternalBranchOrderService.IsInternalInvoice(transaction)
+        && (dto.DueDate != transaction.DueDate || dto.IsDelivered != transaction.IsDelivered))
+        return (false, "طلب فرع داخلي: موعد التسليم والاستلام لا يُعدَّلان من هنا. الموعد عند اعتماد الفرع، والاستلام بعد اكتمال التصنيع من شاشة طلبات الفروع.");
+
     var oldSnapshot = new
     {
         transaction.Notes,
@@ -1331,7 +1354,8 @@ public class InvoiceService : IInvoiceService
     };
 
     transaction.Notes = dto.Notes;
-    if (transaction.BranchId is not > 0)
+    if (transaction.BranchId is not > 0
+        && !InternalBranchOrderService.IsInternalInvoice(transaction))
     {
         var employeeId = transaction.TransactionType == TransactionTypes.Sale ? transaction.EmpId : null;
         transaction.BranchId = await WorkingBranch.ResolveAsync(_db, employeeId, currentUserName, transaction.WarehouseId);
@@ -1470,6 +1494,11 @@ public class InvoiceService : IInvoiceService
             return (false, "لا يمكن تعديل فاتورة ملغية.");
         if (transaction.InvoiceStatus == InvoiceStatuses.Paid)
             return (false, "لا يمكن تعديل فاتورة مسددة بالكامل.");
+        if (await InternalBranchOrderService.IsApprovedInternalAsync(_db, transaction))
+            return (false, "لا يمكن تعديل الفاتورة. اعتمد الفرع الطلب الداخلي وتجمّدت بنوده في أمر التنفيذ وخطة الإنتاج.");
+        var isInternalPending = InternalBranchOrderService.IsInternalInvoice(transaction);
+        if (isInternalPending && dto.IsDelivered != transaction.IsDelivered)
+            return (false, "طلب فرع داخلي: الاستلام لا يُعدَّل من الفاتورة. الاستلام بعد اكتمال التصنيع من شاشة طلبات الفروع.");
 
         // 🚫 العميل/المورد ثابت — لا يتغير في التعديل الكامل
         dto.PartyId = transaction.PartyId;
@@ -1488,6 +1517,19 @@ public class InvoiceService : IInvoiceService
             return (false, "بيانات الأصناف غير مطابقة للفاتورة الأصلية.");
         if (dto.Items.Where(i => i.DetailId != 0).GroupBy(i => i.DetailId).Any(g => g.Count() > 1))
             return (false, "لا يمكن تكرار نفس الصف الأصلي أكثر من مرة.");
+
+        // تغيّر مؤثر على طلب داخلي منتظر يعيد جولة المراجعة بعد الحفظ.
+        var internalMaterialChange = isInternalPending && (
+            dto.WarehouseId is > 0 && dto.WarehouseId != transaction.WarehouseId
+            || dto.DueDate != transaction.DueDate
+            || dto.Items.Count != oldDetails.Count
+            || dto.Items.Any(i =>
+            {
+                var old = i.DetailId == 0 ? null : oldDetails.FirstOrDefault(d => d.DetailId == i.DetailId);
+                return old == null || old.ProductId != i.ProductId
+                    || old.Quantity != i.Quantity || old.UnitPrice != i.UnitPrice
+                    || old.SelectedAlternativeId != i.SelectedAlternativeId;
+            }));
 
         // 💰 إعادة حساب المجاميع — الرسوم القديمة تبقى كما هي + رسوم جديدة اختيارية (فوق القيمة فقط)
         // TotalAmount لكل صنف محسوبة تلقائياً (كمية × سعر)
@@ -1732,7 +1774,7 @@ public class InvoiceService : IInvoiceService
             transaction.TotalChargesAmount = dto.TotalChargesAmount;
             transaction.GrandTotal = dto.GrandTotal;
             transaction.WarehouseId = newWarehouse;
-            if (transaction.BranchId is not > 0)
+            if (transaction.BranchId is not > 0 && !isInternalPending)
             {
                 var employeeId = transaction.TransactionType == TransactionTypes.Sale ? transaction.EmpId : null;
                 transaction.BranchId = await WorkingBranch.ResolveAsync(_db, employeeId, currentUserName, newWarehouse);
@@ -1774,7 +1816,26 @@ public class InvoiceService : IInvoiceService
             }
 
             await _db.SaveChangesAsync();
+            List<InternalBranchOrderService.ResetNotice> internalResets = new();
+            if (internalMaterialChange)
+                internalResets = await InternalBranchOrderService.ResetPendingAsync(
+                    _db, new[] { transaction.TransactionId }, currentUserName,
+                    "تغيّرت بنود فاتورة الشراء أثناء المراجعة، فعادت الجولة لمهندس التنفيذ.");
             await tx.CommitAsync();
+            foreach (var reset in internalResets)
+            {
+                var resetMessage = $"فاتورة {reset.InvoiceNumber} لفرع {reset.BranchName}: تغيّرت بنود الطلب الداخلي أثناء المراجعة، وعادت الجولة لمهندس التنفيذ.";
+                if (!string.IsNullOrWhiteSpace(reset.ExecutionUsername))
+                    await _notify.AddAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
+                        reset.ExecutionUsername, currentUserName,
+                        $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
+                    SystemRoles.FactoryManager, currentUserName,
+                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+                await _notify.NotifyRoleAsync("إعادة مراجعة طلب فرع داخلي", resetMessage,
+                    SystemRoles.ProductionManager, currentUserName,
+                    $"factory/internal-orders/{reset.TransactionId}", "Transactions", reset.TransactionId);
+            }
 
             var newSnapshot = new
             {
@@ -2015,13 +2076,16 @@ public class InvoiceService : IInvoiceService
         var transaction = await _db.Transactions
             .FirstOrDefaultAsync(t => t.TransactionId == transactionId);
 
-        // بوابة تأكيد الاستلام داخل الخدمة لا في الأزرار فقط
+        if (transaction == null) return (false, "فاتورة الشراء غير موجودة.");
+
+        // بوابة تأكيد الاستلام داخل الخدمة لا في الأزرار فقط. طلب الفرع
+        // الداخلي يستلمه الفرع الطالب نفسه بعد اكتمال التصنيع، إضافة إلى
+        // أصحاب بوابة الاستلام القائمة.
         var confirmUser = _http.HttpContext?.User;
         if (confirmUser?.Identity?.IsAuthenticated == true
-            && !DeliveryPermissions.CanReceivePurchaseInvoice(confirmUser))
+            && !DeliveryPermissions.CanReceivePurchaseInvoice(confirmUser)
+            && !await InternalBranchOrderService.CanReceiveInternalAsync(_db, confirmUser, transaction))
             return (false, "غير مصرح لك بتأكيد استلام فواتير الشراء.");
-
-        if (transaction == null) return (false, "فاتورة الشراء غير موجودة.");
         if (transaction.TransactionType != TransactionTypes.Purchase)
             return (false, "هذا الإجراء متاح لفواتير الشراء فقط.");
         if (!string.IsNullOrWhiteSpace(transaction.ReferenceType) && transaction.ReferenceType.StartsWith("MirrorOf:"))
@@ -2030,6 +2094,12 @@ public class InvoiceService : IInvoiceService
             return (false, "لا يمكن استلام فاتورة شراء ملغية.");
         if (transaction.IsDelivered == true)
             return (false, "تم استلام هذه الفاتورة بالفعل.");
+
+        // ⭐ طلب الفرع من المصنع: لا مخزون في مخزن الفرع قبل مراجعة الجوب
+        // أوردر الداخلي واعتماد الفرع وحفظ الخطة واكتمال المراحل واعتمادها.
+        var internalGate = await InternalBranchOrderService.ReceiptGateAsync(_db, transaction);
+        if (!internalGate.Allowed)
+            return (false, internalGate.Message);
 
         using var tx = await _db.Database.BeginTransactionAsync();
         try
@@ -2109,9 +2179,22 @@ public class InvoiceService : IInvoiceService
         if (transaction.GrandTotal > 0 && transaction.PaidAmount >= transaction.GrandTotal)
             return (false, "لا يمكن إلغاء فاتورة مسددة بالكامل.");
 
+        // ⭐ طلب فرع داخلي اعتمده الفرع ودخل التصنيع لا تُلغى فاتورته؛
+        // والمنتظر يُلغى أمره الداخلي مع فاتورته.
+        var internalCancel = await InternalBranchOrderService.CancelGateAsync(_db, transaction);
+        if (!internalCancel.Allowed)
+            return (false, internalCancel.Message);
+
         using var tx = await _db.Database.BeginTransactionAsync();
         try
         {
+            // إلغاء الأمر الداخلي المنتظر داخل معاملة إلغاء فاتورته نفسها.
+            var internalCancelInTx = await InternalBranchOrderService.CancelPendingOrderAsync(_db, transaction);
+            if (!internalCancelInTx.Allowed)
+            {
+                await tx.RollbackAsync();
+                return (false, internalCancelInTx.Message);
+            }
             var mirrorWasCancelled = false;
             var invoiceDetails = await _db.TransactionDetails
                 .Where(d => d.TransactionId == transactionId).ToListAsync();
@@ -2301,6 +2384,8 @@ public class InvoiceService : IInvoiceService
 
     private async Task CleanTransactionDependenciesAsync(int id)
     {
+        // طلب فرع داخلي: أمره ومراجعاته وبنوده وخطته تُمسح مع فاتورته.
+        await InternalBranchOrderService.DeleteForTransactionAsync(_db, id);
         var opps = await _db.SalesOpportunities.Where(o => o.TransactionId == id).ToListAsync();
         foreach (var o in opps) o.TransactionId = null;
 
@@ -3208,17 +3293,20 @@ public class InvoiceService : IInvoiceService
                   + (moreCount > 0 ? $"\n• … و{moreCount} أصناف أخرى (التفاصيل في الفاتورة)" : "")
                 : $"\nعدد الأصناف: {itemsCount}";
 
-            var title = "🏭 أمر إنتاج جديد — ابدأ التصنيع";
-            var message = $"صدر أمر إنتاج {transaction.ReferenceNumber} من المورد (المصنع) بواسطة {actor}."
+            var internalNames = await InternalBranchOrderService.DisplayNamesAsync(
+                _db, new[] { transaction.TransactionId });
+            var internalName = internalNames.TryGetValue(transaction.TransactionId, out var displayName)
+                ? displayName : "طلب فرع داخلي";
+            var title = "طلب فرع داخلي جديد من المصنع";
+            var message = $"صدر {internalName} بفاتورة شراء {transaction.ReferenceNumber} بواسطة {actor}."
                           + itemsBlock
                           + (transaction.DueDate.HasValue
                               ? $"\n📅 تاريخ الاستلام المتوقع: {transaction.DueDate.Value:yyyy/MM/dd}"
                               : "")
-                          + "\nبرجاء البدء في التصنيع فوراً — وعند التجهيز تتم المتابعة والاستلام من شاشة استلامات الشراء.";
+                          + "\nراجعوا الجوب أوردر الداخلي وأسندوا مهندس التنفيذ؛ خطة الإنتاج تبدأ بعد اعتماد الفرع الطالب.";
 
-            // ⭐ الضغط على الإشعار يفتح الجوب أوردر الخاص بالفاتورة (مستند التنفيذ)
-            // نمط المسار المدمج نفسه الموجود في إشعارات أمر التصنيع لفواتير البيع
-            var jobOrderForm = $"sales/invoices/{transaction.TransactionId}/job-order";
+            // ⭐ الضغط على الإشعار يفتح الجوب أوردر الداخلي للطلب
+            var jobOrderForm = $"factory/internal-orders/{transaction.TransactionId}";
             await _notify.NotifyRoleAsync(title, message, SystemRoles.ProductionManager, actor,
                 jobOrderForm, "Transactions", transaction.TransactionId);
             await _notify.NotifyRoleAsync(title, message, "factory", actor,

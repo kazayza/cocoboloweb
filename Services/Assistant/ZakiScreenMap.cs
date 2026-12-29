@@ -53,7 +53,7 @@ public static class ZakiScreenMap
         new("الموارد البشرية", "الحضور اليدوي", "/hr/payroll/attendance", new string[] { "frmPayrollReport:View" }, new string[] {  }),
         new("الموارد البشرية", "متابعة الشيفتات", "/shifts", new string[] { "frm_AllShifts:View" }, new string[] {  }),
         new("الموارد البشرية", "شيفتاتي", "/my-schedule", new string[] { "frm_MySchedule:View" }, new string[] {  }),
-        new("الموارد البشرية", "بصمة الموظف", "/attendance", new string[] { "frm_empAttendance:View" }, new string[] {  }),
+        new("الموارد البشرية", "الحضور والانصراف", "/attendance", new string[] { "frm_empAttendance:View" }, new string[] {  }),
         new("الموارد البشرية", "الاستثناءات", "/hr/exemptions", new string[] { "frmDailyExemptions:View" }, new string[] {  }),
         new("الموارد البشرية", "سلف الموظفين", "/hr/loans", new string[] { "frmEmployeeLoans:View" }, new string[] {  }),
         new("CRM", "Leads", "/crm/leads", new string[] { "frm_LeadsCRM:View" }, new string[] {  }),

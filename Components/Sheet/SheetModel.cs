@@ -43,6 +43,7 @@ public class SheetDetailLine
     public string Value { get; set; } = "";
     public string? ImageUrl { get; set; }        // a variant photo that belongs to this very answer
     public string? ImageCaption { get; set; }
+    public bool IsPending { get; set; }          // «بانتظار تحديد القيمة» — warning, not a real value
 }
 
 public class SheetKindGroup
@@ -65,6 +66,7 @@ public class SheetDetailBlock
     public int No { get; set; }                       // piece number inside its product
     public string Size { get; set; } = "";            // full file size printed under the piece name
     public string Exclusions { get; set; } = "";
+    public string PendingValues { get; set; } = "";   // variable names awaiting a value
 }
 
 public class SheetDetailRow
@@ -133,6 +135,7 @@ public class SheetComponentRow
     public string Size { get; set; } = "";        // full size from the client file, e.g. 200 × 160 × 100 × 45 سم
     public string Variables { get; set; } = "";   // لون الخشب: بني غامق · القماش: كتان
     public string Exclusions { get; set; } = "";  // بدون رخام · بدون زجاج
+    public string PendingValues { get; set; } = ""; // variable names awaiting a value
 }
 
 /// <summary>One piece section on a رسم 2D / تصميم مصنع page, with its title block.</summary>
@@ -143,6 +146,7 @@ public class SheetDrawingSection
     public string Qty { get; set; } = "";
     public string Size { get; set; } = "";        // file size; empty = no size on the client file
     public string Variables { get; set; } = "";
+    public string PendingValues { get; set; } = ""; // variable names awaiting a value
     public string? ImageUrl { get; set; }         // null = no drawing attached for this piece
 }
 
