@@ -61,10 +61,27 @@ else if (_searchMode)
             <label class="js-label" for="js-customer-search">العميل</label>
             <div class="js-search-wrap">
                 <MudIcon Icon="@Icons.Material.Filled.Search" />
-                <input id="js-customer-search" class="js-search" @bind="_customerSearch" @bind:event="oninput" placeholder="اسم العميل أو رقم الهاتف" />
+                <input id="js-customer-search" class="js-search" @bind="_customerSearch" @bind:event="oninput" placeholder="اسم العميل أو رقم الهاتف أو المصنع" />
             </div>
             <p class="js-meta">@FilteredCustomers.Count نتيجة</p>
-            @if (FilteredCustomers.Count == 0)
+            @if (ShowFactoryInvoices)
+            {
+                <p class="js-meta">فواتير شراء المصنع — اختر الفاتورة لفتح الجوب أوردر</p>
+                <div class="js-picks">
+                    @foreach (var invoice in _factoryInvoices)
+                    {
+                        <button type="button" class="js-pick" @onclick="() => OpenFactoryInvoice(invoice.TransactionId)">
+                            <span class="js-avatar">م</span>
+                            <span class="js-pick-body">
+                                <strong>المصنع — فاتورة @invoice.ReferenceNumber</strong>
+                                <span>@invoice.TransactionDate.ToString("yyyy-MM-dd")</span>
+                            </span>
+                            <span class="js-count">@invoice.ItemsCount منتج</span>
+                        </button>
+                    }
+                </div>
+            }
+            @if (FilteredCustomers.Count == 0 && !ShowFactoryInvoices)
             {
                 <p class="js-wait">لا توجد نتائج مطابقة.</p>
             }
@@ -1874,6 +1891,7 @@ else
     private List<OpinionPerson> _opinionPeople = new();
     private bool OpinionAllSelected => _opinionPeople.Count > 0 && _opinionPeople.All(p => p.Selected);
     private List<CustomerPick> _customerChoices = new();
+    private List<FactoryInvoicePick> _factoryInvoices = new();
     private int _partyId;
     private int _seenParty = -1;
     private int _seenProduct = -1;
@@ -2433,7 +2451,31 @@ else
                                       Phone = g.Key.Phone,
                                       ProductCount = g.Count()
                                   }).ToListAsync();
+        // البحث بكلمة «المصنع» مكان العميل: فواتير شراء المصنع (كوده 11)
+        // تظهر هنا في شاشة الجوب أوردر نفسها، واختيار الفاتورة يفتح
+        // الجوب أوردر الداخلي القائم بنفس الشاشات والمراحل.
+        _factoryInvoices = !_unrestrictedJobView ? new() : await Db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionType == TransactionTypes.Purchase
+                && t.PartyId == SystemConstants.DefaultSupplierId
+                && t.ReferenceType == "PurchaseInvoice"
+                && t.InvoiceStatus != InvoiceStatuses.Cancelled)
+            .OrderByDescending(t => t.TransactionDate).ThenByDescending(t => t.TransactionId)
+            .Select(t => new FactoryInvoicePick
+            {
+                TransactionId = t.TransactionId,
+                ReferenceNumber = t.ReferenceNumber ?? ("#" + t.TransactionId),
+                TransactionDate = t.TransactionDate,
+                ItemsCount = Db.TransactionDetails.Count(d => d.TransactionId == t.TransactionId)
+            }).ToListAsync();
     }
+
+    private bool ShowFactoryInvoices =>
+        _factoryInvoices.Count > 0
+        && !string.IsNullOrWhiteSpace(_customerSearch)
+        && "المصنع".ContainsArabic(_customerSearch.Trim());
+
+    private void OpenFactoryInvoice(int invoiceId) =>
+        Navigation.NavigateTo($"/sales/invoices/{invoiceId}/job-order");
 
     private List<CustomerPick> FilteredCustomers
     {
@@ -4567,6 +4609,13 @@ else
         public bool Selected { get; set; }
     }
 
+    private sealed class FactoryInvoicePick
+    {
+        public int TransactionId { get; set; }
+        public string ReferenceNumber { get; set; } = "";
+        public DateTime TransactionDate { get; set; }
+        public int ItemsCount { get; set; }
+    }
     private sealed class CustomerPick
     {
         public int PartyId { get; set; }
