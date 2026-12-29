@@ -545,6 +545,7 @@ public static class SystemRoles
     public const string MaterialStorekeeper = "MaterialStorekeeper";
     public const string PlanningManager = "PlanningManager";
     public const string FactoryManager = "FactoryManager";
+    public const string Factory = "factory";
     public const string DeliveryOfficer = "DeliveryOfficer";
     public const string DesignEngineer = "DesignEngineer";
     public const string ExecutionEngineer = "ExecutionEngineer";

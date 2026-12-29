@@ -7,8 +7,9 @@ namespace COCOBOLOERPNEW.Services;
 
 /// <summary>
 /// Who may view/print the job order sheet (owner decision 2026-12-11, AccountManager
-/// added 2026-12-26): Admin, AccountManager, ProductionManager, FactoryManager,
-/// ProductionOfficer — plus the assigned design/execution seat holder for that
+/// added 2026-12-26, factory added 2026-12-29): Admin, AccountManager,
+/// ProductionManager, FactoryManager, factory, ProductionOfficer — plus the
+/// assigned design/execution seat holder for that
 /// client and the client's own sales employee. Engineer role alone is not
 /// enough. Used by the sheet page and both print
 /// entries (job-spec file and job orders list) so the gate is the same everywhere.
@@ -22,6 +23,7 @@ public static class JobOrderSheetAccess
         || user.IsInRole(SystemRoles.AccountManager)
         || user.IsInRole(SystemRoles.ProductionManager)
         || user.IsInRole(SystemRoles.FactoryManager)
+        || user.IsInRole(SystemRoles.Factory)
         || user.IsInRole(SystemRoles.ProductionOfficer);
 
     public static bool IsEngineerRole(ClaimsPrincipal user) =>
