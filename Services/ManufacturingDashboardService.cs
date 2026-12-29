@@ -28,6 +28,7 @@ public class ManufacturingDashboardService
     public sealed class AtRisk
     {
         public int PlanId { get; set; }
+        public int ExecutionOrderId { get; set; }
         public string Client { get; set; } = "";
         public string Stage { get; set; } = "";
         public string Responsible { get; set; } = "";
@@ -42,7 +43,10 @@ public class ManufacturingDashboardService
         public int TotalPlans { get; set; }
         public int RunningPlans { get; set; }
         public int LatePlans { get; set; }
-        public int PendingApprovals { get; set; }
+        public int PendingApprovals { get; set; } // مراحل
+        public int PendingApprovalPlans { get; set; }
+        public string BlockedStage { get; set; } = "";
+        public string BlockedResponsible { get; set; } = "";
         public int DeliveriesThisWeek { get; set; }
         public bool ShowWip { get; set; }
         public decimal WipValue { get; set; }
@@ -60,7 +64,7 @@ public class ManufacturingDashboardService
     private static bool In(ClaimsPrincipal? u, params string[] roles)
         => u?.Identity?.IsAuthenticated == true && roles.Any(u.IsInRole);
 
-    public async Task<Pulse> GetAsync(ClaimsPrincipal? user)
+    public async Task<Pulse> GetAsync(ClaimsPrincipal? user, int? branchId = null)
     {
         var pulse = new Pulse();
         if (!FactoryReportsService.CanOperational(user)) return pulse;
@@ -82,6 +86,28 @@ public class ManufacturingDashboardService
         var byPlan = stages.GroupBy(s => s.PlanId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
+        // نطاق الفرع: فاتورة أمر التنفيذ بفرعها المباشر، أو مخزنها عند غيابه.
+        {
+            var allOrderIds = plans.Select(p => p.ExecutionOrderId).Distinct().ToList();
+            var scopedOrders = await db.ExecutionOrders.AsNoTracking()
+                .Where(o => allOrderIds.Contains(o.ExecutionOrderId)).ToListAsync();
+            var scopedTxIds = scopedOrders.Select(o => o.TransactionId).Distinct().ToList();
+            var branchWarehouseIds = await db.Warehouses.AsNoTracking()
+                .Where(w => branchId.HasValue && w.BranchId == branchId.Value).Select(w => w.WarehouseId).ToListAsync();
+            var scopedTx = await db.Transactions.AsNoTracking()
+                .Where(t => scopedTxIds.Contains(t.TransactionId)
+                    && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                    && (!branchId.HasValue || t.BranchId == branchId.Value
+                        || (t.BranchId == null && branchWarehouseIds.Contains(t.WarehouseId))))
+                .Select(t => t.TransactionId).ToListAsync();
+            var allowedOrders = scopedOrders.Where(o => scopedTx.Contains(o.TransactionId))
+                .Select(o => o.ExecutionOrderId).ToHashSet();
+            plans = plans.Where(p => allowedOrders.Contains(p.ExecutionOrderId)).ToList();
+            planIds = plans.Select(p => p.PlanId).ToHashSet();
+            stages = stages.Where(s => planIds.Contains(s.PlanId)).ToList();
+            byPlan = stages.GroupBy(s => s.PlanId).ToDictionary(g => g.Key, g => g.ToList());
+        }
+
         bool PlanComplete(ProductionPlan p)
             => byPlan.TryGetValue(p.PlanId, out var ss) && ss.Count > 0
                && ss.All(s => ProductionStageStatusRules.IsFullyApproved(s));
@@ -95,6 +121,9 @@ public class ManufacturingDashboardService
         pulse.LatePlans = open.Count(PlanLate);
         pulse.PendingApprovals = stages.Count(s =>
             ProductionStageStatusRules.IsAwaitingApproval(s));
+        pulse.PendingApprovalPlans = stages
+            .Where(s => ProductionStageStatusRules.IsAwaitingApproval(s))
+            .Select(s => s.PlanId).Distinct().Count();
         pulse.AwaitingQuality = stages.Count(s =>
             ProductionStageStatusRules.IsAwaitingQuality(s));
 
@@ -135,8 +164,8 @@ public class ManufacturingDashboardService
         var txIds = orders.Select(o => o.TransactionId).Distinct().ToList();
         var invoices = await db.Transactions.AsNoTracking()
             .Where(t => txIds.Contains(t.TransactionId)
-                        && t.InvoiceStatus != InvoiceStatuses.Cancelled)
-            .Select(t => new { t.TransactionId, t.PartyId, t.GrandTotal })
+                        && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled))
+            .Select(t => new { t.TransactionId, t.PartyId, t.GrandTotal, t.IsDelivered })
             .ToListAsync();
         var invoiceByTx = invoices.ToDictionary(t => t.TransactionId);
         var partyIds = invoices.Select(t => t.PartyId).Distinct().ToList();
@@ -146,8 +175,8 @@ public class ManufacturingDashboardService
             .ToDictionaryAsync(p => p.PartyId, p => p.PartyName);
 
         pulse.DeliveriesThisWeek = orders.Count(o =>
-            o.DueDate.Date >= today && o.DueDate.Date <= today.AddDays(7)
-            && invoiceByTx.ContainsKey(o.TransactionId));
+            o.DueDate.Date >= today && o.DueDate.Date < today.AddDays(7)
+            && invoiceByTx.TryGetValue(o.TransactionId, out var inv) && inv.IsDelivered != true);
 
         if (pulse.ShowWip)
         {
@@ -175,30 +204,59 @@ public class ManufacturingDashboardService
                 .DefaultIfEmpty(0).Max();
             var awaiting = ss.Any(s => ProductionStageStatusRules.IsAwaitingApproval(s));
             if (overrun <= 0 && lateDays <= 0 && !awaiting) continue;
-            var current = ss.Where(s => !ProductionStageStatusRules.IsFullyApproved(s))
-                .OrderBy(s => s.SortOrder).FirstOrDefault();
+            var current = ss.Where(s => ProductionStageStatusRules.IsAwaitingApproval(s))
+                    .OrderBy(s => s.SortOrder).FirstOrDefault()
+                ?? ss.Where(s => ProductionStageStatusRules.IsLate(s, today))
+                    .OrderBy(s => s.SortOrder).FirstOrDefault()
+                ?? ss.Where(s => !ProductionStageStatusRules.IsFullyApproved(s))
+                    .OrderBy(s => s.SortOrder).FirstOrDefault();
+            string MissingApprover(ProductionStage? st)
+            {
+                if (st == null) return "غير مسند";
+                if (ProductionStageStatusRules.IsAwaitingApproval(st))
+                {
+                    var missing = new List<string>();
+                    if (st.QualityStatus != "Approved") missing.Add("الجودة: " + (st.QualityUserName ?? "غير مسند"));
+                    if (!st.ProductionApprovedAt.HasValue) missing.Add("مدير الإنتاج");
+                    if (!st.FactoryApprovedAt.HasValue) missing.Add("مدير المصنع");
+                    if (!st.ExecutionApprovedAt.HasValue) missing.Add("مهندس التنفيذ المسند");
+                    return string.Join("، ", missing);
+                }
+                return string.IsNullOrWhiteSpace(st.WorkerName) ? "غير مسند" : st.WorkerName!;
+            }
             pulse.AtRiskOrders.Add(new AtRisk
             {
                 PlanId = plan.PlanId,
+                ExecutionOrderId = plan.ExecutionOrderId,
                 Client = parties.TryGetValue(invoice.PartyId, out var name) ? name : "—",
                 Stage = current?.StageName ?? "—",
-                Responsible = current?.WorkerName ?? "غير مسند",
+                Responsible = MissingApprover(current),
                 Days = Math.Max(overrun, lateDays),
                 DueDate = order.DueDate,
                 Reason = overrun > 0 ? $"تجاوز متوقع {overrun} يوم عن التسليم"
                     : lateDays > 0 ? $"مرحلة متأخرة {lateDays} يوم"
-                    : "بانتظار اعتماد"
+                     : "بانتظار اعتماد: " + MissingApprover(current)
             });
         }
         pulse.AtRiskOrders = pulse.AtRiskOrders
             .OrderByDescending(a => a.Days).Take(5).ToList();
+
+        var blockedStage = pulse.Pipeline.OrderByDescending(x => x.Late)
+            .ThenByDescending(x => x.Count).FirstOrDefault();
+        if (blockedStage != null && blockedStage.Late > 0)
+        {
+            pulse.BlockedStage = blockedStage.Name;
+            var firstRisk = pulse.AtRiskOrders.FirstOrDefault(a => a.Stage == blockedStage.Name)
+                ?? pulse.AtRiskOrders.FirstOrDefault();
+            pulse.BlockedResponsible = firstRisk?.Responsible ?? "مسؤول المرحلة";
+        }
 
         var maintenancePlanIds = await db.ProductionPlans.AsNoTracking()
             .Where(p => p.PlanKind == "Maintenance")
             .Select(p => p.PlanId).ToListAsync();
         var maintenanceStages = await db.ProductionStages.AsNoTracking()
             .Where(s => maintenancePlanIds.Contains(s.PlanId)).ToListAsync();
-        pulse.MaintenanceLatePlans = maintenanceStages
+        pulse.MaintenanceLatePlans = branchId.HasValue ? 0 : maintenanceStages
             .Where(s => ProductionStageStatusRules.IsLate(s, today))
             .Select(s => s.PlanId).Distinct().Count();
 
@@ -210,7 +268,14 @@ public class ManufacturingDashboardService
 
         if (pulse.ShowMaterials)
         {
-            var levels = await db.MaterialStockLevels.AsNoTracking()
+            var levelQuery = db.MaterialStockLevels.AsNoTracking().AsQueryable();
+            if (branchId.HasValue)
+            {
+                var whIds = await db.Warehouses.AsNoTracking()
+                    .Where(w => w.BranchId == branchId.Value).Select(w => w.WarehouseId).ToListAsync();
+                levelQuery = levelQuery.Where(l => whIds.Contains(l.WarehouseId));
+            }
+            var levels = await levelQuery
                 .GroupBy(l => l.MaterialId)
                 .Select(g => new { MaterialId = g.Key, Qty = g.Sum(x => x.Quantity) })
                 .ToListAsync();

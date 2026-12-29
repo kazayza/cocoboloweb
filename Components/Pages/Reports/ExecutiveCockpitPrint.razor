@@ -1,4 +1,5 @@
 @page "/executive-cockpit/print"
+@page "/reports/executive-print"
 @layout COCOBOLOERPNEW.Components.Layout.EmptyLayout
 @attribute [Authorize]
 
@@ -10,6 +11,7 @@
 @using Microsoft.EntityFrameworkCore
 
 @inject IExecutiveCockpitService CockpitService
+@inject ManufacturingDashboardService Manufacturing
 @inject ExecutiveCockpitSnapshotService SnapshotService
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Nav
@@ -277,7 +279,20 @@ else
         @* ══ تسويق وB2B وموارد بشرية وفرص ══ *@
         <div class="bp-cols">
             <div class="bp-col">
-                <h2>التسويق وبوابة التجار</h2>
+                @if (_pulse.Show)
+        {
+            <h2>قيادة المصنع — حالة لحظية</h2>
+            <table class="bp-table"><tbody>
+                <tr><td>خطط جارية / متأخرة</td><td class="num">@_pulse.RunningPlans من @_pulse.TotalPlans / @_pulse.LatePlans</td></tr>
+                <tr><td>اعتمادات منتظرة</td><td class="num">@_pulse.PendingApprovals مرحلة في @_pulse.PendingApprovalPlans خطة</td></tr>
+                <tr><td>تسليمات هذا الأسبوع</td><td class="num">@_pulse.DeliveriesThisWeek</td></tr>
+                @if (_pulse.ShowWip) { <tr><td>قيمة تحت التشغيل</td><td class="num">@_pulse.WipValue.ToString("N0") ج · @_pulse.WipOrders أوردر</td></tr> }
+                @if (!string.IsNullOrWhiteSpace(_pulse.BlockedStage)) { <tr><td>المرحلة المعطلة ومسؤولها</td><td>@_pulse.BlockedStage — @_pulse.BlockedResponsible</td></tr> }
+                @foreach (var o in _pulse.AtRiskOrders) { <tr><td>@o.Client — @o.Stage — @o.Reason</td><td>@o.Responsible</td></tr> }
+            </tbody></table>
+        }
+
+        <h2>التسويق وبوابة التجار</h2>
                 <table class="bp-table">
                     <tbody>
                         <tr><td>ليدز الفترة / تحوّلوا لعملاء</td><td class="num">@_data.Marketing.Leads / @_data.Marketing.Customers (@_data.Marketing.ConversionPct%)</td></tr>
@@ -342,14 +357,14 @@ else
 
 <style>
     .loading-container { display: flex; justify-content: center; align-items: center; min-height: 300px; }
-    .not-found { max-width: 640px; margin: 4rem auto; text-align: center; font-family: Cairo, sans-serif; }
+    .not-found { max-width: 640px; margin: 4rem auto; text-align: center; font-family: Tajawal, sans-serif; }
 
-    .print-actions.no-print { position: fixed; top: 14px; inset-inline-start: 14px; z-index: 50; display: flex; gap: .5rem; font-family: Cairo, sans-serif; }
+    .print-actions.no-print { position: fixed; top: 14px; inset-inline-start: 14px; z-index: 50; display: flex; gap: .5rem; font-family: Tajawal, sans-serif; }
     .btn-action { border: 1px solid #cbd5e1; background: #fff; border-radius: 9px; padding: .5rem 1rem; cursor: pointer; font-family: inherit; font-size: .85rem; box-shadow: 0 2px 8px rgba(15,23,42,.08); }
     .btn-print { background: #1E293B; color: #D4AF37; border-color: #1E293B; font-weight: 700; }
 
     .print-page { max-width: 1050px; margin: 3.5rem auto 2rem; background: #fff; padding: 1.6rem 1.8rem; border-radius: 14px;
-                  box-shadow: 0 6px 24px rgba(15,23,42,.08); font-family: Cairo, sans-serif; color: #14213a; }
+                  box-shadow: 0 6px 24px rgba(15,23,42,.08); font-family: Tajawal, sans-serif; color: #14213a; }
     .bp-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; border-bottom: 3px solid #d4af37; padding-bottom: .8rem; flex-wrap: wrap; }
     .bp-company { display: flex; align-items: center; gap: .7rem; }
     .bp-logo { max-height: 54px; max-width: 150px; object-fit: contain; }
@@ -399,6 +414,7 @@ else
     private bool _noAccess;
     private bool _isSnapshot;
     private ExecutiveCockpitDto? _data;
+    private ManufacturingDashboardService.Pulse _pulse = new();
     private ExecutiveCockpitSnapshotItemDto? _snapshotMeta;
 
     private string? _companyName;
@@ -437,6 +453,7 @@ else
                 _data = await CockpitService.GetCockpitAsync(
                     string.IsNullOrWhiteSpace(period) ? "month" : period,
                     branch, from, to, userScope: "print");
+                _pulse = await Manufacturing.GetAsync(user, branch);
             }
             catch
             {
@@ -478,7 +495,7 @@ else
             ["marketing"] = "التسويق",
             ["b2b"] = "بوابة B2B",
             ["gm"] = "لوحة المدير العام",
-            ["complaints"] = "الشكاوى"
+            ["complaints"] = "الشكاوى", ["generaltasks"] = "التكليفات العامة"
         };
         return string.Join("، ", _data.BranchIgnoredSections.Select(k => names.GetValueOrDefault(k, k)));
     }

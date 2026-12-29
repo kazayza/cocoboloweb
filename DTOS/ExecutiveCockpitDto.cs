@@ -251,6 +251,7 @@ public class ExecutiveQuotationsDto
     public int PeriodCount { get; set; }
     public decimal PeriodValue { get; set; }
     public int ConvertedCount { get; set; }
+    public decimal ConvertedValue { get; set; }
     public decimal ConversionRate { get; set; }          // % من المحسومة
     public bool HasDecided { get; set; }
     public int SentCount { get; set; }                    // لقطة: مرسلة بانتظار رد العميل
@@ -410,7 +411,9 @@ public class ExecutiveHrDto
     public int LateToday { get; set; }
     public int AbsentToday { get; set; }
     public decimal AttendancePct { get; set; }
-    public int ExemptCount { get; set; }        // نشطون معفون من البصمة — خارج أساس الحضور (حضورهم يدوي)
+    public int ExemptCount { get; set; }
+    public int AttendanceBase { get; set; } // نشط له بصمة وغير معفى
+    public int NoBiometricCount { get; set; }        // نشطون معفون من البصمة — خارج أساس الحضور (حضورهم يدوي)
     public int OnLeaveCount { get; set; }
     public decimal PayrollMonthCost { get; set; }
     public string PayrollMonthLabel { get; set; } = "";

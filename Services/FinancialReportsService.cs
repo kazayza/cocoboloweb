@@ -141,10 +141,11 @@ public partial class FinancialReportsService : IFinancialReportsService
 
         // ⭐ (12-ح7) موظف الفرع أولًا · احتياطي: الموظف بلا فرع (أو بلا سجل) ← فرع المخزن
         //    (قبل كده: فاتورة موظف BranchId=NULL كانت بتختفي من كل الفروع)
-        return query.Where(t =>
-            (t.EmpId != null && scope.EmployeeIds.Contains(t.EmpId.Value))
+        var branchId = scope.BranchId!.Value;
+        return query.Where(t => t.BranchId == branchId
+            || (t.BranchId == null && ((t.EmpId != null && scope.EmployeeIds.Contains(t.EmpId.Value))
             || ((t.EmpId == null || !_db.Employees.Any(e => e.EmployeeId == t.EmpId.Value && e.BranchId != null))
-                && scope.WarehouseIds.Contains(t.WarehouseId)));
+                && scope.WarehouseIds.Contains(t.WarehouseId)))));
     }
 
     // ============================================================

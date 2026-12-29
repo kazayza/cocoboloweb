@@ -364,10 +364,11 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         if (!scope.IsScoped) return query;
         var empIds = scope.EmployeeIds;
         var whIds = scope.WarehouseIds;
-        return query.Where(t =>
-            (t.EmpId != null && empIds.Contains(t.EmpId.Value))
+        var branchId = scope.BranchId!.Value;
+        return query.Where(t => t.BranchId == branchId
+            || (t.BranchId == null && ((t.EmpId != null && empIds.Contains(t.EmpId.Value))
             || ((t.EmpId == null || !db.Employees.Any(e => e.EmployeeId == t.EmpId.Value && e.BranchId != null))
-                && whIds.Contains(t.WarehouseId)));
+                && whIds.Contains(t.WarehouseId)))));
     }
 
     // نفس الإسناد لعروض الأسعار (EmpId للبائع + WarehouseId)
@@ -377,10 +378,11 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         if (!scope.IsScoped) return query;
         var empIds = scope.EmployeeIds;
         var whIds = scope.WarehouseIds;
-        return query.Where(q =>
-            (q.EmpId != null && empIds.Contains(q.EmpId.Value))
+        var branchId = scope.BranchId!.Value;
+        return query.Where(q => q.BranchId == branchId
+            || (q.BranchId == null && ((q.EmpId != null && empIds.Contains(q.EmpId.Value))
             || ((q.EmpId == null || !db.Employees.Any(e => e.EmployeeId == q.EmpId.Value && e.BranchId != null))
-                && q.WarehouseId != null && whIds.Contains(q.WarehouseId.Value)));
+                && q.WarehouseId != null && whIds.Contains(q.WarehouseId.Value)))));
     }
 
     // ─── أرقام الفترة الأساسية (بلا قائمة الدخل) ─────────────
@@ -436,6 +438,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         var collections = await db.Payments.AsNoTracking()
             .Join(saleTx, p => p.TransactionId, t => t.TransactionId, (p, t) => new { p, t })
             .Where(x => x.t.TransactionType == TransactionTypes.Sale
+                     && (x.t.InvoiceStatus == null || x.t.InvoiceStatus != InvoiceStatuses.Cancelled)
                      && x.p.PaymentDate >= fromD && x.p.PaymentDate <= toEnd)
             .SumAsync(x => (decimal?)x.p.Amount) ?? 0m;
 
@@ -738,7 +741,9 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         var saleTx = ScopeTx(db.Transactions.AsNoTracking(), db, scope);
         var payAgg = await db.Payments.AsNoTracking()
             .Join(saleTx, p => p.TransactionId, t => t.TransactionId, (p, t) => new { p, t })
-            .Where(x => x.t.TransactionType == TransactionTypes.Sale && x.p.PaymentDate >= trendStart)
+            .Where(x => x.t.TransactionType == TransactionTypes.Sale
+                     && (x.t.InvoiceStatus == null || x.t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                     && x.p.PaymentDate >= trendStart)
             .GroupBy(x => new { x.p.PaymentDate.Year, x.p.PaymentDate.Month })
             .Select(g => new { g.Key.Year, g.Key.Month, Total = g.Sum(x => x.p.Amount) })
             .ToListAsync();
@@ -1075,7 +1080,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
 
         // طلبات تعديل فواتير معلقة (Transactions.EditStatus == Pending)
         var invoiceEdits = await ScopeTx(db.Transactions.AsNoTracking()
-            .Where(t => t.EditStatus == InvoiceEditStatuses.Pending), db, scope)
+            .Where(t => t.EditStatus == InvoiceEditStatuses.Pending && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)), db, scope)
             .CountAsync();
 
         // طلبات اعتماد إغلاق فرص معلقة — بفلتر الفرع: عبر فرع طالبها
@@ -1367,6 +1372,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         var expired = periodRows.Count(x => x.Status == QuotationStatuses.Expired);
         var decided = converted + rejected + expired;
         dto.ConvertedCount = converted;
+        dto.ConvertedValue = periodRows.Where(x => x.Status == QuotationStatuses.Converted || x.InvoiceId != null).Sum(x => x.Value);
         dto.HasDecided = decided > 0;
         dto.ConversionRate = decided == 0 ? 0 : Math.Round(converted * 100m / decided, 1);
 
@@ -1623,11 +1629,14 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
 
         // ⚠️ بفلتر الفرع: الـ View بلا عمود مخزن — الإسناد ببائع الفاتورة
         //    (EmpId) فقط، فتُستبعد فواتير بلا بائع عند اختيار فرع.
-        var viewQuery = db.VwSalesDeliveryStatuses.AsNoTracking();
+        var viewQuery = db.VwSalesDeliveryStatuses.AsNoTracking()
+            .Where(x => !db.Transactions.Any(t => t.TransactionId == x.TransactionId
+                && t.InvoiceStatus == InvoiceStatuses.Cancelled));
         if (scope.IsScoped)
         {
-            var empIds = scope.EmployeeIds;
-            viewQuery = viewQuery.Where(x => x.EmpId != null && empIds.Contains(x.EmpId.Value));
+            var branchTxIds = await ScopeTx(db.Transactions.AsNoTracking(), db, scope)
+                .Select(t => t.TransactionId).ToListAsync();
+            viewQuery = viewQuery.Where(x => branchTxIds.Contains(x.TransactionId));
         }
 
         // مخطط الفترة: الموعد (DueDate الحقيقي) داخل الفترة — من نفس View الشاشة
@@ -1962,7 +1971,8 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         if (invoiceIds.Count > 0)
         {
             dto.ConvertedValue = await db.Transactions.AsNoTracking()
-                .Where(t => invoiceIds.Contains(t.TransactionId))
+                .Where(t => invoiceIds.Contains(t.TransactionId) && t.TransactionType == TransactionTypes.Sale
+                && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled))
                 .SumAsync(t => (decimal?)t.GrandTotal) ?? 0m;
         }
 
@@ -2024,6 +2034,8 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         dto.LateToday = attToday.GroupBy(a => a.BiometricCode)
             .Count(g => g.Max(x => x.LateMinutes ?? 0) > 15);
         var withBio = active.Count(e => e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true);
+        dto.AttendanceBase = withBio;
+        dto.NoBiometricCount = active.Count(e => !e.BioEmployeeId.HasValue && e.IsPermanentlyExempt != true);
         dto.AbsentToday = Math.Max(withBio - dto.PresentToday, 0);
         dto.AttendancePct = withBio == 0 ? 0 : Math.Round(dto.PresentToday * 100m / withBio, 1);
 
