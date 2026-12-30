@@ -141,7 +141,7 @@ public class JobOrderEngineerTaskService
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
         {
-            result.Message = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود.";
+            result.Message = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة.";
             return result;
         }
         var contexts = await LoadContextsAsync(db, new List<InvoiceRow> { invoice });
@@ -389,7 +389,7 @@ public class JobOrderEngineerTaskService
             return ("صور المعرض غير متاحة حاليًا. تواصل مع مدير النظام.", null, null, null);
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
-            return ("الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود.", null, null, null);
+            return ("الفاتورة غير موجودة أو ليست فاتورة بيع قائمة.", null, null, null);
         var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
         if (ctx.Closed)
             return ("العميل وافق والصور مجمّدة. التعديل يبدأ بعد طلب تعديل من العميل.", null, null, null);
@@ -1001,7 +1001,10 @@ WHERE TransactionId = @invoice AND Status = @from",
                       where t.TransactionId == invoiceId
                             && t.TransactionType == TransactionTypes.Sale
                             && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                            && db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId)
+                      // لا نشترط بنودًا: مهمة تعيين مهندس التنفيذ قد تصل
+                      // قبل ترميز منتجات الفاتورة، وصفحة التفاصيل يجب أن
+                      // تفتح للإسناد ولو بلا منتجات بعد. تعديل الصور نفسه
+                      // يبقى مشروطًا بوجود البند في بواباته.
                       select new InvoiceRow
                       {
                           InvoiceId = t.TransactionId,
@@ -1625,7 +1628,7 @@ ORDER BY EventId DESC";
             return new Gate { Error = "صور الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام." };
         var invoice = await LoadInvoiceAsync(db, invoiceId);
         if (invoice == null)
-            return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة بها بنود." };
+            return new Gate { Error = "الفاتورة غير موجودة أو ليست فاتورة بيع قائمة." };
         var ctx = (await LoadContextsAsync(db, new List<InvoiceRow> { invoice }))[0];
         if (ctx.Closed)
             return new Gate { Error = "العميل وافق والصور مجمّدة. التعديل يبدأ بعد طلب تعديل من العميل." };

@@ -660,6 +660,7 @@
 @code {
     [Parameter] public int? InvoiceId { get; set; }
     [SupplyParameterFromQuery(Name = "product")] public int? FocusProductId { get; set; }
+    [SupplyParameterFromQuery(Name = "assign")] public string? AssignFocus { get; set; }
 
     private static readonly string[] TabNames =
     {
@@ -706,6 +707,7 @@
 
     private JobEngineerView _engineerView = new();
     private bool _assignOpen;
+    private bool _assignFocusHandled;
     private bool _assignSaving;
     private int? _assignEmployeeId;
     private string _assignReason = "";
@@ -812,6 +814,8 @@
             if (_loadedInvoiceId == invoiceId && _detail != null) return;
             _loadedInvoiceId = invoiceId;
             _tabChosen = false;
+            _assignFocusHandled = false;
+            _assignOpen = false;
             _tab = 0;
             _selectedDetailId = null;
             await LoadDetailAsync(invoiceId);
@@ -856,6 +860,19 @@
                 {
                     _tab = TabFromNext(_detail.Order.NextTab);
                     _tabChosen = true;
+                }
+                // الوصول من مهمة «تعيين مهندس تنفيذ» في مهامي يفتح
+                // تبويب ورقة الجوب أوردر ولوحة الإسناد مباشرة، لا
+                // تبويب الصور الذي لا زر إسناد فيه.
+                if (!_assignFocusHandled
+                    && string.Equals(AssignFocus, "execution", StringComparison.OrdinalIgnoreCase)
+                    && _engineerView.CanTransferExecution)
+                {
+                    _assignFocusHandled = true;
+                    _tab = 2;
+                    _tabChosen = true;
+                    if (!_assignOpen)
+                        await ToggleExecutionAssign();
                 }
                 if (FocusProductId is int focusProductId
                     && _detail.Products.FirstOrDefault(p => p.ProductId == focusProductId) is { } focusProduct)

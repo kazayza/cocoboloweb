@@ -413,7 +413,7 @@ public class SystemTasksService
                     Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                         "تعيين مهندس تنفيذ للعميل", client,
                         "لا مهندس تنفيذ مسندًا لهذا العميل بعد",
-                        due, route, tx.BranchId,
+                        due, route + "?assign=execution", tx.BranchId,
                         roleKey: SystemRoles.FactoryManager,
                         roleInTask: "مدير المصنع", approval: true);
                 if (miss.Design > 0 && seat.Design != null)
@@ -549,7 +549,7 @@ public class SystemTasksService
         var today = DateTime.Today;
 
         // عميل كل خطة وفرعها ومسارها.
-        var planInfo = new Dictionary<int, (string Client, int? BranchId, string Route, bool Maintenance, int? PartyId)>();
+        var planInfo = new Dictionary<int, (string Client, int? BranchId, string Route, bool Maintenance, int? PartyId, int? InvoiceId)>();
         foreach (var plan in plans)
         {
             var maintenance = plan.PlanKind == MaintenanceStagePlanService.KindMaintenance;
@@ -572,7 +572,7 @@ public class SystemTasksService
                         if (partyId is int pid) client = ClientName(ctx, pid);
                     }
                 }
-                planInfo[plan.PlanId] = (client, branch, $"/factory/maintenance-plans/{plan.PlanId}", true, partyId);
+                planInfo[plan.PlanId] = (client, branch, $"/factory/maintenance-plans/{plan.PlanId}", true, partyId, null);
             }
             else if (ctx.Orders.TryGetValue(plan.ExecutionOrderId, out var order))
             {
@@ -581,7 +581,7 @@ public class SystemTasksService
                     tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
                     tx?.BranchId,
                     $"/factory/production-plans/{plan.ExecutionOrderId}",
-                    false, tx?.PartyId);
+                    false, tx?.PartyId, tx?.Id);
             }
         }
 
@@ -653,7 +653,13 @@ public class SystemTasksService
                     Add(all, ctx, sourceKey, source,
                         "تعيين مهندس تنفيذ للخطة", info.Client,
                         $"مرحلة {stage.StageName} انتهت ولا مهندس تنفيذ مسندًا للخطة",
-                        stage.PlannedEnd, info.Route, info.BranchId,
+                        stage.PlannedEnd,
+                        // إسناد مقعد مهندس التنفيذ في مركز المراجعة، لا في
+                        // صفحة الخطة؛ المهمة تفتح لوحة الإسناد مباشرة.
+                        info.InvoiceId is int assignInvoiceId
+                            ? $"/factory/job-order-review-center/{assignInvoiceId}?assign=execution"
+                            : info.Route,
+                        info.BranchId,
                         roleKey: SystemRoles.FactoryManager,
                         roleInTask: "مدير المصنع", approval: true);
             }
