@@ -230,23 +230,87 @@
     @if (_viewerRow != null && ViewerImages.Count > 0)
     {
         var current = ViewerImages[Math.Min(_viewerIndex, ViewerImages.Count - 1)];
-        <div class="var-viewer" @onclick="CloseViewer">
+        <div class="var-viewer" role="dialog" aria-modal="true" aria-label="عارض صور @_viewerRow.Name"
+             tabindex="0" @ref="_viewerRef" @onkeydown="ViewerKeyDown" @onclick="CloseViewer">
             <div class="var-viewer-box" @onclick:stopPropagation="true">
                 <div class="var-viewer-head">
-                    <strong>صور @_viewerRow.Name</strong>
-                    <span>@(_viewerIndex + 1) / @ViewerImages.Count</span>
-                    <button type="button" class="var-viewer-close" title="إغلاق" @onclick="CloseViewer">×</button>
+                    <span class="var-viewer-title-icon"><MudIcon Icon="@Icons.Material.Outlined.Image" /></span>
+                    <div class="var-viewer-title">
+                        <strong>صور @_viewerRow.Name</strong>
+                        @if (!string.IsNullOrWhiteSpace(_viewerRow.Text))
+                        {
+                            <small>@_viewerRow.Text</small>
+                        }
+                    </div>
+                    <span class="var-viewer-count">@(_viewerIndex + 1) / @ViewerImages.Count</span>
+                    <div class="var-viewer-tools">
+                        <button type="button" title="تصغير" aria-label="تصغير" disabled="@(_viewerZoom <= 1)" @onclick="ViewerZoomOut">
+                            <MudIcon Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" />
+                        </button>
+                        <button type="button" class="var-viewer-zoom-label" title="إعادة الحجم الطبيعي" @onclick="ViewerZoomReset">@($"{_viewerZoom * 100:0}%")</button>
+                        <button type="button" title="تكبير" aria-label="تكبير" disabled="@(_viewerZoom >= 4)" @onclick="ViewerZoomIn">
+                            <MudIcon Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" />
+                        </button>
+                        <a href="@current.Path" download="@ViewerFileName(current)" title="تنزيل الصورة" aria-label="تنزيل الصورة">
+                            <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" />
+                        </a>
+                        <a href="@current.Path" target="_blank" rel="noopener" title="فتح في تبويب جديد" aria-label="فتح في تبويب جديد">
+                            <MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" />
+                        </a>
+                        <button type="button" class="var-viewer-close" title="إغلاق" aria-label="إغلاق" @onclick="CloseViewer">
+                            <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" />
+                        </button>
+                    </div>
                 </div>
-                <img src="@current.Path" alt="@_viewerRow.Name" />
-                <div class="var-viewer-actions">
+                <div class="var-viewer-stage @(_viewerZoom > 1 ? "is-zoomed" : null) @(_viewerDragging ? "is-dragging" : null)"
+                     @onwheel="ViewerWheel" @onwheel:preventDefault="true"
+                     @onpointerdown="ViewerPointerDown" @onpointermove="ViewerPointerMove"
+                     @onpointerup="ViewerPointerUp" @onpointerleave="ViewerPointerUp"
+                     @ondblclick="ViewerToggleZoom">
                     @if (ViewerImages.Count > 1)
                     {
-                        <button type="button" @onclick="ViewerPrev">السابقة</button>
-                        <button type="button" @onclick="ViewerNext">التالية</button>
+                        <button type="button" class="var-viewer-nav is-prev" title="الصورة السابقة" aria-label="الصورة السابقة"
+                                @onclick="ViewerPrev" @onclick:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                            <MudIcon Icon="@Icons.Material.Filled.ChevronRight" />
+                        </button>
+                        <button type="button" class="var-viewer-nav is-next" title="الصورة التالية" aria-label="الصورة التالية"
+                                @onclick="ViewerNext" @onclick:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                            <MudIcon Icon="@Icons.Material.Filled.ChevronLeft" />
+                        </button>
                     }
+                    <img @key="@($"{_viewerIndex}-{current.Path}")" src="@current.Path" alt="@_viewerRow.Name" draggable="false"
+                         style="transform: translate(@($"{_viewerPanX:0}px"), @($"{_viewerPanY:0}px")) scale(@_viewerZoom.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));" />
+                </div>
+                @if (ViewerImages.Count > 1)
+                {
+                    <div class="var-viewer-thumbs">
+                        @for (var i = 0; i < ViewerImages.Count; i++)
+                        {
+                            var thumbIndex = i;
+                            <button type="button" class="@(thumbIndex == _viewerIndex ? "is-active" : null)"
+                                    title="الصورة @(thumbIndex + 1)" aria-label="عرض الصورة @(thumbIndex + 1)"
+                                    @onclick="@(() => ViewerSelect(thumbIndex))">
+                                <img src="@ViewerImages[thumbIndex].Path" alt="" />
+                            </button>
+                        }
+                    </div>
+                }
+                <div class="var-viewer-actions">
+                    <span class="var-viewer-hint">عجلة الفأرة أو النقر المزدوج للتكبير، واسحب الصورة المكبّرة لتحريكها، والأسهم للتنقل</span>
                     @if (!ReadOnly)
                     {
-                        <button type="button" class="is-danger" @onclick="@(() => RemoveViewerImage(current))">حذف الصورة</button>
+                        @if (_viewerConfirmDelete)
+                        {
+                            <span class="var-viewer-confirm">حذف هذه الصورة؟ سيتم الحذف عند حفظ المنتج.</span>
+                            <button type="button" class="is-danger-solid" @onclick="@(() => RemoveViewerImage(current))">تأكيد الحذف</button>
+                            <button type="button" @onclick="@(() => _viewerConfirmDelete = false)">تراجع</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="is-danger" @onclick="@(() => _viewerConfirmDelete = true)">
+                                <MudIcon Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" /> حذف الصورة
+                            </button>
+                        }
                     }
                 </div>
             </div>
@@ -593,29 +657,145 @@
     }
     .is-theme .spec-note { margin: .6rem 1rem 0; }
     .var-viewer {
-        position: fixed; inset: 0; z-index: 1400; background: rgba(10, 22, 40, .72);
+        position: fixed; inset: 0; z-index: 1400; outline: none;
+        background: color-mix(in srgb, var(--mud-palette-drawer-background, #0A1628) 78%, transparent);
+        backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
         display: grid; place-items: center; padding: 1rem;
+        animation: var-viewer-fade .18s ease both;
     }
+    @@keyframes var-viewer-fade { from { opacity: 0; } to { opacity: 1; } }
+    @@keyframes var-viewer-pop {
+        from { opacity: 0; transform: translateY(14px) scale(.975); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @@keyframes var-viewer-img { from { opacity: 0; } to { opacity: 1; } }
     .var-viewer-box {
-        background: var(--mud-palette-surface); border-radius: 16px; padding: 1rem;
-        max-width: min(880px, 96vw); max-height: 94vh; display: flex; flex-direction: column; gap: .75rem;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, .35);
+        background: var(--mud-palette-surface); color: var(--mud-palette-text-primary);
+        border: 1px solid var(--gold-border); border-radius: 18px; padding: .9rem;
+        width: min(1040px, 97vw); max-height: 95vh;
+        display: flex; flex-direction: column; gap: .75rem;
+        box-shadow: 0 28px 70px rgba(0, 0, 0, .45);
+        animation: var-viewer-pop .22s ease both;
     }
-    .var-viewer-head { display: flex; align-items: center; gap: .6rem; color: var(--mud-palette-text-primary); }
-    .var-viewer-head span { color: var(--mud-palette-text-secondary); font-weight: 700; }
-    .var-viewer-close {
-        margin-inline-start: auto; width: 34px; height: 34px; border-radius: 50%;
+    .var-viewer-head { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+    .var-viewer-title-icon {
+        width: 40px; height: 40px; border-radius: 12px; flex: 0 0 auto;
+        background: var(--gold-subtle); border: 1px solid var(--gold-border);
+        color: var(--gold-dark, var(--gold)); display: grid; place-items: center;
+    }
+    .var-viewer-title { display: flex; flex-direction: column; line-height: 1.45; min-width: 0; }
+    .var-viewer-title strong { font-size: 1.05rem; font-weight: 900; }
+    .var-viewer-title small {
+        color: var(--mud-palette-text-secondary); font-weight: 700;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34vw;
+    }
+    .var-viewer-count {
+        background: var(--gold-subtle); border: 1px solid var(--gold-border);
+        color: var(--gold-dark, var(--gold)); border-radius: 999px;
+        padding: .12rem .7rem; font-weight: 900; font-size: .85rem; direction: ltr;
+    }
+    .var-viewer-tools { margin-inline-start: auto; display: flex; align-items: center; gap: .4rem; }
+    .var-viewer-tools button, .var-viewer-tools a {
+        width: 38px; height: 38px; border-radius: 11px; padding: 0;
         border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
-        color: var(--mud-palette-text-primary); font-size: 1.15rem; cursor: pointer; line-height: 1;
+        color: var(--mud-palette-text-primary); cursor: pointer;
+        display: grid; place-items: center; text-decoration: none;
+        transition: border-color .15s ease, background .15s ease, color .15s ease;
     }
-    .var-viewer-box > img { max-width: 100%; max-height: calc(94vh - 150px); object-fit: contain; border-radius: 12px; }
-    .var-viewer-actions { display: flex; gap: .5rem; justify-content: flex-end; }
+    .var-viewer-tools button:hover:not(:disabled), .var-viewer-tools a:hover {
+        border-color: var(--gold-border); background: var(--gold-subtle); color: var(--gold-dark, var(--gold));
+    }
+    .var-viewer-tools button:disabled { opacity: .4; cursor: default; }
+    .var-viewer-tools .var-viewer-zoom-label {
+        width: auto; min-width: 58px; padding: 0 .55rem;
+        font-weight: 900; font-size: .85rem; direction: ltr;
+    }
+    .var-viewer-tools .var-viewer-close:hover {
+        border-color: color-mix(in srgb, var(--mud-palette-error) 45%, var(--mud-palette-surface));
+        background: color-mix(in srgb, var(--mud-palette-error) 10%, var(--mud-palette-surface));
+        color: var(--mud-palette-error);
+    }
+    .var-viewer-stage {
+        position: relative; overflow: hidden; border-radius: 14px;
+        background:
+            radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--gold) 14%, transparent), transparent 62%),
+            var(--mud-palette-drawer-background, #0A1628);
+        display: grid; place-items: center;
+        min-height: min(58vh, 560px); max-height: calc(95vh - 235px);
+        touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    .var-viewer-stage.is-zoomed { cursor: grab; }
+    .var-viewer-stage.is-dragging { cursor: grabbing; }
+    .var-viewer-stage > img {
+        max-width: 100%; max-height: calc(95vh - 235px); object-fit: contain;
+        animation: var-viewer-img .2s ease both;
+        transition: transform .16s ease;
+        pointer-events: none;
+    }
+    .var-viewer-stage.is-dragging > img { transition: none; }
+    .var-viewer-nav {
+        position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+        width: 46px; height: 46px; border-radius: 50%; padding: 0;
+        border: 1px solid var(--gold-border);
+        background: color-mix(in srgb, var(--mud-palette-surface) 88%, transparent);
+        color: var(--gold-dark, var(--gold)); cursor: pointer;
+        display: grid; place-items: center;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, .35);
+        transition: background .15s ease, transform .15s ease;
+    }
+    .var-viewer-nav:hover { background: var(--gold-subtle); transform: translateY(-50%) scale(1.06); }
+    .var-viewer-nav.is-prev { inset-inline-start: .8rem; }
+    .var-viewer-nav.is-next { inset-inline-end: .8rem; }
+    .var-viewer-thumbs {
+        display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap;
+        max-height: 74px; overflow-y: auto; padding: .15rem;
+    }
+    .var-viewer-thumbs button {
+        width: 58px; height: 58px; border-radius: 50%; padding: 0; overflow: hidden;
+        border: 3px solid var(--mud-palette-surface); cursor: pointer; flex: 0 0 auto;
+        background: var(--mud-palette-background); opacity: .65;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, .2);
+        transition: opacity .15s ease, border-color .15s ease, transform .15s ease;
+    }
+    .var-viewer-thumbs button img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .var-viewer-thumbs button:hover { opacity: 1; transform: translateY(-2px); }
+    .var-viewer-thumbs button.is-active { opacity: 1; border-color: var(--gold); }
+    .var-viewer-actions { display: flex; gap: .5rem; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+    .var-viewer-hint {
+        margin-inline-end: auto; color: var(--mud-palette-text-secondary);
+        font-size: .8rem; font-weight: 700;
+    }
+    .var-viewer-confirm { color: var(--mud-palette-error); font-weight: 800; font-size: .88rem; }
     .var-viewer-actions button {
         height: 38px; border-radius: 11px; padding: 0 1rem; font-weight: 900; cursor: pointer;
         border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
         color: var(--mud-palette-text-primary);
+        display: inline-flex; align-items: center; gap: .4rem;
     }
-    .var-viewer-actions button.is-danger { color: var(--mud-palette-error); border-color: color-mix(in srgb, var(--mud-palette-error) 45%, var(--mud-palette-surface)); }
+    .var-viewer-actions button.is-danger {
+        color: var(--mud-palette-error);
+        border-color: color-mix(in srgb, var(--mud-palette-error) 45%, var(--mud-palette-surface));
+    }
+    .var-viewer-actions button.is-danger:hover {
+        background: color-mix(in srgb, var(--mud-palette-error) 10%, var(--mud-palette-surface));
+    }
+    .var-viewer-actions button.is-danger-solid {
+        background: var(--mud-palette-error); border-color: transparent; color: #fff;
+    }
+    @@media (max-width: 700px) {
+        .var-viewer { padding: .5rem; }
+        .var-viewer-box { padding: .7rem; border-radius: 14px; }
+        .var-viewer-title small { max-width: 52vw; }
+        .var-viewer-tools { margin-inline-start: 0; }
+        .var-viewer-stage { min-height: 46vh; max-height: calc(95vh - 265px); }
+        .var-viewer-stage > img { max-height: calc(95vh - 265px); }
+        .var-viewer-nav { width: 40px; height: 40px; }
+        .var-viewer-hint { display: none; }
+    }
+    @@media (prefers-reduced-motion: reduce) {
+        .var-viewer, .var-viewer-box, .var-viewer-stage > img { animation: none; }
+        .var-viewer-stage > img, .var-viewer-nav, .var-viewer-thumbs button { transition: none; }
+    }
 </style>
 
 @code {
@@ -750,36 +930,158 @@
 
     private RowModel? _viewerRow;
     private int _viewerIndex;
+    private ElementReference _viewerRef;
+    private bool _viewerFocusPending;
+    private double _viewerZoom = 1;
+    private double _viewerPanX;
+    private double _viewerPanY;
+    private bool _viewerDragging;
+    private double _viewerDragStartX;
+    private double _viewerDragStartY;
+    private double _viewerDragPanX;
+    private double _viewerDragPanY;
+    private bool _viewerConfirmDelete;
     private List<SpecVariableImageDto> ViewerImages =>
         _viewerRow == null ? new() : ImagesOf(_viewerRow.QuestionId);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_viewerFocusPending && _viewerRow != null)
+        {
+            _viewerFocusPending = false;
+            try { await _viewerRef.FocusAsync(); } catch { /* العارض يبقى عاملًا دون تركيز لوحة المفاتيح */ }
+        }
+    }
 
     private void OpenViewer(RowModel row, int index)
     {
         _viewerRow = row;
         _viewerIndex = index;
+        _viewerFocusPending = true;
+        ViewerResetView();
     }
 
-    private void CloseViewer() => _viewerRow = null;
+    private void CloseViewer()
+    {
+        _viewerRow = null;
+        _viewerConfirmDelete = false;
+        _viewerDragging = false;
+    }
+
+    private void ViewerResetView()
+    {
+        _viewerZoom = 1;
+        _viewerPanX = 0;
+        _viewerPanY = 0;
+        _viewerDragging = false;
+        _viewerConfirmDelete = false;
+    }
+
+    private void ViewerSelect(int index)
+    {
+        if (index < 0 || index >= ViewerImages.Count) return;
+        _viewerIndex = index;
+        ViewerResetView();
+    }
 
     private void ViewerNext()
     {
         if (ViewerImages.Count > 0)
-            _viewerIndex = (_viewerIndex + 1) % ViewerImages.Count;
+            ViewerSelect((_viewerIndex + 1) % ViewerImages.Count);
     }
 
     private void ViewerPrev()
     {
         if (ViewerImages.Count > 0)
-            _viewerIndex = (_viewerIndex - 1 + ViewerImages.Count) % ViewerImages.Count;
+            ViewerSelect((_viewerIndex - 1 + ViewerImages.Count) % ViewerImages.Count);
+    }
+
+    private void ViewerSetZoom(double zoom)
+    {
+        _viewerZoom = Math.Clamp(Math.Round(zoom, 2), 1, 4);
+        if (_viewerZoom <= 1)
+        {
+            _viewerPanX = 0;
+            _viewerPanY = 0;
+        }
+    }
+
+    private void ViewerZoomIn() => ViewerSetZoom(_viewerZoom + .25);
+    private void ViewerZoomOut() => ViewerSetZoom(_viewerZoom - .25);
+    private void ViewerZoomReset() => ViewerSetZoom(1);
+    private void ViewerToggleZoom() => ViewerSetZoom(_viewerZoom > 1 ? 1 : 2);
+
+    private void ViewerWheel(WheelEventArgs e)
+        => ViewerSetZoom(_viewerZoom + (e.DeltaY < 0 ? .25 : -.25));
+
+    private void ViewerPointerDown(PointerEventArgs e)
+    {
+        if (_viewerZoom <= 1) return;
+        _viewerDragging = true;
+        _viewerDragStartX = e.ClientX;
+        _viewerDragStartY = e.ClientY;
+        _viewerDragPanX = _viewerPanX;
+        _viewerDragPanY = _viewerPanY;
+    }
+
+    private void ViewerPointerMove(PointerEventArgs e)
+    {
+        if (!_viewerDragging) return;
+        _viewerPanX = _viewerDragPanX + (e.ClientX - _viewerDragStartX);
+        _viewerPanY = _viewerDragPanY + (e.ClientY - _viewerDragStartY);
+    }
+
+    private void ViewerPointerUp(PointerEventArgs e) => _viewerDragging = false;
+
+    private void ViewerKeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "Escape":
+                CloseViewer();
+                break;
+            case "ArrowLeft":
+                ViewerNext();
+                break;
+            case "ArrowRight":
+                ViewerPrev();
+                break;
+            case "+":
+            case "=":
+                ViewerZoomIn();
+                break;
+            case "-":
+            case "_":
+                ViewerZoomOut();
+                break;
+            case "0":
+                ViewerZoomReset();
+                break;
+            case "Delete":
+                if (!ReadOnly) _viewerConfirmDelete = true;
+                break;
+        }
+    }
+
+    private string ViewerFileName(SpecVariableImageDto image)
+    {
+        var path = (image.Path ?? "").Split('?', '#')[0];
+        var name = Uri.UnescapeDataString(path.Split('/').LastOrDefault() ?? "");
+        return string.IsNullOrWhiteSpace(name) ? $"صورة-{_viewerRow?.Name}.jpg" : name;
     }
 
     private async Task RemoveViewerImage(SpecVariableImageDto image)
     {
         await RemoveImage(image);
+        _viewerConfirmDelete = false;
         if (ViewerImages.Count == 0)
             CloseViewer();
-        else if (_viewerIndex >= ViewerImages.Count)
-            _viewerIndex = ViewerImages.Count - 1;
+        else
+        {
+            if (_viewerIndex >= ViewerImages.Count)
+                _viewerIndex = ViewerImages.Count - 1;
+            ViewerResetView();
+        }
     }
 
     private static string Typed(RowModel row) => (row.Open ? row.Query : row.Text)?.Trim() ?? "";
