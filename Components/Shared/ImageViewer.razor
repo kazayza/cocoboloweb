@@ -1,0 +1,336 @@
+@if (Paths.Count > 0)
+{
+    var current = Paths[Math.Clamp(Index, 0, Paths.Count - 1)];
+    <div class="var-viewer" role="dialog" aria-modal="true" aria-label="عارض @Title"
+         tabindex="0" @ref="_ref" @onkeydown="KeyDown" @onclick="Close">
+        <div class="var-viewer-box" @onclick:stopPropagation="true">
+            <div class="var-viewer-head">
+                <span class="var-viewer-title-icon"><MudIcon Icon="@Icons.Material.Outlined.Image" /></span>
+                <div class="var-viewer-title">
+                    <strong>@Title</strong>
+                    @if (!string.IsNullOrWhiteSpace(Subtitle))
+                    {
+                        <small>@Subtitle</small>
+                    }
+                </div>
+                <span class="var-viewer-count">@(Math.Clamp(Index, 0, Paths.Count - 1) + 1) / @Paths.Count</span>
+                <div class="var-viewer-tools">
+                    <button type="button" title="تصغير" aria-label="تصغير" disabled="@(_zoom <= 1)" @onclick="ZoomOut">
+                        <MudIcon Icon="@Icons.Material.Filled.ZoomOut" Size="Size.Small" />
+                    </button>
+                    <button type="button" class="var-viewer-zoom-label" title="إعادة الحجم الطبيعي" @onclick="ZoomReset">@($"{_zoom * 100:0}%")</button>
+                    <button type="button" title="تكبير" aria-label="تكبير" disabled="@(_zoom >= 4)" @onclick="ZoomIn">
+                        <MudIcon Icon="@Icons.Material.Filled.ZoomIn" Size="Size.Small" />
+                    </button>
+                    <a href="@current" download="@FileName(current)" title="تنزيل الصورة" aria-label="تنزيل الصورة">
+                        <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" />
+                    </a>
+                    <a href="@current" target="_blank" rel="noopener" title="فتح في تبويب جديد" aria-label="فتح في تبويب جديد">
+                        <MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" />
+                    </a>
+                    <button type="button" class="var-viewer-close" title="إغلاق" aria-label="إغلاق" @onclick="Close">
+                        <MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" />
+                    </button>
+                </div>
+            </div>
+            <div class="var-viewer-stage @(_zoom > 1 ? "is-zoomed" : null) @(_dragging ? "is-dragging" : null)"
+                 @onwheel="Wheel" @onwheel:preventDefault="true"
+                 @onpointerdown="PointerDown" @onpointermove="PointerMove"
+                 @onpointerup="PointerUp" @onpointerleave="PointerUp"
+                 @ondblclick="ToggleZoom">
+                @if (Paths.Count > 1)
+                {
+                    <button type="button" class="var-viewer-nav is-prev" title="الصورة السابقة" aria-label="الصورة السابقة"
+                            @onclick="Prev" @onclick:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                        <MudIcon Icon="@Icons.Material.Filled.ChevronRight" />
+                    </button>
+                    <button type="button" class="var-viewer-nav is-next" title="الصورة التالية" aria-label="الصورة التالية"
+                            @onclick="Next" @onclick:stopPropagation="true" @onpointerdown:stopPropagation="true">
+                        <MudIcon Icon="@Icons.Material.Filled.ChevronLeft" />
+                    </button>
+                }
+                <img @key="@($"{Index}-{current}")" src="@current" alt="@Title" draggable="false"
+                     style="transform: translate(@($"{_panX:0}px"), @($"{_panY:0}px")) scale(@_zoom.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));" />
+            </div>
+            @if (Paths.Count > 1)
+            {
+                <div class="var-viewer-thumbs">
+                    @for (var i = 0; i < Paths.Count; i++)
+                    {
+                        var thumbIndex = i;
+                        <button type="button" class="@(thumbIndex == Index ? "is-active" : null)"
+                                title="الصورة @(thumbIndex + 1)" aria-label="عرض الصورة @(thumbIndex + 1)"
+                                @onclick="@(() => Select(thumbIndex))">
+                            <img src="@Paths[thumbIndex]" alt="" />
+                        </button>
+                    }
+                </div>
+            }
+            <div class="var-viewer-actions">
+                <span class="var-viewer-hint">عجلة الفأرة أو النقر المزدوج للتكبير، واسحب الصورة المكبّرة لتحريكها، والأسهم للتنقل</span>
+                @if (!ReadOnly && OnDelete.HasDelegate)
+                {
+                    @if (_confirmDelete)
+                    {
+                        <span class="var-viewer-confirm">حذف هذه الصورة؟ @DeleteHint</span>
+                        <button type="button" class="is-danger-solid" @onclick="Delete">تأكيد الحذف</button>
+                        <button type="button" @onclick="@(() => _confirmDelete = false)">تراجع</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="is-danger" @onclick="@(() => _confirmDelete = true)">
+                            <MudIcon Icon="@Icons.Material.Outlined.Delete" Size="Size.Small" /> حذف الصورة
+                        </button>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+}
+<style>
+    .var-viewer {
+        position: fixed; inset: 0; z-index: 1400; outline: none;
+        background: rgba(10, 22, 40, .72);
+        display: grid; place-items: center; padding: 1rem;
+        animation: var-viewer-fade .18s ease both;
+    }
+    @@keyframes var-viewer-fade { from { opacity: 0; } to { opacity: 1; } }
+    @@keyframes var-viewer-pop {
+        from { opacity: 0; transform: translateY(14px) scale(.975); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @@keyframes var-viewer-img { from { opacity: 0; } to { opacity: 1; } }
+    .var-viewer-box {
+        background: var(--mud-palette-surface); color: var(--mud-palette-text-primary);
+        border-radius: 16px; padding: 1rem;
+        width: min(880px, 96vw); max-height: 94vh;
+        display: flex; flex-direction: column; gap: .75rem;
+        box-shadow: 0 28px 70px rgba(0, 0, 0, .45);
+        animation: var-viewer-pop .22s ease both;
+    }
+    .var-viewer-head { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+    .var-viewer-title-icon {
+        width: 40px; height: 40px; border-radius: 12px; flex: 0 0 auto;
+        background: var(--gold-subtle); border: 1px solid var(--gold-border);
+        color: var(--gold-dark, var(--gold)); display: grid; place-items: center;
+    }
+    .var-viewer-title { display: flex; flex-direction: column; line-height: 1.45; min-width: 0; }
+    .var-viewer-title strong { font-size: 1.05rem; font-weight: 900; }
+    .var-viewer-title small {
+        color: var(--mud-palette-text-secondary); font-weight: 700;
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34vw;
+    }
+    .var-viewer-count {
+        background: var(--gold-subtle); border: 1px solid var(--gold-border);
+        color: var(--gold-dark, var(--gold)); border-radius: 999px;
+        padding: .12rem .7rem; font-weight: 900; font-size: .85rem; direction: ltr;
+    }
+    .var-viewer-tools { margin-inline-start: auto; display: flex; align-items: center; gap: .4rem; }
+    .var-viewer-tools button, .var-viewer-tools a {
+        width: 38px; height: 38px; border-radius: 11px; padding: 0;
+        border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
+        color: var(--mud-palette-text-primary); cursor: pointer;
+        display: grid; place-items: center; text-decoration: none;
+        transition: border-color .15s ease, background .15s ease, color .15s ease;
+    }
+    .var-viewer-tools button:hover:not(:disabled), .var-viewer-tools a:hover {
+        border-color: var(--gold-border); background: var(--gold-subtle); color: var(--gold-dark, var(--gold));
+    }
+    .var-viewer-tools button:disabled { opacity: .4; cursor: default; }
+    .var-viewer-tools .var-viewer-zoom-label {
+        width: auto; min-width: 58px; padding: 0 .55rem;
+        font-weight: 900; font-size: .85rem; direction: ltr;
+    }
+    .var-viewer-tools .var-viewer-close:hover {
+        border-color: color-mix(in srgb, var(--mud-palette-error) 45%, var(--mud-palette-surface));
+        background: color-mix(in srgb, var(--mud-palette-error) 10%, var(--mud-palette-surface));
+        color: var(--mud-palette-error);
+    }
+    .var-viewer-stage {
+        position: relative; overflow: hidden; border-radius: 14px;
+        background: var(--mud-palette-background);
+        display: grid; place-items: center;
+        max-height: calc(94vh - 210px);
+        touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    .var-viewer-stage.is-zoomed { cursor: grab; }
+    .var-viewer-stage.is-dragging { cursor: grabbing; }
+    .var-viewer-stage > img {
+        max-width: 100%; max-height: calc(94vh - 210px); object-fit: contain;
+        animation: var-viewer-img .2s ease both;
+        transition: transform .16s ease;
+        pointer-events: none;
+    }
+    .var-viewer-stage.is-dragging > img { transition: none; }
+    .var-viewer-nav {
+        position: absolute; top: 50%; transform: translateY(-50%); z-index: 2;
+        width: 46px; height: 46px; border-radius: 50%; padding: 0;
+        border: 1px solid var(--gold-border);
+        background: color-mix(in srgb, var(--mud-palette-surface) 88%, transparent);
+        color: var(--gold-dark, var(--gold)); cursor: pointer;
+        display: grid; place-items: center;
+        box-shadow: 0 8px 22px rgba(0, 0, 0, .35);
+        transition: background .15s ease, transform .15s ease;
+    }
+    .var-viewer-nav:hover { background: var(--gold-subtle); transform: translateY(-50%) scale(1.06); }
+    .var-viewer-nav.is-prev { inset-inline-start: .8rem; }
+    .var-viewer-nav.is-next { inset-inline-end: .8rem; }
+    .var-viewer-thumbs {
+        display: flex; gap: .5rem; justify-content: center; flex-wrap: wrap;
+        max-height: 74px; overflow-y: auto; padding: .15rem;
+    }
+    .var-viewer-thumbs button {
+        width: 58px; height: 58px; border-radius: 50%; padding: 0; overflow: hidden;
+        border: 3px solid var(--mud-palette-surface); cursor: pointer; flex: 0 0 auto;
+        background: var(--mud-palette-background); opacity: .65;
+        box-shadow: 0 4px 12px rgba(15, 23, 42, .2);
+        transition: opacity .15s ease, border-color .15s ease, transform .15s ease;
+    }
+    .var-viewer-thumbs button img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .var-viewer-thumbs button:hover { opacity: 1; transform: translateY(-2px); }
+    .var-viewer-thumbs button.is-active { opacity: 1; border-color: var(--gold); }
+    .var-viewer-actions { display: flex; gap: .5rem; justify-content: flex-end; align-items: center; flex-wrap: wrap; }
+    .var-viewer-hint {
+        margin-inline-end: auto; color: var(--mud-palette-text-secondary);
+        font-size: .8rem; font-weight: 700;
+    }
+    .var-viewer-confirm { color: var(--mud-palette-error); font-weight: 800; font-size: .88rem; }
+    .var-viewer-actions button {
+        height: 38px; border-radius: 11px; padding: 0 1rem; font-weight: 900; cursor: pointer;
+        border: 1px solid var(--mud-palette-divider); background: var(--mud-palette-background);
+        color: var(--mud-palette-text-primary);
+        display: inline-flex; align-items: center; gap: .4rem;
+    }
+    .var-viewer-actions button.is-danger {
+        color: var(--mud-palette-error);
+        border-color: color-mix(in srgb, var(--mud-palette-error) 45%, var(--mud-palette-surface));
+    }
+    .var-viewer-actions button.is-danger:hover {
+        background: color-mix(in srgb, var(--mud-palette-error) 10%, var(--mud-palette-surface));
+    }
+    .var-viewer-actions button.is-danger-solid {
+        background: var(--mud-palette-error); border-color: transparent; color: #fff;
+    }
+    @@media (max-width: 700px) {
+        .var-viewer { padding: .5rem; }
+        .var-viewer-box { padding: .7rem; border-radius: 14px; }
+        .var-viewer-title small { max-width: 52vw; }
+        .var-viewer-tools { margin-inline-start: 0; }
+        .var-viewer-stage { min-height: 46vh; max-height: calc(95vh - 265px); }
+        .var-viewer-stage > img { max-height: calc(95vh - 265px); }
+        .var-viewer-nav { width: 40px; height: 40px; }
+        .var-viewer-hint { display: none; }
+    }
+    @@media (prefers-reduced-motion: reduce) {
+        .var-viewer, .var-viewer-box, .var-viewer-stage > img { animation: none; }
+        .var-viewer-stage > img, .var-viewer-nav, .var-viewer-thumbs button { transition: none; }
+    }
+
+</style>
+
+@code {
+    [Parameter] public string Title { get; set; } = "الصور";
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public List<string> Paths { get; set; } = new();
+    [Parameter] public int Index { get; set; }
+    [Parameter] public EventCallback<int> IndexChanged { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<int> OnDelete { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public string DeleteHint { get; set; } = "سيتم الحذف عند حفظ المنتج.";
+
+    private ElementReference _ref;
+    private bool _focusPending = true;
+    private double _zoom = 1;
+    private double _panX;
+    private double _panY;
+    private bool _dragging;
+    private double _dragStartX;
+    private double _dragStartY;
+    private double _dragPanX;
+    private double _dragPanY;
+    private bool _confirmDelete;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_focusPending)
+        {
+            _focusPending = false;
+            try { await _ref.FocusAsync(); } catch { }
+        }
+    }
+
+    private async Task Close() => await OnClose.InvokeAsync();
+
+    private void ResetView()
+    {
+        _zoom = 1; _panX = 0; _panY = 0; _dragging = false; _confirmDelete = false;
+    }
+
+    private async Task Select(int index)
+    {
+        if (index < 0 || index >= Paths.Count) return;
+        ResetView();
+        await IndexChanged.InvokeAsync(index);
+    }
+
+    private async Task Next() { if (Paths.Count > 0) await Select((Index + 1) % Paths.Count); }
+    private async Task Prev() { if (Paths.Count > 0) await Select((Index - 1 + Paths.Count) % Paths.Count); }
+
+    private void SetZoom(double zoom)
+    {
+        _zoom = Math.Clamp(Math.Round(zoom, 2), 1, 4);
+        if (_zoom <= 1) { _panX = 0; _panY = 0; }
+    }
+
+    private void ZoomIn() => SetZoom(_zoom + .25);
+    private void ZoomOut() => SetZoom(_zoom - .25);
+    private void ZoomReset() => SetZoom(1);
+    private void ToggleZoom() => SetZoom(_zoom > 1 ? 1 : 2);
+    private void Wheel(WheelEventArgs e) => SetZoom(_zoom + (e.DeltaY < 0 ? .25 : -.25));
+
+    private void PointerDown(PointerEventArgs e)
+    {
+        if (_zoom <= 1) return;
+        _dragging = true;
+        _dragStartX = e.ClientX; _dragStartY = e.ClientY;
+        _dragPanX = _panX; _dragPanY = _panY;
+    }
+
+    private void PointerMove(PointerEventArgs e)
+    {
+        if (!_dragging) return;
+        _panX = _dragPanX + (e.ClientX - _dragStartX);
+        _panY = _dragPanY + (e.ClientY - _dragStartY);
+    }
+
+    private void PointerUp(PointerEventArgs e) => _dragging = false;
+
+    private async Task KeyDown(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "Escape": await Close(); break;
+            case "ArrowLeft": await Next(); break;
+            case "ArrowRight": await Prev(); break;
+            case "+": case "=": ZoomIn(); break;
+            case "-": case "_": ZoomOut(); break;
+            case "0": ZoomReset(); break;
+            case "Delete": if (!ReadOnly && OnDelete.HasDelegate) _confirmDelete = true; break;
+        }
+    }
+
+    private string FileName(string path)
+    {
+        var clean = (path ?? "").Split('?', '#')[0];
+        var name = Uri.UnescapeDataString(clean.Split('/').LastOrDefault() ?? "");
+        return string.IsNullOrWhiteSpace(name) ? $"صورة-{Title}.jpg" : name;
+    }
+
+    private async Task Delete()
+    {
+        var index = Math.Clamp(Index, 0, Paths.Count - 1);
+        ResetView();
+        await OnDelete.InvokeAsync(index);
+    }
+}
