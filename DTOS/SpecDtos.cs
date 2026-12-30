@@ -70,6 +70,8 @@ public class SpecAnswerDto
     public int? OptionId { get; set; }
     public decimal? NumberValue { get; set; }
     public string? TextValue { get; set; }
+    // ملاحظة خاصة بهذا المتغير وحده عند هذا المالك (قطعة/بديل/منتج).
+    public string? Notes { get; set; }
 }
 
 public static class SpecVariableRules

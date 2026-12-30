@@ -21,6 +21,93 @@ public class SpecService : ISpecService
         cmd.Parameters.Add(parameter);
     }
 
+
+    // ملاحظة كل متغير: عمود Notes على SpecAnswers يُضاف مرة واحدة إن غاب
+    // (إضافة فقط، لا يمس بيانات قائمة)، وتُقرأ وتُكتب بـ SQL مباشر حتى لا
+    // تتوقف قراءة المتغيرات كلها إن تأخر العمود. السكربت الاحتياطي:
+    // Database/SpecAnswerNotes20261230.sql
+    private static readonly SemaphoreSlim _notesColumnGate = new(1, 1);
+    private static bool _notesColumnReady;
+
+    private static async Task<bool> EnsureNotesColumnAsync(db24804Context db)
+    {
+        if (_notesColumnReady) return true;
+        await _notesColumnGate.WaitAsync();
+        try
+        {
+            if (_notesColumnReady) return true;
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "IF COL_LENGTH('dbo.SpecAnswers','Notes') IS NULL ALTER TABLE dbo.SpecAnswers ADD Notes NVARCHAR(MAX) NULL";
+                await cmd.ExecuteNonQueryAsync();
+                _notesColumnReady = true;
+                return true;
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { return false; }
+        finally { _notesColumnGate.Release(); }
+    }
+
+    private static async Task<Dictionary<(int OwnerId, int QuestionId), string>> ReadNotesAsync(
+        db24804Context db, string ownerType, IReadOnlyCollection<int> ownerIds)
+    {
+        var result = new Dictionary<(int, int), string>();
+        var ids = ownerIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0 || !await EnsureNotesColumnAsync(db)) return result;
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT OwnerId, QuestionId, Notes FROM dbo.SpecAnswers WHERE OwnerType = @owner AND Notes IS NOT NULL AND OwnerId IN ("
+                    + string.Join(",", ids) + ")";
+                AddParam(cmd, "@owner", ownerType);
+                await using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                    result[(reader.GetInt32(0), reader.GetInt32(1))] = reader.GetString(2);
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
+        return result;
+    }
+
+    private static async Task WriteNotesAsync(
+        db24804Context db, string ownerType, IEnumerable<(int OwnerId, SpecAnswerDto Answer)> rows)
+    {
+        var list = rows.ToList();
+        if (list.Count == 0 || !await EnsureNotesColumnAsync(db)) return;
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            var opened = conn.State != ConnectionState.Open;
+            if (opened) await conn.OpenAsync();
+            try
+            {
+                foreach (var (ownerId, answer) in list)
+                {
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = "UPDATE dbo.SpecAnswers SET Notes = @notes WHERE OwnerType = @owner AND OwnerId = @id AND QuestionId = @question";
+                    AddParam(cmd, "@notes", string.IsNullOrWhiteSpace(answer.Notes) ? DBNull.Value : answer.Notes.Trim());
+                    AddParam(cmd, "@owner", ownerType);
+                    AddParam(cmd, "@id", ownerId);
+                    AddParam(cmd, "@question", answer.QuestionId);
+                    await cmd.ExecuteNonQueryAsync();
+                }
+            }
+            finally { if (opened) await conn.CloseAsync(); }
+        }
+        catch { }
+    }
+
     public SpecService(IDbContextFactory<db24804Context> dbFactory,
         NotificationService notify, IHttpContextAccessor http)
     {
@@ -479,7 +566,7 @@ public class SpecService : ISpecService
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync();
-            return await db.SpecAnswers.AsNoTracking()
+            var answers = await db.SpecAnswers.AsNoTracking()
                 .Where(a => a.OwnerType == ownerType && a.OwnerId == ownerId)
                 .Select(a => new SpecAnswerDto
                 {
@@ -489,6 +576,11 @@ public class SpecService : ISpecService
                     TextValue = a.TextValue
                 })
                 .ToListAsync();
+            var notes = await ReadNotesAsync(db, ownerType, new[] { ownerId });
+            foreach (var answer in answers)
+                if (notes.TryGetValue((ownerId, answer.QuestionId), out var note))
+                    answer.Notes = note;
+            return answers;
         }
         catch (Exception)
         {
@@ -530,6 +622,11 @@ public class SpecService : ISpecService
                     list.Add(row.Answer);
                 }
             }
+            var notes = await ReadNotesAsync(db, ownerType, ids);
+            foreach (var (ownerId, list) in result)
+                foreach (var answer in list)
+                    if (notes.TryGetValue((ownerId, answer.QuestionId), out var note))
+                        answer.Notes = note;
         }
         catch (Exception)
         {
@@ -620,6 +717,9 @@ public class SpecService : ISpecService
                     }
                 }
                 await db.SaveChangesAsync();
+                await WriteNotesAsync(db, ownerType,
+                    valid.Where(i => i.Answers != null)
+                        .SelectMany(i => i.Answers!.Select(a => (i.OwnerId, a))));
             }
             catch (Exception ex) when (IsUnavailable(ex))
             {
@@ -702,6 +802,7 @@ public class SpecService : ISpecService
                 row.TextValue = string.IsNullOrWhiteSpace(answer.TextValue) ? null : answer.TextValue.Trim();
             }
             await db.SaveChangesAsync();
+            await WriteNotesAsync(db, ownerType, answers.Select(a => (ownerId, a)));
             if (changed)
                 await ResetInternalReviewAsync(db, ownerType, ownerId);
             return (true, "تم حفظ المتغيرات.");
