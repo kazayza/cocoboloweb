@@ -47,6 +47,7 @@ public class SystemTasksService
         }
 
         view.CanTeam = ctx.TeamIds.Count > 0;
+        view.CanManageGeneral = ctx.CanManageGeneral;
         view.CanAll = ctx.IsAdmin || ctx.IsGeneralManager;
         // مدير الفرع يرى فرعه المسجل فقط؛ الأدمن والمدير العام يريان كل الفروع.
         view.CanBranch = ctx.ManagedBranchIds.Count > 0 || view.CanAll;
@@ -67,7 +68,7 @@ public class SystemTasksService
         view.Scope = scope;
 
         var all = new List<SystemTaskItem>();
-        await CollectAsync(db, ctx, all);
+        await CollectAsync(db, ctx, all, view);
 
         List<SystemTaskItem> ForScope(SystemTaskScope sc) => all
             .Where(t => Visible(ctx, sc, t))
@@ -96,7 +97,9 @@ public class SystemTasksService
         if (t.Restriction == "issue" && !ctx.IssueAllowed)
             return false;
         bool Mine() =>
-            (ctx.EmployeeId is int me && t.EmployeeIds.Contains(me))
+            (t.Kind == "general" && ctx.CanManageGeneral)
+            || (t.SubstituteRoleKey != null && RoleIs(ctx.Role, t.SubstituteRoleKey))
+            || (ctx.EmployeeId is int me && t.EmployeeIds.Contains(me))
             || (ctx.UserId > 0 && t.UserIds.Contains(ctx.UserId))
             || (t.RoleKey != null && RoleIs(ctx.Role, t.RoleKey))
             // الأدمن يعتمد في مواضع كثيرة، فاعتمادات الأدوار في «مهامي» له.
@@ -126,6 +129,7 @@ public class SystemTasksService
         public int? BranchId;
         public bool IsAdmin;
         public bool IsGeneralManager;
+        public bool CanManageGeneral;
         public bool PurchaseAllowed;
         public bool IssueAllowed;
         public HashSet<int> TeamIds = new();
@@ -191,6 +195,10 @@ public class SystemTasksService
 
         ctx.IsAdmin = RoleIs(ctx.Role, SystemRoles.Admin);
         ctx.IsGeneralManager = RoleIs(ctx.Role, SystemRoles.GeneralManager);
+        // التكليفات العامة: الأدمن والمدير العام ومدير الحسابات يرونها كلها
+        // في «مهامي» (كما في شاشة التكليفات)، لا المسند إليهم فقط.
+        ctx.CanManageGeneral = ctx.IsAdmin || ctx.IsGeneralManager
+            || RoleIs(ctx.Role, SystemRoles.AccountManager);
         // قاعدة الخامات: طلبات الشراء للمصنع ومدير الحسابات والأدمن
         // والمحاسب فقط، وصرف الخامات لأمين المخزن معهم. المعرض
         // والمبيعات لا يرونها أبدًا — حتى لو كان الموظف مدير فرع أو
@@ -278,26 +286,36 @@ public class SystemTasksService
 
     // ------------------------------------------------------------ التجميع
 
-    private async Task CollectAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    private async Task CollectAsync(db24804Context db, Viewer ctx,
+        List<SystemTaskItem> all, SystemTasksView view)
     {
-        await TryAsync(() => JobOrderTasksAsync(db, ctx, all));
-        await TryAsync(() => StageTasksAsync(db, ctx, all));
-        await TryAsync(() => SampleTasksAsync(db, ctx, all));
-        await TryAsync(() => PlanInvitationTasksAsync(db, ctx, all));
-        await TryAsync(() => ComplaintTasksAsync(db, ctx, all));
-        await TryAsync(() => MaintenanceTasksAsync(db, ctx, all));
-        await TryAsync(() => DeliveryTasksAsync(db, ctx, all));
-        await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all));
-        await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all));
-        await TryAsync(() => CrmTasksAsync(db, ctx, all));
-        await TryAsync(() => GeneralTasksAsync(db, ctx, all));
+        await TryAsync(() => JobOrderTasksAsync(db, ctx, all), view, "مراجعة أمر التشغيل");
+        await TryAsync(() => StageTasksAsync(db, ctx, all), view, "مراحل الإنتاج");
+        await TryAsync(() => SampleTasksAsync(db, ctx, all), view, "العينة");
+        await TryAsync(() => PlanInvitationTasksAsync(db, ctx, all), view, "دعوات خطة الإنتاج");
+        await TryAsync(() => ComplaintTasksAsync(db, ctx, all), view, "الشكاوى");
+        await TryAsync(() => MaintenanceTasksAsync(db, ctx, all), view, "الصيانة");
+        await TryAsync(() => DeliveryTasksAsync(db, ctx, all), view, "التسليمات");
+        await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all), view, "طلبات شراء الخامات");
+        await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all), view, "صرف الخامات");
+        await TryAsync(() => CrmTasksAsync(db, ctx, all), view, "متابعات العملاء");
+        await TryAsync(() => GeneralTasksAsync(db, ctx, all), view, "التكليفات العامة");
     }
 
-    /// <summary>مصدر يتعذر قراءته لا يُسقط الشاشة كلها.</summary>
-    private static async Task TryAsync(Func<Task> work)
+    /// <summary>
+    /// مصدر يتعذر قراءته لا يُسقط الشاشة كلها، لكنه لا يختفي بصمت:
+    /// يُسجَّل اسمه ليظهر للمستخدم أن القائمة ناقصة مصدرًا.
+    /// </summary>
+    private static async Task TryAsync(Func<Task> work,
+        SystemTasksView? view = null, string? sourceLabel = null)
     {
         try { await work(); }
-        catch { /* المصدر غير متاح حاليًا — باقي المصادر تظهر */ }
+        catch
+        {
+            if (view != null && sourceLabel != null
+                && !view.SourcesUnavailable.Contains(sourceLabel))
+                view.SourcesUnavailable.Add(sourceLabel);
+        }
     }
 
     // ---- مراجعة أمر التشغيل والصور الناقصة ----
@@ -604,6 +622,7 @@ public class SystemTasksService
                     userId: stage.QualityUserId,
                     employeeId: EmployeeOfUser(ctx, stage.QualityUserId),
                     roleInTask: "مسؤول الجودة", approval: true,
+                    substituteRoleKey: SystemRoles.ProductionOfficer,
                     unassignedLabel: stage.QualityUserName);
             if (!stage.ProductionApprovedAt.HasValue)
                 Add(all, ctx, sourceKey, source,
@@ -698,7 +717,8 @@ public class SystemTasksService
             var rows = new List<(int OrderId, int TxId, string? Note, DateTime? Due, int? EmployeeId)>();
             await RawAsync(db,
                 "SELECT ExecutionOrderId, TransactionId, SampleNote, SampleDueAt, SampleResponsibleEmployeeId " +
-                "FROM dbo.ExecutionOrders WHERE SampleRequired = 1 AND SampleDeliveredAt IS NULL",
+                "FROM dbo.ExecutionOrders WHERE SampleRequired = 1 AND SampleDeliveredAt IS NULL " +
+                "AND Status <> 'Cancelled'",
                 r => rows.Add((r.GetInt32(0), r.GetInt32(1),
                     r.IsDBNull(2) ? null : r.GetString(2),
                     r.IsDBNull(3) ? null : r.GetDateTime(3),
@@ -723,7 +743,8 @@ public class SystemTasksService
             .ToListAsync();
         foreach (var batch in batches)
         {
-            if (!ctx.Orders.TryGetValue(batch.ExecutionOrderId, out var order)) continue;
+            if (!ctx.Orders.TryGetValue(batch.ExecutionOrderId, out var order)
+                || order.Status == "Cancelled") continue;
             var tx = await TransactionAsync(db, ctx, order.TransactionId);
             var sender = ctx.UsersByName.TryGetValue(batch.SentBy ?? "", out var u) ? u : null;
             Add(all, ctx, "sample", "العينة",
@@ -746,6 +767,9 @@ public class SystemTasksService
             .ToListAsync();
         if (attendees.Count == 0) return;
         var meetingIds = attendees.Select(a => a.MeetingId).Distinct().ToList();
+        var savedOrderIds = (await db.ProductionPlans.AsNoTracking()
+                .Where(p => p.Status == "Saved")
+                .Select(p => p.ExecutionOrderId).ToListAsync()).ToHashSet();
         var meetings = (await db.ProductionPlanMeetings.AsNoTracking()
                 .Where(m => meetingIds.Contains(m.MeetingId))
                 .Select(m => new { m.MeetingId, m.ExecutionOrderId, m.MeetingAt })
@@ -754,7 +778,9 @@ public class SystemTasksService
         foreach (var attendee in attendees)
         {
             if (!meetings.TryGetValue(attendee.MeetingId, out var meeting)
-                || !ctx.Orders.TryGetValue(meeting.ExecutionOrderId, out var order)) continue;
+                || !ctx.Orders.TryGetValue(meeting.ExecutionOrderId, out var order)
+                || order.Status == "Cancelled"
+                || savedOrderIds.Contains(order.Id)) continue;
             var tx = await TransactionAsync(db, ctx, order.TransactionId);
             Add(all, ctx, "stage", "مراحل الإنتاج",
                 "دعوة اجتماع خطة الإنتاج",
@@ -972,24 +998,31 @@ public class SystemTasksService
             })
             .ToListAsync();
         var leadIds = tasks.Where(t => t.LeadId != null).Select(t => t.LeadId!.Value).Distinct().ToList();
-        var leadNames = leadIds.Count == 0
-            ? new Dictionary<int, string>()
+        var leadRows = leadIds.Count == 0
+            ? new Dictionary<int, (string Name, bool Closed)>()
             : (await db.LeadsCRMs.AsNoTracking()
                     .Where(l => leadIds.Contains(l.LeadId))
-                    .Select(l => new { l.LeadId, l.FullName }).ToListAsync())
-                .ToDictionary(l => l.LeadId, l => l.FullName);
+                    .Select(l => new { l.LeadId, l.FullName, l.IsConverted, l.LeadStatus }).ToListAsync())
+                .ToDictionary(l => l.LeadId,
+                    l => (Name: l.FullName, Closed: l.IsConverted || l.LeadStatus == "محول" || l.LeadStatus == "مرفوض"));
         var oppIds = tasks.Where(t => t.OpportunityId != null)
             .Select(t => t.OpportunityId!.Value).Distinct().ToList();
         var oppParties = oppIds.Count == 0
-            ? new Dictionary<int, (int PartyId, int? BranchId)>()
+            ? new Dictionary<int, (int PartyId, int? BranchId, bool Closed)>()
             : (await db.SalesOpportunities.AsNoTracking()
                     .Where(o => oppIds.Contains(o.OpportunityId))
-                    .Select(o => new { o.OpportunityId, o.PartyId, o.BranchId }).ToListAsync())
-                .ToDictionary(o => o.OpportunityId, o => (o.PartyId, o.BranchId));
+                    .Select(o => new { o.OpportunityId, o.PartyId, o.BranchId, o.StageId }).ToListAsync())
+                .ToDictionary(o => o.OpportunityId,
+                    o => (PartyId: o.PartyId, BranchId: o.BranchId, Closed: CrmStages.IsClosedStage(o.StageId)));
         foreach (var t in tasks)
         {
+            // متابعة عميل محتمل حُوّل أو رُفض، أو فرصة أُغلقت، لم تعد مهمة قائمة.
+            if (t.LeadId is int closedLead && leadRows.TryGetValue(closedLead, out var lr) && lr.Closed)
+                continue;
+            if (t.OpportunityId is int closedOpp && oppParties.TryGetValue(closedOpp, out var oc) && oc.Closed)
+                continue;
             var client = t.PartyId is int pid ? ClientName(ctx, pid)
-                : t.LeadId is int lid && leadNames.TryGetValue(lid, out var ln) ? ln
+                : t.LeadId is int lid && leadRows.TryGetValue(lid, out var ln) ? ln.Name
                 : t.OpportunityId is int oid && oppParties.TryGetValue(oid, out var op)
                     ? ClientName(ctx, op.PartyId)
                     : "عميل";
@@ -1027,7 +1060,10 @@ public class SystemTasksService
 
         // مواعيد متابعة فرص البيع المفتوحة.
         var opportunities = await db.SalesOpportunities.AsNoTracking()
-            .Where(o => o.IsActive && o.NextFollowUpDate != null && o.NextFollowUpDate <= horizon)
+            .Where(o => o.IsActive && o.NextFollowUpDate != null && o.NextFollowUpDate <= horizon
+                        && o.StageId != CrmStages.WonStageId
+                        && o.StageId != CrmStages.LostStageId
+                        && o.StageId != CrmStages.NotInterestedStageId)
             .Select(o => new { o.OpportunityId, o.PartyId, o.EmployeeId, o.BranchId, o.NextFollowUpDate, o.InterestedProduct })
             .ToListAsync();
         foreach (var o in opportunities)
@@ -1125,7 +1161,8 @@ public class SystemTasksService
         string? detail, DateTime? due, string route, int? branchId,
         int? employeeId = null, List<int>? employeeIds = null, int? userId = null,
         string? roleKey = null, string roleInTask = "", bool approval = false,
-        string? unassignedLabel = null, string? restriction = null)
+        string? unassignedLabel = null, string? restriction = null,
+        string? substituteRoleKey = null)
     {
         var empIds = (employeeIds ?? new List<int>())
             .Concat(employeeId is int e ? new[] { e } : Array.Empty<int>())
@@ -1178,6 +1215,7 @@ public class SystemTasksService
             EmployeeIds = empIds,
             UserIds = userIds,
             RoleKey = roleKey,
+            SubstituteRoleKey = substituteRoleKey,
             EmployeeName = employeeName,
             EmployeeNames = empIds.ToDictionary(
                 id => id,
@@ -1265,9 +1303,13 @@ public sealed class SystemTasksView
     public bool CanTeam { get; set; }
     public bool CanBranch { get; set; }
     public bool CanAll { get; set; }
+    /// <summary>الأدمن والمدير العام ومدير الحسابات: يرون التكليفات العامة كلها ويتصرفون فيها.</summary>
+    public bool CanManageGeneral { get; set; }
     public string EmployeeName { get; set; } = "";
     public int? EmployeeId { get; set; }
     public List<SystemTaskBranch> AllowedBranches { get; set; } = new();
+    /// <summary>مصادر تعذر تحميلها في هذا الطلب — القائمة ناقصة ويجب إعلان ذلك.</summary>
+    public List<string> SourcesUnavailable { get; set; } = new();
     public List<SystemTaskItem> Tasks { get; set; } = new();
     public Dictionary<SystemTaskScope, List<SystemTaskItem>> ScopeTasks { get; set; } = new();
 }
@@ -1298,6 +1340,8 @@ public sealed class SystemTaskItem
     public List<int> EmployeeIds { get; set; } = new();
     public List<int> UserIds { get; set; } = new();
     public string? RoleKey { get; set; }
+    /// <summary>دور بديل يرى المهمة في «مهامي» دون أن يكون المسؤول المعروض (مسؤول الإنتاج بديل الجودة).</summary>
+    public string? SubstituteRoleKey { get; set; }
     public string EmployeeName { get; set; } = "";
     public Dictionary<int, string> EmployeeNames { get; set; } = new();
     public string RoleInTask { get; set; } = "";

@@ -79,7 +79,7 @@
                     أُلغي هذا التكليف@(string.IsNullOrWhiteSpace(t.CancellationReason) ? "" : $": {t.CancellationReason}")
                 </MudAlert>
             }
-            @if (!string.IsNullOrWhiteSpace(t.ReturnReason) && t.Status != "Cancelled")
+            @if (!string.IsNullOrWhiteSpace(t.ReturnReason) && t.Status == "Pending")
             {
                 <MudAlert Severity="Severity.Warning" Class="mb-3" Dense="true">
                     أُرجع من المكلَّف@(t.ReturnedAt.HasValue ? $" ({t.ReturnedAt.Value:yyyy/MM/dd})" : ""): @t.ReturnReason
@@ -96,7 +96,7 @@
             @if (t.Status != "Completed" && t.Status != "Cancelled")
             {
                 <div class="d-flex gap-2 flex-wrap mb-3">
-                    @if (_detail.ViewerIsAssignee && !t.AcknowledgedAt.HasValue && t.Status == "Pending")
+                    @if (_detail.ViewerIsAssignee && !t.AcknowledgedAt.HasValue)
                     {
                         <MudButton Variant="Variant.Filled" Color="Color.Info" Size="Size.Small"
                                    StartIcon="@Icons.Material.Filled.Visibility" OnClick="AcknowledgeAsync">استلام</MudButton>
@@ -106,7 +106,7 @@
                         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
                                    StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="@(() => SetMode("start"))">بدء التنفيذ</MudButton>
                     }
-                    @if (CanAct && t.Status == "In Progress")
+                    @if (CanAct && t.Status is "Pending" or "In Progress")
                     {
                         <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
                                    StartIcon="@Icons.Material.Filled.CheckCircle" OnClick="@(() => SetMode("complete"))">إتمام</MudButton>
@@ -328,23 +328,30 @@
             _editDescription = t.TaskDescription ?? "";
             _editDueDate = t.DueDate;
             _editDueTime = t.DueTime.HasValue ? t.DueTime.Value.ToTimeSpan() : null;
-            _editPriority = string.IsNullOrWhiteSpace(t.Priority) ? "Medium" : t.Priority;
+            _editPriority = t.Priority is "Low" or "Medium" or "High" or "Urgent" ? t.Priority : "Medium";
         }
     }
 
     private async Task AcknowledgeAsync()
     {
+        if (_busy) return;
         _busy = true;
-        var (ok, msg) = await TaskService.AcknowledgeTaskAsync(TaskId, _userName);
-        _busy = false;
-        Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
-        if (ok) { _dirty = true; await LoadAsync(); }
+        try
+        {
+            var (ok, msg) = await TaskService.AcknowledgeTaskAsync(TaskId, _userName);
+            Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
+            if (ok) { _dirty = true; await LoadAsync(); }
+        }
+        catch { Snackbar.Add("تعذر تنفيذ الإجراء حاليًا. حاول مرة أخرى.", Severity.Error); }
+        finally { _busy = false; }
     }
 
     private async Task SubmitActionAsync()
     {
-        if (_detail is null) return;
+        if (_detail is null || _busy) return;
         _busy = true;
+        try
+        {
         (bool ok, string msg) result;
         switch (_mode)
         {
@@ -362,10 +369,8 @@
                 result = await TaskService.CancelGeneralTaskAsync(TaskId, _actionReason, _userName);
                 break;
             default:
-                _busy = false;
                 return;
         }
-        _busy = false;
         Snackbar.Add(result.msg, result.ok ? Severity.Success : Severity.Error);
         if (result.ok)
         {
@@ -374,12 +379,18 @@
             _actionNote = ""; _actionReason = ""; _completionLink = "";
             await LoadAsync();
         }
+        }
+        catch { Snackbar.Add("تعذر تنفيذ الإجراء حاليًا. حاول مرة أخرى.", Severity.Error); }
+        finally { _busy = false; }
     }
 
     private async Task SaveEditAsync()
     {
         if (!_editDueDate.HasValue) { Snackbar.Add("برجاء تحديد تاريخ الاستحقاق.", Severity.Warning); return; }
+        if (_busy) return;
         _busy = true;
+        try
+        {
         var dto = new UpdateGeneralTaskDto
         {
             TaskId = TaskId,
@@ -391,9 +402,11 @@
             Priority = _editPriority
         };
         var (ok, msg) = await TaskService.UpdateGeneralTaskAsync(dto, _userName);
-        _busy = false;
         Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
         if (ok) { _dirty = true; _mode = null; await LoadAsync(); }
+        }
+        catch { Snackbar.Add("تعذر حفظ التعديل حاليًا. حاول مرة أخرى.", Severity.Error); }
+        finally { _busy = false; }
     }
 
     private void PickMention(Employee emp)
@@ -407,7 +420,10 @@
     private async Task SendCommentAsync()
     {
         if (string.IsNullOrWhiteSpace(_commentBody)) { Snackbar.Add("اكتب نص التعليق أولًا.", Severity.Warning); return; }
+        if (_busy) return;
         _busy = true;
+        try
+        {
         var mentionIds = _pickedMentions
             .Where(kv => _commentBody.Contains("@" + kv.Value))
             .Select(kv => kv.Key)
@@ -420,7 +436,6 @@
             MentionedEmployeeIds = mentionIds
         };
         var (ok, msg) = await TaskService.AddTaskCommentAsync(dto, _userName);
-        _busy = false;
         Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
         if (ok)
         {
@@ -429,6 +444,9 @@
             _pickedMentions.Clear();
             await LoadAsync();
         }
+        }
+        catch { Snackbar.Add("تعذر إرسال التعليق حاليًا. حاول مرة أخرى.", Severity.Error); }
+        finally { _busy = false; }
     }
 
     private void OpenLinked()

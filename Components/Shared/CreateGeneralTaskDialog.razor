@@ -63,7 +63,8 @@
                     </MudItem>
                     <MudItem xs="12" md="6">
                         <MudSelect T="string" Label="الأولوية" Variant="Variant.Outlined" Dense="true" @bind-Value="_dto.Priority">
-                            <MudSelectItem T="string" Value='@("High")'>عاجلة</MudSelectItem>
+                            <MudSelectItem T="string" Value='@("Urgent")'>عاجلة</MudSelectItem>
+                            <MudSelectItem T="string" Value='@("High")'>عالية</MudSelectItem>
                             <MudSelectItem T="string" Value='@("Medium")'>متوسطة</MudSelectItem>
                             <MudSelectItem T="string" Value='@("Low")'>منخفضة</MudSelectItem>
                         </MudSelect>
@@ -95,7 +96,7 @@
                     </MudStack>
                     <MudGrid Spacing="2" Class="mt-1">
                         <MudItem xs="12" md="4">
-                            <MudSelect T="string" Label="نوع المستند" Variant="Variant.Outlined" Dense="true" @bind-Value="_linkType" Clearable="true" Disabled="_linkLocked">
+                            <MudSelect T="string" Label="نوع المستند" Variant="Variant.Outlined" Dense="true" Value="_linkType" ValueChanged="OnLinkTypeChanged" Clearable="true" Disabled="_linkLocked">
                                 @foreach (var lt in GeneralTaskLinks.Types)
                                 {
                                     <MudSelectItem T="string" Value="@lt.Type">@lt.Label</MudSelectItem>
@@ -103,7 +104,7 @@
                             </MudSelect>
                         </MudItem>
                         <MudItem xs="12" md="4">
-                            <MudNumericField T="int?" Label="رقم المستند" Variant="Variant.Outlined" Dense="true" @bind-Value="_linkId" Disabled="_linkLocked" Min="1" />
+                            <MudNumericField T="int?" Label="رقم المستند" Variant="Variant.Outlined" Dense="true" Value="_linkId" ValueChanged="OnLinkIdChanged" Disabled="_linkLocked" Min="1" />
                         </MudItem>
                         <MudItem xs="12" md="4">
                             <MudButton Variant="Variant.Outlined" Class="gt-verify-btn" OnClick="VerifyLinkAsync" Disabled="_linkLocked || _verifying" FullWidth="true">
@@ -200,14 +201,30 @@
                 if (resolved != null) _linkedTitle = resolved.Title;
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Snackbar.Add("خطأ: " + ex.Message, Severity.Error);
+            Snackbar.Add("تعذر إتمام العملية حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.", Severity.Error);
         }
         finally
         {
             _loading = false;
         }
+    }
+
+    // تغيير النوع أو الرقم يُبطل عنوان التحقق السابق حتى لا يعرض مستندًا
+    // غير الذي سيُحفظ.
+    private void OnLinkTypeChanged(string? value)
+    {
+        _linkType = value;
+        _linkedTitle = null;
+        _linkError = null;
+    }
+
+    private void OnLinkIdChanged(int? value)
+    {
+        _linkId = value;
+        _linkedTitle = null;
+        _linkError = null;
     }
 
     private async Task VerifyLinkAsync()
@@ -229,6 +246,10 @@
             else
                 _linkedTitle = resolved.Title;
         }
+        catch (Exception)
+        {
+            _linkError = "تعذر التحقق من المستند حاليًا. حاول مرة أخرى.";
+        }
         finally
         {
             _verifying = false;
@@ -247,6 +268,13 @@
             Snackbar.Add("اكتب وصف المهمة", Severity.Warning);
             return;
         }
+        // ربط المستند: النوع والرقم معًا أو لا ربط — لا يُحذف نصف ربط بصمت.
+        if (string.IsNullOrWhiteSpace(_linkType) != !(_linkId is > 0))
+        {
+            _linkError = "اختر نوع المستند واكتب رقمه معًا، أو اتركهما فارغين.";
+            Snackbar.Add(_linkError, Severity.Warning);
+            return;
+        }
 
         try
         {
@@ -260,9 +288,9 @@
             Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
             if (ok) MudDialog.Close(DialogResult.Ok(taskId));
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Snackbar.Add("خطأ: " + ex.Message, Severity.Error);
+            Snackbar.Add("تعذر إتمام العملية حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.", Severity.Error);
         }
         finally
         {

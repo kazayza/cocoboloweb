@@ -45,7 +45,7 @@
                 <span>مستحقة اليوم</span><strong>@TabTasks.Count(t => t.IsDueToday)</strong>
             </button>
             <button type="button" class="mt-stat @(_status == Approval ? "active" : "")" @onclick="() => _status = Approval">
-                <span>بانتظار الاعتماد</span><strong>@TabTasks.Count(t => t.IsApproval && !t.IsCompleted)</strong>
+                <span>بانتظار الاعتماد</span><strong>@TabTasks.Count(t => t.IsApproval && !t.IsCompleted && !t.IsCancelled)</strong>
             </button>
         </div>
     </header>
@@ -99,7 +99,6 @@
                     <MudSelect T="string" Value="_status" ValueChanged="v => _status = v ?? All"
                                Variant="Variant.Text" Margin="Margin.Dense" Class="mt-bare">
                         <MudSelectItem T="string" Value="@All">كل المفتوحة</MudSelectItem>
-                        <MudSelectItem T="string" Value="@OpenStatus">مفتوحة</MudSelectItem>
                         <MudSelectItem T="string" Value="@Overdue">متأخرة</MudSelectItem>
                         <MudSelectItem T="string" Value="@Today">مستحقة اليوم</MudSelectItem>
                         <MudSelectItem T="string" Value="@Approval">بانتظار الاعتماد</MudSelectItem>
@@ -171,9 +170,24 @@
         }
     </section>
 
+    @if (_view is { SourcesUnavailable.Count: > 0 })
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true">
+            تعذر تحميل بعض المصادر الآن (@string.Join("، ", _view.SourcesUnavailable))، فالقائمة قد تكون ناقصة. اضغط «تحديث» للمحاولة مرة أخرى.
+        </MudAlert>
+    }
+
     @if (_loading)
     {
         <div class="mt-state"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /><h3>جارٍ جمع مهامك...</h3></div>
+    }
+    else if (!string.IsNullOrWhiteSpace(_loadError))
+    {
+        <div class="mt-state">
+            <MudIcon Icon="@Icons.Material.Outlined.ErrorOutline" Class="mt-state-icon" />
+            <h3>@_loadError</h3>
+            <button type="button" class="mt-outline" @onclick="LoadAsync">إعادة المحاولة</button>
+        </div>
     }
     else if (_view is { Ready: false })
     {
@@ -197,7 +211,7 @@
                     <th>المسؤول</th><th>فرع المسؤول</th><th>فرع المستند</th><th>الموعد</th><th>إجراء</th>
                 </tr></thead>
                 <tbody>
-                @foreach (var task in Filtered)
+                @foreach (var task in VisibleTasks)
                 {
                     <tr class="@RowClass(task)" @onclick="() => OpenTaskAsync(task)" tabindex="0"
                         @onkeydown="e => OnKey(e, task)" title="افتح المهمة">
@@ -235,7 +249,7 @@
     else
     {
         <div class="mt-grid">
-            @foreach (var task in Filtered)
+            @foreach (var task in VisibleTasks)
             {
                 <article class="mt-card @RowClass(task)" @onclick="() => OpenTaskAsync(task)" role="button" tabindex="0" @onkeydown="e => OnKey(e, task)">
                     <div class="mt-card-top"><span class="mt-source">@task.SourceLabel</span><span class="mt-status @StatusClass(task)">@StatusLabel(task)</span></div>
@@ -246,9 +260,26 @@
                         <div><span>المسؤول</span><strong>@task.EmployeeName</strong><small>@task.RoleInTask</small></div>
                         <div><span>الموعد</span><strong class="@(task.IsOverdue ? "mt-late" : "")">@(task.DueDate.HasValue ? task.DueDate.Value.ToString("yyyy/MM/dd") : "بلا موعد")</strong><small>@task.BranchName</small></div>
                     </div>
+                    @if (CanAct(task))
+                    {
+                        <div class="mt-row-actions" @onclick:stopPropagation="true">
+                            @if (task.GeneralStatus == "Pending")
+                            {
+                                <button type="button" class="mt-action" @onclick="() => OpenAction(task, false)">بدء</button>
+                            }
+                            <button type="button" class="mt-action success" @onclick="() => OpenAction(task, true)">تم</button>
+                        </div>
+                    }
                     <div class="mt-open"><span>@(task.Kind == "general" ? "التفاصيل والنقاش" : "فتح الشاشة")</span><MudIcon Icon="@Icons.Material.Rounded.ArrowBack" /></div>
                 </article>
             }
+        </div>
+    }
+    @if (Filtered.Count > _renderLimit)
+    {
+        <div class="mt-more">
+            <span>تظهر @VisibleTasks.Count من @Filtered.Count مهمة مطابقة.</span>
+            <button type="button" class="mt-outline" @onclick="() => _renderLimit += 200">عرض المزيد</button>
         </div>
     }
 </div>
@@ -279,7 +310,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton Variant="Variant.Text" OnClick="() => _showAction = false">إلغاء</MudButton>
-        <MudButton Variant="Variant.Filled" Color="@(_actionComplete ? Color.Success : Color.Info)" OnClick="SubmitActionAsync">حفظ</MudButton>
+        <MudButton Variant="Variant.Filled" Color="@(_actionComplete ? Color.Success : Color.Info)" OnClick="SubmitActionAsync" Disabled="@_actionBusy">@(_actionBusy ? "جارٍ الحفظ..." : "حفظ")</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -362,6 +393,7 @@
     .mt-state-icon{font-size:3rem;color:var(--gold);opacity:.55}
     .mt-outline{height:42px;padding:0 1.1rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);font-weight:800;cursor:pointer}
     .mt-dialog-fields{display:flex;flex-direction:column;gap:1rem}
+    .mt-more{display:flex;align-items:center;justify-content:center;gap:1rem;flex-wrap:wrap;color:var(--mud-palette-text-secondary);font-weight:700}
     @@media(max-width:640px){.mt-page{padding:.65rem}.mt-facts{grid-template-columns:1fr}.mt-stat{flex:1 1 42%;min-width:0}.mt-hero-actions{width:100%}.mt-hero-btn{flex:1;justify-content:center}}
 </style>
 
@@ -372,7 +404,11 @@
     [Parameter][SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
     [Parameter][SupplyParameterFromQuery(Name = "taskId")] public int? TaskIdFromQuery { get; set; }
 
-    private bool _loading = true, _canCreate, _deepLinkHandled;
+    private bool _loading = true, _canCreate, _actionBusy;
+    private string _loadError = "";
+    private int _renderLimit = 200;
+    private int? _handledTaskId;
+    private bool _initialLoadDone;
     private string _userName = "", _tab = "all", _viewMode = "table";
     private string _search = "", _source = "", _status = All;
     private int? _employeeId, _branchId;
@@ -407,6 +443,7 @@
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadError = "";
         try
         {
             var auth = await AuthProvider.GetAuthenticationStateAsync();
@@ -416,13 +453,35 @@
             if ((_tab == "team" && !_view.CanTeam) || (_tab == "branch" && !_view.CanBranch))
                 _tab = "all";
         }
+        catch
+        {
+            // فشل التحميل لا يظهر كأنه «لا مهام» — رسالة واضحة وإعادة محاولة.
+            _view = null;
+            _loadError = "تعذر تحميل مهامك حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.";
+        }
         finally { _loading = false; }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!_initialLoadDone) return;
+        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch"
+            && TabFromQuery != _tab)
+            SetTab(TabFromQuery);
+        await HandleDeepLinkAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _deepLinkHandled || TaskIdFromQuery is not int id || id <= 0) return;
-        _deepLinkHandled = true;
+        if (!firstRender) return;
+        _initialLoadDone = true;
+        await HandleDeepLinkAsync();
+    }
+
+    private async Task HandleDeepLinkAsync()
+    {
+        if (TaskIdFromQuery is not int id || id <= 0 || _handledTaskId == id) return;
+        _handledTaskId = id;
         var exists = (_view?.ScopeTasks.Values.SelectMany(t => t) ?? Enumerable.Empty<SystemTaskItem>())
             .Any(t => t.GeneralTaskId == id);
         if (!exists)
@@ -465,6 +524,7 @@
     private string SourceLabel(string key)
         => SourceOptions.FirstOrDefault(s => s.Key == key).Label ?? key;
 
+    private List<SystemTaskItem> VisibleTasks => Filtered.Take(_renderLimit).ToList();
     private List<SystemTaskItem> Filtered => TabTasks.Where(t =>
         (string.IsNullOrWhiteSpace(_source) || t.SourceKey == _source)
         && (_employeeId is not int eid || t.EmployeeIds.Contains(eid))
@@ -476,17 +536,37 @@
             Approval => t.IsApproval && !t.IsCompleted && !t.IsCancelled,
             Completed => t.IsCompleted,
             Cancelled => t.IsCancelled,
-            OpenStatus => !t.IsCompleted && !t.IsCancelled && !t.IsOverdue && !t.IsDueToday && !t.IsApproval,
+            OpenStatus => !t.IsCompleted && !t.IsCancelled,
             _ => !t.IsCompleted && !t.IsCancelled
         }
-        && (string.IsNullOrWhiteSpace(_search)
-            || t.ClientName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || t.Title.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || t.EmployeeName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || t.Detail.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || t.SourceLabel.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)
-            || t.BranchName.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase)))
+        && MatchesSearch(t))
         .ToList();
+
+    // بحث عربي متسامح: الهمزات والتاء المربوطة والألف المقصورة لا تمنع
+    // الوصول، وكل كلمة مكتوبة يجب أن توجد في بيانات المهمة (بما فيها
+    // أسماء كل المسؤولين لا الاسم المعروض المختصر فقط).
+    private bool MatchesSearch(SystemTaskItem t)
+    {
+        if (string.IsNullOrWhiteSpace(_search)) return true;
+        var haystack = NormalizeArabic(string.Join(" ",
+            t.ClientName, t.Title, t.EmployeeName, t.Detail, t.SourceLabel,
+            t.BranchName, t.DocumentBranchName, t.RoleInTask,
+            string.Join(" ", t.EmployeeNames.Values)));
+        return NormalizeArabic(_search)
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .All(word => haystack.Contains(word, StringComparison.Ordinal));
+    }
+
+    private static string NormalizeArabic(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var chars = value.Trim().ToLowerInvariant()
+            .Replace('إ', 'ا').Replace('أ', 'ا').Replace('آ', 'ا')
+            .Replace('ة', 'ه').Replace('ى', 'ي')
+            .Replace('ؤ', 'و').Replace('ئ', 'ي')
+            .Replace("ـ", "");
+        return new string(chars.Where(c => c is not (>= '\u064B' and <= '\u0652')).ToArray());
+    }
 
     private void ClearFilters()
     {
@@ -497,7 +577,7 @@
     {
         if (task.Kind == "general" && task.GeneralTaskId is int id)
             await OpenGeneralDetailAsync(id);
-        else
+        else if (!string.IsNullOrWhiteSpace(task.Route))
             Nav.NavigateTo(task.Route);
     }
 
@@ -519,7 +599,8 @@
 
     private bool CanAct(SystemTaskItem task)
         => task.Kind == "general" && !task.IsCompleted && !task.IsCancelled
-           && _view?.EmployeeId is int me && task.EmployeeIds.Contains(me);
+           && ((_view?.EmployeeId is int me && task.EmployeeIds.Contains(me))
+               || _view?.CanManageGeneral == true);
 
     private void OpenAction(SystemTaskItem task, bool complete)
     {
@@ -535,12 +616,22 @@
             Snackbar.Add(_actionComplete ? "اكتب ما الذي تم تنفيذه" : "اكتب ماذا ستبدأ تنفيذه", Severity.Warning);
             return;
         }
-        var (ok, msg) = _actionComplete
-            ? await TaskService.CompleteAsync(_actionTaskId, _actionNotes, _userName,
-                string.IsNullOrWhiteSpace(_actionLink) ? null : _actionLink)
-            : await TaskService.StartAsync(_actionTaskId, _actionNotes, _userName);
-        Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
-        if (ok) { _showAction = false; await LoadAsync(); }
+        if (_actionBusy) return;
+        _actionBusy = true;
+        try
+        {
+            var (ok, msg) = _actionComplete
+                ? await TaskService.CompleteAsync(_actionTaskId, _actionNotes, _userName,
+                    string.IsNullOrWhiteSpace(_actionLink) ? null : _actionLink)
+                : await TaskService.StartAsync(_actionTaskId, _actionNotes, _userName);
+            Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
+            if (ok) { _showAction = false; await LoadAsync(); }
+        }
+        catch
+        {
+            Snackbar.Add("تعذر حفظ الإجراء حاليًا. حاول مرة أخرى.", Severity.Error);
+        }
+        finally { _actionBusy = false; }
     }
 
     private async Task OnKey(KeyboardEventArgs e, SystemTaskItem task)

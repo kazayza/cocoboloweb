@@ -570,6 +570,12 @@ public class TaskService : ITaskService
     {
         if (!GeneralTaskLinks.IsValidType(entityType) || entityId <= 0) return null;
 
+        // أمر التنفيذ: الرقم المكتوب هو رقم الأمر نفسه (EXE-00007 ← 7)،
+        // لا رقم الفاتورة. يُحسم هنا إلى فاتورته حتى يفتح الرابط صفحة
+        // أمر تنفيذ تلك الفاتورة، ويظهر عنوانه برقمه واسم العميل للتحقق.
+        if (entityType == GeneralTaskLinks.ExecutionOrder)
+            return await ResolveExecutionOrderLinkAsync(entityId);
+
         string? title = entityType switch
         {
             GeneralTaskLinks.Customer => await _db.Parties.AsNoTracking()
@@ -602,6 +608,35 @@ public class TaskService : ITaskService
         if (title.Length > 250) title = title[..250];
 
         return new LinkedEntityLookupDto { EntityType = entityType!, EntityId = entityId, Title = title };
+    }
+
+    private async Task<LinkedEntityLookupDto?> ResolveExecutionOrderLinkAsync(int executionOrderId)
+    {
+        var order = await _db.ExecutionOrders.AsNoTracking()
+            .Where(o => o.ExecutionOrderId == executionOrderId)
+            .Select(o => new { o.ExecutionOrderId, o.TransactionId })
+            .FirstOrDefaultAsync()
+            // إن كتب رقم الفاتورة بدل رقم الأمر، يُقبل ما دام لها أمر تنفيذ.
+            ?? await _db.ExecutionOrders.AsNoTracking()
+                .Where(o => o.TransactionId == executionOrderId)
+                .OrderByDescending(o => o.ExecutionOrderId)
+                .Select(o => new { o.ExecutionOrderId, o.TransactionId })
+                .FirstOrDefaultAsync();
+        if (order == null) return null;
+
+        var partyId = await _db.Transactions.AsNoTracking()
+            .Where(t => t.TransactionId == order.TransactionId)
+            .Select(t => (int?)t.PartyId)
+            .FirstOrDefaultAsync();
+        var title = $"أمر تنفيذ EXE-{order.ExecutionOrderId:D5}"
+            + (partyId.HasValue ? $" — {await PartyNameAsync(partyId.Value)}" : "");
+        if (title.Length > 250) title = title[..250];
+        return new LinkedEntityLookupDto
+        {
+            EntityType = GeneralTaskLinks.ExecutionOrder,
+            EntityId = order.TransactionId,
+            Title = title
+        };
     }
 
     private async Task<string?> TransactionTitleAsync(int transactionId, string prefix)
@@ -1128,18 +1163,23 @@ public class TaskService : ITaskService
 
         var task = await _db.CrmTasks.FirstOrDefaultAsync(t => t.TaskId == taskId && t.IsActive);
         if (task == null) return (false, "المهمة غير موجودة");
+
+        // ⭐ حارس الملكية (التكليفات العامة) قبل أي إجابة عن الحالة:
+        //    البدء للمكلَّف نفسه أو لمدير فقط، وغيرهما لا يعرف حالة التكليف.
+        if (string.Equals(task.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase)
+            && !await CanActOnGeneralTaskAsync(task, userName))
+            return (false, "لا يمكنك بدء تنفيذ تكليف غير مُسند إليك.");
+
         if (task.Status == "Completed") return (false, "تم إكمال المهمة بالفعل");
         if (task.Status == "Cancelled") return (false, "المهمة ملغية ولا يمكن بدء تنفيذها");
         if (task.Status == "In Progress") return (true, "المهمة بالفعل قيد التنفيذ");
         if (string.IsNullOrWhiteSpace(notes)) return (false, "برجاء كتابة ماذا ستبدأ تنفيذه قبل بدء المهمة.");
 
-        // ⭐ حارس الملكية (التكليفات العامة): البدء للمكلَّف نفسه أو لمدير فقط —
-        //    الحارس في الخدمة هو مصدر الحقيقة، لا إخفاء الأزرار في الواجهة.
-        if (string.Equals(task.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase)
-            && !await CanActOnGeneralTaskAsync(task, userName))
-            return (false, "لا يمكنك بدء تنفيذ تكليف غير مُسند إليك.");
-
         task.Status = "In Progress";
+        // بدء جديد بعد إرجاع سابق: سبب الإرجاع القديم لا يبقى معلقًا.
+        task.ReturnedAt = null;
+        task.ReturnedBy = null;
+        task.ReturnReason = null;
         task.StartedAt = DateTime.Now;
         task.StartedBy = userName;
         task.StartNotes = notes.Trim();
@@ -1263,14 +1303,16 @@ public class TaskService : ITaskService
             //    محذوفة ناعمًا كانت تُستكمل، ومكتملة كانت تُعاد كتابة إتمامها بصمت.
             var task = await _db.CrmTasks.FirstOrDefaultAsync(t => t.TaskId == taskId && t.IsActive);
             if (task == null) return (false, "المهمة غير موجودة");
-            if (string.IsNullOrWhiteSpace(notes)) return (false, "برجاء كتابة ما الذي تم تنفيذه قبل إكمال المهمة.");
-            if (task.Status == "Completed") return (false, "تم إكمال المهمة بالفعل ولا يمكن إعادة إتمامها.");
-            if (task.Status == "Cancelled") return (false, "المهمة ملغية ولا يمكن إتمامها.");
 
-            // ⭐ حارس الملكية (التكليفات العامة): الإتمام للمكلَّف نفسه أو لمدير فقط.
+            // ⭐ حارس الملكية (التكليفات العامة) قبل أي إجابة عن الحالة:
+            //    الإتمام للمكلَّف نفسه أو لمدير فقط.
             if (string.Equals(task.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase)
                 && !await CanActOnGeneralTaskAsync(task, userName))
                 return (false, "لا يمكنك إتمام تكليف غير مُسند إليك.");
+
+            if (string.IsNullOrWhiteSpace(notes)) return (false, "برجاء كتابة ما الذي تم تنفيذه قبل إكمال المهمة.");
+            if (task.Status == "Completed") return (false, "تم إكمال المهمة بالفعل ولا يمكن إعادة إتمامها.");
+            if (task.Status == "Cancelled") return (false, "المهمة ملغية ولا يمكن إتمامها.");
 
             task.Status = "Completed";
             task.CompletedDate = DateTime.Now;
@@ -1448,7 +1490,9 @@ public class TaskService : ITaskService
                 return (false, "لا يمكن تعديل تكليف مكتمل أو ملغى.");
             if (string.IsNullOrWhiteSpace(dto.TaskDescription))
                 return (false, "اكتب وصف المهمة.");
-            if (dto.DueDate.Date < DateTime.Today)
+            // تكليف متأخر أصلًا يُعدَّل دون إجباره على تأجيل موعده:
+            // الماضي ممنوع فقط إن غيّر المحرر التاريخ إلى ماضٍ جديد.
+            if (dto.DueDate.Date < DateTime.Today && dto.DueDate.Date != task.DueDate.Date)
                 return (false, "تاريخ التنفيذ لا يمكن أن يكون في الماضي.");
 
             var before = new
@@ -1578,7 +1622,11 @@ public class TaskService : ITaskService
         if (taskDto is null) return null;
         var taskEntity = await _db.CrmTasks.AsNoTracking()
             .FirstOrDefaultAsync(t => t.IsActive && t.TaskId == taskId);
-        if (taskEntity is null || !await IsTaskParticipantAsync(taskEntity, userName))
+        // حوار التفاصيل للتكليفات العامة فقط — مهام CRM والليد والفرص
+        // لها شاشاتها، ولا تُفتح ولا يُعلَّق عليها من هنا.
+        if (taskEntity is null
+            || !string.Equals(taskEntity.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase)
+            || !await IsTaskParticipantAsync(taskEntity, userName))
             return null;
 
         var detail = new TaskDetailDto { Task = taskDto };
@@ -1632,6 +1680,8 @@ public class TaskService : ITaskService
 
             var task = await _db.CrmTasks.FirstOrDefaultAsync(t => t.TaskId == dto.TaskId && t.IsActive);
             if (task == null) return (false, "المهمة غير موجودة");
+            if (!string.Equals(task.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase))
+                return (false, "التعليق متاح للتكليفات العامة فقط.");
             if (!await IsTaskParticipantAsync(task, userName))
                 return (false, "التعليق متاح لأطراف التكليف فقط (المكلَّف والمنشئ والإدارة والمذكورون).");
 
@@ -2087,18 +2137,20 @@ public class TaskService : ITaskService
         }
     }
 
+    // مفردات أولوية واحدة في كل الشاشات: منخفضة/متوسطة/عالية/عاجلة.
+    // «Normal» القديمة تعني متوسطة، و«Urgent» لا تُخفَّض بصمت.
     private static string NormalizePriority(string? priority) => priority switch
     {
+        "Urgent" => "Urgent",
         "High" => "High",
         "Low" => "Low",
-        "Medium" => "Normal",
-        "Normal" => "Normal",
-        _ => "Normal"
+        _ => "Medium"
     };
 
     private static string GetPriorityLabel(string? priority) => NormalizePriority(priority) switch
     {
-        "High" => "عاجلة",
+        "Urgent" => "عاجلة",
+        "High" => "عالية",
         "Low" => "منخفضة",
         _ => "متوسطة"
     };

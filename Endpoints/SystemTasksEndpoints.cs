@@ -34,6 +34,8 @@ public static class SystemTasksEndpoints
                 canTeam = view.CanTeam,
                 canBranch = view.CanBranch,
                 canAll = view.CanAll,
+                canManageGeneral = view.CanManageGeneral,
+                sourcesUnavailable = view.SourcesUnavailable,
                 tasks = view.Tasks.Select(t => new
                 {
                     kind = t.Kind,
@@ -52,6 +54,8 @@ public static class SystemTasksEndpoints
                     branchId = t.BranchId,
                     branchName = t.BranchName, branchIds = t.BranchIds, documentBranchId = t.DocumentBranchId, documentBranchName = t.DocumentBranchName,
                     isCompleted = t.IsCompleted,
+                    isCancelled = t.IsCancelled,
+                    generalStatus = t.GeneralStatus,
                     route = t.Route
                 })
             });

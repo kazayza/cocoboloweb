@@ -197,8 +197,10 @@ public class JobOrderEngineerService
         if (!CanTransfer(actor, seat, row, await ClientApprovedAsync(db, partyId)))
             return new();
         var other = seat == DesignSeat ? row.ExecutionEmployeeId : row.DesignEmployeeId;
+        // مهندس التنفيذ لا يُقيَّد بفرع المصنع: صفحة أمر التنفيذ تسند أي
+        // صاحب دور مهندس تنفيذ مربوط بموظف، فلا تختلف القائمة بين الشاشات.
         var branch = seat == ExecutionSeat
-            ? await FactoryBranchIdAsync(db)
+            ? null
             : await LatestDealBranchAsync(db, partyId);
         var holders = await RoleHoldersAsync(db, seat == ExecutionSeat ? ExecutionRole : DesignRole, seat == ExecutionSeat ? "مهندس تنفيذ" : "مهندس تصميم");
         var employees = await EmployeeNamesAsync(db, holders.Select(h => h.EmployeeId).Where(id => id.HasValue).Select(id => id!.Value));
@@ -251,7 +253,7 @@ public class JobOrderEngineerService
             return (false, "المهندس المختار ليس له نفس الدور أو غير مربوط بموظف.");
 
         var branch = seat == ExecutionSeat
-            ? await FactoryBranchIdAsync(db)
+            ? null
             : await LatestDealBranchAsync(db, partyId);
         if (branch.HasValue && target.BranchId != branch.Value)
             return (false, "المهندس المختار ليس من فرع هذه الخانة.");
