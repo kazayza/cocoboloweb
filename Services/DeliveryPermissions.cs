@@ -17,6 +17,7 @@ public static class DeliveryPermissions
     private const string RoleGeneralManager  = "GeneralManager";
     private const string RoleDeliveryOfficer = "DeliveryOfficer";   // مسئول التسليمات
     private const string RoleProductionManager = "ProductionManager";
+    private const string RoleProductionOfficer = "ProductionOfficer";   // مسئول الإنتاج
     private const string RoleFactoryManager    = "FactoryManager";
     private const string RoleHrManager         = "HrManager";
     private const string RoleHrOperation       = "HrOperation";
@@ -114,12 +115,18 @@ public static class DeliveryPermissions
     //        صيانة التسليمات — حلقة المرتجعات (القسم 11.6)
     // ════════════════════════════════════════════════════════
 
-    /// <summary>عرض شاشة صيانة التسليمات: إدارة/حسابات/إنتاج/مصنع/مسئول تسليمات أو Claim العرض.</summary>
+    /// <summary>
+    /// عرض شاشة صيانة التسليمات: إدارة/حسابات/إنتاج/مصنع/مسئول تسليمات أو Claim العرض.
+    /// مسئول الإنتاج ضمنها: تُسند إليه أوامر صيانة ويُنشئ خطط مراحلها، فلا
+    /// تفتح مهمته على «غير مصرح». العرض فقط — التكلفة والمبالغ والانتقالات
+    /// والجزاء تبقى ببوابات أصحابها أدناه دون أي توسيع.
+    /// </summary>
     public static bool CanViewMaintenance(ClaimsPrincipal user) =>
         user.Identity?.IsAuthenticated == true &&
         (user.IsInRole(RoleAdmin)
          || user.IsInRole(RoleAccountManager)
          || user.IsInRole(RoleProductionManager)
+         || user.IsInRole(RoleProductionOfficer)
          || user.IsInRole(RoleFactoryManager)
          || user.IsInRole(RoleDeliveryOfficer)
          || user.IsInRole(RoleHrManager)

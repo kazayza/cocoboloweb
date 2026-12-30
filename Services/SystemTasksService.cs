@@ -859,7 +859,7 @@ public class SystemTasksService
             var assignee = m.ResponsibleEmployeeId ?? m.HandledByEmployeeId;
             Add(all, ctx, "maintenance", "الصيانة", title,
                 partyId is int pid ? ClientName(ctx, pid) : "عميل",
-                m.IssueDescription, m.DueDate, "/delivery-maintenance", tx?.BranchId,
+                m.IssueDescription, m.DueDate, $"/delivery-maintenance?maintenanceId={m.MaintenanceId}", tx?.BranchId,
                 employeeId: assignee,
                 roleKey: assignee == null
                     ? (m.Status == DeliveryMaintenanceStatuses.ReadyForRedelivery

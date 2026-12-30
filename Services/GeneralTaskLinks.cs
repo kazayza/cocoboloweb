@@ -52,7 +52,7 @@ public static class GeneralTaskLinks
             ExecutionOrder => $"/sales/invoices/{id.Value}/execution",
             Quotation => $"/quotations/{id.Value}",
             Customer => $"/crm/customers/{id.Value}",
-            Maintenance => "/delivery-maintenance",
+            Maintenance => $"/delivery-maintenance?maintenanceId={id.Value}",
             _ => null
         };
     }

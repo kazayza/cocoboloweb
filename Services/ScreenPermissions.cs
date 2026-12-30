@@ -30,6 +30,9 @@ public static class ScreenPermissions
     public const string EngineerTasksView = "frm_EngineerTasks:View";
     public const string EngineerTasksEdit = "frm_EngineerTasks:Edit";
 
+    /// <summary>صيانة التسليمات — العرض يفتح الشاشة فقط؛ التكلفة والجزاء وتجاوز السداد لأصحابها.</summary>
+    public const string DeliveryMaintenanceView = "frmDeliveryMaintenance:View";
+
     public static bool Has(ClaimsPrincipal? user, string claim)
         => user?.Identity?.IsAuthenticated == true && user.HasClaim("Permission", claim);
 
@@ -58,6 +61,40 @@ public static class ScreenPermissions
                 Description = "التقارير التشغيلية فقط — الربحية والتكلفة والجزاءات وأسعار الخامات لأصحابها",
                 Category = "Reports",
                 FormName = "frm_FactoryReports",
+                CreatedBy = "system",
+                CreatedAt = DateTime.Now
+            });
+        }
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// يضمن وجود صلاحية شاشة «صيانة التسليمات» في جدول الصلاحيات حتى تظهر
+    /// في شاشة الربط وتُمنح لمستخدمين محددين (عرض: frmDeliveryMaintenance:View،
+    /// وتعديلها يفتح انتقالات الصيانة ببوابتها القائمة). نفس صف سكربت
+    /// Database/DeliveryMaintenancePermission.sql حرفيًا، إضافة فقط وآمن
+    /// للتكرار، ولا يمنحها لأي مستخدم تلقائيًا.
+    /// </summary>
+    public static async Task EnsureDeliveryMaintenancePermissionAsync(db24804Context db)
+    {
+        var byForm = await db.Permissions.FirstOrDefaultAsync(p => p.FormName == "frmDeliveryMaintenance");
+        if (byForm != null) return;
+
+        var byName = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionName == "صيانة التسليمات");
+        if (byName != null)
+        {
+            byName.FormName = "frmDeliveryMaintenance";
+            byName.Category = "Forms";
+            byName.Description = "عرض شاشة صيانة التسليمات فقط — التكلفة والجزاء وتجاوز السداد لأصحابها";
+        }
+        else
+        {
+            db.Permissions.Add(new Permission
+            {
+                PermissionName = "صيانة التسليمات",
+                Description = "عرض شاشة صيانة التسليمات فقط — التكلفة والجزاء وتجاوز السداد لأصحابها",
+                Category = "Forms",
+                FormName = "frmDeliveryMaintenance",
                 CreatedBy = "system",
                 CreatedAt = DateTime.Now
             });
