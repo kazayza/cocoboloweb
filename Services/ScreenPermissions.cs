@@ -1,4 +1,6 @@
 using System.Security.Claims;
+using COCOBOLOERPNEW.Models;
+using Microsoft.EntityFrameworkCore;
 
 namespace COCOBOLOERPNEW.Services;
 
@@ -30,4 +32,36 @@ public static class ScreenPermissions
 
     public static bool Has(ClaimsPrincipal? user, string claim)
         => user?.Identity?.IsAuthenticated == true && user.HasClaim("Permission", claim);
+
+    /// <summary>
+    /// يضمن وجود صلاحية مركز تقارير المصنع في جدول الصلاحيات حتى تظهر في
+    /// شاشة الربط وتُمنح لمستخدمين محددين (عرض فقط: frm_FactoryReports:View).
+    /// إضافة فقط وآمن للتكرار، ولا يمنحها لأي مستخدم تلقائيًا.
+    /// </summary>
+    public static async Task EnsureFactoryReportsPermissionAsync(db24804Context db)
+    {
+        var byForm = await db.Permissions.FirstOrDefaultAsync(p => p.FormName == "frm_FactoryReports");
+        if (byForm != null) return;
+
+        var byName = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionName == "مركز تقارير المصنع");
+        if (byName != null)
+        {
+            byName.FormName = "frm_FactoryReports";
+            byName.Category = "Reports";
+            byName.Description = "التقارير التشغيلية فقط — الربحية والتكلفة والجزاءات وأسعار الخامات لأصحابها";
+        }
+        else
+        {
+            db.Permissions.Add(new Permission
+            {
+                PermissionName = "مركز تقارير المصنع",
+                Description = "التقارير التشغيلية فقط — الربحية والتكلفة والجزاءات وأسعار الخامات لأصحابها",
+                Category = "Reports",
+                FormName = "frm_FactoryReports",
+                CreatedBy = "system",
+                CreatedAt = DateTime.Now
+            });
+        }
+        await db.SaveChangesAsync();
+    }
 }
