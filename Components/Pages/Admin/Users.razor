@@ -314,6 +314,11 @@
     {
         var auth = await AuthStateProvider.GetAuthenticationStateAsync();
         _currentUser = auth.User;
+        if (!HasPermission("frm_AllUsers", "View"))
+        {
+            Navigation.NavigateTo("/access-denied");
+            return;
+        }
         if (!string.IsNullOrWhiteSpace(PermissionFromQuery))
             _filterPermission = PermissionFromQuery;
         await LoadUsers();
@@ -333,7 +338,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = "تعذر تحميل المستخدمين: " + ex.Message;
+            _loadError = "تعذر تحميل المستخدمين: " + UserFacingError.Message(ex);
             if (_filteredUsers.Count == 0)
                 _filteredUsers = _allUsers.ToList();
         }
@@ -374,7 +379,7 @@
         {
             _userPermissions = new();
             _permissionOptions = new();
-            _loadError = "تم تحميل المستخدمين، وتعذر تحميل صلاحيات الشاشات: " + ex.Message;
+            _loadError = "تم تحميل المستخدمين، وتعذر تحميل صلاحيات الشاشات: " + UserFacingError.Message(ex);
         }
     }
 
@@ -394,6 +399,8 @@
                 (u.Username ?? "").ContainsArabic(search) ||
                 (u.Email ?? "").ContainsArabic(search) ||
                 EmployeeName(u.EmployeeId).ContainsArabic(search) ||
+                BranchName(u.DefaultBranchId).ContainsArabic(search) ||
+                u.UserId.ToString().Contains(search) ||
                 RoleText(u.Role).ContainsArabic(search));
         }
         if (!string.IsNullOrWhiteSpace(_filterRole))
@@ -420,13 +427,14 @@
 
     private void OpenDeleteDialog(User user)
     {
+        if (!HasPermission("frm_AllUsers", "Delete")) return;
         _userToDelete = user;
         _deleteDialogOpen = true;
     }
 
     private async Task ConfirmDelete()
     {
-        if (_userToDelete == null) return;
+        if (_userToDelete == null || !HasPermission("frm_AllUsers", "Delete")) return;
         try
         {
             await using var db = await DbFactory.CreateDbContextAsync();
@@ -441,7 +449,7 @@
         }
         catch (Exception ex)
         {
-            _loadError = "تعذر حذف المستخدم: " + ex.Message;
+            _loadError = "تعذر حذف المستخدم: " + UserFacingError.Message(ex);
         }
         CancelDelete();
     }
@@ -453,5 +461,5 @@
     }
 
     private bool HasPermission(string formName, string action)
-        => _currentUser?.Claims.Any(c => c.Type == "Permission" && c.Value == $"{formName}:{action}") == true;
+        => AppAuthorization.HasClaim(_currentUser, $"{formName}:{action}");
 }

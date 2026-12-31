@@ -343,11 +343,17 @@
     {
         var auth = await AuthStateProvider.GetAuthenticationStateAsync();
         _currentUser = auth.User;
+        if (!HasPermission("frm_AddPermission", "View"))
+        {
+            Navigation.NavigateTo("/access-denied");
+            return;
+        }
         await LoadPermissions();
     }
 
     private async Task LoadPermissions()
     {
+        if (!HasPermission("frm_AddPermission", "View")) return;
         await using var db = await DbFactory.CreateDbContextAsync();
         _isLoading = true;
         _isError = false;
@@ -361,7 +367,7 @@
         catch (Exception ex)
         {
             _isError = true;
-            _message = "تعذر تحميل الصلاحيات: " + ex.Message;
+            _message = "تعذر تحميل الصلاحيات: " + UserFacingError.Message(ex);
         }
         try
         {
@@ -462,6 +468,11 @@
 
     private async Task SavePermission()
     {
+        if (!HasPermission("frm_AddPermission", _editingPermission != null ? "Edit" : "Add"))
+        {
+            _formError = "ليس لديك صلاحية لهذا الإجراء.";
+            return;
+        }
         var name = _formModel.PermissionName?.Trim();
         var form = _formModel.FormName?.Trim();
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(form) || string.IsNullOrWhiteSpace(_formModel.Category))
@@ -509,7 +520,7 @@
         }
         catch (Exception ex)
         {
-            _formError = "تعذر الحفظ: " + ex.Message;
+            _formError = "تعذر الحفظ: " + UserFacingError.Message(ex);
         }
         finally
         {
@@ -519,13 +530,14 @@
 
     private void OpenDeleteDialog(Permission permission)
     {
+        if (!HasPermission("frm_AddPermission", "Delete")) return;
         _permToDelete = permission;
         _deleteDialogOpen = true;
     }
 
     private async Task ConfirmDelete()
     {
-        if (_permToDelete == null) return;
+        if (_permToDelete == null || !HasPermission("frm_AddPermission", "Delete")) return;
         if (Usage(_permToDelete.PermissionId) > 0)
         {
             _isError = true;
@@ -549,7 +561,7 @@
         catch (Exception ex)
         {
             _isError = true;
-            _message = "تعذر الحذف: " + ex.Message;
+            _message = "تعذر الحذف: " + UserFacingError.Message(ex);
         }
         CancelDelete();
     }
@@ -561,7 +573,7 @@
     }
 
     private bool HasPermission(string formName, string action)
-        => _currentUser?.Claims.Any(c => c.Type == "Permission" && c.Value == $"{formName}:{action}") == true;
+        => AppAuthorization.HasClaim(_currentUser, $"{formName}:{action}");
 
     private sealed class PermissionFormModel
     {

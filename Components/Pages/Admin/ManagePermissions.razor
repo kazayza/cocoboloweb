@@ -254,11 +254,18 @@
     private IEnumerable<string> Categories => _permissionList.Select(p => p.Permission.Category).Where(c => !string.IsNullOrWhiteSpace(c)).Distinct().OrderBy(c => c)!;
     private IEnumerable<UserPermissionItem> VisiblePermissions => _permissionList.Where(Matches);
 
+    private bool CanManage => AppAuthorization.HasClaim(_currentUser, "frmManagePermissions:View");
+
     protected override async Task OnInitializedAsync()
     {
-        await using var db = await DbFactory.CreateDbContextAsync();
         var auth = await AuthStateProvider.GetAuthenticationStateAsync();
         _currentUser = auth.User;
+        if (!CanManage)
+        {
+            Navigation.NavigateTo("/access-denied");
+            return;
+        }
+        await using var db = await DbFactory.CreateDbContextAsync();
         _users = await db.Users.AsNoTracking().OrderByDescending(u => u.IsActive).ThenBy(u => u.FullName).ToListAsync();
         var ids = _users.Where(u => u.EmployeeId.HasValue).Select(u => u.EmployeeId!.Value).Distinct().ToList();
         _employeeNames = ids.Count == 0
@@ -316,6 +323,7 @@
 
     private async Task LoadUserPermissions()
     {
+        if (!CanManage) return;
         await using var db = await DbFactory.CreateDbContextAsync();
         await ScreenPermissions.EnsureFactoryReportsPermissionAsync(db);
         await ScreenPermissions.EnsureDeliveryMaintenancePermissionAsync(db);
@@ -363,7 +371,7 @@
 
     private async Task OnPermissionChanged(UserPermissionItem item)
     {
-        if (_busy || _selectedUser <= 0) return;
+        if (!CanManage || _busy || _selectedUser <= 0) return;
         _busy = true;
         try
         {
@@ -403,7 +411,7 @@
         catch (Exception ex)
         {
             _isError = true;
-            _message = "تعذر حفظ الصلاحية: " + ex.Message;
+            _message = "تعذر حفظ الصلاحية: " + UserFacingError.Message(ex);
             await LoadUserPermissions();
         }
         finally
@@ -438,6 +446,7 @@
 
     private async Task ConfirmCopy()
     {
+        if (!CanManage) return;
         await using var db = await DbFactory.CreateDbContextAsync();
         var source = await db.UserPermissions.AsNoTracking().Where(up => up.UserId == _copySource).ToListAsync();
         foreach (var item in _permissionList)
@@ -456,7 +465,7 @@
 
     private async Task SaveAll(string success)
     {
-        if (_busy || _selectedUser <= 0) return;
+        if (!CanManage || _busy || _selectedUser <= 0) return;
         _busy = true;
         try
         {
@@ -484,7 +493,7 @@
         catch (Exception ex)
         {
             _isError = true;
-            _message = "تعذر الحفظ: " + ex.Message;
+            _message = "تعذر الحفظ: " + UserFacingError.Message(ex);
             await LoadUserPermissions();
         }
         finally
