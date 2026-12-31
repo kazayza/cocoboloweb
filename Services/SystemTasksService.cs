@@ -3052,7 +3052,7 @@ public class SystemTasksService
             var relation = ctx.EmployeeId == t.AssignedTo ? "مسؤول عن التنفيذ"
                 : creator?.Id == ctx.UserId ? "أنشأته"
                 : mentioned ? "ذُكرت في تعليق"
-                : "مهمة عام";
+                : "مسؤول عن التنفيذ";
             var linkedDisplayTitle = t.LinkedEntityType == GeneralTaskLinks.FollowUp
                 ? GeneralTaskLinks.FollowUpDisplayTitle(t.LinkedEntityTitle)
                 : t.LinkedEntityTitle;
@@ -3075,10 +3075,10 @@ public class SystemTasksService
                 PriorityRank = PriorityRank(t.Priority),
                 CreatedByName = t.CreatedBy ?? "",
                 SourceKey = "general",
-                SourceLabel = "مهمة عام",
-                Title = string.IsNullOrWhiteSpace(t.TaskDescription) ? "مهمة عام" : t.TaskDescription,
+                SourceLabel = "عامة",
+                Title = string.IsNullOrWhiteSpace(t.TaskDescription) ? "مهمة بلا وصف" : t.TaskDescription,
                 ClientName = !string.IsNullOrWhiteSpace(linkedDisplayTitle) ? linkedDisplayTitle!
-                    : t.PartyId is int pid ? ClientName(ctx, pid) : "مهمة عام",
+                    : t.PartyId is int pid ? ClientName(ctx, pid) : "—",
                 Detail = string.Join(" — ", detailParts),
                 DueDate = t.DueTime.HasValue ? t.DueDate.Date.Add(t.DueTime.Value.ToTimeSpan()) : t.DueDate,
                 Route = $"/my-tasks?tab=general&taskId={t.TaskId}",
