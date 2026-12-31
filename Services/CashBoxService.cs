@@ -196,7 +196,7 @@ public class CashBoxService : ICashBoxService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -333,8 +333,28 @@ public class CashBoxService : ICashBoxService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
-            query = query.Where(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.Notes, StringExtensions.SearchLikePattern(s))
-                    .Or(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.CreatedBy, StringExtensions.SearchLikePattern(s))));
+            var pattern = StringExtensions.SearchLikePattern(s);
+            var digits = s.PhoneDigits();
+            query = query.Where(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.Notes, pattern)
+                .Or(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.CreatedBy, pattern))
+                .Or(t => (db.Transactions.Any(inv => inv.TransactionId == t.ReferenceId
+                    && (t.ReferenceType == CashBoxRefTypes.SaleInvoice || t.ReferenceType == CashBoxRefTypes.PurchaseInvoice)
+                    && ((inv.ReferenceNumber ?? "").Contains(s)
+                        || db.Parties.Any(p => p.PartyId == inv.PartyId
+                            && ((p.PartyName ?? "").Contains(s)
+                                || (digits != "" && ((p.Phone ?? "").Contains(digits) || (p.Phone2 ?? "").Contains(digits))))))))
+                || db.Expenses.Any(e => e.ExpenseId == t.ReferenceId
+                    && t.ReferenceType == CashBoxRefTypes.Expense
+                    && ((e.ExpenseName ?? "").Contains(s) || (e.Torecipient ?? "").Contains(s)))
+                || db.PersonalAccounts.Any(a => a.PersonalAccountId == t.ReferenceId
+                    && t.ReferenceType == CashBoxRefTypes.Loan
+                    && (a.AccountName ?? "").Contains(s))
+                || db.CashBoxes.Any(c => c.CashBoxId == t.ReferenceId
+                    && (t.ReferenceType == CashBoxRefTypes.TransferIn || t.ReferenceType == CashBoxRefTypes.TransferOut)
+                    && (c.CashBoxName ?? "").Contains(s))
+                || db.Payrolls.Any(pr => pr.PayrollId == t.ReferenceId
+                    && (t.ReferenceType == CashBoxRefTypes.Payroll || t.ReferenceType == CashBoxRefTypes.BonusSeparate || t.ReferenceType == CashBoxRefTypes.CommissionSeparate)
+                    && db.Employees.Any(e => e.EmployeeId == pr.EmployeeId && (e.FullName ?? "").Contains(s)))));
         }
 
         return query;
@@ -781,7 +801,7 @@ private async Task<(string? Title, string? Url, string? PartyName, string? Perso
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 

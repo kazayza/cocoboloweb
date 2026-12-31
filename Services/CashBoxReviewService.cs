@@ -363,7 +363,7 @@ public class CashBoxReviewService
         catch (Exception ex)
         {
             _logger.LogError(ex, "CashBox review stamp failed for box {CashBoxId} {From}..{To}", cashBoxId, from, to);
-            return (false, $"حدث خطأ أثناء حفظ ختم المراجعة: {ex.Message}");
+            return (false, $"حدث خطأ أثناء حفظ ختم المراجعة: {UserFacingError.Message(ex)}");
         }
     }
 

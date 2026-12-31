@@ -1149,7 +1149,7 @@ public class InvoiceService : IInvoiceService
             // ⭐ (دفعة 2) عند الانضمام لمعاملة محيطة لا نراجع هنا — المستدعي يراجع الكل
             if (!joinedAmbientTransaction && tx != null)
                 await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}", null, null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null, null);
         }
     }
 
@@ -1322,7 +1322,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}", null, null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null, null);
         }
     }
 
@@ -1866,7 +1866,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ أثناء الحفظ: {ex.Message}");
+            return (false, $"حدث خطأ أثناء الحفظ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2144,7 +2144,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2336,7 +2336,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2378,7 +2378,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ أثناء المسح النهائي: {ex.Message}");
+            return (false, $"حدث خطأ أثناء المسح النهائي: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2494,7 +2494,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -3531,7 +3531,7 @@ public class InvoiceService : IInvoiceService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, "فشلت المزامنة: " + ex.Message);
+            return (false, "فشلت المزامنة: " + UserFacingError.Message(ex));
         }
     }
 

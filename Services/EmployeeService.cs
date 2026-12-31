@@ -376,7 +376,7 @@ namespace COCOBOLOERPNEW.Services
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
-                return (false, $"حدث خطأ أثناء إضافة الموظف: {ex.Message}", null);
+                return (false, $"حدث خطأ أثناء إضافة الموظف: {UserFacingError.Message(ex)}", null);
             }
         }
 
@@ -549,7 +549,7 @@ namespace COCOBOLOERPNEW.Services
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
-                return (false, $"حدث خطأ أثناء تحديث الموظف: {ex.Message}");
+                return (false, $"حدث خطأ أثناء تحديث الموظف: {UserFacingError.Message(ex)}");
             }
         }
 
@@ -620,7 +620,7 @@ namespace COCOBOLOERPNEW.Services
             catch (Exception ex)
             {
                 await transaction.RollbackAsync();
-                return (false, $"حدث خطأ: {ex.Message}");
+                return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
             }
         }
 

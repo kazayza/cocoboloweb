@@ -92,7 +92,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -120,7 +120,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -166,7 +166,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -193,7 +193,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -217,7 +217,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -261,7 +261,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -282,7 +282,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -326,7 +326,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -347,7 +347,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -391,7 +391,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -412,7 +412,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -456,7 +456,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -483,7 +483,7 @@ public class CrmSettingsService : ICrmSettingsService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 

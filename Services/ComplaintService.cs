@@ -113,9 +113,11 @@ public class ComplaintService : IComplaintService
         if (!string.IsNullOrWhiteSpace(filter.SearchText))
         {
             var s = filter.SearchText.Trim();
+            var digits = s.PhoneDigits();
             query = query.Where(StringExtensions.NormalizedContains<VwComplaintsList>(x => x.Subject, StringExtensions.SearchLikePattern(s))
                     .Or(StringExtensions.NormalizedContains<VwComplaintsList>(x => x.ClientName, StringExtensions.SearchLikePattern(s)))
-                    .Or(StringExtensions.PhoneContains<VwComplaintsList>(x => x.ClientPhone, s.PhoneDigits())));
+                    .Or(StringExtensions.PhoneContains<VwComplaintsList>(x => x.ClientPhone, digits))
+                    .Or(x => digits.Length > 0 && x.ComplaintId.ToString().Contains(digits)));
         }
 
         var total = await query.CountAsync();
@@ -343,7 +345,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to create complaint");
-            return (false, "حدث خطأ: " + ex.Message, null);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex), null);
         }
     }
 
@@ -414,7 +416,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Update complaint failed {Id}", dto.ComplaintId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -442,7 +444,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Delete complaint failed {Id}", complaintId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -522,7 +524,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Change status failed {Id}", dto.ComplaintId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -569,7 +571,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Assign failed {Id}", dto.ComplaintId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -651,7 +653,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Escalate failed {Id}", dto.ComplaintId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -678,7 +680,7 @@ public class ComplaintService : IComplaintService
         }
         catch (Exception ex)
         {
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -714,7 +716,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Add follow-up failed");
-            return (false, "حدث خطأ: " + ex.Message, null);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex), null);
         }
     }
 
@@ -732,7 +734,7 @@ public class ComplaintService : IComplaintService
             await db.SaveChangesAsync();
             return (true, "تم الحذف");
         }
-        catch (Exception ex) { return (false, "حدث خطأ: " + ex.Message); }
+        catch (Exception ex) { return (false, "حدث خطأ: " + UserFacingError.Message(ex)); }
     }
 
     // ═══════════════════════════════════════════════════════
@@ -778,7 +780,7 @@ public class ComplaintService : IComplaintService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Upload attachment failed");
-            return (false, "حدث خطأ: " + ex.Message, null);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex), null);
         }
     }
 
@@ -797,7 +799,7 @@ public class ComplaintService : IComplaintService
             await db.SaveChangesAsync();
             return (true, "تم الحذف");
         }
-        catch (Exception ex) { return (false, "حدث خطأ: " + ex.Message); }
+        catch (Exception ex) { return (false, "حدث خطأ: " + UserFacingError.Message(ex)); }
     }
 
     public async Task<(byte[] Content, string MimeType, string FileName)?>

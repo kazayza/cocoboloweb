@@ -293,7 +293,7 @@ public class EmployeeShiftService : IEmployeeShiftService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -330,7 +330,7 @@ public class EmployeeShiftService : IEmployeeShiftService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -356,7 +356,7 @@ public class EmployeeShiftService : IEmployeeShiftService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -542,7 +542,7 @@ public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, 
             }
             catch (Exception ex)
             {
-                result.Errors.Add($"صف {row}: {ex.Message}");
+                result.Errors.Add($"صف {row}: {UserFacingError.Message(ex)}");
             }
         }
 
@@ -556,7 +556,7 @@ public async Task<ShiftImportResultDto> ImportFromExcelAsync(Stream fileStream, 
     }
     catch (Exception ex)
     {
-        result.Errors.Add($"خطأ في الملف: {ex.Message}");
+        result.Errors.Add($"خطأ في الملف: {UserFacingError.Message(ex)}");
     }
 
     return result;

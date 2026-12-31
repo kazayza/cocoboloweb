@@ -821,7 +821,7 @@ public class ExpenseService : IExpenseService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -873,7 +873,7 @@ public class ExpenseService : IExpenseService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -1028,7 +1028,7 @@ public class ExpenseService : IExpenseService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 

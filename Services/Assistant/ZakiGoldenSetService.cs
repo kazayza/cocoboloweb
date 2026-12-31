@@ -400,7 +400,7 @@ public class ZakiGoldenSetService
         }
         catch (Exception ex)
         {
-            result.FailReason = "استثناء: " + ex.Message;
+            result.FailReason = "استثناء: " + UserFacingError.Message(ex);
             _logger.LogError(ex, "Golden case {Id} failed", c.Id);
         }
 

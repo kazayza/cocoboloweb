@@ -355,7 +355,7 @@ public class EmployeeLoanService : IEmployeeLoanService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -412,7 +412,7 @@ public class EmployeeLoanService : IEmployeeLoanService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ أثناء إلغاء السلفة: {ex.Message}");
+            return (false, $"حدث خطأ أثناء إلغاء السلفة: {UserFacingError.Message(ex)}");
         }
     }
 

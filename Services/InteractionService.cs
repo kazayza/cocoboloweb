@@ -421,7 +421,7 @@ public class InteractionService : IInteractionService
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 

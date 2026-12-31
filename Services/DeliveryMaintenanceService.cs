@@ -455,7 +455,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         catch (Exception ex)
         {
             _logger.LogError(ex, "CloseByCredit failed for maintenance {Id}", maintenanceId);
-            return (false, $"حدث خطأ أثناء الإغلاق: {ex.Message}");
+            return (false, $"حدث خطأ أثناء الإغلاق: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -1107,7 +1107,7 @@ public class DeliveryMaintenanceService : IDeliveryMaintenanceService
         catch (Exception ex)
         {
             _logger.LogError(ex, "DecideQuote failed for maintenance {Id}", maintenanceId);
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 

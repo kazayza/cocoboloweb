@@ -413,7 +413,7 @@ public class AuditService : IAuditService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Purge old logs failed");
-            return (0, "فشل الحذف: " + ex.Message);
+            return (0, "فشل الحذف: " + UserFacingError.Message(ex));
         }
     }
 }

@@ -608,7 +608,7 @@ public partial class AttendanceService : IAttendanceService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -685,7 +685,7 @@ public partial class AttendanceService : IAttendanceService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -719,7 +719,7 @@ public partial class AttendanceService : IAttendanceService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -1285,7 +1285,7 @@ public partial class AttendanceService : IAttendanceService
         }
         catch (Exception ex)
         {
-            result.Message = $"حدث خطأ في {date:yyyy/MM/dd}: {ex.Message}";
+            result.Message = $"حدث خطأ في {date:yyyy/MM/dd}: {UserFacingError.Message(ex)}";
             return result;
         }
     }
@@ -2583,10 +2583,12 @@ public partial class AttendanceService : IAttendanceService
             if (!string.IsNullOrWhiteSpace(filter.SearchText))
             {
                 var searchText = filter.SearchText.Trim();
+                var code = int.TryParse(searchText.PhoneDigits(), out var parsedCode) ? parsedCode : (int?)null;
                 employeesQuery = employeesQuery.Where(StringExtensions.NormalizedContains<Employee>(x => x.FullName, StringExtensions.SearchLikePattern(searchText))
                     .Or(StringExtensions.NormalizedContains<Employee>(x => x.Department, StringExtensions.SearchLikePattern(searchText)))
                     .Or(StringExtensions.NormalizedContains<Employee>(x => x.NationalId, StringExtensions.SearchLikePattern(searchText)))
-                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, searchText.PhoneDigits())));
+                    .Or(StringExtensions.PhoneContains<Employee>(x => x.NationalId, searchText.PhoneDigits()))
+                    .Or(e => code.HasValue && (e.BioEmployeeId == code.Value || e.EmployeeId == code.Value)));
             }
 
             if (!string.IsNullOrWhiteSpace(filter.Department))
