@@ -1154,6 +1154,8 @@ else if (_data != null)
     private bool _refreshing;
     private string _userScope = "shared";
     private readonly SemaphoreSlim _loadGate = new(1, 1);
+    private bool _pendingLoad;
+    private bool _pendingBypassCache;
     private System.Threading.Timer? _refreshTimer;
 
     private bool _showSnapshots;
@@ -1239,7 +1241,7 @@ else if (_data != null)
     // طلب أثناء تحميل جارٍ يُتخطى بدل أن يتداخل معه.
     private async Task LoadAsync(bool bypassCache = false)
     {
-        if (!await _loadGate.WaitAsync(0)) return;
+        if (!await _loadGate.WaitAsync(0)) { _pendingLoad = true; _pendingBypassCache |= bypassCache; return; }
         try
         {
             if (_data == null) _loading = true; else _refreshing = true;
@@ -1255,8 +1257,9 @@ else if (_data != null)
             }
             catch
             {
-                _data = null;
-                Snackbar.Add("تعذّر تحميل لوحة القيادة حاليًا. حاول مرة أخرى بعد قليل.", Severity.Error);
+                Snackbar.Add(_data == null
+                    ? "تعذّر تحميل لوحة القيادة حاليًا. حاول مرة أخرى بعد قليل."
+                    : "تعذّر تحديث لوحة القيادة؛ الأرقام الظاهرة هي آخر أرقام محمّلة.", Severity.Error);
             }
             finally
             {
@@ -1268,6 +1271,12 @@ else if (_data != null)
         finally
         {
             _loadGate.Release();
+        }
+        if (_pendingLoad)
+        {
+            var bypass = _pendingBypassCache;
+            _pendingLoad = false; _pendingBypassCache = false;
+            await LoadAsync(bypass);
         }
     }
 
