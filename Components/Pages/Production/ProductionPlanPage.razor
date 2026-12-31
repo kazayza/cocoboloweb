@@ -553,7 +553,7 @@ else
                                     }
                                     @if (_saved && stage.Status == "Done" && !FullyClosed(stage))
                                     {
-                                        @if (stage.QualityStatus != "Approved" && IsAssignedQuality(stage))
+                                        @if (!_hrFollowUpOnly && stage.QualityStatus != "Approved" && IsAssignedQuality(stage))
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveQuality(stage.StageId))">اعتماد الجودة</MudButton>
                                         }
@@ -565,7 +565,7 @@ else
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveManager(stage.StageId, false))">اعتماد مدير المصنع</MudButton>
                                         }
-                                        @if (stage.ExecutionApprovedAt == null && _isExecutionSeat)
+                                        @if (!_hrFollowUpOnly && stage.ExecutionApprovedAt == null && _isExecutionSeat)
                                         {
                                             <MudButton Size="Size.Small" Variant="Variant.Filled" Class="fpp-gold" Disabled="_saving" OnClick="@(() => ApproveExecution(stage.StageId))">اعتماد مهندس التنفيذ</MudButton>
                                         }
@@ -579,11 +579,11 @@ else
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Person" Disabled="_saving" OnClick="@(() => OpenAssign(stage.StageId))">التعيين</MudButton>
                                     }
-                                    @if (!_saved && (stage.WorkerUserId == _userId || _canDateProxy))
+                                    @if (!_hrFollowUpOnly && !_saved && (stage.WorkerUserId == _userId || _canDateProxy))
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CalendarMonth" Disabled="@(_saving || !MeetingApproved)" OnClick="@(() => OpenDate(stage.StageId))">@(stage.PlannedStart.HasValue ? "تعديل المواعيد" : "تحديد المواعيد")</MudButton>
                                     }
-                                    @if (_saved)
+                                    @if (_saved && !_hrFollowUpOnly)
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.CalendarMonth" Disabled="_saving" OnClick="@(() => OpenDate(stage.StageId))">@(CanDirectDate(stage) ? "تعديل المواعيد" : "طلب تغيير التاريخ")</MudButton>
                                     }
@@ -595,11 +595,11 @@ else
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Outlined" Class="fpp-dist-btn" StartIcon="@Icons.Material.Filled.AccountTree" Disabled="_saving" OnClick="@(() => _carpentryOpen = !_carpentryOpen)">@(_carpentryOpen ? "إخفاء توزيع المنتجات" : "توزيع المنتجات")</MudButton>
                                     }
-                                    @if (_saved && stage.Status == "Started" && (_canMove || stage.WorkerUserId == _userId))
+                                    @if (!_hrFollowUpOnly && _saved && stage.Status == "Started" && (_canMove || stage.WorkerUserId == _userId))
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => OpenIssueRequest(stage.StageId))">طلب صرف خامة</MudButton>
                                     }
-                                    @if (_saved && stage.Status == "Done" && !FullyClosed(stage) && stage.QualityStatus != "Approved" && _canSubstituteQuality)
+                                    @if (!_hrFollowUpOnly && _saved && stage.Status == "Done" && !FullyClosed(stage) && stage.QualityStatus != "Approved" && _canSubstituteQuality)
                                     {
                                         <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="@(() => SubstituteQuality(stage.StageId))">اعتماد بدل الجودة</MudButton>
                                     }
@@ -1444,7 +1444,7 @@ else
                     <div class="fpp-stp @StepClass(3)">
                         <span class="fpp-stp-ball">3</span>
                         <span class="fpp-stp-t">الخامات المتوقعة</span>
-                        <small class="fpp-stp-s">@(_materials.Count == 0 ? "لا توجد خامات" : $"{_materials.Count} خامة متوقعة")</small>
+                        <small class="fpp-stp-s">@(_hrFollowUpOnly ? "للمتابعة فقط" : _materials.Count == 0 ? "لا توجد خامات" : $"{_materials.Count} خامة متوقعة")</small>
                     </div>
                     <div class="fpp-conn"></div>
                     <div class="fpp-stp @StepClass(4)">
@@ -2183,6 +2183,7 @@ else
     private bool _isDesignSeat;
     private bool _isInternalOrder;
     private bool _planGlobalViewer;
+    private bool _hrFollowUpOnly;
     private int? _userBranchId;
     private int? _userEmployeeId;
     private bool _internalBranchDenied;
@@ -2610,12 +2611,17 @@ else
         // الإجراءات والخامات تبقى ببواباتها الخاصة داخل الصفحة.
         var salesViewer = user.IsInRole(SystemRoles.Sales) || user.IsInRole(SystemRoles.SalesManager)
             || user.IsInRole(SystemRoles.AccountManager) || user.IsInRole(SystemRoles.GeneralManager);
+        var hrFollowUp = user.IsInRole(SystemRoles.HrManager)
+            || user.IsInRole("HRManager") || user.IsInRole(SystemRoles.HrOperation);
+        _hrFollowUpOnly = hrFollowUp && !admin && !production
+            && !user.IsInRole(SystemRoles.FactoryManager);
         _canView = admin || factory || production || planning || officer
-            || salesViewer || user.IsInRole(SystemRoles.HrManager)
+            || salesViewer || hrFollowUp
             || ScreenPermissions.Has(user, ScreenPermissions.ProductionPlansView);
         // طلب داخلي: الرؤية العامة للمصنع والإدارة فقط؛ المبيعات ومديرها
         // وصلاحية العرض وحدها مقيدة بفرع الطالب (عزل فروع).
         _planGlobalViewer = admin || factory || production || planning || officer
+            || hrFollowUp
             || user.IsInRole(SystemRoles.AccountManager)
             || user.IsInRole(SystemRoles.GeneralManager);
         try
@@ -3688,14 +3694,15 @@ else
     }
 
     // مسؤول المرحلة يبدأ وينهي مرحلته هو فقط؛ المديرون كما كانوا، والاعتمادات الأربعة دون مساس.
-    private bool CanMoveStage(ProductionStage stage) => _canMove || (_userId > 0 && stage.WorkerUserId == _userId);
+    private bool CanMoveStage(ProductionStage stage) =>
+        !_hrFollowUpOnly && (_canMove || (_userId > 0 && stage.WorkerUserId == _userId));
 
     private static bool StageStarted(ProductionStage stage) =>
         stage.ActualStart.HasValue || stage.Status == "Started" || stage.Status == "Done";
 
     // التعديل المباشر قبل بدء المرحلة فقط؛ بعد البدء طلب يبت فيه الأدمن وحده.
     private bool CanDirectDate(ProductionStage? stage) =>
-        _canEditDuration && stage != null && !StageStarted(stage);
+        !_hrFollowUpOnly && _canEditDuration && stage != null && !StageStarted(stage);
     private bool CanDirectDate(int stageId) =>
         CanDirectDate(_stages.FirstOrDefault(s => s.StageId == stageId));
 
@@ -3799,7 +3806,7 @@ else
 
     private async Task ApproveQuality(int stageId)
     {
-        if (_saving || _userId <= 0) return;
+        if (_hrFollowUpOnly || _saving || _userId <= 0) return;
         _saving = true;
         try
         {
@@ -3828,6 +3835,7 @@ else
 
     private async Task OpenIssueRequest(int stageId)
     {
+        if (_hrFollowUpOnly) return;
         _issueStageId = stageId;
         _issueExpectedId = null;
         _issueMaterialId = 0;
@@ -4109,6 +4117,7 @@ else
 
     private async Task OpenDate(int stageId)
     {
+        if (_hrFollowUpOnly) return;
         var stage = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (stage == null) return;
         if (!_saved && !MeetingApproved)
@@ -4361,7 +4370,7 @@ else
 
     private async Task SetStageDates(int stageId)
     {
-        if (_saving || _saved || !MeetingApproved) return;
+        if (_hrFollowUpOnly || _saving || _saved || !MeetingApproved) return;
         if (_overlaps.Count > 0 && string.IsNullOrWhiteSpace(_overlapChoice))
         {
             Snackbar.Add("اختر البداية بعد الأمر الآخر، أو احفظ التداخل.", Severity.Warning);
@@ -4434,7 +4443,7 @@ else
             _meetingHint = null;
             _meeting = await Db.ProductionPlanMeetings.AsNoTracking().FirstOrDefaultAsync(m => m.ExecutionOrderId == OrderId);
             _attendees = _meeting == null ? new() : await Db.ProductionPlanAttendees.AsNoTracking().Where(a => a.MeetingId == _meeting.MeetingId).ToListAsync();
-            _materials = _meeting == null ? new() : await Db.ProductionPlanMaterialRequests.AsNoTracking().Where(m => m.MeetingId == _meeting.MeetingId).ToListAsync();
+            _materials = _hrFollowUpOnly || _meeting == null ? new() : await Db.ProductionPlanMaterialRequests.AsNoTracking().Where(m => m.MeetingId == _meeting.MeetingId).ToListAsync();
             var linkedMaterialIds = _materials.Where(m => m.MaterialId.HasValue).Select(m => m.MaterialId!.Value).Distinct().ToList();
             _materialCodes = linkedMaterialIds.Count == 0
                 ? new Dictionary<int, string>()
@@ -4654,17 +4663,19 @@ else
         finally { _saving = false; }
     }
 
-    private bool CanSeeMaterials => _canEditPlan || MyInvite?.Status == "Approved" || _stages.Any(s => s.WorkerUserId == _userId);
+    private bool CanSeeMaterials => !_hrFollowUpOnly
+        && (_canEditPlan || MyInvite?.Status == "Approved" || _stages.Any(s => s.WorkerUserId == _userId));
 
     // الخامات سجل تخطيط مرن: تُضاف وتُعدّل وتُحذف قبل الحفظ وبعده،
     // بيد مسؤول المرحلة أو مخطط الخطة أو الأدمن. المقفل هو التواريخ فقط.
-    private bool CanAddMaterial => _canEditPlan || IsAttendee || _stages.Any(s => s.WorkerUserId == _userId);
+    private bool CanAddMaterial => !_hrFollowUpOnly
+        && (_canEditPlan || IsAttendee || _stages.Any(s => s.WorkerUserId == _userId));
 
     private string StageNameOf(int stageId) => _stages.FirstOrDefault(s => s.StageId == stageId)?.StageName ?? "مرحلة";
 
     private bool CanEditMaterial(ProductionPlanMaterialRequest item) =>
-        _canEditPlan || item.OwnerUserId == _userId
-        || (item.StageId is int sid && _stages.Any(s => s.StageId == sid && s.WorkerUserId == _userId));
+        !_hrFollowUpOnly && (_canEditPlan || item.OwnerUserId == _userId
+        || (item.StageId is int sid && _stages.Any(s => s.StageId == sid && s.WorkerUserId == _userId)));
 
     private async Task DeleteMaterial(int requestId)
     {
@@ -4938,7 +4949,7 @@ else
 
     private async Task RequestDateChange(int stageId)
     {
-        if (_saving || !_saved) return;
+        if (_hrFollowUpOnly || _saving || !_saved) return;
         RecalcEndFromDays();
         if (!_changeStart.HasValue || !_changeEnd.HasValue || string.IsNullOrWhiteSpace(_changeReason))
         {
@@ -5690,7 +5701,7 @@ else
 
     private async Task ApplyDirectDates(int stageId)
     {
-        if (!_canEditDuration || _saving) return;
+        if (_hrFollowUpOnly || !_canEditDuration || _saving) return;
         var currentStage = _stages.FirstOrDefault(s => s.StageId == stageId);
         if (currentStage != null && StageStarted(currentStage))
         {
@@ -5896,6 +5907,7 @@ else
 
     private async Task SubstituteQuality(int stageId)
     {
+        if (_hrFollowUpOnly) return;
         if (!_canSubstituteQuality || _saving) return;
         _saving = true;
         try
@@ -5919,6 +5931,7 @@ else
 
     private async Task ApproveExecution(int stageId)
     {
+        if (_hrFollowUpOnly) return;
         if (_saving) return;
         // إعادة فحص خادمية لحظة الاعتماد: الإسناد الحالي هو الحكم،
         // لا حالة الزر عند فتح الصفحة ولا دور الحساب وحده.
@@ -5951,6 +5964,7 @@ else
 
     private async Task ApproveManager(int stageId, bool production)
     {
+        if (_hrFollowUpOnly) return;
         if (_saving) return;
         if (production && !_canApproveProduction) return;
         if (!production && !_canApproveFactory) return;

@@ -7,7 +7,7 @@ namespace COCOBOLOERPNEW.Endpoints;
 /// «مهامي» المدمجة كبيانات: نفس تجميع الشاشة ونفس النطاق الخادمي،
 /// لمن يحتاج القائمة خارج صفحة الويب. الدخول بجلسة الويب الحالية؛
 /// تطبيق الهاتف له خدمته الخاصة ويحتاج نقطة مقابلة فيها بنفس النطاق.
-///   GET /api/system-tasks?scope=mine|team|branch|all
+///   GET /api/system-tasks?scope=mine|team|branch|hr|factory|all
 /// </summary>
 public static class SystemTasksEndpoints
 {
@@ -22,6 +22,8 @@ public static class SystemTasksEndpoints
             {
                 "team" => SystemTaskScope.Team,
                 "branch" => SystemTaskScope.Branch,
+                "hr" => SystemTaskScope.HumanResources,
+                "factory" => SystemTaskScope.FactoryFollowUp,
                 "all" => SystemTaskScope.All,
                 _ => SystemTaskScope.Mine
             };
@@ -35,6 +37,8 @@ public static class SystemTasksEndpoints
                 canBranch = view.CanBranch,
                 canAll = view.CanAll,
                 canManageGeneral = view.CanManageGeneral,
+                canHumanResources = view.CanHumanResources,
+                canFactoryFollowUp = view.CanFactoryFollowUp,
                 sourcesUnavailable = view.SourcesUnavailable,
                 tasks = view.Tasks.Select(t => new
                 {
@@ -56,6 +60,11 @@ public static class SystemTasksEndpoints
                     isCompleted = t.IsCompleted,
                     isCancelled = t.IsCancelled,
                     generalStatus = t.GeneralStatus,
+                    area = t.Area,
+                    hrOperational = t.HrOperational,
+                    subjectEmployeeId = t.SubjectEmployeeId,
+                    subjectEmployeeName = t.SubjectEmployeeName,
+                    escalationEmployeeIds = t.EscalationEmployeeIds,
                     route = t.Route
                 })
             });

@@ -6,7 +6,8 @@ namespace COCOBOLOERPNEW.Services;
 /// <summary>
 /// مرجع موحّد لصلاحيات التكليفات العامة على مستوى النظام — مصدر حقيقة واحد
 /// تستخدمه الخدمة والواجهات معًا:
-/// • الإنشاء: الأدوار الثلاثة (مدير عام/مدير حسابات/أدمن) أو حامل Claim
+/// • الإنشاء: الأدوار الثلاثة (مدير عام/مدير حسابات/أدمن) ومدير
+///   الموارد البشرية، أو حامل Claim
 ///   الإنشاء frm_GeneralTasks:Create — حتى يستطيع أي مدير قسم التكليف
 ///   بعد أن تُسند له الصلاحية من إدارة الأدوار.
 /// • إدارة الكل (رؤية كل التكليفات/الملخص الإداري): الأدوار الثلاثة فقط.
@@ -21,7 +22,10 @@ public static class GeneralTaskPermissions
 
     public static bool CanCreate(ClaimsPrincipal? user)
         => user?.Identity?.IsAuthenticated == true
-           && (CanManageAll(user) || user.HasClaim("Permission", CreateClaim)
+           && (CanManageAll(user)
+               || user.IsInRole(SystemRoles.HrManager)
+               || user.IsInRole("HRManager")
+               || user.HasClaim("Permission", CreateClaim)
                || user.HasClaim("Permission", AddClaim));
 
     public static bool CanManageAll(ClaimsPrincipal? user)

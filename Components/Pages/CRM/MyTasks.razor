@@ -62,6 +62,14 @@
         {
             <button type="button" class="mt-tab @TabClass("branch")" @onclick='() => SetTab("branch")'>فرعي <span>@OpenCount(ScopeTasks(SystemTaskScope.Branch))</span></button>
         }
+        @if (_view?.CanHumanResources == true)
+        {
+            <button type="button" class="mt-tab @TabClass("hr")" @onclick='() => SetTab("hr")'>الموارد البشرية <span>@OpenCount(ScopeTasks(SystemTaskScope.HumanResources))</span></button>
+        }
+        @if (_view?.CanFactoryFollowUp == true)
+        {
+            <button type="button" class="mt-tab @TabClass("factory")" @onclick='() => SetTab("factory")'>متابعة المصنع <span>@OpenCount(ScopeTasks(SystemTaskScope.FactoryFollowUp))</span></button>
+        }
     </nav>
 
     <section class="mt-filter-panel">
@@ -108,7 +116,7 @@
                 </div>
                 <small>حالة تنفيذ المهمة.</small>
             </div>
-            @if (_tab is "team" or "branch")
+            @if (_tab is "team" or "branch" or "hr" or "factory")
             {
                 <div class="mt-field">
                     <span class="mt-label">الموظف</span>
@@ -126,7 +134,7 @@
                     <small>المسؤول عن التنفيذ.</small>
                 </div>
             }
-            @if (_tab == "branch")
+            @if (_tab is "branch" or "hr" or "factory")
             {
                 <div class="mt-field">
                     <span class="mt-label">فرع المسؤول</span>
@@ -134,14 +142,14 @@
                         <MudIcon Icon="@Icons.Material.Outlined.Store" Class="mt-field-icon" />
                         <MudSelect T="int?" Value="_branchId" ValueChanged="v => _branchId = v"
                                    Placeholder="@BranchPlaceholder" Variant="Variant.Text" Margin="Margin.Dense"
-                                   Clearable="@(_view?.CanAll == true)" Class="mt-bare">
+                                   Clearable="@(_view?.CanAll == true || _view?.CanHumanResources == true)" Class="mt-bare">
                             @foreach (var branch in _view?.AllowedBranches ?? new())
                             {
                                 <MudSelectItem T="int?" Value="@branch.Id">@branch.Name</MudSelectItem>
                             }
                         </MudSelect>
                     </div>
-                    <small>@(_view?.CanAll == true ? "كل الفروع متاحة لك." : "فرعك المسجل فقط.")</small>
+                    <small>@(_view?.CanAll == true || _view?.CanHumanResources == true ? "كل الفروع متاحة لك." : "فرعك المسجل فقط.")</small>
                 </div>
             }
             <div class="mt-field mt-view-field">
@@ -230,6 +238,12 @@
                                 <button type="button" class="mt-action" @onclick="() => OpenTaskAsync(task)">
                                     <MudIcon Icon="@Icons.Material.Rounded.OpenInNew" /> فتح
                                 </button>
+                                @if (CanEscalate(task))
+                                {
+                                    <button type="button" class="mt-action" @onclick="() => OpenEscalationAsync(task)">
+                                        <MudIcon Icon="@Icons.Material.Rounded.Campaign" /> تصعيد
+                                    </button>
+                                }
                                 @if (CanAct(task))
                                 {
                                     @if (task.GeneralStatus == "Pending")
@@ -260,9 +274,15 @@
                         <div><span>المسؤول</span><strong>@task.EmployeeName</strong><small>@task.RoleInTask</small></div>
                         <div><span>الموعد</span><strong class="@(task.IsOverdue ? "mt-late" : "")">@(task.DueDate.HasValue ? task.DueDate.Value.ToString("yyyy/MM/dd") : "بلا موعد")</strong><small>@task.BranchName</small></div>
                     </div>
-                    @if (CanAct(task))
+                    @if (CanAct(task) || CanEscalate(task))
                     {
                         <div class="mt-row-actions" @onclick:stopPropagation="true">
+                            @if (CanEscalate(task))
+                            {
+                                <button type="button" class="mt-action" @onclick="() => OpenEscalationAsync(task)">
+                                    <MudIcon Icon="@Icons.Material.Rounded.Campaign" /> تصعيد
+                                </button>
+                            }
                             @if (task.GeneralStatus == "Pending")
                             {
                                 <button type="button" class="mt-action" @onclick="() => OpenAction(task, false)">بدء</button>
@@ -426,16 +446,18 @@
         "general" => MineTasks.Where(t => t.Kind == "general").ToList(),
         "team" => ScopeTasks(SystemTaskScope.Team),
         "branch" => ScopeTasks(SystemTaskScope.Branch),
+        "hr" => ScopeTasks(SystemTaskScope.HumanResources),
+        "factory" => ScopeTasks(SystemTaskScope.FactoryFollowUp),
         _ => MineTasks
     };
     private static int OpenCount(IEnumerable<SystemTaskItem> tasks)
         => tasks.Count(t => !t.IsCompleted && !t.IsCancelled);
-    private string BranchPlaceholder => _view?.CanAll == true ? "كل الفروع" : "فرعي";
+    private string BranchPlaceholder => _view?.CanAll == true || _view?.CanHumanResources == true ? "كل الفروع" : "فرعي";
     private string TabClass(string tab) => _tab == tab ? "active" : "";
 
     protected override async Task OnInitializedAsync()
     {
-        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch")
+        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch" or "hr" or "factory")
             _tab = TabFromQuery;
         await LoadAsync();
     }
@@ -450,7 +472,9 @@
             _userName = auth.User.Identity?.Name ?? "";
             _canCreate = GeneralTaskPermissions.CanCreate(auth.User);
             _view = await TasksService.GetAsync(auth.User, SystemTaskScope.Mine);
-            if ((_tab == "team" && !_view.CanTeam) || (_tab == "branch" && !_view.CanBranch))
+            if ((_tab == "team" && !_view.CanTeam) || (_tab == "branch" && !_view.CanBranch)
+                || (_tab == "hr" && !_view.CanHumanResources)
+                || (_tab == "factory" && !_view.CanFactoryFollowUp))
                 _tab = "all";
         }
         catch
@@ -465,7 +489,7 @@
     protected override async Task OnParametersSetAsync()
     {
         if (!_initialLoadDone) return;
-        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch"
+        if (TabFromQuery is "all" or "system" or "general" or "team" or "branch" or "hr" or "factory"
             && TabFromQuery != _tab)
             SetTab(TabFromQuery);
         await HandleDeepLinkAsync();
@@ -499,14 +523,19 @@
         _tab = tab;
         _source = "";
         _employeeId = null;
-        if (tab != "branch") _branchId = null;
+        if (tab is not ("branch" or "hr" or "factory")) _branchId = null;
     }
 
     private List<(string Key, string Label)> SourceOptions => TabTasks
         .GroupBy(t => t.SourceKey).Select(g => (g.Key, g.First().SourceLabel))
         .OrderBy(s => s.Item2).ToList();
     private List<(int Id, string Name)> EmployeeOptions => TabTasks
-        .SelectMany(t => t.EmployeeNames).GroupBy(e => e.Key)
+        .SelectMany(t => t.EmployeeNames
+            .Concat(t.SubjectEmployeeId is int subjectId
+                ? new[] { new KeyValuePair<int, string>(subjectId, t.SubjectEmployeeName) }
+                : Array.Empty<KeyValuePair<int, string>>()))
+        .Where(e => !string.IsNullOrWhiteSpace(e.Value))
+        .GroupBy(e => e.Key)
         .Select(g => (g.Key, g.First().Value)).OrderBy(e => e.Item2).ToList();
     private bool HasFilters => !string.IsNullOrWhiteSpace(_search)
         || !string.IsNullOrWhiteSpace(_source) || _status != All
@@ -527,7 +556,7 @@
     private List<SystemTaskItem> VisibleTasks => Filtered.Take(_renderLimit).ToList();
     private List<SystemTaskItem> Filtered => TabTasks.Where(t =>
         (string.IsNullOrWhiteSpace(_source) || t.SourceKey == _source)
-        && (_employeeId is not int eid || t.EmployeeIds.Contains(eid))
+        && (_employeeId is not int eid || t.EmployeeIds.Contains(eid) || t.SubjectEmployeeId == eid)
         && (_branchId is not int bid || t.BranchIds.Contains(bid))
         && _status switch
         {
@@ -549,7 +578,7 @@
     {
         if (string.IsNullOrWhiteSpace(_search)) return true;
         var haystack = NormalizeArabic(string.Join(" ",
-            t.ClientName, t.Title, t.EmployeeName, t.Detail, t.SourceLabel,
+            t.ClientName, t.Title, t.EmployeeName, t.SubjectEmployeeName, t.Detail, t.SourceLabel,
             t.BranchName, t.DocumentBranchName, t.RoleInTask,
             string.Join(" ", t.EmployeeNames.Values)));
         return NormalizeArabic(_search)
@@ -593,6 +622,30 @@
     {
         var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
         var dialog = await DialogService.ShowAsync<CreateGeneralTaskDialog>("تكليف جديد", options);
+        var result = await dialog.Result;
+        if (result is not null && !result.Canceled) await LoadAsync();
+    }
+
+    private bool CanEscalate(SystemTaskItem task)
+        => _canCreate && task.Kind == "system"
+           && task.Area is "hr" or "factory"
+           && task.EscalationEmployeeIds.Count > 0;
+
+    private async Task OpenEscalationAsync(SystemTaskItem task)
+    {
+        var due = task.IsOverdue || task.IsDueToday
+            ? DateTime.Today : task.DueDate?.Date ?? DateTime.Today.AddDays(1);
+        if (due < DateTime.Today) due = DateTime.Today;
+        var description = $"متابعة وتصعيد: {task.Title} — {task.ClientName}";
+        if (!string.IsNullOrWhiteSpace(task.Detail)) description += $" — {task.Detail}";
+        var parameters = new DialogParameters
+        {
+            ["PresetAssignedTo"] = task.EscalationEmployeeIds.First(),
+            ["PresetDescription"] = description,
+            ["PresetDueDate"] = due
+        };
+        var options = new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseButton = true };
+        var dialog = await DialogService.ShowAsync<CreateGeneralTaskDialog>("تصعيد بتكليف", parameters, options);
         var result = await dialog.Result;
         if (result is not null && !result.Canceled) await LoadAsync();
     }

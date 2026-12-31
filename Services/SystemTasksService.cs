@@ -18,6 +18,9 @@ namespace COCOBOLOERPNEW.Services;
 /// مثلًا) تظهر لحامل الدور في «مهامي»، وللمدير إن كان حامل الدور في
 /// فريقه أو فرعه. مهام خامات المصنع لا تظهر أصلًا إلا للمصنع ومدير
 /// الحسابات والأدمن والمحاسب، التزامًا بقاعدة إخفاء الخامات عن المعرض.
+/// مدير الموارد البشرية يرى كل مهام الموارد البشرية ومتابعة تأخير
+/// المصنع، وعمليات الموارد البشرية ترى الجزء التشغيلي منهما؛ الرؤية
+/// للمتابعة والتصعيد ولا تمنح تنفيذ المرحلة أو اعتماد الراتب.
 /// </summary>
 public class SystemTasksService
 {
@@ -48,13 +51,15 @@ public class SystemTasksService
 
         view.CanTeam = ctx.TeamIds.Count > 0;
         view.CanManageGeneral = ctx.CanManageGeneral;
+        view.CanHumanResources = ctx.CanHumanResources;
+        view.CanFactoryFollowUp = ctx.CanFactoryFollowUp;
         view.CanAll = ctx.IsAdmin || ctx.IsGeneralManager;
         // مدير الفرع يرى فرعه المسجل فقط؛ الأدمن والمدير العام يريان كل الفروع.
         view.CanBranch = ctx.ManagedBranchIds.Count > 0 || view.CanAll;
         view.EmployeeName = ctx.EmployeeName;
         view.EmployeeId = ctx.EmployeeId;
         view.AllowedBranches = ctx.BranchNames
-            .Where(b => view.CanAll || ctx.ManagedBranchIds.Contains(b.Key))
+            .Where(b => view.CanAll || view.CanHumanResources || ctx.ManagedBranchIds.Contains(b.Key))
             .OrderBy(b => b.Value)
             .Select(b => new SystemTaskBranch(b.Key, b.Value)).ToList();
 
@@ -62,6 +67,8 @@ public class SystemTasksService
         {
             SystemTaskScope.Team when view.CanTeam => SystemTaskScope.Team,
             SystemTaskScope.Branch when view.CanBranch => SystemTaskScope.Branch,
+            SystemTaskScope.HumanResources when view.CanHumanResources => SystemTaskScope.HumanResources,
+            SystemTaskScope.FactoryFollowUp when view.CanFactoryFollowUp => SystemTaskScope.FactoryFollowUp,
             SystemTaskScope.All when view.CanAll => SystemTaskScope.All,
             _ => SystemTaskScope.Mine
         };
@@ -83,6 +90,8 @@ public class SystemTasksService
         view.ScopeTasks[SystemTaskScope.Mine] = ForScope(SystemTaskScope.Mine);
         if (view.CanTeam) view.ScopeTasks[SystemTaskScope.Team] = ForScope(SystemTaskScope.Team);
         if (view.CanBranch) view.ScopeTasks[SystemTaskScope.Branch] = ForScope(SystemTaskScope.Branch);
+        if (view.CanHumanResources) view.ScopeTasks[SystemTaskScope.HumanResources] = ForScope(SystemTaskScope.HumanResources);
+        if (view.CanFactoryFollowUp) view.ScopeTasks[SystemTaskScope.FactoryFollowUp] = ForScope(SystemTaskScope.FactoryFollowUp);
         if (view.CanAll) view.ScopeTasks[SystemTaskScope.All] = ForScope(SystemTaskScope.All);
         view.Ready = true;
         return view;
@@ -98,6 +107,7 @@ public class SystemTasksService
             return false;
         bool Mine() =>
             (t.Kind == "general" && ctx.CanManageGeneral)
+            || t.AudienceRoleKeys.Any(role => RoleIs(ctx.Role, role))
             || (t.SubstituteRoleKey != null && RoleIs(ctx.Role, t.SubstituteRoleKey))
             || (ctx.EmployeeId is int me && t.EmployeeIds.Contains(me))
             || (ctx.UserId > 0 && t.UserIds.Contains(ctx.UserId))
@@ -112,6 +122,9 @@ public class SystemTasksService
             SystemTaskScope.Branch => ctx.IsAdmin || ctx.IsGeneralManager
                 || t.EmployeeIds.Any(id => ctx.BranchEmployeeIds.Contains(id))
                 || t.BranchIds.Any(b => ctx.ManagedBranchIds.Contains(b)),
+            SystemTaskScope.HumanResources => t.Area == "hr"
+                && (ctx.IsHrManager || (ctx.IsHrOperation && t.HrOperational)),
+            SystemTaskScope.FactoryFollowUp => t.Area == "factory" && ctx.CanFactoryFollowUp,
             SystemTaskScope.All => true,
             _ => Mine()
         };
@@ -129,6 +142,10 @@ public class SystemTasksService
         public int? BranchId;
         public bool IsAdmin;
         public bool IsGeneralManager;
+        public bool IsHrManager;
+        public bool IsHrOperation;
+        public bool CanHumanResources;
+        public bool CanFactoryFollowUp;
         public bool CanManageGeneral;
         public bool PurchaseAllowed;
         public bool IssueAllowed;
@@ -147,7 +164,9 @@ public class SystemTasksService
         public Dictionary<int, TxRow> Transactions = new();
     }
 
-    private sealed record EmployeeRow(int Id, string Name, int? BranchId, int? ManagerId, string? JobTitle);
+    private sealed record EmployeeRow(int Id, string Name, int? BranchId, int? ManagerId, string? JobTitle,
+        string Status, string? Department, bool HasNationalId, bool HasMobile,
+        DateTime? HireDate, int? BioCode, bool PermanentlyExempt);
     private sealed record UserRow(int Id, string Username, int? EmployeeId, string Role);
     private sealed record OrderRow(int Id, int TransactionId, string Status, DateTime DueDate, string? PeerStatus, string? PeerBy);
     private sealed record TxRow(int Id, int PartyId, int? BranchId, DateTime? DueDate, int? EmpId,
@@ -156,7 +175,11 @@ public class SystemTasksService
     private async Task<Viewer?> LoadContextAsync(db24804Context db, string username)
     {
         var employees = await db.Employees.AsNoTracking()
-            .Select(e => new EmployeeRow(e.EmployeeId, e.FullName, e.BranchId, e.DirectManagerId, e.JobTitle))
+            .Select(e => new EmployeeRow(e.EmployeeId, e.FullName, e.BranchId, e.DirectManagerId, e.JobTitle,
+                e.Status, e.Department,
+                e.NationalId != null && e.NationalId.Trim().Length == 14,
+                e.MobilePhone != null && e.MobilePhone.Trim() != "",
+                e.HireDate, e.BioEmployeeId, e.IsPermanentlyExempt == true))
             .ToListAsync();
         var users = await db.Users.AsNoTracking()
             .Where(u => u.IsActive != false && u.Username != null)
@@ -195,6 +218,10 @@ public class SystemTasksService
 
         ctx.IsAdmin = RoleIs(ctx.Role, SystemRoles.Admin);
         ctx.IsGeneralManager = RoleIs(ctx.Role, SystemRoles.GeneralManager);
+        ctx.IsHrManager = RoleIs(ctx.Role, SystemRoles.HrManager) || RoleIs(ctx.Role, "HRManager");
+        ctx.IsHrOperation = RoleIs(ctx.Role, SystemRoles.HrOperation);
+        ctx.CanHumanResources = ctx.IsHrManager || ctx.IsHrOperation;
+        ctx.CanFactoryFollowUp = ctx.CanHumanResources;
         // التكليفات العامة: الأدمن والمدير العام ومدير الحسابات يرونها كلها
         // في «مهامي» (كما في شاشة التكليفات)، لا المسند إليهم فقط.
         ctx.CanManageGeneral = ctx.IsAdmin || ctx.IsGeneralManager
@@ -299,6 +326,7 @@ public class SystemTasksService
         await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all), view, "طلبات شراء الخامات");
         await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all), view, "صرف الخامات");
         await TryAsync(() => CrmTasksAsync(db, ctx, all), view, "متابعات العملاء");
+        await HumanResourcesTasksAsync(db, ctx, all, view);
         await TryAsync(() => GeneralTasksAsync(db, ctx, all), view, "التكليفات العامة");
     }
 
@@ -415,6 +443,8 @@ public class SystemTasksService
                         "لا مهندس تنفيذ مسندًا لهذا العميل بعد",
                         due, route + "?assign=execution", tx.BranchId,
                         roleKey: SystemRoles.FactoryManager,
+                        area: "factory", followUpKey: $"job-order:{tx.Id}:execution-assignment",
+                        escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
                         roleInTask: "مدير المصنع", approval: true);
                 if (miss.Design > 0 && seat.Design != null)
                     Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
@@ -531,6 +561,33 @@ public class SystemTasksService
         return result;
     }
 
+    private static int StagePenaltyDays(ProductionStage stage)
+        => (stage.Penalty1At.HasValue ? 1 : 0)
+           + (stage.Penalty2At.HasValue ? 2 : 0)
+           + (stage.Penalty4At.HasValue ? 4 : 0);
+
+    private static string StageFollowUpDetail(ProductionStage stage, string baseDetail)
+    {
+        var parts = new List<string> { baseDetail };
+        if (stage.PlannedEnd.HasValue)
+        {
+            var late = (DateTime.Today - stage.PlannedEnd.Value.Date).Days;
+            if (late > 0) parts.Add($"متأخرة {late} يوم عن الموعد المخطط");
+            else if (late == 0) parts.Add("تنتهي اليوم");
+        }
+        if (stage.WorkerUserId == null) parts.Add("بلا مسؤول مرحلة");
+        if (stage.QualityUserId == null) parts.Add("بلا مسؤول جودة");
+        var penaltyDays = StagePenaltyDays(stage);
+        if (penaltyDays > 0) parts.Add($"ترتب على التأخير جزاء {penaltyDays} يوم");
+        return string.Join(" — ", parts.Where(x => !string.IsNullOrWhiteSpace(x)));
+    }
+
+    private static List<int> RoleEmployeeIds(Viewer ctx, params string[] roles)
+        => roles.SelectMany(role => ctx.RoleHolders.TryGetValue(NormalizeRole(role), out var holders)
+                ? holders.Where(h => h.EmployeeId is > 0).Select(h => h.EmployeeId!.Value)
+                : Enumerable.Empty<int>())
+            .Distinct().ToList();
+
     // ---- مراحل الإنتاج والصيانة واعتماداتها والتعذر وتعديل التاريخ ----
 
     private async Task StageTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
@@ -594,22 +651,53 @@ public class SystemTasksService
             if (!ProductionStageStatusRules.IsDone(stage))
             {
                 // مهمة المسؤول حين يحين وقتها: بدأت، أو تبدأ خلال أسبوع،
-                // أو متأخرة. المراحل البعيدة لا تزحم الشاشة.
+                // أو متأخرة. المراحل البعيدة لا تزحم الشاشة، إلا إن كانت
+                // متأخرة أو تنتهي اليوم أو بلا مسؤول/جودة فتظهر لمتابعة
+                // المصنع عند الموارد البشرية دون تكرار بطاقة ثانية.
                 var actionable = ProductionStageStatusRules.StartedRecorded(stage.Status, stage.ActualStart)
                     || (stage.PlannedStart.HasValue && stage.PlannedStart.Value.Date <= today.AddDays(7));
-                if (!actionable) continue;
+                var followUp = (stage.PlannedEnd.HasValue && stage.PlannedEnd.Value.Date <= today)
+                    || stage.WorkerUserId == null || stage.QualityUserId == null
+                    || StagePenaltyDays(stage) > 0;
+                if (!actionable && !followUp) continue;
                 var started = ProductionStageStatusRules.StartedRecorded(stage.Status, stage.ActualStart);
+                var workerEmployeeId = EmployeeOfUser(ctx, stage.WorkerUserId);
+                var planned = stage.PlannedStart.HasValue
+                    ? $"الموعد المخطط: {stage.PlannedStart.Value:yyyy/MM/dd} إلى {stage.PlannedEnd:yyyy/MM/dd}"
+                    : "بلا مواعيد مخططة";
                 Add(all, ctx, sourceKey, source,
                     started ? $"إنهاء مرحلة {stage.StageName}" : $"بدء مرحلة {stage.StageName}",
                     info.Client,
-                    stage.PlannedStart.HasValue
-                        ? $"الموعد المخطط: {stage.PlannedStart.Value:yyyy/MM/dd} إلى {stage.PlannedEnd:yyyy/MM/dd}"
-                        : "بلا مواعيد مخططة",
+                    followUp ? StageFollowUpDetail(stage, planned) : planned,
                     stage.PlannedEnd, info.Route, info.BranchId,
                     userId: stage.WorkerUserId,
-                    employeeId: EmployeeOfUser(ctx, stage.WorkerUserId),
+                    employeeId: workerEmployeeId,
+                    audienceRoleKeys: stage.WorkerUserId == null
+                        ? new[] { SystemRoles.ProductionManager, SystemRoles.FactoryManager } : null,
+                    displayEmployeeName: stage.WorkerUserId == null ? "غير مسندة بعد" : null,
+                    escalationEmployeeIds: workerEmployeeId is int workerId
+                        ? new[] { workerId }
+                        : RoleEmployeeIds(ctx, SystemRoles.ProductionManager, SystemRoles.FactoryManager),
+                    area: followUp ? "factory" : "",
+                    followUpKey: $"stage:{stage.StageId}:work",
                     roleInTask: "مسؤول المرحلة",
                     unassignedLabel: stage.WorkerName);
+
+                // غياب مسؤول الجودة عمل إسناد مستقل لمديري الإنتاج
+                // والمصنع، ويظهر في متابعة المصنع دون أن يمنح الموارد
+                // البشرية اعتماد الجودة.
+                if (stage.QualityUserId == null && (actionable || followUp))
+                    Add(all, ctx, sourceKey, source,
+                        $"تعيين مسؤول جودة لمرحلة {stage.StageName}", info.Client,
+                        StageFollowUpDetail(stage, planned),
+                        stage.PlannedEnd, info.Route, info.BranchId,
+                        audienceRoleKeys: new[] { SystemRoles.ProductionManager, SystemRoles.FactoryManager },
+                        displayEmployeeName: "غير مسندة بعد",
+                        escalationEmployeeIds: RoleEmployeeIds(ctx,
+                            SystemRoles.ProductionManager, SystemRoles.FactoryManager),
+                        area: "factory",
+                        followUpKey: $"stage:{stage.StageId}:quality-assignment",
+                        roleInTask: "مدير الإنتاج / مدير المصنع", approval: true);
                 continue;
             }
 
@@ -617,26 +705,34 @@ public class SystemTasksService
             if (stage.QualityStatus != "Approved")
                 Add(all, ctx, sourceKey, source,
                     $"اعتماد جودة مرحلة {stage.StageName}", info.Client,
-                    "المرحلة انتهت وبانتظار اعتماد الجودة",
+                    StageFollowUpDetail(stage, "المرحلة انتهت وبانتظار اعتماد الجودة"),
                     stage.PlannedEnd, info.Route, info.BranchId,
                     userId: stage.QualityUserId,
                     employeeId: EmployeeOfUser(ctx, stage.QualityUserId),
                     roleInTask: "مسؤول الجودة", approval: true,
+                    area: "factory", followUpKey: $"stage:{stage.StageId}:quality-approval",
+                    escalationEmployeeIds: EmployeeOfUser(ctx, stage.QualityUserId) is int qualityId
+                        ? new[] { qualityId }
+                        : RoleEmployeeIds(ctx, SystemRoles.ProductionOfficer, SystemRoles.ProductionManager),
                     substituteRoleKey: SystemRoles.ProductionOfficer,
                     unassignedLabel: stage.QualityUserName);
             if (!stage.ProductionApprovedAt.HasValue)
                 Add(all, ctx, sourceKey, source,
                     $"اعتماد مرحلة {stage.StageName}", info.Client,
-                    "المرحلة انتهت وبانتظار اعتماد مدير الإنتاج",
+                    StageFollowUpDetail(stage, "المرحلة انتهت وبانتظار اعتماد مدير الإنتاج"),
                     stage.PlannedEnd, info.Route, info.BranchId,
                     roleKey: SystemRoles.ProductionManager,
+                    area: "factory", followUpKey: $"stage:{stage.StageId}:production-approval",
+                    escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.ProductionManager),
                     roleInTask: "مدير الإنتاج", approval: true);
             if (!stage.FactoryApprovedAt.HasValue)
                 Add(all, ctx, sourceKey, source,
                     $"اعتماد مرحلة {stage.StageName}", info.Client,
-                    "المرحلة انتهت وبانتظار اعتماد مدير المصنع",
+                    StageFollowUpDetail(stage, "المرحلة انتهت وبانتظار اعتماد مدير المصنع"),
                     stage.PlannedEnd, info.Route, info.BranchId,
                     roleKey: SystemRoles.FactoryManager,
+                    area: "factory", followUpKey: $"stage:{stage.StageId}:factory-approval",
+                    escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
                     roleInTask: "مدير المصنع", approval: true);
             if (!info.Maintenance && !stage.ExecutionApprovedAt.HasValue)
             {
@@ -645,14 +741,16 @@ public class SystemTasksService
                 if (seat != null)
                     Add(all, ctx, sourceKey, source,
                         $"اعتماد مرحلة {stage.StageName}", info.Client,
-                        "المرحلة انتهت وبانتظار اعتماد مهندس التنفيذ المسند",
+                        StageFollowUpDetail(stage, "المرحلة انتهت وبانتظار اعتماد مهندس التنفيذ المسند"),
                         stage.PlannedEnd, info.Route, info.BranchId,
                         employeeId: seat,
+                        area: "factory", followUpKey: $"stage:{stage.StageId}:execution-approval",
+                        escalationEmployeeIds: new[] { seat.Value },
                         roleInTask: "مهندس التنفيذ", approval: true);
                 else
                     Add(all, ctx, sourceKey, source,
                         "تعيين مهندس تنفيذ للخطة", info.Client,
-                        $"مرحلة {stage.StageName} انتهت ولا مهندس تنفيذ مسندًا للخطة",
+                        StageFollowUpDetail(stage, $"مرحلة {stage.StageName} انتهت ولا مهندس تنفيذ مسندًا للخطة"),
                         stage.PlannedEnd,
                         // إسناد مقعد مهندس التنفيذ في مركز المراجعة، لا في
                         // صفحة الخطة؛ المهمة تفتح لوحة الإسناد مباشرة.
@@ -675,8 +773,12 @@ public class SystemTasksService
                 || !planInfo.TryGetValue(stage.PlanId, out var info)) continue;
             Add(all, ctx, "stage", "مراحل الإنتاج",
                 $"طلب تعذر في مرحلة {stage.StageName}", info.Client,
-                excuse.Note, stage.PlannedEnd, info.Route, info.BranchId,
+                StageFollowUpDetail(stage, string.IsNullOrWhiteSpace(excuse.Note)
+                    ? "طلب تعذر بانتظار قرار مدير الإنتاج" : excuse.Note),
+                stage.PlannedEnd, info.Route, info.BranchId,
                 roleKey: SystemRoles.ProductionManager,
+                area: "factory", followUpKey: $"stage:{stage.StageId}:excuse:{excuse.ExcuseId}",
+                escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.ProductionManager),
                 roleInTask: "مدير الإنتاج", approval: true);
         }
 
@@ -735,10 +837,17 @@ public class SystemTasksService
                 Add(all, ctx, "sample", "العينة",
                     "تجهيز عينة العميل وتسليمها",
                     tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
-                    row.Note ?? "عينة مطلوبة للعميل",
+                    (row.Due.HasValue && row.Due.Value.Date < DateTime.Today
+                        ? $"متأخرة {(DateTime.Today - row.Due.Value.Date).Days} يوم — " : "")
+                    + (row.Note ?? "عينة مطلوبة للعميل"),
                     row.Due, $"/factory/production-plans/{row.OrderId}", tx?.BranchId,
                     employeeId: row.EmployeeId,
                     roleKey: row.EmployeeId == null ? SystemRoles.FactoryManager : null,
+                    area: row.Due.HasValue && row.Due.Value.Date <= DateTime.Today ? "factory" : "",
+                    followUpKey: $"sample:{row.OrderId}:prepare",
+                    escalationEmployeeIds: row.EmployeeId is int sampleEmployeeId
+                        ? new[] { sampleEmployeeId }
+                        : RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
                     roleInTask: "مهندس التنفيذ");
             }
         });
@@ -756,10 +865,17 @@ public class SystemTasksService
             Add(all, ctx, "sample", "العينة",
                 "متابعة اعتماد العينة لدى العميل",
                 tx == null ? "عميل" : ClientName(ctx, tx.PartyId),
-                $"أُرسلت في {batch.SentAt:yyyy/MM/dd} وتنتظر قرار العميل",
+                (batch.DueAt.Date < DateTime.Today
+                    ? $"متأخرة {(DateTime.Today - batch.DueAt.Date).Days} يوم — " : "")
+                + $"أُرسلت في {batch.SentAt:yyyy/MM/dd} وتنتظر قرار العميل",
                 batch.DueAt, $"/factory/production-plans/{batch.ExecutionOrderId}", tx?.BranchId,
                 userId: sender?.Id, employeeId: sender?.EmployeeId,
                 roleKey: sender == null ? SystemRoles.FactoryManager : null,
+                area: batch.DueAt.Date <= DateTime.Today ? "factory" : "",
+                followUpKey: $"sample-batch:{batch.BatchId}:follow-up",
+                escalationEmployeeIds: sender?.EmployeeId is int senderEmployeeId
+                    ? new[] { senderEmployeeId }
+                    : RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
                 roleInTask: "مهندس التنفيذ");
         }
     }
@@ -1084,6 +1200,376 @@ public class SystemTasksService
     }
 
 
+    // ---- الموارد البشرية: اعتماد ومتابعة من السجلات الأصلية ----
+
+    private static bool IsWorkingEmployee(EmployeeRow e)
+        => e.Status == EmployeeStatuses.Active || e.Status == "Active"
+           || e.Status == EmployeeStatuses.OnLeave;
+
+    private static string ShortText(string? value, int max = 140)
+    {
+        var text = (value ?? "").Trim();
+        return text.Length <= max ? text : text[..max].TrimEnd() + "…";
+    }
+
+    private async Task HumanResourcesTasksAsync(db24804Context db, Viewer ctx,
+        List<SystemTaskItem> all, SystemTasksView view)
+    {
+        await TryAsync(() => ExemptionApprovalTasksAsync(db, ctx, all), view, "طلبات الأذونات");
+        await TryAsync(() => PenaltyApprovalTasksAsync(db, ctx, all), view, "الجزاءات");
+        await TryAsync(() => BiometricFollowUpTasksAsync(db, ctx, all), view, "البصمة");
+        await TryAsync(() => ShiftFollowUpTasksAsync(db, ctx, all), view, "الشيفتات");
+        await TryAsync(() => EmployeeDataTasksAsync(db, ctx, all), view, "بيانات الموظفين");
+        await TryAsync(() => MaintenanceCauserTasksAsync(db, ctx, all), view, "متسبب الصيانة");
+    }
+
+    private async Task ExemptionApprovalTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var requests = await db.DailyExemptions.AsNoTracking()
+            .Where(e => e.Status == ExemptionStatus.Pending
+                        || ((e.Status == null || e.Status == "")
+                            && (e.ApprovedBy == null || e.ApprovedBy == "")))
+            .Select(e => new
+            {
+                e.ExemptionId, e.EmployeeId, e.BioEmployeeId, e.ExemptionDate,
+                e.ReasonCode, e.Description, e.IsFullDay, e.Hours, e.Notes, e.CreatedDate
+            })
+            .ToListAsync();
+
+        foreach (var request in requests)
+        {
+            EmployeeRow? employee = null;
+            if (request.EmployeeId is int employeeId)
+                ctx.Employees.TryGetValue(employeeId, out employee);
+            if (employee == null)
+            {
+                var byCode = ctx.Employees.Values
+                    .Where(e => IsWorkingEmployee(e) && e.BioCode == request.BioEmployeeId)
+                    .ToList();
+                if (byCode.Count == 1) employee = byCode[0];
+            }
+
+            var employeeName = employee?.Name ?? $"كود بصمة {request.BioEmployeeId}";
+            var duration = request.IsFullDay ? "يوم كامل"
+                : request.Hours.HasValue ? $"{request.Hours.Value:0.##} ساعة" : "طلب جزئي";
+            var detail = $"يوم {request.ExemptionDate:yyyy/MM/dd} — {duration}";
+            var note = ShortText(request.Description ?? request.Notes);
+            if (!string.IsNullOrWhiteSpace(note)) detail += $" — {note}";
+            if (employee == null)
+                detail += " — كود البصمة غير محسوم لموظف واحد";
+
+            Add(all, ctx, "hr-exemption", "طلبات الأذونات",
+                $"اعتماد طلب {request.ReasonCode}", employeeName, detail,
+                request.ExemptionDate,
+                $"/hr/exemptions?status=Pending&search={Uri.EscapeDataString(employeeName)}",
+                employee?.BranchId,
+                audienceRoleKeys: new[]
+                {
+                    SystemRoles.Admin, SystemRoles.GeneralManager,
+                    SystemRoles.AccountManager, SystemRoles.HrManager
+                },
+                displayEmployeeName: "أصحاب الاعتماد",
+                escalationEmployeeIds: employee == null
+                    ? Array.Empty<int>()
+                    : new[] { employee.ManagerId ?? employee.Id },
+                subjectEmployeeId: employee?.Id,
+                branchIdOverride: employee?.BranchId,
+                area: "hr", followUpKey: $"hr-exemption:{request.ExemptionId}",
+                roleInTask: "اعتماد الطلب", approval: true);
+        }
+    }
+
+    private async Task PenaltyApprovalTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var penalties = await db.EmployeePenalties.AsNoTracking()
+            .Where(p => p.Status == "Pending")
+            .Select(p => new
+            {
+                p.Id, p.EmployeeId, p.PenaltyType, p.DaysCount, p.TargetMonth,
+                p.Reason, p.CreatedBy, p.CreatedAt
+            })
+            .ToListAsync();
+        if (penalties.Count == 0) return;
+
+        var directSignUserIds = await (
+            from up in db.UserPermissions.AsNoTracking()
+            join permission in db.Permissions.AsNoTracking()
+                on up.PermissionId equals permission.PermissionId
+            where up.CanView && permission.FormName == "frm_EmployeePenaltiesDirectSign"
+            select up.UserId).Distinct().ToListAsync();
+        var directSignEmployeeIds = directSignUserIds
+            .Select(id => EmployeeOfUser(ctx, id))
+            .Where(id => id is > 0).Select(id => id!.Value).Distinct().ToList();
+
+        foreach (var penalty in penalties)
+        {
+            ctx.Employees.TryGetValue(penalty.EmployeeId, out var employee);
+            var employeeName = employee?.Name ?? "موظف";
+            var signers = directSignEmployeeIds.ToList();
+            if (employee?.ManagerId is int managerId) signers.Add(managerId);
+            var creatorEmployeeId = EmployeeOfUser(ctx, penalty.CreatedBy);
+            signers = signers.Where(id => id != creatorEmployeeId).Distinct().ToList();
+
+            DateTime? due = DateTime.TryParseExact(penalty.TargetMonth + "-01", "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var monthStart)
+                ? monthStart : penalty.CreatedAt;
+            var measure = penalty.PenaltyType == "Days" && penalty.DaysCount.HasValue
+                ? $"جزاء {penalty.DaysCount.Value:0.##} يوم"
+                : "جزاء بمبلغ ثابت";
+            Add(all, ctx, "hr-penalty", "الجزاءات",
+                "اعتماد جزاء موظف", employeeName,
+                $"{measure} — شهر التطبيق {penalty.TargetMonth} — {ShortText(penalty.Reason)}",
+                due,
+                $"/hr/penalties?status=Pending&search={Uri.EscapeDataString(employeeName)}",
+                employee?.BranchId,
+                employeeIds: signers,
+                audienceRoleKeys: new[] { SystemRoles.HrManager, SystemRoles.HrOperation, SystemRoles.Admin },
+                displayEmployeeName: "أصحاب التوقيع",
+                escalationEmployeeIds: signers,
+                subjectEmployeeId: penalty.EmployeeId,
+                branchIdOverride: employee?.BranchId,
+                area: "hr", hrOperational: true,
+                followUpKey: $"hr-penalty:{penalty.Id}",
+                roleInTask: "توقيع / اعتماد الجزاء", approval: true);
+        }
+    }
+
+    private async Task BiometricFollowUpTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        // نافذة عملية للمتابعة اليومية؛ البصمات الأقدم من ذلك تبقى في
+        // شاشة البصمات الخام ولا تغرق «مهامي» بتاريخ كامل.
+        var from = DateTime.Today.AddDays(-44);
+        var to = DateTime.Today;
+        var logs = await db.BiometricLogs.AsNoTracking()
+            .Where(b => b.LogDate >= from && b.LogDate <= to)
+            .Select(b => new { b.BiometricCode, Date = b.LogDate.Date, b.LogTime })
+            .ToListAsync();
+        if (logs.Count == 0) return;
+
+        var ownersByCode = ctx.Employees.Values
+            .Where(e => IsWorkingEmployee(e) && e.BioCode.HasValue)
+            .GroupBy(e => e.BioCode!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        // أكواد غير مربوطة أو مكررة: بطاقة واحدة لكل كود، لا لكل بصمة.
+        foreach (var group in logs.GroupBy(l => l.BiometricCode).OrderBy(g => g.Key))
+        {
+            ownersByCode.TryGetValue(group.Key, out var owners);
+            if (owners is { Count: 1 }) continue;
+            var days = group.Select(l => l.Date).Distinct().Count();
+            var oldest = group.Min(l => l.Date);
+            var newest = group.Max(l => l.Date);
+            var reason = owners is { Count: > 1 }
+                ? $"الكود مكرر بين {owners.Count} موظفين ولم يُحسم صاحبه"
+                : "الكود غير مربوط بموظف نشط";
+            Add(all, ctx, "hr-biometric", "البصمة",
+                "ربط كود بصمة غير محسوم", $"كود بصمة {group.Key}",
+                $"{reason} — {group.Count()} بصمة في {days} يوم، من {oldest:yyyy/MM/dd} إلى {newest:yyyy/MM/dd}",
+                oldest,
+                $"/attendance/logs?code={group.Key}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}",
+                null,
+                audienceRoleKeys: new[] { SystemRoles.HrManager, SystemRoles.HrOperation },
+                displayEmployeeName: "الموارد البشرية",
+                escalationEmployeeIds: RoleEmployeeIds(ctx,
+                    ctx.IsHrManager ? SystemRoles.HrOperation : SystemRoles.HrManager),
+                area: "hr", hrOperational: true,
+                followUpKey: $"hr-biometric-code:{group.Key}",
+                roleInTask: "ربط / حسم الكود");
+        }
+
+        var linkedCodes = ownersByCode.Where(x => x.Value.Count == 1)
+            .Select(x => x.Key).ToList();
+        if (linkedCodes.Count == 0) return;
+        var attendances = await db.Attendances.AsNoTracking()
+            .Where(a => linkedCodes.Contains(a.BiometricCode)
+                        && a.LogDate >= from && a.LogDate <= to)
+            .Select(a => new { a.BiometricCode, Date = a.LogDate.Date, a.TimeIn, a.TimeOut })
+            .ToListAsync();
+        var attendanceByKey = attendances
+            .GroupBy(a => (a.BiometricCode, a.Date))
+            .ToDictionary(g => g.Key, g => g.First());
+
+        // معالجة معلقة: بطاقة واحدة لكل موظف تجمع أيامه غير المعالجة.
+        foreach (var codeGroup in logs.Where(l => linkedCodes.Contains(l.BiometricCode))
+                     .GroupBy(l => l.BiometricCode))
+        {
+            var employee = ownersByCode[codeGroup.Key][0];
+            if (employee.PermanentlyExempt) continue;
+            var pendingDays = new List<(DateTime Date, int Punches)>();
+            foreach (var day in codeGroup.GroupBy(l => l.Date).OrderBy(g => g.Key))
+            {
+                attendanceByKey.TryGetValue((codeGroup.Key, day.Key), out var attendance);
+                var punches = day.Count();
+                var processed = attendance?.TimeIn.HasValue == true
+                                && (punches == 1 || attendance.TimeOut.HasValue);
+                if (!processed) pendingDays.Add((day.Key, punches));
+            }
+            if (pendingDays.Count == 0) continue;
+
+            var oldest = pendingDays.Min(d => d.Date);
+            var newest = pendingDays.Max(d => d.Date);
+            var multi = pendingDays.Count(d => d.Punches > 1);
+            Add(all, ctx, "hr-biometric", "البصمة",
+                "مراجعة معالجة بصمة موظف", employee.Name,
+                $"{pendingDays.Count} يوم بانتظار المراجعة والتطبيق، من {oldest:yyyy/MM/dd} إلى {newest:yyyy/MM/dd}"
+                + (multi > 0 ? $" — منها {multi} يوم بأكثر من بصمة" : ""),
+                oldest,
+                $"/attendance/logs?code={codeGroup.Key}&from={from:yyyy-MM-dd}&to={to:yyyy-MM-dd}",
+                employee.BranchId,
+                audienceRoleKeys: new[] { SystemRoles.HrManager, SystemRoles.HrOperation },
+                displayEmployeeName: "الموارد البشرية",
+                escalationEmployeeIds: new[] { employee.ManagerId ?? employee.Id },
+                subjectEmployeeId: employee.Id,
+                branchIdOverride: employee.BranchId,
+                area: "hr", hrOperational: true,
+                followUpKey: $"hr-biometric-employee:{employee.Id}",
+                roleInTask: "مراجعة موظفًا موظفًا");
+        }
+    }
+
+    private async Task ShiftFollowUpTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var today = DateTime.Today;
+        var employees = ctx.Employees.Values
+            .Where(e => IsWorkingEmployee(e) && !e.PermanentlyExempt)
+            .OrderBy(e => e.Name).ToList();
+        if (employees.Count == 0) return;
+        var employeeIds = employees.Select(e => e.Id).ToList();
+        var shifts = await db.EmployeeShifts.AsNoTracking()
+            .Where(s => employeeIds.Contains(s.EmployeeId)
+                        && (s.EffectiveTo == null || s.EffectiveTo >= today))
+            .Select(s => new { s.EmployeeId, s.EffectiveFrom, s.EffectiveTo })
+            .ToListAsync();
+        var shiftsByEmployee = shifts.GroupBy(s => s.EmployeeId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        foreach (var employee in employees)
+        {
+            shiftsByEmployee.TryGetValue(employee.Id, out var employeeShifts);
+            employeeShifts ??= new();
+            var current = employeeShifts.Count(s =>
+                s.EffectiveFrom.Date <= today
+                && (s.EffectiveTo == null || s.EffectiveTo.Value.Date >= today));
+            var overlaps = new List<DateTime>();
+            for (var i = 0; i < employeeShifts.Count; i++)
+            for (var j = i + 1; j < employeeShifts.Count; j++)
+            {
+                var start = employeeShifts[i].EffectiveFrom.Date > employeeShifts[j].EffectiveFrom.Date
+                    ? employeeShifts[i].EffectiveFrom.Date : employeeShifts[j].EffectiveFrom.Date;
+                var endI = employeeShifts[i].EffectiveTo?.Date ?? DateTime.MaxValue.Date;
+                var endJ = employeeShifts[j].EffectiveTo?.Date ?? DateTime.MaxValue.Date;
+                var end = endI < endJ ? endI : endJ;
+                if (start <= end && end >= today) overlaps.Add(start);
+            }
+
+            if (current == 1 && overlaps.Count == 0) continue;
+            var problems = new List<string>();
+            if (current == 0) problems.Add("لا شيفت ساريًا اليوم");
+            if (current > 1) problems.Add($"{current} شيفتات سارية في اليوم نفسه");
+            if (overlaps.Count > 0) problems.Add("فترات شيفت متداخلة");
+            var due = overlaps.Count > 0 && overlaps.Min() > today ? overlaps.Min() : today;
+            Add(all, ctx, "hr-shift", "الشيفتات",
+                current == 0 ? "تعيين شيفت موظف" : "مراجعة تعارض شيفت موظف",
+                employee.Name, string.Join(" — ", problems),
+                due, $"/shifts?search={Uri.EscapeDataString(employee.Name)}",
+                employee.BranchId,
+                audienceRoleKeys: new[] { SystemRoles.HrManager, SystemRoles.HrOperation },
+                displayEmployeeName: "الموارد البشرية",
+                escalationEmployeeIds: new[] { employee.ManagerId ?? employee.Id },
+                subjectEmployeeId: employee.Id,
+                branchIdOverride: employee.BranchId,
+                area: "hr", hrOperational: true,
+                followUpKey: $"hr-shift:{employee.Id}",
+                roleInTask: "مراجعة الشيفت");
+        }
+    }
+
+    private Task EmployeeDataTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        foreach (var employee in ctx.Employees.Values
+                     .Where(IsWorkingEmployee).OrderBy(e => e.Name))
+        {
+            var missing = new List<string>();
+            if (employee.BranchId == null) missing.Add("الفرع");
+            if (string.IsNullOrWhiteSpace(employee.Department)) missing.Add("القسم");
+            if (string.IsNullOrWhiteSpace(employee.JobTitle)) missing.Add("المسمى الوظيفي");
+            if (employee.ManagerId == null) missing.Add("المدير المباشر");
+            if (!employee.HasNationalId) missing.Add("الرقم القومي الصحيح");
+            if (!employee.HasMobile) missing.Add("رقم الهاتف");
+            if (employee.HireDate == null) missing.Add("تاريخ التعيين");
+            if (employee.BioCode == null && !employee.PermanentlyExempt) missing.Add("كود البصمة");
+            if (missing.Count == 0) continue;
+
+            Add(all, ctx, "hr-employee-data", "بيانات الموظفين",
+                "استكمال بيانات موظف", employee.Name,
+                "الناقص: " + string.Join("، ", missing),
+                null, $"/employees/profile/{employee.Id}", employee.BranchId,
+                audienceRoleKeys: new[] { SystemRoles.HrManager, SystemRoles.HrOperation },
+                displayEmployeeName: "الموارد البشرية",
+                escalationEmployeeIds: new[] { employee.ManagerId ?? employee.Id },
+                subjectEmployeeId: employee.Id,
+                branchIdOverride: employee.BranchId,
+                area: "hr", hrOperational: true,
+                followUpKey: $"hr-employee-data:{employee.Id}",
+                roleInTask: "استكمال البيانات");
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task MaintenanceCauserTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
+    {
+        var open = new[]
+        {
+            DeliveryMaintenanceStatuses.Pending, DeliveryMaintenanceStatuses.InProgress,
+            DeliveryMaintenanceStatuses.ReadyForRedelivery, DeliveryMaintenanceStatuses.Unrepairable
+        };
+        var items = await db.DeliveryMaintenanceItems.AsNoTracking()
+            .Where(m => open.Contains(m.Status) && !m.IsVoided
+                        && m.ClientDeliveredAt == null
+                        && m.CostBearer == MaintenanceVocab.BearerCompany
+                        && m.PenaltyDecision == null && m.PenaltyId == null)
+            .Select(m => new
+            {
+                m.MaintenanceId, m.PartyId, m.TransactionId, m.IssueDescription,
+                m.ResponsibleEmployeeId, m.DueDate
+            })
+            .ToListAsync();
+
+        foreach (var item in items)
+        {
+            var tx = await TransactionAsync(db, ctx, item.TransactionId);
+            var partyId = item.PartyId ?? tx?.PartyId;
+            var client = partyId is int pid ? ClientName(ctx, pid) : "عميل";
+            var causerMissing = item.ResponsibleEmployeeId == null;
+            Add(all, ctx, "hr-maintenance-causer", "متسبب الصيانة",
+                causerMissing ? "تحديد متسبب صيانة للجزاء" : "حسم جزاء صيانة على الشركة",
+                client,
+                ShortText(item.IssueDescription)
+                + (causerMissing ? " — لم يُحدد المتسبب بعد" : " — المتسبب محدد وبانتظار حسم الجزاء أو الإعفاء"),
+                item.DueDate,
+                $"/delivery-maintenance?maintenanceId={item.MaintenanceId}",
+                tx?.BranchId,
+                audienceRoleKeys: causerMissing
+                    ? new[]
+                    {
+                        SystemRoles.Admin, SystemRoles.ProductionManager,
+                        SystemRoles.HrManager, SystemRoles.HrOperation
+                    }
+                    : new[] { SystemRoles.Admin, SystemRoles.ProductionManager, SystemRoles.HrManager },
+                displayEmployeeName: causerMissing ? "الإنتاج / الموارد البشرية" : "أصحاب الحسم",
+                escalationEmployeeIds: RoleEmployeeIds(ctx,
+                    SystemRoles.ProductionManager, SystemRoles.HrOperation),
+                subjectEmployeeId: item.ResponsibleEmployeeId,
+                branchIdOverride: tx?.BranchId,
+                area: "hr", hrOperational: causerMissing,
+                followUpKey: $"hr-maintenance-causer:{item.MaintenanceId}",
+                roleInTask: causerMissing ? "تحديد المتسبب" : "حسم الجزاء / الإعفاء",
+                approval: true);
+        }
+    }
+
+
     // ---- التكليفات العامة (مدمجة في «مهامي») ----
 
     private async Task GeneralTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
@@ -1168,7 +1654,10 @@ public class SystemTasksService
         int? employeeId = null, List<int>? employeeIds = null, int? userId = null,
         string? roleKey = null, string roleInTask = "", bool approval = false,
         string? unassignedLabel = null, string? restriction = null,
-        string? substituteRoleKey = null)
+        string? substituteRoleKey = null, string area = "", bool hrOperational = false,
+        IEnumerable<string>? audienceRoleKeys = null, string? displayEmployeeName = null,
+        IEnumerable<int>? escalationEmployeeIds = null, int? subjectEmployeeId = null,
+        int? branchIdOverride = null, string? followUpKey = null)
     {
         var empIds = (employeeIds ?? new List<int>())
             .Concat(employeeId is int e ? new[] { e } : Array.Empty<int>())
@@ -1188,7 +1677,9 @@ public class SystemTasksService
         var names = empIds
             .Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.Name : null)
             .Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!).ToList();
-        var employeeName = names.Count switch
+        var employeeName = !string.IsNullOrWhiteSpace(displayEmployeeName)
+            ? displayEmployeeName!
+            : names.Count switch
         {
             0 => !string.IsNullOrWhiteSpace(unassignedLabel) ? unassignedLabel! : "غير مسندة بعد",
             1 => names[0],
@@ -1200,6 +1691,8 @@ public class SystemTasksService
         var branchIds = empIds
             .Select(id => ctx.Employees.TryGetValue(id, out var emp) ? emp.BranchId : null)
             .Where(b => b != null).Select(b => b!.Value).Distinct().ToList();
+        if (branchIds.Count == 0 && branchIdOverride is int subjectBranch)
+            branchIds.Add(subjectBranch);
         var branch = branchIds.FirstOrDefault();
 
         all.Add(new SystemTaskItem
@@ -1228,7 +1721,17 @@ public class SystemTasksService
                 id => ctx.Employees.TryGetValue(id, out var emp) ? emp.Name : "موظف"),
             RoleInTask = roleInTask,
             IsApproval = approval,
-            Restriction = restriction
+            Restriction = restriction,
+            Area = area,
+            HrOperational = hrOperational,
+            AudienceRoleKeys = (audienceRoleKeys ?? Array.Empty<string>())
+                .Where(r => !string.IsNullOrWhiteSpace(r)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            EscalationEmployeeIds = (escalationEmployeeIds ?? Array.Empty<int>())
+                .Where(id => id > 0).Distinct().ToList(),
+            SubjectEmployeeId = subjectEmployeeId,
+            SubjectEmployeeName = subjectEmployeeId is int subjectId
+                && ctx.Employees.TryGetValue(subjectId, out var subject) ? subject.Name : "",
+            FollowUpKey = followUpKey ?? ""
         });
     }
 
@@ -1298,6 +1801,8 @@ public enum SystemTaskScope
     Mine,
     Team,
     Branch,
+    HumanResources,
+    FactoryFollowUp,
     All
 }
 
@@ -1311,6 +1816,8 @@ public sealed class SystemTasksView
     public bool CanAll { get; set; }
     /// <summary>الأدمن والمدير العام ومدير الحسابات: يرون التكليفات العامة كلها ويتصرفون فيها.</summary>
     public bool CanManageGeneral { get; set; }
+    public bool CanHumanResources { get; set; }
+    public bool CanFactoryFollowUp { get; set; }
     public string EmployeeName { get; set; } = "";
     public int? EmployeeId { get; set; }
     public List<SystemTaskBranch> AllowedBranches { get; set; } = new();
@@ -1353,6 +1860,15 @@ public sealed class SystemTaskItem
     public string RoleInTask { get; set; } = "";
     public bool IsApproval { get; set; }
     public string? Restriction { get; set; }
+    /// <summary>نطاق متابعة إضافي: hr للموارد البشرية، factory لمتابعة المصنع.</summary>
+    public string Area { get; set; } = "";
+    /// <summary>مهمة موارد بشرية تشغيلية تراها عمليات الموارد البشرية أيضًا.</summary>
+    public bool HrOperational { get; set; }
+    public List<string> AudienceRoleKeys { get; set; } = new();
+    public List<int> EscalationEmployeeIds { get; set; } = new();
+    public int? SubjectEmployeeId { get; set; }
+    public string SubjectEmployeeName { get; set; } = "";
+    public string FollowUpKey { get; set; } = "";
 
     public bool IsOverdue => !IsCompleted && !IsCancelled
         && DueDate.HasValue && DueDate.Value.Date < DateTime.Today;

@@ -18,6 +18,8 @@ public partial class ShiftsList : ComponentBase
     [Inject] private ISnackbar Snackbar { get; set; } = default!;
     [Inject] private AuthenticationStateProvider AuthState { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
+
+    [SupplyParameterFromQuery(Name = "search")] public string? QuerySearch { get; set; }
     
     #endregion
 
@@ -135,6 +137,15 @@ public partial class ShiftsList : ComponentBase
         }
 
         ApplyDefaultCurrentMonthRange();
+        if (!string.IsNullOrWhiteSpace(QuerySearch))
+        {
+            _filter.SearchText = QuerySearch.Trim();
+            _filter.EffectiveFrom = null;
+            _filter.EffectiveTo = null;
+            _filter.ActiveOnly = null;
+            _filter.PageNumber = 1;
+            _currentPage = 1;
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -144,7 +155,8 @@ public partial class ShiftsList : ComponentBase
 
         _didInitialLoad = true;
 
-        await RestoreFilterStateAsync();
+        if (string.IsNullOrWhiteSpace(QuerySearch))
+            await RestoreFilterStateAsync();
         await LoadPageAsync();
     }
 
@@ -160,6 +172,7 @@ public partial class ShiftsList : ComponentBase
                            user.IsInRole("HR") || 
                            user.IsInRole("HrManager") ||
                            user.IsInRole("HRManager") ||
+                           user.IsInRole("HrOperation") ||
                            user.IsInRole("Accountant") || 
                            user.IsInRole("Account") || 
                            user.IsInRole("SalesManager") || 

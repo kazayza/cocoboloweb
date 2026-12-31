@@ -340,6 +340,17 @@ public class MaintenanceStagePlanService
         || User?.IsInRole("ProductionManager") == true
         || User?.IsInRole("FactoryManager") == true;
 
+    // متابعة الموارد البشرية للعرض والتصعيد فقط؛ لا تمنح بدء مرحلة
+    // صيانة أو إنهاءها أو اعتمادها حتى لو كان الحساب مسندًا عليها.
+    private async Task<bool> IsHrFollowUpOnlyAsync(db24804Context db, int userId, string username)
+    {
+        var role = await db.Users.AsNoTracking()
+            .Where(u => u.UserId == userId || u.Username == username)
+            .Select(u => u.Role).FirstOrDefaultAsync();
+        return (role == "HrManager" || role == "HRManager" || role == "HrOperation")
+               && !IsManager;
+    }
+
     public async Task<(bool Ok, string Message)> StartStageAsync(int stageId, int userId, string username)
     {
         await using var db = await _dbFactory.CreateDbContextAsync();
@@ -348,6 +359,8 @@ public class MaintenanceStagePlanService
         var plan = await db.ProductionPlans.AsNoTracking()
             .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId && p.PlanKind == KindMaintenance);
         if (plan == null) return (false, "ليست مرحلة صيانة.");
+        if (await IsHrFollowUpOnlyAsync(db, userId, username))
+            return (false, "متابعة الموارد البشرية للعرض والتصعيد فقط.");
         if (stage.WorkerUserId != userId && !IsManager)
             return (false, "بدء المرحلة لمسؤولها أو مدير الإنتاج أو مدير المصنع.");
         if (stage.Status != "Pending") return (false, "المرحلة ليست بانتظار البدء.");
@@ -377,6 +390,8 @@ public class MaintenanceStagePlanService
         var plan = await db.ProductionPlans.AsNoTracking()
             .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId && p.PlanKind == KindMaintenance);
         if (plan == null) return (false, "ليست مرحلة صيانة.");
+        if (await IsHrFollowUpOnlyAsync(db, userId, username))
+            return (false, "متابعة الموارد البشرية للعرض والتصعيد فقط.");
         if (stage.WorkerUserId != userId && !IsManager)
             return (false, "إنهاء المرحلة لمسؤولها أو مدير الإنتاج أو مدير المصنع.");
         if (stage.Status != "Started") return (false, "المرحلة ليست جارية.");
@@ -413,6 +428,8 @@ public class MaintenanceStagePlanService
         var plan = await db.ProductionPlans.AsNoTracking()
             .FirstOrDefaultAsync(p => p.PlanId == stage.PlanId && p.PlanKind == KindMaintenance);
         if (plan == null) return (false, "ليست مرحلة صيانة.");
+        if (await IsHrFollowUpOnlyAsync(db, userId, username))
+            return (false, "متابعة الموارد البشرية للعرض والتصعيد فقط.");
         if (stage.Status != "Done") return (false, "الاعتماد بعد إنهاء المرحلة.");
         switch (kind)
         {

@@ -382,7 +382,10 @@ namespace COCOBOLOERPNEW.Services
 
         public async Task<(bool Success, string Message)> UpdateEmployeeAsync(int employeeId, EmployeeFormDto dto, string userName)
         {
-            if (!CanMutateEmployees("frm_Employeeslist:Edit"))
+            var currentUser = await CurrentUserAsync();
+            if (!CanMutateEmployees("frm_Employeeslist:Edit")
+                && !AppAuthorization.HasClaimOrRole(currentUser,
+                    new[] { "frm_Employeeslist:Edit" }, new[] { "HrManager", "HRManager" }))
                 return (false, EmployeeDeniedMessage);
             var employee = await _db.Employees.FindAsync(employeeId);
             if (employee == null)
