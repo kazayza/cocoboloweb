@@ -559,7 +559,7 @@ WHERE o.OrderKind=@kind AND o.Status=@pending AND d.ProductId IN ({ids})";
             cmd.CommandText = $@"
 SELECT o.TransactionId, b.BranchNameAr
 FROM dbo.ExecutionOrders o
-LEFT JOIN dbo.Branches b ON b.BranchId = o.BranchId
+LEFT JOIN dbo.Branches b ON b.BranchID = o.BranchId
 WHERE o.OrderKind=@kind AND o.TransactionId IN ({ids})";
             Add(cmd, "@kind", KindInternal);
             await using var reader = await cmd.ExecuteReaderAsync();

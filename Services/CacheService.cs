@@ -46,7 +46,7 @@ public class CacheService
         })!;
     }
 
-    public async Task<T> GetOrCreateAsync<T>(string key, Func<Task<T>> factory, TimeSpan? duration = null)
+    public async Task<T> GetOrCreateAsync<T>(string key, Func<Task<T>> factory, TimeSpan? duration = null, Func<T, bool>? shouldCache = null)
     {
         if (_cache.TryGetValue(key, out T? cached) && cached != null)
             return cached;
@@ -60,7 +60,8 @@ public class CacheService
             if (_cache.TryGetValue(key, out cached) && cached != null)
                 return cached;
             var value = await factory();
-            _cache.Set(key, value, duration ?? DefaultDuration);
+            if (shouldCache == null || shouldCache(value))
+                _cache.Set(key, value, duration ?? DefaultDuration);
             return value;
         }
         finally { gate.Release(); }

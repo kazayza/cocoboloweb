@@ -538,10 +538,14 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
 
         if (!bypassCache)
             return await _cache.GetOrCreateAsync(
-                key, () => ComputeCockpitAsync(period, ranges, branchId), CacheTtl);
+                key, () => ComputeCockpitAsync(period, ranges, branchId), CacheTtl,
+                value => value.FailedSections.Count == 0);
 
         var fresh = await ComputeCockpitAsync(period, ranges, branchId);
-        _cache.Set(key, fresh, CacheTtl);
+        if (fresh.FailedSections.Count == 0)
+            _cache.Set(key, fresh, CacheTtl);
+        else
+            _cache.Remove(key);
         return fresh;
     }
 

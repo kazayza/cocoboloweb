@@ -9,9 +9,12 @@
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@inject ILogger<NotificationBell> Logger
 
-<div class="bell-wrap">
-    <div class="bell-button" @onclick="ToggleOpen" @onclick:stopPropagation="true">
+<div class="bell-wrap" @ref="_bellRef" tabindex="-1" @onkeydown="OnKeyDown">
+    <div class="bell-button" role="button" tabindex="0" aria-haspopup="true" aria-expanded="@_isOpen"
+         aria-label="@(_unreadCount > 0 ? $"الإشعارات، {_unreadCount} غير مقروءة" : "الإشعارات")"
+         @onclick="ToggleOpen" @onclick:stopPropagation="true">
         <MudBadge Content="@_unreadCount"
                   Color="Color.Error"
                   Overlap="true"
@@ -270,6 +273,7 @@
     private List<string> _userRoles = new();
     private Timer? _timer;
     private DotNetObjectReference<NotificationBell>? _dotNetRef;
+    private ElementReference _bellRef;
 
     protected override async Task OnInitializedAsync()
     {
@@ -284,7 +288,7 @@
 
         if (!string.IsNullOrEmpty(_currentUserName))
         {
-            await LoadUnreadCountAsync();
+            var countLoaded = await LoadUnreadCountAsync();
             _lastNotifiedCount = _unreadCount;
 
             // سجّل الـ callback عشان JS يناديه لما Audio يتفتح
@@ -294,7 +298,7 @@
             _timer = new Timer(async _ =>
             {
                 await InvokeAsync(RefreshUnreadAsync);
-            }, null, TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(60));
+            }, null, TimeSpan.FromSeconds(countLoaded ? 60 : 5), TimeSpan.FromSeconds(60));
         }
     }
 
@@ -317,7 +321,14 @@
             // عند الفتح نحدّث القائمة والعدد من القاعدة حتى يرى المستخدم أحدث حالة
             await LoadNotifications();
             _lastNotifiedCount = _unreadCount;
+            try { await _bellRef.FocusAsync(); } catch { }
         }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && _isOpen) Close();
+        else if ((e.Key == "Enter" || e.Key == " ") && !_isOpen) await ToggleOpen();
     }
 
     private void Close()
@@ -331,15 +342,21 @@
         Navigation.NavigateTo("/notifications");
     }
 
-    private async Task LoadUnreadCountAsync()
+    private async Task<bool> LoadUnreadCountAsync()
     {
         try
         {
             using var scope = ScopeFactory.CreateScope();
             var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
             _unreadCount = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            // الفشل لا يعني صفرًا؛ يُسجَّل وتُعاد المحاولة بعد ثوانٍ
+            Logger.LogWarning(ex, "تعذر تحميل عدد الإشعارات غير المقروءة");
+            return false;
+        }
     }
 
     private async Task LoadNotifications()
@@ -351,7 +368,7 @@
             _notifications = await svc.GetLatestAsync(_currentUserName!, _userRoles, 15);
             _unreadCount = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
         }
-        catch { }
+        catch (Exception ex) { Logger.LogWarning(ex, "تعذر تحميل قائمة الإشعارات"); }
     }
 
     // ⚡ الفحص الدوري: استعلام عدّ خفيف واحد فقط في كل مرة — القائمة الكاملة لا

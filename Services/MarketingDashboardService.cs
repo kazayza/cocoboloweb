@@ -268,7 +268,7 @@ public class MarketingDashboardService : IMarketingDashboardService
         result.Targets = BuildTargets(months, leadsCount, contacted, qualified, deals, revenue);
 
         // ── التسويق مقابل المبيعات (بتسربات فعلية) ──
-        double VsDrop(int from, int to) => from > 0 ? Math.Round(100 - (double)to / from * 100, 1) : 0;
+        double VsDrop(int from, int to) => from > 0 ? Math.Clamp(Math.Round(100 - (double)to / from * 100, 1), 0, 100) : 0;
 
         var vsHealthy = qualified > 0 && customers > 0 && (double)customers / qualified * 100 >= 10;
 
@@ -341,9 +341,9 @@ public class MarketingDashboardService : IMarketingDashboardService
         };
     }
 
-    private static double? DeltaPct(decimal cur, decimal prev) => prev != 0 ? (double)((cur - prev) / prev * 100m) : null;
-    private static double? DeltaPct(int cur, int prev) => prev != 0 ? (double)(cur - prev) / prev * 100 : null;
-    private static double? DeltaPct(double cur, double prev) => prev != 0 ? (cur - prev) / prev * 100 : null;
+    private static double? DeltaPct(decimal cur, decimal prev) => prev != 0 ? (double)((cur - prev) / Math.Abs(prev) * 100m) : null;
+    private static double? DeltaPct(int cur, int prev) => prev > 0 && cur >= 0 ? (double)(cur - prev) / prev * 100 : null;
+    private static double? DeltaPct(double cur, double prev) => prev > 0 && cur >= 0 ? (cur - prev) / prev * 100 : null;
 
     // ═══════════════════════════════════════════
     // 🪜 القمع (5 مراحل) — بألوان معبرة وتسرب صحيح المنطق

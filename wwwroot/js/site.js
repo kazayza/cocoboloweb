@@ -267,3 +267,42 @@ window.zakiAnchorPanel = function () {
         }
     }, 500);
 })();
+
+// تحميل سكربتات صفحة واحدة عند الحاجة فقط، مع انتظار اكتمالها قبل
+// استدعاء دوالها من Blazor. HeadContent وحده لا يضمن التوقيت عند
+// التنقل الداخلي، لذلك تعتمد صفحات الرسوم على هذه الدالة.
+window.cocoboloLoadScripts = function (urls) {
+    window.__cocoboloScriptPromises = window.__cocoboloScriptPromises || {};
+    const loadOne = function (url) {
+        if (!url) return Promise.resolve();
+        if (window.__cocoboloScriptPromises[url]) return window.__cocoboloScriptPromises[url];
+        window.__cocoboloScriptPromises[url] = new Promise(function (resolve, reject) {
+            const existing = document.querySelector('script[data-cocobolo-src="' + url + '"]');
+            if (existing && existing.dataset.loaded === '1') { resolve(); return; }
+            const script = existing || document.createElement('script');
+            script.dataset.cocoboloSrc = url;
+            script.onload = function () { script.dataset.loaded = '1'; resolve(); };
+            script.onerror = function () {
+                delete window.__cocoboloScriptPromises[url];
+                reject(new Error('تعذر تحميل ملف الرسم'));
+            };
+            if (!existing) {
+                script.src = url;
+                document.head.appendChild(script);
+            }
+        });
+        return window.__cocoboloScriptPromises[url];
+    };
+    return (urls || []).reduce(function (chain, url) {
+        return chain.then(function () { return loadOne(url); });
+    }, Promise.resolve());
+};
+
+// ApexCharts قد تأتي من حزمة الرسوم في الصفحة نفسها؛ ننتظرها قليلًا
+// حتى لا نستبدل نسختها، وإن لم تصل نحمل النسخة الاحتياطية.
+window.cocoboloEnsureApex = async function () {
+    for (let i = 0; i < 30 && !window.ApexCharts; i++)
+        await new Promise(r => setTimeout(r, 100));
+    if (!window.ApexCharts)
+        await window.cocoboloLoadScripts(['https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js']);
+};

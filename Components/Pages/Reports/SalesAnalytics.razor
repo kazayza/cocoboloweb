@@ -15,7 +15,6 @@
 @inject IJSRuntime JS
 
 <PageTitle>تحليلات المبيعات | Sales Analytics</PageTitle>
-<HeadContent><script src="js/sales-analytics.js?v=perf1"></script></HeadContent>
 
 
 @if (_isLoading)
@@ -1001,8 +1000,7 @@ else if (_data is not null)
     {
         if (_chartsPending && _data is not null)
         {
-            _chartsPending = false;
-            await RenderCharts();
+            if (await RenderCharts()) _chartsPending = false;
         }
     }
 
@@ -1046,13 +1044,15 @@ else if (_data is not null)
             _data = await AnalyticsService.GetDashboardAsync(BuildFilter());
             _chartsPending = true;
         }
-        catch (Exception ex)
+        catch
         {
-            var msg = ex.InnerException?.Message ?? ex.Message;
             if (silent && _data is not null)
-                Snackbar.Add("تعذّر تحديث البيانات: " + msg, MudBlazor.Severity.Error);
+                Snackbar.Add("تعذّر تحديث البيانات حاليًا. الأرقام الظاهرة من آخر تحميل ناجح.", MudBlazor.Severity.Error);
             else
-                _loadError = msg;
+            {
+                _data = null;
+                _loadError = "تعذّر تحميل تحليلات المبيعات حاليًا. حاول مرة أخرى بعد قليل.";
+            }
         }
         finally
         {
@@ -1062,11 +1062,13 @@ else if (_data is not null)
         StateHasChanged();
     }
 
-    private async Task RenderCharts()
+    private async Task<bool> RenderCharts()
     {
-        if (_data is null) return;
+        if (_data is null) return false;
         try
         {
+            await JS.InvokeVoidAsync("cocoboloEnsureApex");
+            await JS.InvokeVoidAsync("cocoboloLoadScripts", new[] { "js/sales-analytics.js?v=perf2" });
             await JS.InvokeVoidAsync("cocoboloSales.destroyAll");
             await JS.InvokeVoidAsync("cocoboloSales.renderTrend",
                 "saTrendChart", _data.TrendLabels, _data.TrendCurrent, _data.TrendPrev);
@@ -1094,8 +1096,9 @@ else if (_data is not null)
                     _data.PaymentMethods.Select(p => p.Label).ToList(),
                     _data.PaymentMethods.Select(p => (double)p.Value).ToList());
             }
+            return true;
         }
-        catch { /* اللوحة تعمل بدون رسوم لو فشل التحميل */ }
+        catch { return false; /* تبقى الرسوم معلقة وتُعاد المحاولة مع أول تحديث */ }
     }
 
     private async Task SetPeriod(int days)
