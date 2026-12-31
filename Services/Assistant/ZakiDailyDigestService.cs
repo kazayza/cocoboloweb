@@ -57,7 +57,7 @@ public class ZakiDailyDigestService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // استنى شوية بعد قيام التطبيق
-        try { await Task.Delay(TimeSpan.FromMinutes(3), stoppingToken); }
+        try { await Task.Delay(TimeSpan.FromMinutes(18), stoppingToken); }
         catch (TaskCanceledException) { return; }
 
         while (!stoppingToken.IsCancellationRequested)

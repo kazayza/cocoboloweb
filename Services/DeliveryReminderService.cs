@@ -37,7 +37,7 @@ public class DeliveryReminderService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // استنى شوية بعد قيام التطبيق (نفس نمط خدمة ملخص زكي)
-        try { await Task.Delay(TimeSpan.FromMinutes(3), stoppingToken); }
+        try { await Task.Delay(TimeSpan.FromMinutes(6), stoppingToken); }
         catch (TaskCanceledException) { return; }
 
         while (!stoppingToken.IsCancellationRequested)

@@ -33,7 +33,7 @@ public class MaintenanceDeadlineReminderService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        try { await Task.Delay(TimeSpan.FromMinutes(3), stoppingToken); }
+        try { await Task.Delay(TimeSpan.FromMinutes(15), stoppingToken); }
         catch (TaskCanceledException) { return; }
 
         while (!stoppingToken.IsCancellationRequested)

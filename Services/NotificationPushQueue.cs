@@ -24,12 +24,31 @@ public sealed class NotificationPushJob
 /// </summary>
 public sealed class NotificationPushQueue
 {
+    private const int Capacity = 1000;
+    private readonly ILogger<NotificationPushQueue>? _logger;
     private readonly Channel<NotificationPushJob> _channel =
-        Channel.CreateUnbounded<NotificationPushJob>();
+        Channel.CreateBounded<NotificationPushJob>(new BoundedChannelOptions(Capacity)
+        {
+            FullMode = BoundedChannelFullMode.Wait,
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+    public NotificationPushQueue(ILogger<NotificationPushQueue>? logger = null)
+        => _logger = logger;
 
     public ChannelReader<NotificationPushJob> Reader => _channel.Reader;
 
-    public void Enqueue(NotificationPushJob job) => _channel.Writer.TryWrite(job);
+    public bool Enqueue(NotificationPushJob job)
+    {
+        if (_channel.Writer.TryWrite(job)) return true;
+        // لا إسقاط صامت: صف الإشعار نفسه محفوظ في قاعدة البيانات،
+        // لكن دفع الهاتف لم يدخل الطابور الممتلئ ويجب أن يظهر ذلك.
+        _logger?.LogWarning(
+            "Mobile push queue is full ({Capacity}); push was not queued. Notification row remains saved.",
+            Capacity);
+        return false;
+    }
 }
 
 /// <summary>
@@ -68,7 +87,7 @@ public sealed class NotificationPushWorker : BackgroundService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // الإرسال اختياري أصلًا — أي فشل لا يؤثر في أي إجراء
-                _logger.LogWarning(ex, "Mobile push send failed for {Recipient}", job.RecipientUser);
+                _logger.LogWarning(ex, "Mobile push send failed");
             }
         }
     }
@@ -120,8 +139,8 @@ public sealed class NotificationPushWorker : BackgroundService
         {
             // رمز الحالة فقط — لا تُسجَّل قيمة توكن الخدمة أبدًا.
             _logger.LogWarning(
-                "رفضت واجهة الموبايل دفع إشعار إلى {Recipient} برمز الحالة {StatusCode}. تحقق من تطابق توكن الخدمة بين الخادمين.",
-                job.RecipientUser, (int)response.StatusCode);
+                "رفضت واجهة الموبايل دفع إشعار برمز الحالة {StatusCode}. تحقق من تطابق توكن الخدمة بين الخادمين.",
+                (int)response.StatusCode);
         }
     }
 }

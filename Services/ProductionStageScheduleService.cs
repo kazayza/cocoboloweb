@@ -3,6 +3,8 @@ using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace COCOBOLOERPNEW.Services;
 
@@ -16,19 +18,25 @@ public class ProductionStageScheduleService
     private readonly NotificationService _notify;
     private readonly IProductionStageImageService _stageImages;
     private readonly IHttpContextAccessor _http;
+    private readonly ILogger<ProductionStageScheduleService>? _logger;
+    private readonly bool _logTimings;
 
     public ProductionStageScheduleService(
         IDbContextFactory<db24804Context> dbFactory,
         IEmployeePenaltyService penalties,
         NotificationService notify,
         IProductionStageImageService stageImages,
-        IHttpContextAccessor http)
+        IHttpContextAccessor http,
+        ILogger<ProductionStageScheduleService>? logger = null,
+        IConfiguration? configuration = null)
     {
         _dbFactory = dbFactory;
         _penalties = penalties;
         _notify = notify;
         _stageImages = stageImages;
         _http = http;
+        _logger = logger;
+        _logTimings = configuration?.GetValue<bool>("Performance:LogTimings") == true;
     }
 
     // إعدادات كتالوج المراحل لصاحب النظام فقط — بوابة الخدمة نفسها،
@@ -722,6 +730,10 @@ public class ProductionStageScheduleService
 
     public async Task RunDueAsync(DateTime now)
     {
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var rowCount = 0;
+        try
+        {
         await using var db = await _dbFactory.CreateDbContextAsync();
         if (!await ColumnReadyAsync(db, "ProductionStages", "Penalty1At")) return;
         var rows = await (
@@ -731,6 +743,11 @@ public class ProductionStageScheduleService
             join invoice in db.Transactions.AsNoTracking() on order.TransactionId equals invoice.TransactionId
             join party in db.Parties.AsNoTracking() on invoice.PartyId equals party.PartyId
             where stage.PlannedEnd != null
+                // نافذة ذات صلة فقط: منتهية في موعدها لا تحتاج ساعة،
+                // والمستقبلية البعيدة التي لم تبدأ لا تنبيه لها بعد.
+                && (stage.ActualEnd == null || stage.ActualEnd.Value.Date > stage.PlannedEnd.Value.Date)
+                && (stage.PlannedEnd.Value.Date <= now.Date.AddDays(2)
+                    || (stage.PlannedStart != null && stage.PlannedStart.Value.Date <= now.Date))
                 && plan.Status == "Saved"
                 && order.Status == "Approved"
                 && (invoice.TransactionType == TransactionTypes.Sale
@@ -759,16 +776,18 @@ public class ProductionStageScheduleService
                 Penalty2At = stage.Penalty2At,
                 Penalty4At = stage.Penalty4At
             }).ToListAsync();
+        rowCount = rows.Count;
         var internalNames = await InternalBranchNamesAsync(db,
             rows.Where(r => r.IsInternal).Select(r => r.TransactionId).Distinct().ToList());
         foreach (var row in rows.Where(r => r.IsInternal))
             if (internalNames.TryGetValue(row.TransactionId, out var internalName))
                 row.Customer = internalName;
         await WarnExecutionApprovalDelayAsync(db, rows, now);
+        var timelyExcuseStageIds = await TimelyExcuseStageIdsAsync(db, rows);
         foreach (var row in rows)
         {
             if (FinishedOnTime(row)) continue;
-            if (await HasTimelyExcuseAsync(db, row)) continue;
+            if (timelyExcuseStageIds.Contains(row.StageId)) continue;
             var deadline = row.PlannedEnd.Date.AddDays(1);
             var span = deadline - (row.PlannedStart ?? row.PlannedEnd).Date;
             var warnAt = span.TotalHours < 48 ? (row.PlannedStart ?? row.PlannedEnd).Date : deadline.AddHours(-48);
@@ -796,6 +815,14 @@ public class ProductionStageScheduleService
                 if (row.Penalty4At == null && now >= deadline.AddHours(96))
                     await PenalizeAsync(db, row, "Penalty4At", 4m, deadline.AddHours(96), onlyOpen: true);
             }
+        }
+        }
+        finally
+        {
+            if (_logTimings)
+                _logger?.LogInformation(
+                    "Performance timing {Operation} elapsedMs={ElapsedMs} rows={Rows}",
+                    "production-stage-clock", stopwatch.ElapsedMilliseconds, rowCount);
         }
     }
 
@@ -1075,11 +1102,24 @@ WHERE ExecutionEmployeeId IS NOT NULL";
     private static bool FinishedOnTime(DueStage row) =>
         row.ActualEnd.HasValue && row.ActualEnd.Value.Date <= row.PlannedEnd.Date;
 
-    private static async Task<bool> HasTimelyExcuseAsync(db24804Context db, DueStage row)
+    private static async Task<HashSet<int>> TimelyExcuseStageIdsAsync(
+        db24804Context db, IReadOnlyCollection<DueStage> rows)
     {
-        var deadline = row.PlannedEnd.Date.AddDays(1);
-        return await db.ProductionExcuses.AsNoTracking().AnyAsync(e =>
-            e.StageId == row.StageId && e.RequestedAt < deadline && e.Status != "Rejected");
+        var result = new HashSet<int>();
+        if (rows.Count == 0) return result;
+        var deadlines = rows.ToDictionary(r => r.StageId, r => r.PlannedEnd.Date.AddDays(1));
+        foreach (var chunk in deadlines.Keys.Chunk(500))
+        {
+            var excuses = await db.ProductionExcuses.AsNoTracking()
+                .Where(e => chunk.Contains(e.StageId) && e.Status != "Rejected")
+                .Select(e => new { e.StageId, e.RequestedAt })
+                .ToListAsync();
+            foreach (var excuse in excuses)
+                if (deadlines.TryGetValue(excuse.StageId, out var deadline)
+                    && excuse.RequestedAt < deadline)
+                    result.Add(excuse.StageId);
+        }
+        return result;
     }
 
     private async Task PenalizeManagersAsync(db24804Context db, DueStage row, string number)

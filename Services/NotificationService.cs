@@ -1,5 +1,6 @@
 using COCOBOLOERPNEW.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace COCOBOLOERPNEW.Services
 {
@@ -7,11 +8,15 @@ namespace COCOBOLOERPNEW.Services
     {
         private readonly db24804Context _db;
         private readonly NotificationPushQueue _pushQueue;
+        private readonly IMemoryCache? _cache;
+        private static readonly SemaphoreSlim RoleUsersGate = new(1, 1);
 
-        public NotificationService(db24804Context db, NotificationPushQueue pushQueue)
+        public NotificationService(db24804Context db, NotificationPushQueue pushQueue,
+            IMemoryCache? cache = null)
         {
             _db = db;
             _pushQueue = pushQueue;
+            _cache = cache;
         }
 
         // جلب عدد الإشعارات غير المقروءة
@@ -24,7 +29,7 @@ namespace COCOBOLOERPNEW.Services
 
         public async Task<int> GetUnreadCountAsync(string username, List<string> roles)
         {
-            return await _db.Notifications
+            return await _db.Notifications.AsNoTracking()
                 .Where(n => !n.IsRead && (n.RecipientUser == username || roles.Contains(n.RecipientUser)))
                 .CountAsync();
         }
@@ -107,6 +112,18 @@ namespace COCOBOLOERPNEW.Services
                 n.ReadAt = DateTime.Now;
             }
             await _db.SaveChangesAsync();
+        }
+
+        public async Task MarkManyAsReadAsync(IReadOnlyCollection<int> notificationIds)
+        {
+            var ids = notificationIds.Where(id => id > 0).Distinct().ToList();
+            if (ids.Count == 0) return;
+            var now = DateTime.Now;
+            await _db.Notifications
+                .Where(n => ids.Contains(n.NotificationId) && !n.IsRead)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(n => n.IsRead, true)
+                    .SetProperty(n => n.ReadAt, now));
         }
 
         // تعليم إشعار كمقروء
@@ -217,11 +234,36 @@ namespace COCOBOLOERPNEW.Services
         {
             var roleNorm = (role ?? string.Empty).Replace(" ", "").ToLowerInvariant();
 
-            var users = await _db.Users
-                .AsNoTracking()
-                .Where(u => u.IsActive != false && u.Role != null && u.Username != null)
-                .Select(u => new { u.Username, u.Role })
-                .ToListAsync();
+            // قائمة مستخدمي الأدوار مشتركة بين كل الإشعارات لمدة قصيرة؛
+            // كانت تُحمَّل كاملة عند كل دور وداخل حلقات كثيرة.
+            const string cacheKey = "notifications:active-role-users:v1";
+            List<(string Username, string Role)> users;
+            if (_cache != null && _cache.TryGetValue(cacheKey, out List<(string, string)>? cached)
+                && cached != null)
+            {
+                users = cached;
+            }
+            else
+            {
+                await RoleUsersGate.WaitAsync();
+                try
+                {
+                    if (_cache != null && _cache.TryGetValue(cacheKey, out cached) && cached != null)
+                    {
+                        users = cached;
+                    }
+                    else
+                    {
+                        users = await _db.Users
+                            .AsNoTracking()
+                            .Where(u => u.IsActive != false && u.Role != null && u.Username != null)
+                            .Select(u => new ValueTuple<string, string>(u.Username!, u.Role!))
+                            .ToListAsync();
+                        _cache?.Set(cacheKey, users, TimeSpan.FromSeconds(30));
+                    }
+                }
+                finally { RoleUsersGate.Release(); }
+            }
 
             return users
                 .Where(u =>

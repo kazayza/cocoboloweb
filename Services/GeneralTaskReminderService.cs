@@ -44,7 +44,7 @@ public class GeneralTaskReminderService : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // استنى شوية بعد قيام التطبيق (نفس نمط خدمة تذكير التسليمات)
-        try { await Task.Delay(TimeSpan.FromMinutes(3), stoppingToken); }
+        try { await Task.Delay(TimeSpan.FromMinutes(12), stoppingToken); }
         catch (TaskCanceledException) { return; }
 
         while (!stoppingToken.IsCancellationRequested)

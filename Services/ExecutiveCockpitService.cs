@@ -1,6 +1,7 @@
 using COCOBOLOERPNEW.DTOs;
 using COCOBOLOERPNEW.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace COCOBOLOERPNEW.Services;
@@ -53,6 +54,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
     private readonly ISalesDeliveryStatusService _deliveryStatus;
     private readonly CacheService _cache;
     private readonly ILogger<ExecutiveCockpitService> _logger;
+    private readonly bool _logTimings;
 
     public ExecutiveCockpitService(
         IDbContextFactory<db24804Context> factory,
@@ -61,7 +63,8 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         IMarketingDashboardService marketing,
         ISalesDeliveryStatusService deliveryStatus,
         CacheService cache,
-        ILogger<ExecutiveCockpitService> logger)
+        ILogger<ExecutiveCockpitService> logger,
+        IConfiguration? configuration = null)
     {
         _factory = factory;
         _financial = financial;
@@ -70,6 +73,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         _deliveryStatus = deliveryStatus;
         _cache = cache;
         _logger = logger;
+        _logTimings = configuration?.GetValue<bool>("Performance:LogTimings") == true;
     }
 
     // ─── ترجمات لسجل التدقيق ────────────────────────────────
@@ -403,33 +407,24 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         var fromD = from.Date;
         var toEnd = to.Date.AddDays(1).AddTicks(-1);
 
-        var salesGross = await ScopeTx(db.Transactions.AsNoTracking()
-            .Where(t => t.TransactionType == TransactionTypes.Sale
-                     && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                     && t.TransactionDate >= fromD && t.TransactionDate <= toEnd), db, scope)
-            .SumAsync(t => (decimal?)t.GrandTotal) ?? 0m;
-
-        var saleReturns = await ScopeTx(db.Transactions.AsNoTracking()
-            .Where(t => t.TransactionType == TransactionTypes.SaleReturn
-                     && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                     && t.TransactionDate >= fromD && t.TransactionDate <= toEnd), db, scope)
-            .SumAsync(t => (decimal?)t.GrandTotal) ?? 0m;
-
-        // ⭐ المشتريات الحقيقية فقط: استبعاد فواتير المرآة الداخلية
-        //    (ReferenceType = "MirrorOf:" + رقم فاتورة البيع — نفس صيغة
-        //    FinancialReportsService وInvoiceService)
-        var purchasesGross = await ScopeTx(db.Transactions.AsNoTracking()
-            .Where(t => t.TransactionType == TransactionTypes.Purchase
-                     && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                     && (t.ReferenceType == null || !t.ReferenceType.StartsWith(MirrorPrefix))
-                     && t.TransactionDate >= fromD && t.TransactionDate <= toEnd), db, scope)
-            .SumAsync(t => (decimal?)t.GrandTotal) ?? 0m;
-
-        var purchaseReturns = await ScopeTx(db.Transactions.AsNoTracking()
-            .Where(t => t.TransactionType == TransactionTypes.PurchaseReturn
-                     && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
-                     && t.TransactionDate >= fromD && t.TransactionDate <= toEnd), db, scope)
-            .SumAsync(t => (decimal?)t.GrandTotal) ?? 0m;
+        // تجميع واحد في SQL لأنواع الحركات الأربعة بدل أربعة استعلامات،
+        // مع تعريفات الإلغاء والمرآة نفسها لكل نوع.
+        var txSums = await ScopeTx(db.Transactions.AsNoTracking()
+            .Where(t => (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                     && t.TransactionDate >= fromD && t.TransactionDate <= toEnd
+                     && (t.TransactionType == TransactionTypes.Sale
+                         || t.TransactionType == TransactionTypes.SaleReturn
+                         || t.TransactionType == TransactionTypes.PurchaseReturn
+                         || (t.TransactionType == TransactionTypes.Purchase
+                             && (t.ReferenceType == null || !t.ReferenceType.StartsWith(MirrorPrefix))))), db, scope)
+            .GroupBy(t => t.TransactionType)
+            .Select(g => new { Type = g.Key, Total = g.Sum(t => (decimal?)t.GrandTotal) ?? 0m })
+            .ToListAsync();
+        decimal TxTotal(string type) => txSums.FirstOrDefault(x => x.Type == type)?.Total ?? 0m;
+        var salesGross = TxTotal(TransactionTypes.Sale);
+        var saleReturns = TxTotal(TransactionTypes.SaleReturn);
+        var purchasesGross = TxTotal(TransactionTypes.Purchase);
+        var purchaseReturns = TxTotal(TransactionTypes.PurchaseReturn);
 
         // ⭐ تحصيلات الفترة الفعلية: دفعات Payments بتاريخ الدفعة (PaymentDate)
         //    على فواتير بيع — المصدر المؤرّخ الحقيقي للتحصيل في النظام
@@ -452,13 +447,14 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
             cashQuery = cashQuery.Where(t => boxIds.Contains(t.CashBoxId));
         }
 
-        var cashIn = await cashQuery
-            .Where(t => t.TransactionType == "قبض" || t.TransactionType == "In")
-            .SumAsync(t => (decimal?)t.Amount) ?? 0m;
-
-        var cashOut = await cashQuery
-            .Where(t => t.TransactionType == "صرف" || t.TransactionType == "Out")
-            .SumAsync(t => (decimal?)t.Amount) ?? 0m;
+        var cashSums = await cashQuery
+            .Where(t => t.TransactionType == "قبض" || t.TransactionType == "In"
+                     || t.TransactionType == "صرف" || t.TransactionType == "Out")
+            .GroupBy(t => t.TransactionType)
+            .Select(g => new { Type = g.Key, Total = g.Sum(t => (decimal?)t.Amount) ?? 0m })
+            .ToListAsync();
+        var cashIn = cashSums.Where(x => x.Type is "قبض" or "In").Sum(x => x.Total);
+        var cashOut = cashSums.Where(x => x.Type is "صرف" or "Out").Sum(x => x.Total);
 
         return new PeriodFigures
         {
@@ -490,7 +486,16 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
     // ─── فشل جزئي متسامح: قسم ساقط يُسجَّل ولا يُسقط اللوحة ──
     private async Task<T> SafeAsync<T>(string section, List<string> failed, Func<Task<T>> work, T fallback)
     {
-        try { return await work(); }
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var result = await work();
+            if (_logTimings)
+                _logger.LogInformation(
+                    "Performance timing {Operation} elapsedMs={ElapsedMs}",
+                    "executive-cockpit:" + section, stopwatch.ElapsedMilliseconds);
+            return result;
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "ExecutiveCockpit: section {Section} failed", section);

@@ -40,7 +40,10 @@ public static class SystemTasksEndpoints
 
             var safeSkip = Math.Max(0, skip ?? 0);
             var safeTake = Math.Clamp(take ?? 200, 1, 500);
-            var view = await service.GetAsync(user, requested.Value);
+            // نطاق واحد فقط: لا عدادات تبويبات هنا، فلا تُجمع مصادر
+            // لا يمكن أن تظهر في النطاق المطلوب وحده.
+            var view = await service.GetAsync(user, requested.Value,
+                includeAllScopes: false);
             if (!view.Ready)
                 return Results.Json(new { error = view.Message }, statusCode: 403);
 

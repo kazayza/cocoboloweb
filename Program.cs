@@ -316,7 +316,18 @@ app.UseRateLimiter();
 
 app.UseHttpsRedirection();
 app.UseResponseCompression();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        var path = context.Context.Request.Path.Value ?? string.Empty;
+        var versioned = context.Context.Request.Query.ContainsKey("v")
+            || path.StartsWith("/_content/", StringComparison.OrdinalIgnoreCase);
+        context.Context.Response.Headers.CacheControl = versioned
+            ? "public,max-age=31536000,immutable"
+            : "public,max-age=3600";
+    }
+});
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
@@ -652,7 +663,7 @@ app.MapGet("/api/product-images/{productId:int}", async (
     db24804Context db,
     IWebHostEnvironment env, HttpContext http) =>
 {
-    http.Response.Headers.CacheControl = "private, no-cache";
+    http.Response.Headers.CacheControl = "private,max-age=300,must-revalidate";
     // 1) جيب الصورة الرئيسية أولاً، وإلا الأحدث
     var image = await db.ProductImages
         .AsNoTracking()
@@ -710,7 +721,7 @@ app.MapGet("/api/public/product-images/{productId:int}", async (
     db24804Context db,
     IWebHostEnvironment env, HttpContext http) =>
 {
-    http.Response.Headers.CacheControl = "public, no-cache";
+    http.Response.Headers.CacheControl = "public,max-age=300,must-revalidate";
     var image = await db.ProductImages
         .AsNoTracking()
         .Where(im => im.ProductId == productId)
@@ -765,7 +776,7 @@ app.MapGet("/api/product-image-by-id/{productImagesId:int}", async (
     db24804Context db,
     IWebHostEnvironment env, HttpContext http) =>
 {
-    http.Response.Headers.CacheControl = "private, no-cache";
+    http.Response.Headers.CacheControl = "private,max-age=300,must-revalidate";
     // جيب الصورة بالـ ID
     var image = await db.ProductImages
         .AsNoTracking()

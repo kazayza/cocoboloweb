@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace COCOBOLOERPNEW.Services;
@@ -8,6 +9,7 @@ namespace COCOBOLOERPNEW.Services;
 public class CacheService
 {
     private readonly IMemoryCache _cache;
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
 
     private static readonly TimeSpan DefaultDuration = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan ShortDuration   = TimeSpan.FromMinutes(2);
@@ -46,11 +48,22 @@ public class CacheService
 
     public async Task<T> GetOrCreateAsync<T>(string key, Func<Task<T>> factory, TimeSpan? duration = null)
     {
-        return (await _cache.GetOrCreateAsync(key, async entry =>
+        if (_cache.TryGetValue(key, out T? cached) && cached != null)
+            return cached;
+
+        // منع إعادة الحساب المتزامنة على مفتاح بارد: طلب واحد يحسب،
+        // والباقون ينتظرون ثم يقرؤون النتيجة نفسها.
+        var gate = Gates.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync();
+        try
         {
-            entry.AbsoluteExpirationRelativeToNow = duration ?? DefaultDuration;
-            return await factory();
-        }))!;
+            if (_cache.TryGetValue(key, out cached) && cached != null)
+                return cached;
+            var value = await factory();
+            _cache.Set(key, value, duration ?? DefaultDuration);
+            return value;
+        }
+        finally { gate.Release(); }
     }
 
     public void Remove(string key)
