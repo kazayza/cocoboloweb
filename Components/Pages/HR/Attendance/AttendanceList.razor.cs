@@ -211,7 +211,7 @@ public partial class AttendanceList : ComponentBase
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ في التصدير: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ في التصدير: {UserFacingError.Message(ex)}", Severity.Error);
         }
 
         _isExporting = false;
