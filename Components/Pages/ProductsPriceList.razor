@@ -2007,7 +2007,7 @@ else
         Snackbar.Add("تم حفظ العرض الحالي", Severity.Success);
         StateHasChanged();
     }
-    private void ApplySavedView(SavedView v) { _search = v.Search; _group = v.Group; _branchId = v.BranchId; _tierView = v.TierView; _priceFilter = v.PriceFilter; _viewMode = v.ViewMode; StateHasChanged(); }
+    private async Task ApplySavedView(SavedView v) { _search = v.Search; _group = v.Group; _branchId = v.BranchId; _tierView = v.TierView; _priceFilter = v.PriceFilter; _viewMode = v.ViewMode; await OnBranchChangedAsync(); }
     private async Task DeleteSavedView(SavedView v)
     {
         _savedViews.Remove(v);
@@ -2034,7 +2034,7 @@ else
                 else if (HasActiveFilters) await ResetAllFiltersAsync();
                 break;
             case "f" or "F":
-                if (e.CtrlKey) { await JS.InvokeVoidAsync("document.getElementById('pl-search-input')?.focus"); }
+                if (e.CtrlKey) { await JS.InvokeVoidAsync("eval", "document.getElementById('pl-search-input')?.focus()"); }
                 break;
             case "p" or "P":
                 if (e.CtrlKey && _isAdmin) { await PrintAsync("full"); }
@@ -2216,23 +2216,6 @@ else
         await LoadAllAsync();
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (firstRender)
-        {
-            // Keyboard listener على مستوى الـ document
-            await JS.InvokeVoidAsync("eval", @"
-                window._plKeyHandler = function(e) {
-                    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-                    if (e.key === 'g' || e.key === 'G') window._plDotNet?.invokeMethodAsync('SetView','grid');
-                    if (e.key === 'l' || e.key === 'L') window._plDotNet?.invokeMethodAsync('SetView','list');
-                    if (e.key === 't' || e.key === 'T') window._plDotNet?.invokeMethodAsync('SetView','table');
-                    if (e.ctrlKey && e.key === 'f') { e.preventDefault(); document.getElementById('pl-search-input')?.focus(); }
-                };
-                document.addEventListener('keydown', window._plKeyHandler);
-            ");
-        }
-    }
 
     private async Task LoadAllAsync()
     {
@@ -2257,7 +2240,7 @@ else
         catch (Exception ex)
         {
             Logger.LogError(ex, "Failed to load price list");
-            Snackbar.Add("تعذّر تحميل قائمة الأسعار: " + ex.Message, Severity.Error);
+            Snackbar.Add("تعذّر تحميل قائمة الأسعار: " + UserFacingError.Message(ex), Severity.Error);
         }
         finally { _loading = false; StateHasChanged(); }
     }
@@ -2324,8 +2307,9 @@ else
             }
 
             if (ok && costSaved > 0)          msg += $" + تم تحديث {costSaved} تكلفة.";
-            else if (!ok && costSaved > 0)    msg = $"تم تحديث {costSaved} تكلفة بنجاح." + (costMsg != "" ? " — " + costMsg : "");
-            else if (!ok && costMsg != "")    { msg = costMsg; }
+            else if (!ok && costSaved > 0)    msg = $"تم تحديث {costSaved} تكلفة بنجاح.";
+            else if (!ok && costMsg != "" && string.IsNullOrWhiteSpace(msg)) { msg = costMsg; costMsg = ""; }
+            if (costMsg != "") msg = (string.IsNullOrWhiteSpace(msg) ? "" : msg + " — ") + costMsg;
 
             var anyOk = ok || costSaved > 0;
             Snackbar.Add(msg, anyOk ? Severity.Success : Severity.Warning);
@@ -2359,7 +2343,7 @@ else
                 StateHasChanged();
             }
         }
-        catch (Exception ex) { Logger.LogError(ex, "Save price failed"); Snackbar.Add("حدث خطأ: " + ex.Message, Severity.Error); }
+        catch (Exception ex) { Logger.LogError(ex, "Save price failed"); Snackbar.Add("حدث خطأ: " + UserFacingError.Message(ex), Severity.Error); }
         finally { _isSaving = false; StateHasChanged(); }
     }
 
@@ -2420,7 +2404,7 @@ else
             var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(html.ToString()));
             await JS.InvokeVoidAsync("eval", $"var a=document.createElement('a');a.href='data:application/vnd.ms-excel;base64,{b64}';a.download='قائمة-الاسعار.xls';a.click();");
         }
-        catch (Exception ex) { Logger.LogError(ex, "Export failed"); Snackbar.Add("تعذّر التصدير: " + ex.Message, Severity.Error); }
+        catch (Exception ex) { Logger.LogError(ex, "Export failed"); Snackbar.Add("تعذّر التصدير: " + UserFacingError.Message(ex), Severity.Error); }
     }
 
     private static string TierLabel(string tier) => tier switch
