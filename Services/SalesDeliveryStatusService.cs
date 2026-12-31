@@ -700,7 +700,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         catch (Exception ex)
         {
             _logger.LogError(ex, "UpdateDeliveryStatusAsync failed for transaction {Id}", dto.TransactionId);
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2164,7 +2164,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         catch (Exception ex)
         {
             _logger.LogError(ex, "RecordDeliveryAsync failed for transaction {Id}", dto.TransactionId);
-            return (false, $"حدث خطأ أثناء تسجيل التسليمة: {ex.Message}");
+            return (false, $"حدث خطأ أثناء تسجيل التسليمة: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -2372,7 +2372,7 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
         catch (Exception ex)
         {
             _logger.LogError(ex, "VoidDeliveryEventAsync failed for delivery {Id}", deliveryId);
-            return (false, $"حدث خطأ أثناء إلغاء التسليمة: {ex.Message}");
+            return (false, $"حدث خطأ أثناء إلغاء التسليمة: {UserFacingError.Message(ex)}");
         }
     }
 

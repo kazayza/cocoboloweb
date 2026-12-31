@@ -55,7 +55,9 @@
     }
 
     function getHostSize() {
-        const width = Math.max(cfg.viewportWidth, state.host?.clientWidth || cfg.viewportWidth);
+        // يجب أن تكون الملاءمة على المساحة المرئية فعلًا. فرض عرض 1100 داخل
+        // حاوية أضيق يجعل مركز الشجرة خارج الجزء الظاهر عند قصّ SVG.
+        const width = state.host?.clientWidth || cfg.viewportWidth;
         const height = Math.max(cfg.viewportHeight, state.host?.clientHeight || cfg.viewportHeight);
         return { width, height };
     }
@@ -87,23 +89,34 @@
         return `M${s.x},${s.y} L${s.x},${midY} L${t.x},${midY} L${t.x},${t.y}`;
     }
 
-    function fitScreen() {
+    function fitScreen(animate = true) {
         if (!state.svg || !state.rootGroup || !state.zoom) return false;
 
         const bounds = state.rootGroup.node().getBBox();
         const { width, height } = getHostSize();
-        if (!bounds.width || !bounds.height) return false;
+        if (!bounds.width || !bounds.height || !width || !height) return false;
 
-        const fullWidth = width;
-        const fullHeight = height;
-        const scale = Math.min(fullWidth / (bounds.width + 80), fullHeight / (bounds.height + 80), 1);
-        const tx = fullWidth / 2 - scale * (bounds.x + bounds.width / 2);
-        const ty = fullHeight / 2 - scale * (bounds.y + bounds.height / 2);
+        // حدّث مقاس SVG إن تغيّر عرض الحاوية منذ الرسم، ثم احسب على
+        // العرض والارتفاع المرئيين الحاليين لا على مقاس قديم.
+        state.svg
+            .attr('width', width)
+            .attr('height', height)
+            .attr('viewBox', `0 0 ${width} ${height}`);
 
-        state.svg.transition().duration(350).call(
-            state.zoom.transform,
-            d3.zoomIdentity.translate(tx, ty).scale(scale)
-        );
+        const padding = 24;
+        const availableWidth = Math.max(1, width - padding * 2);
+        const availableHeight = Math.max(1, height - padding * 2);
+        const scale = Math.min(availableWidth / bounds.width, availableHeight / bounds.height, 1);
+        const tx = width / 2 - scale * (bounds.x + bounds.width / 2);
+        const ty = height / 2 - scale * (bounds.y + bounds.height / 2);
+        const transform = d3.zoomIdentity.translate(tx, ty).scale(scale);
+
+        state.svg.interrupt();
+        if (animate) {
+            state.svg.transition().duration(350).call(state.zoom.transform, transform);
+        } else {
+            state.svg.call(state.zoom.transform, transform);
+        }
         return true;
     }
 
@@ -136,7 +149,9 @@
             .attr('transform', `translate(${cfg.margin.left},${cfg.margin.top})`);
 
         state.zoom = d3.zoom()
-            .scaleExtent([0.35, 2])
+            // الحد الأدنى السابق 0.35 كان يمنع ملاءمة الشجرة الأفقية
+            // العريضة داخل حاوية ضيقة، فتُقص العقد رغم حساب fit.
+            .scaleExtent([0.08, 2])
             .on('zoom', (event) => {
                 state.rootGroup.attr('transform', event.transform);
             });
@@ -144,10 +159,19 @@
         state.svg.call(state.zoom);
 
         const root = d3.hierarchy(state.data);
-        const treeLayout = d3.tree().nodeSize([
-            cfg.nodeWidth + cfg.siblingSpacing,
-            cfg.nodeHeight + cfg.childrenSpacing
-        ]);
+        const horizontal = state.direction === 'left' || state.direction === 'right';
+        const treeLayout = d3.tree().nodeSize(horizontal
+            ? [
+                // في الاتجاه الأفقي يصبح محور الإخوة عموديًا ومحور
+                // العمق أفقيًا؛ استخدام تباعد العرض نفسه عموديًا
+                // يضخّم ارتفاع الشجرة بلا داعٍ.
+                cfg.nodeHeight + cfg.siblingSpacing,
+                cfg.nodeWidth + cfg.childrenSpacing
+            ]
+            : [
+                cfg.nodeWidth + cfg.siblingSpacing,
+                cfg.nodeHeight + cfg.childrenSpacing
+            ]);
 
         treeLayout(root);
 
@@ -228,7 +252,11 @@
                     .attr('stroke-width', 1.4);
             });
 
-        requestAnimationFrame(() => fitScreen());
+        // ملاءمة فورية بعد كل رسم وتغيير اتجاه، دون انتظار إطار لاحق
+        // قد يصل بعد تفاعل المستخدم أو بعد رسم آخر.
+        if (!fitScreen(false)) {
+            throw new Error('تعذّرت ملاءمة شجرة الليدز داخل الحاوية');
+        }
         return true;
     }
 

@@ -293,7 +293,7 @@ public class StockService : IStockService
             return new StockEntryResultDto
             {
                 Success = false,
-                Message = "حدث خطأ: " + (ex.InnerException?.Message ?? ex.Message)
+                Message = "حدث خطأ: " + (UserFacingError.Message(ex))
             };
         }
     }
@@ -463,7 +463,7 @@ public class StockService : IStockService
             return new StockTransferResultDto
             {
                 Success = false,
-                Message = "حدث خطأ: " + (ex.InnerException?.Message ?? ex.Message)
+                Message = "حدث خطأ: " + (UserFacingError.Message(ex))
             };
         }
     }
@@ -767,7 +767,7 @@ public class StockService : IStockService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, "حدث خطأ: " + (ex.InnerException?.Message ?? ex.Message), null);
+            return (false, "حدث خطأ: " + (UserFacingError.Message(ex)), null);
         }
     }
 
@@ -865,7 +865,7 @@ public class StockService : IStockService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, "حدث خطأ: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "حدث خطأ: " + (UserFacingError.Message(ex)));
         }
     }
 

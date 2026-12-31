@@ -234,7 +234,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر إضافة النوع: " + (ex.InnerException?.Message ?? ex.Message), null);
+            return (false, "تعذر إضافة النوع: " + (UserFacingError.Message(ex)), null);
         }
     }
 
@@ -727,7 +727,7 @@ public class SpecService : ISpecService
             }
             catch (Exception ex)
             {
-                return (false, "تعذر حفظ المتغيرات: " + (ex.InnerException?.Message ?? ex.Message));
+                return (false, "تعذر حفظ المتغيرات: " + (UserFacingError.Message(ex)));
             }
 
             // الصور: نفس صمت SaveVariableImagesAsync عند أي خطأ
@@ -813,7 +813,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر حفظ المتغيرات: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "تعذر حفظ المتغيرات: " + (UserFacingError.Message(ex)));
         }
     }
 
@@ -971,7 +971,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر تعديل الاختيار: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "تعذر تعديل الاختيار: " + (UserFacingError.Message(ex)));
         }
     }
 
@@ -1011,7 +1011,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر مسح الاختيار: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "تعذر مسح الاختيار: " + (UserFacingError.Message(ex)));
         }
     }
 
@@ -1044,7 +1044,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر تعديل النوع: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "تعذر تعديل النوع: " + (UserFacingError.Message(ex)));
         }
     }
 
@@ -1080,7 +1080,7 @@ public class SpecService : ISpecService
         }
         catch (Exception ex)
         {
-            return (false, "تعذر مسح النوع: " + (ex.InnerException?.Message ?? ex.Message));
+            return (false, "تعذر مسح النوع: " + (UserFacingError.Message(ex)));
         }
     }
 
