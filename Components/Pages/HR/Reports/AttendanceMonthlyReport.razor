@@ -10,6 +10,8 @@
 @inject IBranchService     BranchService
 @inject IJSRuntime          JS
 @inject ISnackbar           Snackbar
+@inject AuthenticationStateProvider AuthState
+@inject NavigationManager Navigation
 
 <PageTitle>تقرير الحضور الشهري</PageTitle>
 
@@ -273,9 +275,19 @@ else if (_searched)
     private bool    _exporting;
 
     private List<AttendanceReportDto> _data = new();
+    private bool _canView;
 
     protected override async Task OnInitializedAsync()
     {
+        var user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _canView = user.IsInRole("HrManager") || user.IsInRole("HRManager")
+                   || user.IsInRole("AccountManager") || user.IsInRole("Account")
+                   || AppAuthorization.HasClaim(user, "rpt_AttendanceReport:View");
+        if (!_canView)
+        {
+            Navigation.NavigateTo("/access-denied");
+            return;
+        }
         // ⭐ قائمة الفروع للفلترة
         try
         {
@@ -286,6 +298,7 @@ else if (_searched)
 
     private async Task LoadAsync()
     {
+        if (!_canView) return;
         _loading  = true;
         _searched = true;
         StateHasChanged();
@@ -308,13 +321,14 @@ else if (_searched)
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ: {UserFacingError.Message(ex)}", Severity.Error);
         }
         finally { _loading = false; }
     }
 
     private async Task ExportExcelAsync()
     {
+        if (!_canView) return;
         _exporting = true;
         StateHasChanged();
         try
@@ -338,7 +352,7 @@ else if (_searched)
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ: {UserFacingError.Message(ex)}", Severity.Error);
         }
         finally { _exporting = false; }
     }

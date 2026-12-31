@@ -8,6 +8,7 @@
 @inject ISnackbar Snackbar
 @inject AuthenticationStateProvider AuthState
 @inject IJSRuntime JS
+@inject NavigationManager Navigation
 
 <PageTitle>تقرير الحضور والانصراف</PageTitle>
 
@@ -641,11 +642,20 @@
     private DateTime? _dateFrom;
     private DateTime? _dateTo;
     private EmployeeListDto? _selectedEmployee;
+    private bool _canView;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _dateFrom = _filter.DateFrom;
         _dateTo = _filter.DateTo;
+        var user = (await AuthState.GetAuthenticationStateAsync()).User;
+        _canView = user.IsInRole("Admin") || user.IsInRole("Account")
+                   || user.IsInRole("AccountManager") || user.IsInRole("HrManager")
+                   || user.IsInRole("HRManager")
+                   || AppAuthorization.HasClaim(user, "rpt_AttendanceReport:View")
+                   || AppAuthorization.HasClaim(user, "frm_Attendance:View");
+        if (!_canView)
+            Navigation.NavigateTo("/access-denied");
     }
 
     private int SummaryEmployeeCount => _report.Count;
@@ -701,6 +711,7 @@
 
     private async Task<IEnumerable<EmployeeListDto>> SearchEmployees(string value, CancellationToken ct)
     {
+        if (!_canView) return Enumerable.Empty<EmployeeListDto>();
         return await EmployeeService.SearchEmployeesAsync(value ?? string.Empty, 20);
     }
 
@@ -783,6 +794,7 @@
 
     private async Task GenerateReport()
     {
+        if (!_canView) return;
         _isLoading = true;
         StateHasChanged();
 
@@ -792,7 +804,7 @@
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ: {UserFacingError.Message(ex)}", Severity.Error);
         }
         finally
         {
@@ -803,6 +815,7 @@
 
     private async Task ExportReport()
     {
+        if (!_canView) return;
         _isExporting = true;
         StateHasChanged();
 
@@ -817,7 +830,7 @@
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ: {UserFacingError.Message(ex)}", Severity.Error);
         }
         finally
         {
