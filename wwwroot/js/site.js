@@ -269,12 +269,20 @@ window.zakiAnchorPanel = function () {
 })();
 
 // تحميل سكربتات صفحة واحدة عند الحاجة فقط، مع انتظار اكتمالها قبل
-// استدعاء دوالها من Blazor. HeadContent وحده لا يضمن التوقيت عند
-// التنقل الداخلي، لذلك تعتمد صفحات الرسوم على هذه الدالة.
-window.cocoboloLoadScripts = function (urls) {
+// استدعاء دوالها من Blazor. ملحوظة حاسمة: استدعاء
+// JS.InvokeVoidAsync("cocoboloLoadScripts", new[] { "a", "b" })
+// يفكك المصفوفة إلى وسيطين منفصلين بسبب params object?[]، لذلك
+// يقبل المحمّل مصفوفة أو نصًا أو وسائط متعددة حتى لا ينكسر بصمت.
+window.cocoboloLoadScripts = function () {
+    const urls = [];
+    const collect = function (value) {
+        if (Array.isArray(value)) value.forEach(collect);
+        else if (typeof value === 'string' && value) urls.push(value);
+    };
+    Array.prototype.forEach.call(arguments, collect);
+
     window.__cocoboloScriptPromises = window.__cocoboloScriptPromises || {};
     const loadOne = function (url) {
-        if (!url) return Promise.resolve();
         if (window.__cocoboloScriptPromises[url]) return window.__cocoboloScriptPromises[url];
         window.__cocoboloScriptPromises[url] = new Promise(function (resolve, reject) {
             const existing = document.querySelector('script[data-cocobolo-src="' + url + '"]');
@@ -284,7 +292,8 @@ window.cocoboloLoadScripts = function (urls) {
             script.onload = function () { script.dataset.loaded = '1'; resolve(); };
             script.onerror = function () {
                 delete window.__cocoboloScriptPromises[url];
-                reject(new Error('تعذر تحميل ملف الرسم'));
+                console.error('[COCOBOLO charts] تعذر تحميل ملف الرسم:', url);
+                reject(new Error('تعذر تحميل ملف الرسم: ' + url));
             };
             if (!existing) {
                 script.src = url;
@@ -293,16 +302,33 @@ window.cocoboloLoadScripts = function (urls) {
         });
         return window.__cocoboloScriptPromises[url];
     };
-    return (urls || []).reduce(function (chain, url) {
+    return urls.reduce(function (chain, url) {
         return chain.then(function () { return loadOne(url); });
     }, Promise.resolve());
 };
 
-// ApexCharts قد تأتي من حزمة الرسوم في الصفحة نفسها؛ ننتظرها قليلًا
-// حتى لا نستبدل نسختها، وإن لم تصل نحمل النسخة الاحتياطية.
-window.cocoboloEnsureApex = async function () {
-    for (let i = 0; i < 30 && !window.ApexCharts; i++)
-        await new Promise(r => setTimeout(r, 100));
-    if (!window.ApexCharts)
-        await window.cocoboloLoadScripts(['https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js']);
+// ApexCharts تأتي من حزمة Blazor-ApexCharts المحلية نفسها (نفس نسخة
+// مكوّنات <ApexChart>) حتى لا تتنافس نسختان عالميتان. لا ننتظر مكوّنًا
+// قد لا يوجد في الصفحة أصلًا (تحليلات المبيعات)، ولا نحمّل CDN قديمًا
+// إلا إذا فشل الملف المحلي.
+window.cocoboloEnsureApex = function () {
+    if (window.ApexCharts) return Promise.resolve(true);
+    if (window.__cocoboloApexPromise) return window.__cocoboloApexPromise;
+
+    window.__cocoboloApexPromise = (async function () {
+        try {
+            const module = await import('/_content/Blazor-ApexCharts/js/apexcharts.esm.js?ver=6.5.0');
+            window.ApexCharts = module.default || module.ApexCharts || window.ApexCharts;
+        } catch (localError) {
+            console.error('[COCOBOLO charts] تعذر تحميل ApexCharts المحلي، نجرب الاحتياطي.', localError);
+            await window.cocoboloLoadScripts('https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js');
+        }
+        if (!window.ApexCharts) throw new Error('ApexCharts غير متاح بعد التحميل');
+        return true;
+    })();
+
+    window.__cocoboloApexPromise.catch(function () {
+        window.__cocoboloApexPromise = null;
+    });
+    return window.__cocoboloApexPromise;
 };

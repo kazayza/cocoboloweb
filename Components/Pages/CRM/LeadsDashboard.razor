@@ -398,7 +398,7 @@ else
                         <strong><bdi>@_data.Kpis.TotalLeads</bdi></strong>
                     </div>
                     <div class="chart-shell" dir="ltr">
-                        <ApexChart TItem="ChartItemDto" Options="_statusDonutOptions" Height="300">
+                        <ApexChart @key="_dashboardRenderVersion" TItem="ChartItemDto" Options="_statusDonutOptions" Height="300">
                             <ApexPointSeries TItem="ChartItemDto"
                                              Items="_data.StatusDistribution"
                                              Name="@(SafeChartText("الحالات"))"
@@ -1919,6 +1919,8 @@ else
     private bool _showClosedDealsCountPopover;
     private bool _showClosedDealsValuePopover;
     private bool _leadJourneyTreeNeedsRender;
+    private int _leadChartRenderAttempts;
+    private int _dashboardRenderVersion;
     private string _leadJourneyTreeDirection = "top";
     private string _selectedPeriod = "month";
     private LeadsDashboardDataDto _data = new();
@@ -2002,56 +2004,89 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (_quotationDonutNeedsRender || _leadJourneyTreeNeedsRender)
+        if (!_quotationDonutNeedsRender && !_leadJourneyTreeNeedsRender)
+            return;
+
+        try
         {
-            try
-            {
-                await JS.InvokeVoidAsync("cocoboloEnsureApex");
-                await JS.InvokeVoidAsync("cocoboloLoadScripts", new[]
-                {
-                    "https://d3js.org/d3.v7.min.js",
-                    "js/leads-dashboard.js?v=perf2",
-                    "js/leads-tree.js?v=perf2"
-                });
-            }
-            catch
-            {
-                // تبقى الأعلام مرفوعة لإعادة المحاولة مع أول تحديث للصفحة
-                return;
-            }
+            await EnsureLeadChartScriptsAsync();
         }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[LeadsDashboard] فشل تحميل سكربتات الرسوم: {ex.Message}");
+            await RetryLeadChartsAsync();
+            return;
+        }
+
+        var allRendered = true;
 
         if (_quotationDonutNeedsRender)
         {
-            _quotationDonutNeedsRender = false;
-
             if (_data.QuotationStatusDistribution.Any())
             {
-                await RenderQuotationRoundedDonutAsync();
+                if (await RenderQuotationRoundedDonutAsync())
+                    _quotationDonutNeedsRender = false;
+                else
+                    allRendered = false;
             }
             else
             {
                 await JS.InvokeVoidAsync("cocoboloLeadsDashboard.destroyChart", "quotationRoundedDonutChart");
+                _quotationDonutNeedsRender = false;
             }
         }
 
         if (_leadJourneyTreeNeedsRender)
         {
-            _leadJourneyTreeNeedsRender = false;
-
             try
             {
                 if (_data.LeadJourneyTree != null)
                 {
-                    await JS.InvokeVoidAsync("cocoboloLeadJourneyTree.render", "leadJourneyTreeHost", _data.LeadJourneyTree, _leadJourneyTreeDirection);
+                    var rendered = await JS.InvokeAsync<bool>("cocoboloLeadJourneyTree.render", "leadJourneyTreeHost", _data.LeadJourneyTree, _leadJourneyTreeDirection);
+                    if (rendered)
+                        _leadJourneyTreeNeedsRender = false;
+                    else
+                        allRendered = false;
                 }
                 else
                 {
                     await JS.InvokeVoidAsync("cocoboloLeadJourneyTree.destroy", "leadJourneyTreeHost");
+                    _leadJourneyTreeNeedsRender = false;
                 }
             }
-            catch { _leadJourneyTreeNeedsRender = true; }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[LeadsDashboard] فشل رسم شجرة الليدز: {ex.Message}");
+                allRendered = false;
+            }
         }
+
+        if (allRendered)
+            _leadChartRenderAttempts = 0;
+        else
+            await RetryLeadChartsAsync();
+    }
+
+    private async Task EnsureLeadChartScriptsAsync()
+    {
+        await JS.InvokeVoidAsync("cocoboloEnsureApex");
+        // (object) ضرورية: بدونها تُفكك المصفوفة إلى وسائط منفصلة
+        // بسبب params object?[] فيصل المحمّل نصًا لا مصفوفة.
+        await JS.InvokeVoidAsync("cocoboloLoadScripts", (object)new[]
+        {
+            "https://d3js.org/d3.v7.min.js",
+            "js/leads-dashboard.js?v=perf3",
+            "js/leads-tree.js?v=perf3"
+        });
+    }
+
+    private async Task RetryLeadChartsAsync()
+    {
+        if (_leadChartRenderAttempts >= 3)
+            return;
+        _leadChartRenderAttempts++;
+        await Task.Delay(700);
+        StateHasChanged();
     }
 
     // ═══════════════════════════════════════
@@ -2472,6 +2507,8 @@ else
 
         _quotationDonutNeedsRender = true;
         _leadJourneyTreeNeedsRender = true;
+        _leadChartRenderAttempts = 0;
+        _dashboardRenderVersion++;
 
         _quotationPackageBarOptions.Colors = _data.QuotationPackageDistribution
             .Select(x => x.Color ?? "#94a3b8")
@@ -2775,11 +2812,11 @@ else
         return Math.Max(320, 120 + (count * 48));
     }
 
-    private async Task RenderQuotationRoundedDonutAsync()
+    private async Task<bool> RenderQuotationRoundedDonutAsync()
     {
         try
         {
-            await JS.InvokeVoidAsync(
+            return await JS.InvokeAsync<bool>(
                 "cocoboloLeadsDashboard.renderRoundedQuotationDonut",
                 "quotationRoundedDonutChart",
                 _data.QuotationStatusDistribution.Select(x => x.Label).ToArray(),
@@ -2790,18 +2827,53 @@ else
         catch (Exception ex)
         {
             Console.WriteLine($"[LeadsDashboard.QuotationDonut] {ex.Message}");
+            return false;
         }
     }
 
     private async Task ChangeLeadJourneyLayoutAsync(string direction)
     {
         _leadJourneyTreeDirection = direction;
-        await JS.InvokeVoidAsync("cocoboloLeadJourneyTree.changeLayout", direction);
+        try
+        {
+            await EnsureLeadChartScriptsAsync();
+            var rendered = await JS.InvokeAsync<bool>("cocoboloLeadJourneyTree.changeLayout", direction);
+            if (!rendered)
+            {
+                _leadJourneyTreeNeedsRender = true;
+                _leadChartRenderAttempts = 0;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[LeadsDashboard] فشل تغيير اتجاه الشجرة: {ex.Message}");
+            _leadJourneyTreeNeedsRender = true;
+            _leadChartRenderAttempts = 0;
+            StateHasChanged();
+        }
     }
 
     private async Task FitLeadJourneyTreeAsync()
     {
-        await JS.InvokeVoidAsync("cocoboloLeadJourneyTree.fit");
+        try
+        {
+            await EnsureLeadChartScriptsAsync();
+            var fitted = await JS.InvokeAsync<bool>("cocoboloLeadJourneyTree.fit");
+            if (!fitted)
+            {
+                _leadJourneyTreeNeedsRender = true;
+                _leadChartRenderAttempts = 0;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[LeadsDashboard] فشل ملاءمة الشجرة: {ex.Message}");
+            _leadJourneyTreeNeedsRender = true;
+            _leadChartRenderAttempts = 0;
+            StateHasChanged();
+        }
     }
 
     private string GetLeadOriginLostRateText()

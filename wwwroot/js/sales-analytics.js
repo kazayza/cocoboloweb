@@ -20,30 +20,26 @@
         return fmt(v) + ' ج';
     }
 
-    // ضمانة وجود ApexCharts عالمياً (حتى لو لم تُحمَّل بعد من أي صفحة أخرى)
-    function ensureApex(callback) {
-        if (window.ApexCharts) { callback(); return; }
-        var s = document.createElement('script');
-        s.src = 'https://cdn.jsdelivr.net/npm/apexcharts@3.45.1/dist/apexcharts.min.js';
-        s.onload = callback;
-        s.onerror = function () { /* نترك الصفحة بدون رسم */ };
-        document.head.appendChild(s);
+    function ensureApex() {
+        if (window.ApexCharts) return Promise.resolve(true);
+        if (window.cocoboloEnsureApex) return window.cocoboloEnsureApex();
+        return Promise.reject(new Error('ApexCharts غير متاح'));
     }
 
     function renderChart(elementId, options) {
         var el = document.getElementById(elementId);
-        if (!el) return;
+        if (!el) throw new Error('عنصر الرسم غير موجود: ' + elementId);
         if (charts[elementId]) { charts[elementId].destroy(); delete charts[elementId]; }
         charts[elementId] = new ApexCharts(el, options);
-        charts[elementId].render();
+        return charts[elementId].render().then(function () { return true; });
     }
 
     window.cocoboloSales = {
 
         renderTrend: function (elementId, labels, current, previous) {
             var lb = (labels || []).map(bidi);
-            ensureApex(function () {
-                renderChart(elementId, {
+            return ensureApex().then(function () {
+                return renderChart(elementId, {
                     chart: { type: 'area', height: 280, fontFamily: 'Tajawal, Segoe UI, Tahoma', toolbar: { show: false }, zoom: { enabled: false } },
                     series: [
                         { name: bidi('هذه الفترة'), data: current || [] },
@@ -63,8 +59,8 @@
         },
 
         renderBranches: function (elementId, labels, values) {
-            ensureApex(function () {
-                renderChart(elementId, {
+            return ensureApex().then(function () {
+                return renderChart(elementId, {
                     chart: { type: 'bar', height: 280, fontFamily: 'Tajawal, Segoe UI, Tahoma', toolbar: { show: false } },
                     series: [{ name: bidi('المبيعات'), data: values || [] }],
                     colors: ['#0ea5e9'],
@@ -80,8 +76,8 @@
 
         renderShare: function (elementId, labels, values) {
             var palette = ['#7c3aed', '#0ea5e9', '#10b981', '#f59e0b', '#ef4444', '#6366f1', '#14b8a6', '#f472b6'];
-            ensureApex(function () {
-                renderChart(elementId, {
+            return ensureApex().then(function () {
+                return renderChart(elementId, {
                     chart: { type: 'donut', height: 280, fontFamily: 'Tajawal, Segoe UI, Tahoma' },
                     series: values || [],
                     labels: (labels || []).map(bidi),
@@ -96,8 +92,8 @@
 
         renderPayments: function (elementId, labels, values) {
             var palette = ['#10b981', '#0ea5e9', '#f59e0b', '#8b5cf6', '#ef4444', '#64748b', '#14b8a6', '#f472b6'];
-            ensureApex(function () {
-                renderChart(elementId, {
+            return ensureApex().then(function () {
+                return renderChart(elementId, {
                     chart: { type: 'donut', height: 280, fontFamily: 'Tajawal, Segoe UI, Tahoma' },
                     series: values || [],
                     labels: (labels || []).map(bidi),

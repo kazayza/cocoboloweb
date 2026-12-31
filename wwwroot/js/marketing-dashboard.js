@@ -17,7 +17,8 @@
         // ═══════════════════════════════════════════
         renderFunnel: function (elementId, labels, values, colors, drops) {
             var el = document.getElementById(elementId);
-            if (!el) return;
+            if (!el) throw new Error('عنصر الرسم غير موجود: ' + elementId);
+            if (!window.ApexCharts) throw new Error('ApexCharts غير متاح');
 
             if (charts[elementId]) {
                 charts[elementId].destroy();
@@ -86,14 +87,13 @@
             };
 
             charts[elementId] = new ApexCharts(el, options);
-            charts[elementId].render();
+            return charts[elementId].render().then(function () { return true; });
         },
 
         updateFunnel: function (elementId, labels, values, drops) {
             var chart = charts[elementId];
             if (!chart) {
-                window.cocoboloMarketing.renderFunnel(elementId, labels, values, null, drops);
-                return;
+                return window.cocoboloMarketing.renderFunnel(elementId, labels, values, null, drops);
             }
             chart.updateOptions({
                 xaxis: {
@@ -124,7 +124,8 @@
         // ═══════════════════════════════════════════
         renderSemiGauge: function (elementId, value, color) {
             var el = document.getElementById(elementId);
-            if (!el) return;
+            if (!el) throw new Error('عنصر الرسم غير موجود: ' + elementId);
+            if (!window.ApexCharts) throw new Error('ApexCharts غير متاح');
 
             if (charts[elementId]) {
                 charts[elementId].destroy();
@@ -178,13 +179,14 @@
             };
 
             charts[elementId] = new ApexCharts(el, options);
-            charts[elementId].render();
+            return charts[elementId].render().then(function () { return true; });
         },
 
         // 🏆 Score gauge (0-10) — نسخة أكبر من semi-gauge مخصصة لمؤشر الأداء التسويقي
         renderScoreGauge: function (elementId, score, color) {
             var el = document.getElementById(elementId);
-            if (!el) return;
+            if (!el) throw new Error('عنصر الرسم غير موجود: ' + elementId);
+            if (!window.ApexCharts) throw new Error('ApexCharts غير متاح');
 
             if (charts[elementId]) {
                 charts[elementId].destroy();
@@ -239,14 +241,13 @@
             };
 
             charts[elementId] = new ApexCharts(el, options);
-            charts[elementId].render();
+            return charts[elementId].render().then(function () { return true; });
         },
 
         updateScoreGauge: function (elementId, score, color) {
             var chart = charts[elementId];
             if (!chart) {
-                window.cocoboloMarketing.renderScoreGauge(elementId, score, color);
-                return;
+                return window.cocoboloMarketing.renderScoreGauge(elementId, score, color);
             }
             var clampedScore = Math.max(0, Math.min(10, score || 0));
             chart.updateOptions({
@@ -258,8 +259,7 @@
         updateSemiGauge: function (elementId, value, color) {
             var chart = charts[elementId];
             if (!chart) {
-                window.cocoboloMarketing.renderSemiGauge(elementId, value, color);
-                return;
+                return window.cocoboloMarketing.renderSemiGauge(elementId, value, color);
             }
             chart.updateOptions({
                 colors: [color || '#15965e'],

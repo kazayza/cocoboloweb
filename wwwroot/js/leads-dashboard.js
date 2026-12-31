@@ -11,7 +11,8 @@
     window.cocoboloLeadsDashboard = {
         renderRoundedQuotationDonut: function (elementId, labels, values, colors, totalLabel) {
             const el = document.getElementById(elementId);
-            if (!el || typeof ApexCharts === 'undefined') return;
+            if (!el) throw new Error('عنصر الرسم غير موجود: ' + elementId);
+            if (typeof ApexCharts === 'undefined') throw new Error('ApexCharts غير متاح');
 
             if (charts[elementId]) {
                 charts[elementId].destroy();
@@ -75,7 +76,7 @@
             };
 
             charts[elementId] = new ApexCharts(el, options);
-            charts[elementId].render();
+            return charts[elementId].render().then(function () { return true; });
         },
 
         destroyChart: function (elementId) {

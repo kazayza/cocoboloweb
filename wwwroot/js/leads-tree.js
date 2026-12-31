@@ -88,11 +88,11 @@
     }
 
     function fitScreen() {
-        if (!state.svg || !state.rootGroup || !state.zoom) return;
+        if (!state.svg || !state.rootGroup || !state.zoom) return false;
 
         const bounds = state.rootGroup.node().getBBox();
         const { width, height } = getHostSize();
-        if (!bounds.width || !bounds.height) return;
+        if (!bounds.width || !bounds.height) return false;
 
         const fullWidth = width;
         const fullHeight = height;
@@ -104,10 +104,13 @@
             state.zoom.transform,
             d3.zoomIdentity.translate(tx, ty).scale(scale)
         );
+        return true;
     }
 
     function renderTree() {
-        if (!state.host || !state.data || typeof d3 === 'undefined') return;
+        if (!state.host) throw new Error('عنصر شجرة الليدز غير موجود');
+        if (!state.data) throw new Error('بيانات شجرة الليدز غير متاحة');
+        if (typeof d3 === 'undefined') throw new Error('D3 غير متاح لرسم شجرة الليدز');
 
         destroy();
 
@@ -226,6 +229,7 @@
             });
 
         requestAnimationFrame(() => fitScreen());
+        return true;
     }
 
     window.cocoboloLeadJourneyTree = {
@@ -234,17 +238,18 @@
             state.host = document.getElementById(hostId);
             state.data = normalizeNode(data);
             state.direction = direction || state.direction || 'top';
-            if (!state.host) return;
-            renderTree();
+            if (!state.host) throw new Error('عنصر شجرة الليدز غير موجود: ' + hostId);
+            return renderTree();
         },
         changeLayout: function (direction) {
             state.direction = direction || 'top';
             if (state.host && state.data) {
-                renderTree();
+                return renderTree();
             }
+            return false;
         },
         fit: function () {
-            fitScreen();
+            return fitScreen();
         },
         destroy: function () {
             destroy();

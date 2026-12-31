@@ -935,6 +935,7 @@ else if (_data is not null)
     private bool _noAccess;
     private bool _isExporting;
     private bool _chartsPending;
+    private int _chartRenderAttempts;
     private string? _loadError;
 
     // ── دايلوج تفاصيل الفواتير (موظف أو عميل) ──
@@ -1000,7 +1001,17 @@ else if (_data is not null)
     {
         if (_chartsPending && _data is not null)
         {
-            if (await RenderCharts()) _chartsPending = false;
+            if (await RenderCharts())
+            {
+                _chartsPending = false;
+                _chartRenderAttempts = 0;
+            }
+            else if (_chartRenderAttempts < 3)
+            {
+                _chartRenderAttempts++;
+                await Task.Delay(700);
+                StateHasChanged();
+            }
         }
     }
 
@@ -1043,6 +1054,7 @@ else if (_data is not null)
         {
             _data = await AnalyticsService.GetDashboardAsync(BuildFilter());
             _chartsPending = true;
+            _chartRenderAttempts = 0;
         }
         catch
         {
@@ -1068,14 +1080,14 @@ else if (_data is not null)
         try
         {
             await JS.InvokeVoidAsync("cocoboloEnsureApex");
-            await JS.InvokeVoidAsync("cocoboloLoadScripts", new[] { "js/sales-analytics.js?v=perf2" });
+            await JS.InvokeVoidAsync("cocoboloLoadScripts", (object)new[] { "js/sales-analytics.js?v=perf3" });
             await JS.InvokeVoidAsync("cocoboloSales.destroyAll");
-            await JS.InvokeVoidAsync("cocoboloSales.renderTrend",
+            await JS.InvokeAsync<bool>("cocoboloSales.renderTrend",
                 "saTrendChart", _data.TrendLabels, _data.TrendCurrent, _data.TrendPrev);
 
             if (_data.Branches.Count > 0)
             {
-                await JS.InvokeVoidAsync("cocoboloSales.renderBranches",
+                await JS.InvokeAsync<bool>("cocoboloSales.renderBranches",
                     "saBranchChart",
                     _data.Branches.Select(b => b.Label).ToList(),
                     _data.Branches.Select(b => b.Value).ToList());
@@ -1083,7 +1095,7 @@ else if (_data is not null)
 
             if (_data.Share.Count > 0)
             {
-                await JS.InvokeVoidAsync("cocoboloSales.renderShare",
+                await JS.InvokeAsync<bool>("cocoboloSales.renderShare",
                     "saShareChart",
                     _data.Share.Select(s => s.Label).ToList(),
                     _data.Share.Select(s => (double)s.Value).ToList());
@@ -1091,14 +1103,14 @@ else if (_data is not null)
 
             if (_data.PaymentMethods.Count > 0)
             {
-                await JS.InvokeVoidAsync("cocoboloSales.renderPayments",
+                await JS.InvokeAsync<bool>("cocoboloSales.renderPayments",
                     "saPayChart",
                     _data.PaymentMethods.Select(p => p.Label).ToList(),
                     _data.PaymentMethods.Select(p => (double)p.Value).ToList());
             }
             return true;
         }
-        catch { return false; /* تبقى الرسوم معلقة وتُعاد المحاولة مع أول تحديث */ }
+        catch (Exception ex) { Console.WriteLine($"[SalesAnalytics] فشل رسم الرسوم: {ex.Message}"); return false; }
     }
 
     private async Task SetPeriod(int days)
