@@ -489,7 +489,7 @@ public partial class ShiftsList : ComponentBase
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ في التصدير: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ في التصدير: {UserFacingError.Message(ex)}", Severity.Error);
         }
         
         _isExporting = false;
@@ -505,7 +505,7 @@ public partial class ShiftsList : ComponentBase
         }
         catch (Exception ex)
         {
-            Snackbar.Add($"خطأ: {ex.Message}", Severity.Error);
+            Snackbar.Add($"خطأ: {UserFacingError.Message(ex)}", Severity.Error);
         }
     }
 

@@ -238,7 +238,7 @@ else
                     <div class="jos-field-box">
                         <MudIcon Icon="@Icons.Material.Filled.Search" Class="jos-field-icon" />
                         <input id="jos-invoice-search" placeholder="رقم الفاتورة أو العميل أو الهاتف أو المنتج أو كوده"
-                               @bind="_pickerSearch" @bind:event="oninput" />
+                               value="@_pickerSearch" @oninput="OnPickerSearch" />
                     </div>
                 </div>
                 @if (_pickerLoading)
@@ -704,7 +704,7 @@ else
         }
         catch (Exception ex)
         {
-            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء الكتاب الإلكتروني." : ex.Message, Severity.Error);
+            Snackbar.Add(string.IsNullOrWhiteSpace(UserFacingError.Message(ex)) ? "تعذر إنشاء الكتاب الإلكتروني." : UserFacingError.Message(ex), Severity.Error);
         }
         finally
         {
@@ -726,7 +726,7 @@ else
         }
         catch (Exception ex)
         {
-            Snackbar.Add(string.IsNullOrWhiteSpace(ex.Message) ? "تعذر إنشاء ملف PDF." : ex.Message, Severity.Error);
+            Snackbar.Add(string.IsNullOrWhiteSpace(UserFacingError.Message(ex)) ? "تعذر إنشاء ملف PDF." : UserFacingError.Message(ex), Severity.Error);
         }
         finally
         {
@@ -1014,10 +1014,20 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
         }
     }
 
-    private async Task LoadPickerInvoicesAsync()
+    private int _pickerSearchSeq;
+
+    private async Task OnPickerSearch(ChangeEventArgs e)
     {
+        _pickerSearch = e.Value?.ToString() ?? "";
+        await LoadPickerInvoicesAsync(resetSearch: false);
+    }
+
+    private async Task LoadPickerInvoicesAsync(bool resetSearch = true)
+    {
+        var seq = ++_pickerSearchSeq;
         _pickerLoading = true;
-        _pickerSearch = "";
+        if (resetSearch) _pickerSearch = "";
+        var term = _pickerSearch.Trim();
         try
         {
             var auth = await AuthProvider.GetAuthenticationStateAsync();
@@ -1050,6 +1060,13 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                         || (user.IsInRole(SystemRoles.Sales)
                             && ((ownEmployeeId != null && t.EmpId == ownEmployeeId)
                                 || t.CreatedBy == ownUsername))))
+                .Where(t => term == ""
+                    || (t.ReferenceNumber ?? "").Contains(term)
+                    || db.Parties.Any(x => x.PartyId == t.PartyId
+                        && ((x.PartyName ?? "").Contains(term) || (x.Phone ?? "").Contains(term) || (x.Phone2 ?? "").Contains(term)))
+                    || db.TransactionDetails.Any(d => d.TransactionId == t.TransactionId
+                        && db.Products.Any(pr => pr.ProductId == d.ProductId
+                            && ((pr.ProductName ?? "").Contains(term) || pr.ProductId.ToString() == term))))
                 .OrderByDescending(t => t.TransactionDate)
                 .Take(500)
                 .Select(t => new PickerInvoice
@@ -1064,6 +1081,7 @@ ORDER BY CASE WHEN TABLE_NAME = N'JobOrderImages' THEN 0 ELSE 1 END, TABLE_NAME"
                     TransactionDate = t.TransactionDate
                 })
                 .ToListAsync();
+            if (seq != _pickerSearchSeq) return;
             var invoiceIds = _pickerInvoices.Select(x => x.TransactionId).ToList();
             var invoiceProducts = await (from d in db.TransactionDetails.AsNoTracking()
                                          join pr in db.Products.AsNoTracking() on d.ProductId equals pr.ProductId
