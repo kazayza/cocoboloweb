@@ -8,201 +8,354 @@
 @inject AuthenticationStateProvider AuthProvider
 @inject NavigationManager Nav
 
-<style>
-    .gtd-band { background: linear-gradient(135deg,#1B2A4A,#0F1D36); border-radius: 14px; color: #fff; padding: 18px 20px; }
-    .gtd-band .gtd-desc { font-size: 1.15rem; font-weight: 800; line-height: 1.5; }
-    .gtd-meta { color: #F0DBA8; font-size: .82rem; }
-    .gtd-link-chip { background: #FEFBF3 !important; border: 1.5px solid #D4A853 !important; color: #7c5e10 !important; font-weight: 700; cursor: pointer; }
-    .gtd-link-chip:hover { border-color: #B8912A !important; box-shadow: 0 4px 14px rgba(212,168,83,.35); }
-    .gtd-timeline { position: relative; padding-inline-start: 22px; }
-    .gtd-timeline::before { content: ""; position: absolute; inset-inline-start: 7px; top: 6px; bottom: 6px; width: 2px; background: linear-gradient(#D4A853, #e7eef7); }
-    .gtd-entry { position: relative; margin-bottom: 14px; animation: gtdFadeUp .45s ease both; }
-    .gtd-entry::before { content: ""; position: absolute; inset-inline-start: -20px; top: 14px; width: 10px; height: 10px; border-radius: 50%; background: #D4A853; border: 2px solid #fff; box-shadow: 0 0 0 2px #D4A85355; }
-    .gtd-entry.system::before { background: #90a4c4; box-shadow: 0 0 0 2px #90a4c455; }
-    .gtd-comment { background: #fff; border: 1px solid #e7eef7; border-radius: 12px; padding: 10px 14px; }
-    .gtd-comment.progress { border-inline-start: 4px solid #D4A853; background: #FEFBF3; }
-    .gtd-system { color: #5b6b87; font-size: .82rem; background: #f2f6fb; border-radius: 999px; padding: 4px 12px; display: inline-block; }
-    .gt-mention { color: #B8912A; font-weight: 800; background: #FEFBF3; border-radius: 6px; padding: 0 4px; }
-    .gtd-avatar { width: 32px; height: 32px; border-radius: 50%; background: linear-gradient(135deg,#2D4A7A,#1B2A4A); color: #F0DBA8; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: .8rem; flex: 0 0 auto; }
-    @@keyframes gtdFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-    @@media (prefers-reduced-motion: reduce) { .gtd-entry { animation: none; } }
-</style>
-
 <MudDialog>
+    <TitleContent>
+        <div class="gtd-head">
+            <MudIcon Icon="@Icons.Material.Rounded.AssignmentTurnedIn" Class="gtd-head-icon" />
+            <MudText Typo="Typo.h6" Class="gtd-head-title">تفاصيل المهمة</MudText>
+            <button type="button" class="gtd-head-close" aria-label="إغلاق" disabled="@_busy"
+                    @onclick="RequestClose">
+                <MudIcon Icon="@Icons.Material.Rounded.Close" />
+            </button>
+        </div>
+    </TitleContent>
     <DialogContent>
+        @if (_confirmDiscard)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                لديك مسودة غير محفوظة في هذه المهمة. إن أغلقت الآن ستفقدها.
+                <div class="gtd-confirm-actions">
+                    <button type="button" class="gtd-btn" @onclick="() => _confirmDiscard = false">متابعة التحرير</button>
+                    <button type="button" class="gtd-btn danger" @onclick="CloseNow">إغلاق دون حفظ</button>
+                </div>
+            </MudAlert>
+        }
         @if (_loading)
         {
-            <div class="d-flex justify-center pa-8"><MudProgressCircular Indeterminate="true" Color="Color.Primary" /></div>
+            <div class="gtd-state">
+                <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
+                <p>جارٍ تحميل المهمة...</p>
+            </div>
+        }
+        else if (_loadFailed)
+        {
+            <div class="gtd-state">
+                <MudIcon Icon="@Icons.Material.Outlined.ErrorOutline" Class="gtd-state-icon" />
+                <p>تعذر تحميل المهمة حاليًا. هذا فشل تحميل، لا يعني أن المهمة غير موجودة.</p>
+                <button type="button" class="gtd-outline" @onclick="LoadAsync">إعادة المحاولة</button>
+            </div>
         }
         else if (_detail is null)
         {
-            <MudAlert Severity="Severity.Error">التكليف غير موجود أو لم تعد طرفًا فيه.</MudAlert>
+            <div class="gtd-state">
+                <MudIcon Icon="@Icons.Material.Outlined.Lock" Class="gtd-state-icon" />
+                <p>المهمة غير موجودة أو لا تملك صلاحية عرضها.</p>
+            </div>
         }
         else
         {
             var t = _detail.Task;
-            <div class="gtd-band mb-3">
-                <div class="d-flex align-center gap-2 flex-wrap">
-                    <MudChip T="string" Size="Size.Small" Color="@StatusColor(t.Status)" Variant="Variant.Filled">@StatusName(t.Status)</MudChip>
-                    <MudChip T="string" Size="Size.Small" Color="@PriorityColor(t.Priority)" Variant="Variant.Outlined" Style="color:#F0DBA8;border-color:#D4A853;">@PriorityName(t.Priority)</MudChip>
+            <div class="gtd-band">
+                <div class="gtd-band-chips">
+                    <span class="gtd-chip status-@StatusClass(t.Status)">@StatusName(t.Status)</span>
+                    <span class="gtd-chip priority-@PriorityClass(t.Priority)">الأولوية: @PriorityName(t.Priority)</span>
                     @if (!string.IsNullOrWhiteSpace(t.TaskTypeNameAr ?? t.TaskTypeName))
                     {
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Style="color:#dbe6f5;">@(t.TaskTypeNameAr ?? t.TaskTypeName)</MudChip>
+                        <span class="gtd-chip plain">@(t.TaskTypeNameAr ?? t.TaskTypeName)</span>
                     }
                     @if (t.TaskDueStatus == "Overdue")
                     {
-                        <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">متأخر @Math.Abs(t.DaysUntilDue ?? 0) يوم</MudChip>
+                        <span class="gtd-chip overdue">متأخرة @Math.Abs(t.DaysUntilDue ?? 0) يوم</span>
                     }
                 </div>
-                <div class="gtd-desc mt-2">@t.TaskDescription</div>
-                <div class="gtd-meta mt-2 d-flex gap-4 flex-wrap">
-                    <span>المكلَّف: <b>@t.AssignedToName</b></span>
+                <div class="gtd-desc">@t.TaskDescription</div>
+                <div class="gtd-meta">
+                    <span>المسؤول: <b>@t.AssignedToName</b></span>
                     <span>المنشئ: <b>@t.CreatedBy</b></span>
-                    <span>الاستحقاق: <b>@t.DueDate.ToString("yyyy/MM/dd")@(t.DueTime.HasValue ? " — " + t.DueTime.Value.ToString("hh:mm tt") : "")</b></span>
+                    <span>الاستحقاق: <b>@t.DueDate.ToString("yyyy/MM/dd")@(t.DueTime.HasValue ? " — " + t.DueTime.Value.ToString("HH:mm") : "")</b></span>
                     @if (t.AcknowledgedAt.HasValue)
                     {
-                        <span>✔ مُستلم @t.AcknowledgedAt.Value.ToString("MM/dd HH:mm")</span>
+                        <span>مُستلمة @t.AcknowledgedAt.Value.ToString("yyyy/MM/dd HH:mm")</span>
                     }
                 </div>
-                @if (!string.IsNullOrWhiteSpace(t.LinkedEntityType) && t.LinkedEntityId.HasValue)
+                @if (!string.IsNullOrWhiteSpace(t.LinkedEntityType)
+                     && (t.LinkedEntityId is > 0 || t.LinkedEntityType == GeneralTaskLinks.FollowUp))
                 {
-                    <div class="mt-3">
-                        <MudChip T="string" Class="gtd-link-chip" Icon="@Icons.Material.Filled.Link"
-                                 OnClick="OpenLinked">🔗 @t.LinkedEntityTitle</MudChip>
-                    </div>
+                    <button type="button" class="gtd-link-btn" @onclick="OpenLinked">
+                        <MudIcon Icon="@Icons.Material.Rounded.Link" Size="Size.Small" />
+                        @LinkedButtonLabel(t)
+                    </button>
                 }
             </div>
 
+            @if (_auxLoadFailed)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-3">
+                    تعذر تحميل قائمة الموظفين أو أنواع المهام، فقد لا تعمل المناداة أو التعديل كاملًا.
+                    <button type="button" class="gtd-inline-btn" @onclick="LoadAuxAsync">إعادة المحاولة</button>
+                </MudAlert>
+            }
+
             @if (t.Status == "Cancelled")
             {
-                <MudAlert Severity="Severity.Error" Class="mb-3" Dense="true">
-                    أُلغي هذا التكليف@(string.IsNullOrWhiteSpace(t.CancellationReason) ? "" : $": {t.CancellationReason}")
+                <MudAlert Severity="Severity.Error" Class="mt-3" Dense="true">
+                    أُلغيت هذه المهمة@(string.IsNullOrWhiteSpace(t.CancellationReason) ? "" : $": {t.CancellationReason}")
                 </MudAlert>
             }
             @if (!string.IsNullOrWhiteSpace(t.ReturnReason) && t.Status == "Pending")
             {
-                <MudAlert Severity="Severity.Warning" Class="mb-3" Dense="true">
-                    أُرجع من المكلَّف@(t.ReturnedAt.HasValue ? $" ({t.ReturnedAt.Value:yyyy/MM/dd})" : ""): @t.ReturnReason
+                <MudAlert Severity="Severity.Warning" Class="mt-3" Dense="true">
+                    أُرجعت من المسؤول@(t.ReturnedAt.HasValue ? $" ({t.ReturnedAt.Value:yyyy/MM/dd})" : ""): @t.ReturnReason
                 </MudAlert>
             }
             @if (t.Status == "Completed" && !string.IsNullOrWhiteSpace(t.CompletionLink))
             {
-                <MudAlert Severity="Severity.Success" Class="mb-3" Dense="true">
-                    دليل الإتمام: <a href="@t.CompletionLink" target="_blank" rel="noopener">@t.CompletionLink</a>
+                <MudAlert Severity="Severity.Success" Class="mt-3" Dense="true">
+                    @if (IsSafeWebLink(t.CompletionLink))
+                    {
+                        <span>دليل الإتمام: <a href="@t.CompletionLink" target="_blank" rel="noopener noreferrer">@t.CompletionLink</a></span>
+                    }
+                    else
+                    {
+                        <span>دليل الإتمام المسجل ليس رابطًا صالحًا للفتح: @t.CompletionLink</span>
+                    }
                 </MudAlert>
             }
 
-            @* ─── شريط الإجراءات حسب الدور والحالة ─── *@
-            @if (t.Status != "Completed" && t.Status != "Cancelled")
+            @* شريط الإجراءات حسب الدور والحالة *@
+            @if (!IsClosed(t.Status))
             {
-                <div class="d-flex gap-2 flex-wrap mb-3">
+                <div class="gtd-actions">
                     @if (_detail.ViewerIsAssignee && !t.AcknowledgedAt.HasValue)
                     {
-                        <MudButton Variant="Variant.Filled" Color="Color.Info" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.Visibility" OnClick="AcknowledgeAsync">استلام</MudButton>
+                        <MudButton Variant="Variant.Filled" Color="Color.Info" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.Visibility" OnClick="AcknowledgeAsync">استلام</MudButton>
                     }
                     @if (CanAct && t.Status == "Pending")
                     {
-                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.PlayArrow" OnClick="@(() => SetMode("start"))">بدء التنفيذ</MudButton>
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.PlayArrow" OnClick="@(() => SetMode("start"))">بدء التنفيذ</MudButton>
                     }
                     @if (CanAct && t.Status is "Pending" or "In Progress")
                     {
-                        <MudButton Variant="Variant.Filled" Color="Color.Success" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.CheckCircle" OnClick="@(() => SetMode("complete"))">إتمام</MudButton>
+                        <MudButton Variant="Variant.Filled" Color="Color.Success" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.CheckCircle" OnClick="@(() => SetMode("complete"))">إتمام</MudButton>
                     }
                     @if (_detail.ViewerIsAssignee)
                     {
-                        <MudButton Variant="Variant.Outlined" Color="Color.Warning" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.Undo" OnClick="@(() => SetMode("return"))">إرجاع</MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Warning" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.Undo" OnClick="@(() => SetMode("return"))">إرجاع</MudButton>
                     }
                     @if (_detail.ViewerCanAdminister)
                     {
-                        <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.Edit" OnClick="@(() => SetMode("edit"))">تعديل</MudButton>
-                        <MudButton Variant="Variant.Outlined" Color="Color.Error" Size="Size.Small"
-                                   StartIcon="@Icons.Material.Filled.Cancel" OnClick="@(() => SetMode("cancel"))">إلغاء التكليف</MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Default" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.Edit" OnClick="@(() => SetMode("edit"))">تعديل</MudButton>
+                        <MudButton Variant="Variant.Outlined" Color="Color.Error" Class="gtd-action-btn" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Rounded.Cancel" OnClick="@(() => SetMode("cancel"))">إلغاء المهمة</MudButton>
                     }
                 </div>
 
                 @if (_mode == "start" || _mode == "complete")
                 {
-                    <MudPaper Class="pa-3 mb-3" Elevation="1" Style="border-radius:12px;">
-                        <MudTextField @bind-Value="_actionNote" Label="@(_mode == "start" ? "ملاحظة بدء التنفيذ (إلزامية)" : "ملاحظة الإتمام (إلزامية)")"
-                                      Lines="2" Variant="Variant.Outlined" Immediate="true" />
+                    <section class="gtd-panel">
+                        <div class="gtd-field">
+                            <span class="gtd-label">@(_mode == "start" ? "ملاحظة بدء التنفيذ *" : "ملاحظة الإتمام *")</span>
+                            <div class="gtd-box gtd-box-area">
+                                <MudTextField T="string" @bind-Value="_actionNote" Variant="Variant.Text" Margin="Margin.Dense"
+                                              Lines="3" Class="gtd-bare" Immediate="true" />
+                            </div>
+                            <small>إلزامية قبل التأكيد.</small>
+                        </div>
                         @if (_mode == "complete")
                         {
-                            <MudTextField @bind-Value="_completionLink" Label="رابط دليل الإتمام (اختياري)" Placeholder="https://…"
-                                          Variant="Variant.Outlined" Class="mt-2" Dir="ltr" />
+                            <div class="gtd-field">
+                                <span class="gtd-label">رابط دليل الإتمام</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Link" Class="gtd-field-icon" />
+                                    <MudTextField T="string" @bind-Value="_completionLink" Placeholder="https://"
+                                                  Variant="Variant.Text" Margin="Margin.Dense" Class="gtd-bare" Dir="ltr" />
+                                </div>
+                                <small>اختياري. يبدأ بـ https:// أو http://</small>
+                            </div>
                         }
-                        <div class="d-flex gap-2 mt-2">
+                        <div class="gtd-panel-actions">
                             <MudButton Variant="Variant.Filled" Color="@(_mode == "start" ? Color.Primary : Color.Success)"
-                                       Disabled="_busy" OnClick="SubmitActionAsync">تأكيد</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => _mode = null)">تراجع</MudButton>
+                                       Class="gtd-action-btn" Disabled="_busy" OnClick="SubmitActionAsync">تأكيد</MudButton>
+                            <MudButton Variant="Variant.Text" Class="gtd-action-btn" Disabled="_busy"
+                                       OnClick="@(() => _mode = null)">تراجع</MudButton>
                         </div>
-                    </MudPaper>
+                    </section>
                 }
                 else if (_mode == "return" || _mode == "cancel")
                 {
-                    <MudPaper Class="pa-3 mb-3" Elevation="1" Style="border-radius:12px;">
-                        <MudTextField @bind-Value="_actionReason" Label="@(_mode == "return" ? "سبب الإرجاع (إلزامي)" : "سبب الإلغاء (إلزامي)")"
-                                      Lines="2" Variant="Variant.Outlined" Immediate="true" />
-                        <div class="d-flex gap-2 mt-2">
-                            <MudButton Variant="Variant.Filled" Color="@(_mode == "return" ? Color.Warning : Color.Error)"
-                                       Disabled="_busy" OnClick="SubmitActionAsync">تأكيد</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => _mode = null)">تراجع</MudButton>
+                    <section class="gtd-panel">
+                        <div class="gtd-field">
+                            <span class="gtd-label">@(_mode == "return" ? "سبب الإرجاع *" : "سبب الإلغاء *")</span>
+                            <div class="gtd-box gtd-box-area">
+                                <MudTextField T="string" @bind-Value="_actionReason" Variant="Variant.Text" Margin="Margin.Dense"
+                                              Lines="3" Class="gtd-bare" Immediate="true" />
+                            </div>
+                            <small>إلزامي قبل التأكيد.</small>
                         </div>
-                    </MudPaper>
+                        <div class="gtd-panel-actions">
+                            <MudButton Variant="Variant.Filled" Color="@(_mode == "return" ? Color.Warning : Color.Error)"
+                                       Class="gtd-action-btn" Disabled="_busy" OnClick="SubmitActionAsync">تأكيد</MudButton>
+                            <MudButton Variant="Variant.Text" Class="gtd-action-btn" Disabled="_busy"
+                                       OnClick="@(() => _mode = null)">تراجع</MudButton>
+                        </div>
+                    </section>
                 }
                 else if (_mode == "edit")
                 {
-                    <MudPaper Class="pa-3 mb-3" Elevation="1" Style="border-radius:12px;">
-                        <MudGrid Spacing="2">
-                            <MudItem xs="12" sm="6">
-                                <MudSelect T="int" @bind-Value="_editAssignee" Label="المكلَّف" Variant="Variant.Outlined" Dense="true">
-                                    @foreach (var emp in _employees)
-                                    {
-                                        <MudSelectItem T="int" Value="@emp.EmployeeId">@emp.FullName</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </MudItem>
-                            <MudItem xs="12" sm="6">
-                                <MudSelect T="int?" @bind-Value="_editTypeId" Label="نوع التكليف" Variant="Variant.Outlined" Dense="true" Clearable="true">
-                                    @foreach (var tt in _taskTypes)
-                                    {
-                                        <MudSelectItem T="int?" Value="@((int?)tt.TaskTypeId)">@(tt.TaskTypeNameAr ?? tt.TaskTypeName)</MudSelectItem>
-                                    }
-                                </MudSelect>
-                            </MudItem>
-                            <MudItem xs="12">
-                                <MudTextField @bind-Value="_editDescription" Label="الوصف" Lines="2" Variant="Variant.Outlined" />
-                            </MudItem>
-                            <MudItem xs="6" sm="4">
-                                <MudDatePicker @bind-Date="_editDueDate" Label="تاريخ الاستحقاق" Variant="Variant.Outlined" />
-                            </MudItem>
-                            <MudItem xs="6" sm="4">
-                                <MudTimePicker @bind-Time="_editDueTime" Label="الوقت" Variant="Variant.Outlined" Clearable="true" />
-                            </MudItem>
-                            <MudItem xs="12" sm="4">
-                                <MudSelect T="string" @bind-Value="_editPriority" Label="الأولوية" Variant="Variant.Outlined" Dense="true">
-                                    <MudSelectItem T="string" Value="@("Low")">منخفضة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Normal")">عادية</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Medium")">متوسطة</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("High")">عالية</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@("Urgent")">عاجلة</MudSelectItem>
-                                </MudSelect>
-                            </MudItem>
-                        </MudGrid>
-                        <div class="d-flex gap-2 mt-3">
-                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy" OnClick="SaveEditAsync">حفظ التعديل</MudButton>
-                            <MudButton Variant="Variant.Text" OnClick="@(() => _mode = null)">تراجع</MudButton>
+                    <section class="gtd-panel">
+                        <div class="gtd-grid">
+                            <div class="gtd-field">
+                                <span class="gtd-label">المسؤول</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Person" Class="gtd-field-icon" />
+                                    <MudAutocomplete T="Employee" Value="_editEmployee" ValueChanged="e => _editEmployee = e"
+                                                     SearchFunc="SearchEmployees" ToStringFunc="EmployeeText"
+                                                     Placeholder="ابحث باسم الموظف" Variant="Variant.Text" Margin="Margin.Dense"
+                                                     Class="gtd-bare" aria-label="المسؤول">
+                                        <ItemTemplate Context="emp">
+                                            <div class="gtd-emp-item">
+                                                <strong>@emp.FullName</strong>
+                                                @if (!string.IsNullOrWhiteSpace(EmployeeMeta(emp))) { <small>@EmployeeMeta(emp)</small> }
+                                            </div>
+                                        </ItemTemplate>
+                                    </MudAutocomplete>
+                                </div>
+                                <small>ابحث بالاسم، وتظهر الوظيفة أو القسم بجانبه.</small>
+                            </div>
+                            <div class="gtd-field">
+                                <span class="gtd-label">نوع المهمة</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Category" Class="gtd-field-icon" />
+                                    <MudSelect T="int?" Value="_editTypeId" ValueChanged="v => _editTypeId = v"
+                                               Placeholder="بلا نوع محدد" Variant="Variant.Text" Margin="Margin.Dense"
+                                               Clearable="true" Class="gtd-bare" aria-label="نوع المهمة">
+                                        @foreach (var tt in _taskTypes)
+                                        {
+                                            <MudSelectItem T="int?" Value="@((int?)tt.TaskTypeId)">@(tt.TaskTypeNameAr ?? tt.TaskTypeName)</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                                <small>اختياري.</small>
+                            </div>
+                            <div class="gtd-field gtd-wide">
+                                <span class="gtd-label">الوصف</span>
+                                <div class="gtd-box gtd-box-area">
+                                    <MudTextField T="string" @bind-Value="_editDescription" Variant="Variant.Text"
+                                                  Margin="Margin.Dense" Lines="3" Class="gtd-bare" />
+                                </div>
+                            </div>
+                            <div class="gtd-field">
+                                <span class="gtd-label">تاريخ الاستحقاق</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.CalendarMonth" Class="gtd-field-icon" />
+                                    <MudDatePicker T="DateTime?" Date="_editDueDate" DateChanged="d => _editDueDate = d"
+                                                   Variant="Variant.Text" Margin="Margin.Dense" Class="gtd-bare"
+                                                   aria-label="تاريخ الاستحقاق" />
+                                </div>
+                            </div>
+                            <div class="gtd-field">
+                                <span class="gtd-label">الوقت</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Schedule" Class="gtd-field-icon" />
+                                    <MudTimePicker Time="_editDueTime" TimeChanged="v => _editDueTime = v"
+                                                   Clearable="true" Variant="Variant.Text" Margin="Margin.Dense"
+                                                   Class="gtd-bare" aria-label="الوقت" />
+                                </div>
+                                <small>اختياري، ويمكن مسحه.</small>
+                            </div>
+                            <div class="gtd-field">
+                                <span class="gtd-label">الأولوية</span>
+                                <div class="gtd-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Flag" Class="gtd-field-icon" />
+                                    <MudSelect T="string" Value="_editPriority" ValueChanged="v => _editPriority = v ?? Medium"
+                                               Variant="Variant.Text" Margin="Margin.Dense" Class="gtd-bare" aria-label="الأولوية">
+                                        <MudSelectItem T="string" Value="@Urgent">عاجلة</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@High">عالية</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@Medium">متوسطة</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@Low">منخفضة</MudSelectItem>
+                                    </MudSelect>
+                                </div>
+                            </div>
                         </div>
-                    </MudPaper>
+
+                        <div class="gtd-link-edit">
+                            <strong>المستند المرتبط</strong>
+                            @if (t.LinkedEntityType == GeneralTaskLinks.FollowUp)
+                            {
+                                <small class="gtd-hint">هذه مهمة تصعيد مرتبطة بمصدر متابعتها، ويبقى رابطها كما هو عند تعديل باقي الحقول.</small>
+                            }
+                            else
+                            {
+                            <div class="gtd-grid gtd-link-grid">
+                                <div class="gtd-field">
+                                    <span class="gtd-label">نوع المستند</span>
+                                    <div class="gtd-box">
+                                        <MudSelect T="string" Value="_editLinkType" ValueChanged="OnEditLinkTypeChanged"
+                                                   Placeholder="بلا ربط" Variant="Variant.Text" Margin="Margin.Dense"
+                                                   Clearable="true" Class="gtd-bare" aria-label="نوع المستند">
+                                            @foreach (var lt in GeneralTaskLinks.Types)
+                                            {
+                                                <MudSelectItem T="string" Value="@lt.Type">@lt.Label</MudSelectItem>
+                                            }
+                                        </MudSelect>
+                                    </div>
+                                </div>
+                                <div class="gtd-field">
+                                    <span class="gtd-label">رقم المستند</span>
+                                    <div class="gtd-box">
+                                        <MudTextField T="string" Value="_editLinkIdText" ValueChanged="OnEditLinkIdChanged"
+                                                      Placeholder="رقم المستند" InputMode="InputMode.numeric"
+                                                      Variant="Variant.Text" Margin="Margin.Dense" Class="gtd-bare"
+                                                      aria-label="رقم المستند" />
+                                    </div>
+                                </div>
+                                <div class="gtd-field">
+                                    <span class="gtd-label">&nbsp;</span>
+                                    <button type="button" class="gtd-verify" @onclick="VerifyEditLinkAsync"
+                                            disabled="@(_verifyingLink || !EditLinkHasInput)">
+                                        @(_verifyingLink ? "جارٍ التحقق..." : "تحقق من المستند")
+                                    </button>
+                                </div>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(_editLinkedTitle) && _editVerifiedLinkKey is not null)
+                            {
+                                <div class="gtd-link-preview">
+                                    <MudIcon Icon="@Icons.Material.Rounded.CheckCircle" Size="Size.Small" />
+                                    <div>
+                                        <strong>@_editLinkedTitle</strong>
+                                        <small>سيفتح: @GeneralTaskLinks.LabelFor(_editLinkType) رقم @EditLinkId</small>
+                                    </div>
+                                    <button type="button" class="gtd-link-remove" @onclick="ClearEditLink">إزالة الربط</button>
+                                </div>
+                            }
+                            else if (EditLinkHasInput && EditLinkChanged)
+                            {
+                                <small class="gtd-hint">غيّرت المستند المرتبط؛ اضغط «تحقق من المستند» قبل الحفظ.</small>
+                            }
+                            @if (!string.IsNullOrWhiteSpace(_editLinkError))
+                            {
+                                <small class="gtd-error">@_editLinkError</small>
+                            }
+                            }
+                        </div>
+
+                        <div class="gtd-panel-actions">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="gtd-action-btn"
+                                       Disabled="_busy" OnClick="SaveEditAsync">حفظ التعديل</MudButton>
+                            <MudButton Variant="Variant.Text" Class="gtd-action-btn" Disabled="_busy"
+                                       OnClick="@(() => _mode = null)">تراجع</MudButton>
+                        </div>
+                    </section>
                 }
             }
 
-            @* ─── خيط النقاش والخط الزمني ─── *@
-            <MudText Typo="Typo.subtitle1" Class="mt-2 mb-2" Style="font-weight:800;color:#1B2A4A;">خيط النقاش والتقدم</MudText>
+            @* خيط النقاش والخط الزمني *@
+            <h3 class="gtd-thread-title">خيط النقاش والتقدم</h3>
             <div class="gtd-timeline">
                 @foreach (var entry in Timeline())
                 {
@@ -211,23 +364,23 @@
                         var c = entry.Comment;
                         <div class="gtd-entry" style="animation-delay:@(entry.Index * 60)ms">
                             <div class="gtd-comment @(c.Kind == "Progress" ? "progress" : "")">
-                                <div class="d-flex align-center gap-2">
+                                <div class="gtd-comment-head">
                                     <div class="gtd-avatar">@Initials(c.AuthorName ?? c.AuthorUserName)</div>
                                     <b>@(c.AuthorName ?? c.AuthorUserName)</b>
                                     @if (c.Kind == "Progress")
                                     {
-                                        <MudChip T="string" Size="Size.Small" Style="background:#D4A853;color:#fff;" Variant="Variant.Filled">تحديث تقدم</MudChip>
+                                        <span class="gtd-progress-chip">تحديث تقدم</span>
                                     }
-                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="ms-auto">@c.CreatedAt.ToString("yyyy/MM/dd HH:mm")</MudText>
+                                    <span class="gtd-comment-time">@c.CreatedAt.ToString("yyyy/MM/dd HH:mm")</span>
                                 </div>
-                                <div class="mt-2" style="white-space:normal;line-height:1.7;">@RenderBody(c)</div>
+                                <div class="gtd-comment-body">@RenderBody(c)</div>
                             </div>
                         </div>
                     }
                     else
                     {
                         <div class="gtd-entry system" style="animation-delay:@(entry.Index * 60)ms">
-                            <span class="gtd-system">@entry.Text — @entry.When.ToString("MM/dd HH:mm")</span>
+                            <span class="gtd-system">@entry.Text — @entry.When.ToString("yyyy/MM/dd HH:mm")</span>
                         </div>
                     }
                 }
@@ -237,46 +390,176 @@
                 }
             </div>
 
-            @* ─── كاتب التعليق ─── *@
-            <MudPaper Class="pa-3 mt-2" Elevation="1" Style="border-radius:12px;background:#fbfcfe;">
-                <div class="d-flex align-center gap-2 mb-2">
-                    <MudChipSet T="string" SelectedValue="@_commentKind" SelectedValueChanged="v => _commentKind = v" CheckMark="false">
-                        <MudChip T="string" Value="@("Comment")" Variant="Variant.Outlined" SelectedColor="Color.Primary">تعليق</MudChip>
-                        <MudChip T="string" Value="@("Progress")" Variant="Variant.Outlined" SelectedColor="Color.Warning">تحديث تقدم</MudChip>
-                    </MudChipSet>
-                    <MudMenu Icon="@Icons.Material.Filled.AlternateEmail" Label="مناداة" Color="Color.Warning" Variant="Variant.Outlined" Size="Size.Small">
-                        @foreach (var emp in _employees)
-                        {
-                            <MudMenuItem OnClick="@(() => PickMention(emp))">@emp.FullName</MudMenuItem>
-                        }
-                    </MudMenu>
-                    @if (_pickedMentions.Count > 0)
+            @* كاتب التعليق: بعد إغلاق المهمة تعليق توثيقي فقط، بلا تحديث تقدم *@
+            <section class="gtd-panel gtd-composer">
+                <div class="gtd-composer-top">
+                    @if (IsClosed(t.Status))
                     {
-                        <MudText Typo="Typo.caption" Color="Color.Secondary">سيُشعر: @string.Join("، ", _pickedMentions.Values)</MudText>
+                        <span class="gtd-closed-note">المهمة مغلقة؛ يمكن إضافة تعليق للتوثيق فقط، ولا يتاح تحديث تقدم.</span>
                     }
+                    else
+                    {
+                        <div class="gtd-kind-switch" role="group" aria-label="نوع الإدخال">
+                            <button type="button" class="@(_commentKind == "Comment" ? "active" : "")"
+                                    aria-pressed="@(_commentKind == "Comment")"
+                                    @onclick='() => _commentKind = "Comment"'>تعليق</button>
+                            <button type="button" class="@(_commentKind == "Progress" ? "active" : "")"
+                                    aria-pressed="@(_commentKind == "Progress")"
+                                    @onclick='() => _commentKind = "Progress"'>تحديث تقدم</button>
+                        </div>
+                    }
+                    <div class="gtd-mention-box">
+                        <MudAutocomplete T="Employee" Value="_mentionPick" ValueChanged="PickMention"
+                                         SearchFunc="SearchEmployees" ToStringFunc="EmployeeText"
+                                         Placeholder="مناداة زميل بالبحث عن اسمه" Clearable="true"
+                                         Variant="Variant.Text" Margin="Margin.Dense" Class="gtd-bare"
+                                         aria-label="مناداة زميل">
+                            <ItemTemplate Context="emp">
+                                <div class="gtd-emp-item">
+                                    <strong>@emp.FullName</strong>
+                                    @if (!string.IsNullOrWhiteSpace(EmployeeMeta(emp))) { <small>@EmployeeMeta(emp)</small> }
+                                </div>
+                            </ItemTemplate>
+                        </MudAutocomplete>
+                    </div>
                 </div>
-                <MudTextField @bind-Value="_commentBody" Placeholder="اكتب تعليقك… استخدم زر «مناداة» لذكر زميل وسيصله إشعار"
-                              Lines="3" Variant="Variant.Outlined" Immediate="true" />
-                <div class="d-flex mt-2">
-                    <MudButton Variant="Variant.Filled" Style="background:#D4A853;color:#fff;" Disabled="_busy"
-                               StartIcon="@Icons.Material.Filled.Send" OnClick="SendCommentAsync">إرسال</MudButton>
+                @if (_pickedMentions.Count > 0)
+                {
+                    <div class="gtd-mention-chips">
+                        <span>سيُشعر:</span>
+                        @foreach (var mention in _pickedMentions.ToList())
+                        {
+                            <span class="gtd-mention-chip">
+                                @mention.Value
+                                <button type="button" aria-label="@($"إزالة مناداة {mention.Value}")"
+                                        @onclick="() => RemoveMention(mention.Key)">×</button>
+                            </span>
+                        }
+                    </div>
+                }
+                <div class="gtd-field">
+                    <span class="gtd-label">@(IsClosed(t.Status) || _commentKind == "Comment" ? "تعليق" : "تحديث تقدم")</span>
+                    <div class="gtd-box gtd-box-area">
+                        <MudTextField T="string" @bind-Value="_commentBody"
+                                      Placeholder="اكتب هنا… واستخدم بحث المناداة لذكر زميل وسيصله إشعار"
+                                      Variant="Variant.Text" Margin="Margin.Dense" Lines="3"
+                                      Class="gtd-bare" Immediate="true" />
+                    </div>
                 </div>
-            </MudPaper>
+                <div class="gtd-panel-actions">
+                    <MudButton Variant="Variant.Filled" Class="gtd-action-btn gtd-send" Disabled="_busy"
+                               StartIcon="@Icons.Material.Rounded.Send" OnClick="SendCommentAsync">إرسال</MudButton>
+                </div>
+            </section>
         }
     </DialogContent>
     <DialogActions>
-        <MudButton OnClick="Close">إغلاق</MudButton>
+        <MudButton OnClick="RequestClose" Disabled="_busy" Class="gtd-action-btn">إغلاق</MudButton>
     </DialogActions>
 </MudDialog>
+
+<style>
+    .gtd-head{display:flex;align-items:center;gap:.6rem;background:var(--mud-palette-drawer-background);margin:-1.1rem -1.5rem;padding:.9rem 1.4rem;border-bottom:3px solid var(--gold)}
+    .gtd-head-icon{color:var(--gold)}
+    .gtd-head-title{color:#fff;font-weight:800}
+    .gtd-head-close{margin-inline-start:auto;width:40px;height:40px;border:0;border-radius:var(--radius-sm,10px);background:transparent;color:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+    .gtd-head-close:hover:not(:disabled){background:var(--gold-subtle);color:var(--gold-light)}
+    .gtd-head-close:disabled{opacity:.45;cursor:default}
+    .gtd-confirm-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+    .gtd-btn{min-height:40px;padding:0 1rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);font-weight:800;cursor:pointer}
+    .gtd-btn.danger{border-color:var(--mud-palette-error);color:var(--mud-palette-error)}
+    .gtd-state{min-height:220px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:.7rem;text-align:center;padding:1rem}
+    .gtd-state p{margin:0;color:var(--mud-palette-text-secondary);font-weight:700;line-height:1.8;max-width:460px}
+    .gtd-state-icon{font-size:2.8rem;color:var(--gold);opacity:.6}
+    .gtd-outline{height:42px;padding:0 1.1rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);font-weight:800;cursor:pointer}
+    .gtd-band{background:var(--mud-palette-drawer-background);border-radius:var(--radius-lg,14px);border-bottom:3px solid var(--gold);color:#fff;padding:1.1rem 1.25rem}
+    .gtd-band-chips{display:flex;gap:.45rem;flex-wrap:wrap}
+    .gtd-chip{border-radius:999px;padding:.18rem .7rem;font-size:.74rem;font-weight:800;border:1px solid var(--gold-border);color:var(--gold-light)}
+    .gtd-chip.status-completed{background:var(--mud-palette-success);border-color:transparent;color:#fff}
+    .gtd-chip.status-progress{background:var(--gold);border-color:transparent;color:var(--mud-palette-drawer-background)}
+    .gtd-chip.status-cancelled{background:var(--mud-palette-error);border-color:transparent;color:#fff}
+    .gtd-chip.priority-urgent{background:var(--mud-palette-error);border-color:transparent;color:#fff}
+    .gtd-chip.priority-high{background:var(--mud-palette-warning);border-color:transparent;color:var(--mud-palette-drawer-background)}
+    .gtd-chip.overdue{background:var(--mud-palette-error);border-color:transparent;color:#fff}
+    .gtd-desc{font-size:1.12rem;font-weight:800;line-height:1.6;margin-top:.65rem}
+    .gtd-meta{color:var(--gold-light);font-size:.84rem;display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:.6rem}
+    .gtd-link-btn{margin-top:.85rem;min-height:42px;display:inline-flex;align-items:center;gap:.45rem;background:var(--gold-subtle);border:1.5px solid var(--gold);color:#fff;font-weight:800;cursor:pointer;border-radius:999px;padding:.3rem 1rem}
+    .gtd-link-btn:hover{background:var(--gold-subtle-hover)}
+    .gtd-inline-btn{border:0;background:transparent;color:var(--mud-palette-error);font-weight:800;cursor:pointer;min-height:40px;padding:0 .4rem}
+    .gtd-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:1rem}
+    .gtd-action-btn{min-height:42px!important;font-weight:800}
+    .gtd-panel{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-lg,14px);padding:1rem;margin-top:1rem;display:flex;flex-direction:column;gap:.85rem}
+    .gtd-panel-actions{display:flex;gap:.5rem;flex-wrap:wrap}
+    .gtd-grid{display:grid;gap:.85rem;grid-template-columns:repeat(2,minmax(0,1fr))}
+    .gtd-wide{grid-column:1/-1}
+    .gtd-label{display:block;margin:0 .15rem .4rem;color:var(--mud-palette-text-secondary);font-size:.75rem;font-weight:800}
+    .gtd-field small{display:block;margin:.35rem .15rem 0;color:var(--mud-palette-text-secondary);font-size:.72rem}
+    .gtd-box{height:48px;display:flex;align-items:center;gap:.35rem;padding:0 .75rem;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px);transition:border-color var(--transition,.15s),box-shadow var(--transition,.15s),background var(--transition,.15s)}
+    .gtd-box:focus-within{background:var(--mud-palette-surface);border-color:var(--gold);box-shadow:0 0 0 3px var(--gold-subtle)}
+    .gtd-box-area{height:auto;min-height:92px;align-items:stretch;padding:.5rem .75rem}
+    .gtd-field-icon{color:var(--gold);font-size:1.15rem}
+    ::deep .gtd-bare{flex:1;min-width:0}::deep .gtd-bare .mud-input-control{margin:0}
+    ::deep .gtd-bare .mud-input-slot{padding:0;min-height:46px}
+    ::deep .gtd-bare .mud-input{color:var(--mud-palette-text-primary);font-weight:600}
+    ::deep .gtd-bare .mud-input-underline:before,::deep .gtd-bare .mud-input-underline:after{display:none}
+    .gtd-emp-item{display:flex;flex-direction:column;line-height:1.45}
+    .gtd-emp-item small{color:var(--mud-palette-text-secondary)}
+    .gtd-link-edit{border-top:1px solid var(--mud-palette-divider);padding-top:.85rem;display:flex;flex-direction:column;gap:.7rem}
+    .gtd-link-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+    .gtd-verify{height:48px;width:100%;padding:0 1rem;background:transparent;color:var(--mud-palette-text-primary);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);font-weight:800;cursor:pointer}
+    .gtd-verify:hover:not(:disabled){background:var(--gold-subtle)}
+    .gtd-verify:disabled{opacity:.55;cursor:default}
+    .gtd-link-preview{display:flex;align-items:flex-start;gap:.6rem;background:var(--mud-palette-background);border:1px solid var(--gold-border);border-radius:var(--radius-md,12px);padding:.7rem .85rem}
+    .gtd-link-preview .mud-icon-root{color:var(--mud-palette-success);margin-top:.15rem}
+    .gtd-link-preview div{flex:1;min-width:0;display:flex;flex-direction:column;gap:.15rem}
+    .gtd-link-preview small{color:var(--mud-palette-text-secondary)}
+    .gtd-link-remove{min-height:40px;border:0;background:transparent;color:var(--mud-palette-error);font-weight:800;cursor:pointer;padding:0 .4rem}
+    .gtd-hint{color:var(--mud-palette-text-secondary);font-size:.78rem;font-weight:700}
+    .gtd-error{color:var(--mud-palette-error);font-size:.8rem;font-weight:700}
+    .gtd-thread-title{font-weight:800;color:var(--mud-palette-text-primary);margin:1.2rem 0 .7rem}
+    .gtd-timeline{position:relative;padding-inline-start:22px}
+    .gtd-timeline::before{content:"";position:absolute;inset-inline-start:7px;top:6px;bottom:6px;width:2px;background:linear-gradient(var(--gold),var(--mud-palette-divider))}
+    .gtd-entry{position:relative;margin-bottom:14px;animation:gtdFadeUp .45s ease both}
+    .gtd-entry::before{content:"";position:absolute;inset-inline-start:-20px;top:14px;width:10px;height:10px;border-radius:50%;background:var(--gold);border:2px solid var(--mud-palette-surface);box-shadow:0 0 0 2px var(--gold-border)}
+    .gtd-entry.system::before{background:var(--mud-palette-text-secondary);box-shadow:0 0 0 2px var(--mud-palette-divider)}
+    .gtd-comment{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px);padding:.7rem .9rem}
+    .gtd-comment.progress{border-inline-start:4px solid var(--gold);background:var(--gold-subtle)}
+    .gtd-comment-head{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;color:var(--mud-palette-text-primary)}
+    .gtd-comment-time{margin-inline-start:auto;color:var(--mud-palette-text-secondary);font-size:.76rem}
+    .gtd-comment-body{margin-top:.5rem;line-height:1.75;color:var(--mud-palette-text-primary);overflow-wrap:anywhere}
+    .gtd-progress-chip{background:var(--gold);color:var(--mud-palette-drawer-background);border-radius:999px;padding:.12rem .6rem;font-size:.72rem;font-weight:800}
+    .gtd-system{color:var(--mud-palette-text-secondary);font-size:.82rem;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:999px;padding:.3rem .8rem;display:inline-block}
+    .gt-mention{color:var(--gold-dark);font-weight:800;background:var(--gold-subtle);border-radius:6px;padding:0 4px}
+    .gtd-avatar{width:32px;height:32px;border-radius:50%;background:var(--mud-palette-drawer-background);color:var(--gold-light);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:.8rem;flex:0 0 auto}
+    .gtd-composer-top{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap}
+    .gtd-kind-switch{height:48px;display:flex;gap:4px;padding:4px;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px)}
+    .gtd-kind-switch button{flex:1;min-height:40px;padding:0 1rem;border:0;border-radius:var(--radius-sm,10px);background:transparent;color:var(--mud-palette-text-secondary);font-weight:800;cursor:pointer;white-space:nowrap}
+    .gtd-kind-switch button.active{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .gtd-closed-note{color:var(--mud-palette-text-secondary);font-weight:700;font-size:.86rem}
+    .gtd-mention-box{flex:1 1 220px;min-width:0;height:48px;display:flex;align-items:center;padding:0 .75rem;background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:var(--radius-md,12px)}
+    .gtd-mention-box:focus-within{background:var(--mud-palette-surface);border-color:var(--gold);box-shadow:0 0 0 3px var(--gold-subtle)}
+    .gtd-mention-chips{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;color:var(--mud-palette-text-secondary);font-size:.82rem;font-weight:700}
+    .gtd-mention-chip{display:inline-flex;align-items:center;gap:.35rem;background:var(--gold-subtle);border:1px solid var(--gold-border);color:var(--mud-palette-text-primary);border-radius:999px;padding:.1rem .7rem;min-height:40px}
+    .gtd-mention-chip button{border:0;background:transparent;cursor:pointer;color:var(--mud-palette-text-secondary);font-size:1.05rem;width:30px;height:40px;padding:0}
+    .gtd-send{background:linear-gradient(135deg,var(--gold),var(--gold-dark))!important;color:var(--mud-palette-drawer-background)!important}
+    @@keyframes gtdFadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+    @@media(prefers-reduced-motion:reduce){.gtd-entry{animation:none}}
+    @@media(max-width:640px){.gtd-grid,.gtd-link-grid{grid-template-columns:minmax(0,1fr)}.gtd-head{margin:-1.1rem -1rem;padding:.8rem 1rem}}
+</style>
 
 @code {
     [CascadingParameter] public IMudDialogInstance MudDialog { get; set; } = default!;
     [Parameter] public int TaskId { get; set; }
 
+    private const string Urgent = "Urgent", High = "High", Medium = "Medium", Low = "Low";
+
     private TaskDetailDto? _detail;
     private bool _loading = true;
+    private bool _loadFailed;
+    private bool _auxLoadFailed;
     private bool _busy;
     private bool _dirty;
+    private bool _confirmDiscard;
     private string _userName = "System";
 
     private string? _mode;
@@ -286,36 +569,103 @@
 
     private string _commentBody = "";
     private string _commentKind = "Comment";
+    private Employee? _mentionPick;
     private readonly Dictionary<int, string> _pickedMentions = new();
 
     private List<Employee> _employees = new();
     private List<TaskType> _taskTypes = new();
 
-    private int _editAssignee;
+    private Employee? _editEmployee;
     private int? _editTypeId;
     private string _editDescription = "";
     private DateTime? _editDueDate;
     private TimeSpan? _editDueTime;
-    private string _editPriority = "Medium";
+    private string _editPriority = Medium;
+    private string? _editLinkType;
+    private string _editLinkIdText = "";
+    private string? _editLinkedTitle;
+    private string? _editLinkError;
+    private string? _editVerifiedLinkKey;
+    private bool _verifyingLink;
 
     private bool CanAct => _detail is not null && (_detail.ViewerIsAssignee || _detail.ViewerCanManage);
+    private static bool IsClosed(string? status) => status is "Completed" or "Cancelled";
+
+    private int? EditLinkId => ParseNumber(_editLinkIdText);
+    private bool EditLinkHasInput => !string.IsNullOrWhiteSpace(_editLinkType)
+        || EditLinkId is > 0 || !string.IsNullOrWhiteSpace(_editLinkIdText);
+    private string EditLinkKey => $"{_editLinkType}:{EditLinkId}";
+    private bool EditLinkChanged => _detail is not null
+        && (_editLinkType != _detail.Task.LinkedEntityType
+            || EditLinkId != _detail.Task.LinkedEntityId);
+
+    private bool HasDraft => !string.IsNullOrWhiteSpace(_commentBody)
+        || _pickedMentions.Count > 0
+        || (_mode is "start" or "complete" && (!string.IsNullOrWhiteSpace(_actionNote)
+            || !string.IsNullOrWhiteSpace(_completionLink)))
+        || (_mode is "return" or "cancel" && !string.IsNullOrWhiteSpace(_actionReason))
+        || (_mode == "edit" && EditHasChanges);
+
+    private bool EditHasChanges
+    {
+        get
+        {
+            if (_detail is null) return false;
+            var t = _detail.Task;
+            return _editEmployee?.EmployeeId != t.AssignedTo
+                || _editTypeId != t.TaskTypeId
+                || _editDescription != (t.TaskDescription ?? "")
+                || _editDueDate?.Date != t.DueDate.Date
+                || _editDueTime != (t.DueTime.HasValue ? t.DueTime.Value.ToTimeSpan() : null)
+                || _editPriority != NormalizePriority(t.Priority)
+                || EditLinkChanged;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
+        // زر إغلاق خاص بنا حتى نؤكد فقد المسودة قبل الإغلاق.
+        await MudDialog.SetOptionsAsync(new DialogOptions
+        {
+            MaxWidth = MaxWidth.Medium, FullWidth = true,
+            CloseButton = false, BackdropClick = true, CloseOnEscapeKey = true
+        });
         var state = await AuthProvider.GetAuthenticationStateAsync();
         _userName = state.User.Identity?.Name ?? "System";
-        try { _employees = await OppService.GetActiveEmployeesAsync(); } catch { _employees = new(); }
-        try { _taskTypes = await OppService.GetTaskTypesAsync(); } catch { _taskTypes = new(); }
+        await LoadAuxAsync();
         await LoadAsync();
+    }
+
+    private async Task LoadAuxAsync()
+    {
+        _auxLoadFailed = false;
+        try { _employees = (await OppService.GetActiveEmployeesAsync()).OrderBy(e => e.FullName).ToList(); }
+        catch { _employees = new(); _auxLoadFailed = true; }
+        try { _taskTypes = await OppService.GetTaskTypesAsync(); }
+        catch { _taskTypes = new(); _auxLoadFailed = true; }
+        if (_mode == "edit") SyncEditEmployee();
     }
 
     private async Task LoadAsync()
     {
         _loading = true;
+        _loadFailed = false;
         try { _detail = await TaskService.GetTaskDetailAsync(TaskId, _userName); }
-        catch { _detail = null; }
+        catch { _detail = null; _loadFailed = true; }
         _loading = false;
+        if (_detail is not null && IsClosed(_detail.Task.Status))
+            _commentKind = "Comment"; // بعد الإغلاق تعليق توثيقي فقط
     }
+
+    private void RequestClose()
+    {
+        if (_busy) return;
+        if (HasDraft && !_confirmDiscard) { _confirmDiscard = true; return; }
+        CloseNow();
+    }
+
+    private void CloseNow()
+        => MudDialog.Close(_dirty ? DialogResult.Ok("changed") : DialogResult.Cancel());
 
     private void SetMode(string mode)
     {
@@ -323,13 +673,97 @@
         if (_mode == "edit" && _detail is not null)
         {
             var t = _detail.Task;
-            _editAssignee = t.AssignedTo;
+            SyncEditEmployee();
             _editTypeId = t.TaskTypeId;
             _editDescription = t.TaskDescription ?? "";
             _editDueDate = t.DueDate;
             _editDueTime = t.DueTime.HasValue ? t.DueTime.Value.ToTimeSpan() : null;
-            _editPriority = t.Priority is "Low" or "Medium" or "High" or "Urgent" ? t.Priority : "Medium";
+            _editPriority = NormalizePriority(t.Priority);
+            _editLinkType = t.LinkedEntityType;
+            _editLinkIdText = t.LinkedEntityId?.ToString() ?? "";
+            _editLinkedTitle = t.LinkedEntityTitle;
+            _editLinkError = null;
+            // الربط القائم كما هو معتمد؛ تغييره يبطل الاعتماد ويحتاج تحققًا.
+            _editVerifiedLinkKey = EditLinkHasInput ? EditLinkKey : null;
         }
+    }
+
+    private void SyncEditEmployee()
+    {
+        if (_detail is null) return;
+        _editEmployee = _employees.FirstOrDefault(e => e.EmployeeId == _detail.Task.AssignedTo);
+    }
+
+    private Task<IEnumerable<Employee>> SearchEmployees(string? value, CancellationToken cancellationToken)
+    {
+        var query = Normalize(value);
+        IEnumerable<Employee> result = string.IsNullOrWhiteSpace(query)
+            ? _employees
+            : _employees.Where(e => Normalize($"{e.FullName} {e.Department} {e.JobTitle}")
+                .Contains(query, StringComparison.Ordinal));
+        return Task.FromResult(result.Take(50));
+    }
+
+    private static string EmployeeText(Employee? employee)
+        => employee is null ? "" : employee.FullName;
+    private static string EmployeeMeta(Employee employee)
+        => string.Join(" — ", new[] { employee.JobTitle, employee.Department }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+
+    private void OnEditLinkTypeChanged(string? value)
+    {
+        _editLinkType = value;
+        _editLinkedTitle = null;
+        _editLinkError = null;
+        _editVerifiedLinkKey = null;
+    }
+
+    private void OnEditLinkIdChanged(string? value)
+    {
+        _editLinkIdText = value ?? "";
+        _editLinkedTitle = null;
+        _editLinkError = null;
+        _editVerifiedLinkKey = null;
+    }
+
+    private void ClearEditLink()
+    {
+        _editLinkType = null;
+        _editLinkIdText = "";
+        _editLinkedTitle = null;
+        _editLinkError = null;
+        _editVerifiedLinkKey = null;
+    }
+
+    private async Task VerifyEditLinkAsync()
+    {
+        _editLinkError = null;
+        _editLinkedTitle = null;
+        _editVerifiedLinkKey = null;
+        if (string.IsNullOrWhiteSpace(_editLinkType) || EditLinkId is not > 0)
+        {
+            _editLinkError = "اختر نوع المستند واكتب رقمه أولًا.";
+            return;
+        }
+        try
+        {
+            _verifyingLink = true;
+            var resolved = await TaskService.ResolveLinkedEntityAsync(_editLinkType, EditLinkId.Value);
+            if (resolved == null)
+            {
+                _editLinkError = "المستند غير موجود — تحقق من النوع والرقم.";
+            }
+            else
+            {
+                _editLinkedTitle = resolved.Title;
+                _editVerifiedLinkKey = EditLinkKey;
+            }
+        }
+        catch
+        {
+            _editLinkError = "تعذر التحقق من المستند حاليًا. حاول مرة أخرى.";
+        }
+        finally { _verifyingLink = false; }
     }
 
     private async Task AcknowledgeAsync()
@@ -349,36 +783,52 @@
     private async Task SubmitActionAsync()
     {
         if (_detail is null || _busy) return;
+        if (_mode is "start" or "complete" && string.IsNullOrWhiteSpace(_actionNote))
+        {
+            Snackbar.Add(_mode == "start" ? "اكتب ملاحظة بدء التنفيذ" : "اكتب ملاحظة الإتمام", Severity.Warning);
+            return;
+        }
+        if (_mode is "return" or "cancel" && string.IsNullOrWhiteSpace(_actionReason))
+        {
+            Snackbar.Add(_mode == "return" ? "اكتب سبب الإرجاع" : "اكتب سبب الإلغاء", Severity.Warning);
+            return;
+        }
+        if (_mode == "complete" && !string.IsNullOrWhiteSpace(_completionLink)
+            && !IsSafeWebLink(_completionLink.Trim()))
+        {
+            Snackbar.Add("رابط دليل الإتمام غير صالح. اكتبه كاملًا ويبدأ بـ https:// أو http://", Severity.Warning);
+            return;
+        }
         _busy = true;
         try
         {
-        (bool ok, string msg) result;
-        switch (_mode)
-        {
-            case "start":
-                result = await TaskService.StartAsync(TaskId, _actionNote, _userName);
-                break;
-            case "complete":
-                result = await TaskService.CompleteAsync(TaskId, _actionNote, _userName,
-                    string.IsNullOrWhiteSpace(_completionLink) ? null : _completionLink.Trim());
-                break;
-            case "return":
-                result = await TaskService.ReturnTaskAsync(TaskId, _actionReason, _userName);
-                break;
-            case "cancel":
-                result = await TaskService.CancelGeneralTaskAsync(TaskId, _actionReason, _userName);
-                break;
-            default:
-                return;
-        }
-        Snackbar.Add(result.msg, result.ok ? Severity.Success : Severity.Error);
-        if (result.ok)
-        {
-            _dirty = true;
-            _mode = null;
-            _actionNote = ""; _actionReason = ""; _completionLink = "";
-            await LoadAsync();
-        }
+            (bool ok, string msg) result;
+            switch (_mode)
+            {
+                case "start":
+                    result = await TaskService.StartAsync(TaskId, _actionNote, _userName);
+                    break;
+                case "complete":
+                    result = await TaskService.CompleteAsync(TaskId, _actionNote, _userName,
+                        string.IsNullOrWhiteSpace(_completionLink) ? null : _completionLink.Trim());
+                    break;
+                case "return":
+                    result = await TaskService.ReturnTaskAsync(TaskId, _actionReason, _userName);
+                    break;
+                case "cancel":
+                    result = await TaskService.CancelGeneralTaskAsync(TaskId, _actionReason, _userName);
+                    break;
+                default:
+                    return;
+            }
+            Snackbar.Add(result.msg, result.ok ? Severity.Success : Severity.Error);
+            if (result.ok)
+            {
+                _dirty = true;
+                _mode = null;
+                _actionNote = ""; _actionReason = ""; _completionLink = "";
+                await LoadAsync();
+            }
         }
         catch { Snackbar.Add("تعذر تنفيذ الإجراء حاليًا. حاول مرة أخرى.", Severity.Error); }
         finally { _busy = false; }
@@ -386,97 +836,162 @@
 
     private async Task SaveEditAsync()
     {
-        if (!_editDueDate.HasValue) { Snackbar.Add("برجاء تحديد تاريخ الاستحقاق.", Severity.Warning); return; }
         if (_busy) return;
+        if (_editEmployee is null) { Snackbar.Add("اختر المسؤول عن تنفيذ المهمة.", Severity.Warning); return; }
+        if (string.IsNullOrWhiteSpace(_editDescription)) { Snackbar.Add("اكتب وصف المهمة.", Severity.Warning); return; }
+        if (!_editDueDate.HasValue) { Snackbar.Add("اختر تاريخ الاستحقاق.", Severity.Warning); return; }
+        if (EditLinkHasInput)
+        {
+            if (string.IsNullOrWhiteSpace(_editLinkType) || EditLinkId is not > 0)
+            {
+                _editLinkError = "اختر نوع المستند واكتب رقمه معًا، أو أزل الربط.";
+                Snackbar.Add(_editLinkError, Severity.Warning);
+                return;
+            }
+            if (_editVerifiedLinkKey != EditLinkKey)
+            {
+                _editLinkError = "تحقق من المستند أولًا بالضغط على «تحقق من المستند».";
+                Snackbar.Add(_editLinkError, Severity.Warning);
+                return;
+            }
+        }
         _busy = true;
         try
         {
-        var dto = new UpdateGeneralTaskDto
-        {
-            TaskId = TaskId,
-            AssignedTo = _editAssignee,
-            TaskTypeId = _editTypeId,
-            TaskDescription = _editDescription,
-            DueDate = _editDueDate.Value,
-            DueTime = _editDueTime.HasValue ? TimeOnly.FromTimeSpan(_editDueTime.Value) : null,
-            Priority = _editPriority
-        };
-        var (ok, msg) = await TaskService.UpdateGeneralTaskAsync(dto, _userName);
-        Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
-        if (ok) { _dirty = true; _mode = null; await LoadAsync(); }
+            var dto = new UpdateGeneralTaskDto
+            {
+                TaskId = TaskId,
+                AssignedTo = _editEmployee.EmployeeId,
+                TaskTypeId = _editTypeId,
+                TaskDescription = _editDescription,
+                DueDate = _editDueDate.Value,
+                DueTime = _editDueTime.HasValue ? TimeOnly.FromTimeSpan(_editDueTime.Value) : null,
+                Priority = _editPriority,
+                // عقد الخدمة: حقول الرابط تُرسل عند تغييرها فقط، والإزالة
+                // بعلم صريح، حتى يبقى رابط المتابعة كما هو إن لم يُمس.
+                LinkedEntityType = EditLinkChanged && EditLinkHasInput ? _editLinkType : null,
+                LinkedEntityId = EditLinkChanged && EditLinkHasInput ? EditLinkId : null,
+                ClearLinkedEntity = EditLinkChanged && !EditLinkHasInput
+            };
+            var (ok, msg) = await TaskService.UpdateGeneralTaskAsync(dto, _userName);
+            Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
+            if (ok) { _dirty = true; _mode = null; await LoadAsync(); }
         }
         catch { Snackbar.Add("تعذر حفظ التعديل حاليًا. حاول مرة أخرى.", Severity.Error); }
         finally { _busy = false; }
     }
 
-    private void PickMention(Employee emp)
+    private void PickMention(Employee? emp)
     {
+        _mentionPick = null;
+        if (emp is null) return;
         _pickedMentions[emp.EmployeeId] = emp.FullName;
         var token = $"@{emp.FullName} ";
-        if (!_commentBody.Contains(token.Trim()))
+        if (!_commentBody.Contains("@" + emp.FullName))
             _commentBody = (_commentBody ?? "") + token;
+    }
+
+    private void RemoveMention(int employeeId)
+    {
+        if (!_pickedMentions.TryGetValue(employeeId, out var name)) return;
+        _pickedMentions.Remove(employeeId);
+        _commentBody = _commentBody.Replace("@" + name + " ", "").Replace("@" + name, "").TrimStart();
     }
 
     private async Task SendCommentAsync()
     {
-        if (string.IsNullOrWhiteSpace(_commentBody)) { Snackbar.Add("اكتب نص التعليق أولًا.", Severity.Warning); return; }
         if (_busy) return;
+        if (string.IsNullOrWhiteSpace(_commentBody)) { Snackbar.Add("اكتب نص التعليق أولًا.", Severity.Warning); return; }
         _busy = true;
         try
         {
-        var mentionIds = _pickedMentions
-            .Where(kv => _commentBody.Contains("@" + kv.Value))
-            .Select(kv => kv.Key)
-            .ToList();
-        var dto = new AddTaskCommentDto
-        {
-            TaskId = TaskId,
-            Body = _commentBody.Trim(),
-            Kind = _commentKind,
-            MentionedEmployeeIds = mentionIds
-        };
-        var (ok, msg) = await TaskService.AddTaskCommentAsync(dto, _userName);
-        Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
-        if (ok)
-        {
-            _dirty = true;
-            _commentBody = "";
-            _pickedMentions.Clear();
-            await LoadAsync();
-        }
+            var mentionIds = _pickedMentions
+                .Where(kv => _commentBody.Contains("@" + kv.Value))
+                .Select(kv => kv.Key)
+                .ToList();
+            var closed = _detail is not null && IsClosed(_detail.Task.Status);
+            var dto = new AddTaskCommentDto
+            {
+                TaskId = TaskId,
+                Body = _commentBody.Trim(),
+                // بعد إغلاق المهمة لا تحديث تقدم، تعليق توثيقي فقط.
+                Kind = closed ? "Comment" : _commentKind,
+                MentionedEmployeeIds = mentionIds
+            };
+            var (ok, msg) = await TaskService.AddTaskCommentAsync(dto, _userName);
+            Snackbar.Add(msg, ok ? Severity.Success : Severity.Error);
+            if (ok)
+            {
+                _dirty = true;
+                _commentBody = "";
+                _pickedMentions.Clear();
+                await LoadAsync();
+            }
         }
         catch { Snackbar.Add("تعذر إرسال التعليق حاليًا. حاول مرة أخرى.", Severity.Error); }
         finally { _busy = false; }
     }
 
+    // مهام إسناد مهندس التنفيذ القديمة مرتبطة بالعميل بعنوان إسناد؛ فتحها
+    // يجب أن يصل إلى لوحة الإسناد في مركز مراجعة أوامر التشغيل، لا إلى
+    // ملف العميل الذي قد لا يملك المسؤول صلاحيته.
+    private static bool IsEngineerAssignmentTask(TaskListDto t)
+        => GeneralTaskLinks.IsEngineerAssignmentTask(
+            t.LinkedEntityTitle, t.TaskDescription, t.LinkedEntityType);
+
+    private static string LinkedButtonLabel(TaskListDto t)
+    {
+        if (t.LinkedEntityType == GeneralTaskLinks.FollowUp)
+        {
+            var title = GeneralTaskLinks.FollowUpDisplayTitle(t.LinkedEntityTitle);
+            return string.IsNullOrWhiteSpace(title) ? "فتح مصدر المتابعة" : $"فتح مصدر المتابعة: {title}";
+        }
+        if (IsEngineerAssignmentTask(t))
+            return GeneralTaskLinks.AssignmentKindFor(
+                    t.LinkedEntityTitle, t.TaskDescription, t.LinkedEntityType)
+                == GeneralTaskLinks.DesignKind
+                ? "فتح لوحة إسناد مهندس التصميم"
+                : "فتح لوحة إسناد مهندس التنفيذ";
+        return string.IsNullOrWhiteSpace(t.LinkedEntityTitle)
+            ? $"{GeneralTaskLinks.LabelFor(t.LinkedEntityType)} رقم {t.LinkedEntityId}"
+            : t.LinkedEntityTitle;
+    }
+
     private void OpenLinked()
     {
         var t = _detail?.Task;
-        if (t is null) return;
-        var route = GeneralTaskLinks.RouteFor(t.LinkedEntityType, t.LinkedEntityId);
+        if (t is null || (t.LinkedEntityId is not > 0
+            && t.LinkedEntityType != GeneralTaskLinks.FollowUp)) return;
+        // المساعد يصحح مهام الإسناد القديمة المرتبطة بعميل إلى لوحة
+        // الإسناد في مركز المراجعة، ويفتح مصدر المتابعة لمهام التصعيد.
+        var route = GeneralTaskLinks.RouteForTask(
+            t.LinkedEntityType, t.LinkedEntityId, t.LinkedEntityTitle, t.TaskDescription);
         if (route is not null) { MudDialog.Close(DialogResult.Ok("navigate")); Nav.NavigateTo(route); }
+        else Snackbar.Add("لا توجد شاشة لفتح هذا المستند المرتبط.", Severity.Warning);
     }
 
-    private void Close() => MudDialog.Close(_dirty ? DialogResult.Ok("changed") : DialogResult.Cancel());
+    private static bool IsSafeWebLink(string? value)
+        => Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var uri)
+           && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
 
-    // ─── الخط الزمني: أحداث النظام من طوابع التكليف + التعليقات مرتبة زمنيًا ───
+    // الخط الزمني: أحداث النظام من طوابع المهمة + التعليقات مرتبة زمنيًا
     private sealed record TimelineEntry(DateTime When, int Index, TaskCommentDto? Comment, string? Text);
 
     private List<TimelineEntry> Timeline()
     {
         var t = _detail!.Task;
         var entries = new List<TimelineEntry>();
-        entries.Add(new(t.CreatedAt, 0, null, $"أُنشئ التكليف بواسطة {t.CreatedBy}"));
+        entries.Add(new(t.CreatedAt, 0, null, $"أُنشئت المهمة بواسطة {t.CreatedBy}"));
         if (t.AcknowledgedAt.HasValue)
-            entries.Add(new(t.AcknowledgedAt.Value, 0, null, $"استلم {t.AcknowledgedBy ?? t.AssignedToName} التكليف"));
+            entries.Add(new(t.AcknowledgedAt.Value, 0, null, $"استلم {t.AcknowledgedBy ?? t.AssignedToName} المهمة"));
         if (t.StartedAt.HasValue)
             entries.Add(new(t.StartedAt.Value, 0, null, $"بدأ {t.StartedBy ?? t.AssignedToName} التنفيذ" + (string.IsNullOrWhiteSpace(t.StartNotes) ? "" : $": {t.StartNotes}")));
         if (t.ReturnedAt.HasValue)
-            entries.Add(new(t.ReturnedAt.Value, 0, null, $"أرجع {t.ReturnedBy ?? t.AssignedToName} التكليف: {t.ReturnReason}"));
+            entries.Add(new(t.ReturnedAt.Value, 0, null, $"أرجع {t.ReturnedBy ?? t.AssignedToName} المهمة: {t.ReturnReason}"));
         if (t.CompletedDate.HasValue)
-            entries.Add(new(t.CompletedDate.Value, 0, null, $"أتمّ {t.CompletedBy ?? t.AssignedToName} التكليف" + (string.IsNullOrWhiteSpace(t.CompletionNotes) ? "" : $": {t.CompletionNotes}")));
+            entries.Add(new(t.CompletedDate.Value, 0, null, $"أتمّ {t.CompletedBy ?? t.AssignedToName} المهمة" + (string.IsNullOrWhiteSpace(t.CompletionNotes) ? "" : $": {t.CompletionNotes}")));
         if (t.CancelledAt.HasValue)
-            entries.Add(new(t.CancelledAt.Value, 0, null, $"ألغى {t.CancelledBy} التكليف: {t.CancellationReason}"));
+            entries.Add(new(t.CancelledAt.Value, 0, null, $"ألغى {t.CancelledBy} المهمة: {t.CancellationReason}"));
         foreach (var c in _detail.Comments)
             entries.Add(new(c.CreatedAt, 0, c, null));
         return entries.OrderBy(e => e.When).Select((e, i) => e with { Index = i }).ToList();
@@ -500,35 +1015,62 @@
         return parts.Length == 1 ? parts[0][..1] : $"{parts[0][0]}{parts[^1][0]}";
     }
 
-    private static Color StatusColor(string? status) => status switch
+    private static string StatusClass(string? status) => status switch
     {
-        "Completed" => Color.Success,
-        "In Progress" => Color.Info,
-        "Cancelled" => Color.Error,
-        _ => Color.Warning
+        "Completed" => "completed",
+        "In Progress" => "progress",
+        "Cancelled" => "cancelled",
+        _ => "pending"
     };
 
     private static string StatusName(string? status) => status switch
     {
-        "Completed" => "مكتمل",
-        "In Progress" => "قيد التنفيذ",
-        "Cancelled" => "ملغي",
+        "Completed" => "مكتملة",
+        "In Progress" => "جاري التنفيذ",
+        "Cancelled" => "ملغية",
         _ => "قيد الانتظار"
     };
 
-    private static Color PriorityColor(string? priority) => priority switch
+    private static string NormalizePriority(string? priority) => priority switch
     {
-        "Urgent" => Color.Error,
-        "High" => Color.Warning,
-        _ => Color.Default
+        Urgent => Urgent,
+        High => High,
+        Low => Low,
+        _ => Medium // Normal القديمة تُعرض وتُحفظ متوسطة توحيدًا للأولويات
     };
 
-    private static string PriorityName(string? priority) => priority switch
+    private static string PriorityClass(string? priority) => NormalizePriority(priority) switch
     {
-        "Urgent" => "عاجلة",
-        "High" => "عالية",
-        "Low" => "منخفضة",
-        "Normal" => "عادية",
+        Urgent => "urgent",
+        High => "high",
+        Low => "low",
+        _ => "medium"
+    };
+
+    private static string PriorityName(string? priority) => NormalizePriority(priority) switch
+    {
+        Urgent => "عاجلة",
+        High => "عالية",
+        Low => "منخفضة",
         _ => "متوسطة"
     };
+
+    private static int? ParseNumber(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var digits = new string(value.Trim().Select(c =>
+            c is >= '٠' and <= '٩' ? (char)('0' + (c - '٠')) :
+            c is >= '۰' and <= '۹' ? (char)('0' + (c - '۰')) : c).ToArray());
+        return int.TryParse(digits, out var number) && number > 0 ? number : null;
+    }
+
+    private static string Normalize(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        return value.Trim().ToLowerInvariant()
+            .Replace('إ', 'ا').Replace('أ', 'ا').Replace('آ', 'ا')
+            .Replace('ة', 'ه').Replace('ى', 'ي')
+            .Replace('ؤ', 'و').Replace('ئ', 'ي')
+            .Replace("ـ", "");
+    }
 }

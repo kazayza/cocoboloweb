@@ -51,6 +51,9 @@ public partial class Employee
 
     public int? BranchId { get; set; }
 
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public string? BranchName { get; set; }
+
     // المدير المباشر (عمود DirectManagerID — أضافه penalties-schema.sql)
     public int? DirectManagerId { get; set; }
 

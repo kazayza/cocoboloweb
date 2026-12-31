@@ -73,6 +73,8 @@ public class PenaltyFilterDto
 {
     public string? Status     { get; set; }
     public string? SearchText { get; set; }   // اسم الموظف
+    public int? PenaltyId { get; set; }
+    public int? EmployeeId { get; set; }
     public string? Month      { get; set; }   // TargetMonth بصيغة YYYY-MM
     public int PageNumber { get; set; } = 1;
     public int PageSize   { get; set; } = 25;

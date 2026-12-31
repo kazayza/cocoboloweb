@@ -2515,6 +2515,8 @@ public partial class AttendanceService : IAttendanceService
     private async Task<IQueryable<DailyExemption>> BuildExemptionsQueryAsync(ExemptionFilterDto filter)
     {
         var query = _db.DailyExemptions.AsNoTracking().AsQueryable();
+        if (filter.ExemptionId.HasValue)
+            query = query.Where(e => e.ExemptionId == filter.ExemptionId.Value);
 
         if (filter.DateFrom.HasValue)
         {

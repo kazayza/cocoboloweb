@@ -20,6 +20,7 @@ public partial class ShiftsList : ComponentBase
     [Inject] private IJSRuntime JS { get; set; } = default!;
 
     [SupplyParameterFromQuery(Name = "search")] public string? QuerySearch { get; set; }
+    [SupplyParameterFromQuery(Name = "employeeId")] public int? QueryEmployeeId { get; set; }
     
     #endregion
 
@@ -137,6 +138,15 @@ public partial class ShiftsList : ComponentBase
         }
 
         ApplyDefaultCurrentMonthRange();
+        if (QueryEmployeeId is > 0)
+        {
+            _filter.EmployeeId = QueryEmployeeId;
+            _filter.EffectiveFrom = null;
+            _filter.EffectiveTo = null;
+            _filter.ActiveOnly = null;
+            _filter.PageNumber = 1;
+            _currentPage = 1;
+        }
         if (!string.IsNullOrWhiteSpace(QuerySearch))
         {
             _filter.SearchText = QuerySearch.Trim();
@@ -155,7 +165,7 @@ public partial class ShiftsList : ComponentBase
 
         _didInitialLoad = true;
 
-        if (string.IsNullOrWhiteSpace(QuerySearch))
+        if (string.IsNullOrWhiteSpace(QuerySearch) && QueryEmployeeId is null)
             await RestoreFilterStateAsync();
         await LoadPageAsync();
     }

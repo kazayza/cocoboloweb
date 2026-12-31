@@ -665,7 +665,20 @@ if (f.DateTo.HasValue)
     public async Task<List<InterestCategory>> GetCategoriesAsync() => await _db.InterestCategories.AsNoTracking().Where(c => c.IsActive).ToListAsync();
     public async Task<List<LostReason>> GetLostReasonsAsync() => await _db.LostReasons.AsNoTracking().Where(r => r.IsActive).ToListAsync();
     public async Task<List<AdType>> GetAdTypesAsync() => await _db.AdTypes.AsNoTracking().ToListAsync();
-    public async Task<List<Employee>> GetActiveEmployeesAsync() => await _db.Employees.AsNoTracking().Where(e => e.Status == "نشط").Select(e => new Employee { EmployeeId = e.EmployeeId, FullName = e.FullName, Department = e.Department }).ToListAsync();
+    public async Task<List<Employee>> GetActiveEmployeesAsync()
+    {
+        var employees = await _db.Employees.AsNoTracking()
+            .Where(e => e.Status == "نشط" || e.Status == "إجازة" || e.Status == "Active")
+            .Select(e => new Employee { EmployeeId = e.EmployeeId, FullName = e.FullName, Department = e.Department, JobTitle = e.JobTitle, BranchId = e.BranchId })
+            .ToListAsync();
+        var branchIds = employees.Where(e => e.BranchId.HasValue).Select(e => e.BranchId!.Value).Distinct().ToList();
+        var branches = await _db.Branches.AsNoTracking().Where(b => branchIds.Contains(b.BranchId))
+            .ToDictionaryAsync(b => b.BranchId, b => b.BranchNameAr);
+        foreach (var employee in employees)
+            if (employee.BranchId is int branchId && branches.TryGetValue(branchId, out var branchName))
+                employee.BranchName = branchName;
+        return employees;
+    }
 
     public async Task<(bool Success, string Message, int? RequestId)> RequestClosureApprovalAsync(OpportunityClosureApprovalCreateDto dto, string userName)
     {

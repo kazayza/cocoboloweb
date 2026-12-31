@@ -440,6 +440,51 @@
                             </div>
                         }
                     }
+                    @if (_engineerView.CanTransferDesign)
+                    {
+                        <div class="et-actions">
+                            <button type="button" class="et-btn ghost" @onclick="ToggleDesignAssign">
+                                <MudIcon Icon="@Icons.Material.Rounded.Engineering" />
+                                @(string.IsNullOrWhiteSpace(_engineerView.DesignName) ? "تعيين مهندس التصميم" : "تغيير مهندس التصميم")
+                            </button>
+                        </div>
+                        @if (_designAssignOpen)
+                        {
+                            <div class="et-assign">
+                                <div class="et-field">
+                                    <label class="et-label" for="et-design-engineer">مهندس التصميم</label>
+                                    <div class="et-field-box">
+                                        <MudIcon Icon="@Icons.Material.Rounded.Engineering" Class="et-field-icon" />
+                                        <select id="et-design-engineer" value="@(_designAssignEmployeeId?.ToString() ?? "")" @onchange="OnDesignAssignPick">
+                                            <option value="">اختر مهندس التصميم</option>
+                                            @foreach (var candidate in _designAssignCandidates)
+                                            {
+                                                <option value="@candidate.EmployeeId">@candidate.Name</option>
+                                            }
+                                        </select>
+                                    </div>
+                                    @if (_designAssignCandidates.Count == 0)
+                                    {
+                                        <span class="et-help">لا يوجد مهندس تصميم آخر متاح.</span>
+                                    }
+                                </div>
+                                <div class="et-field">
+                                    <label class="et-label" for="et-design-reason">@(string.IsNullOrWhiteSpace(_engineerView.DesignName) ? "سبب التعيين" : "سبب التغيير")</label>
+                                    <div class="et-field-box">
+                                        <MudIcon Icon="@Icons.Material.Rounded.EditNote" Class="et-field-icon" />
+                                        <input id="et-design-reason" maxlength="300" @bind="_designAssignReason"
+                                               placeholder="@(string.IsNullOrWhiteSpace(_engineerView.DesignName) ? "سبب التعيين" : "سبب التغيير")" />
+                                    </div>
+                                </div>
+                                <div class="et-actions">
+                                    <button type="button" class="et-btn" disabled="@_designAssignSaving" @onclick="ConfirmDesignAssign">
+                                        @(string.IsNullOrWhiteSpace(_engineerView.DesignName) ? "تأكيد التعيين" : "تأكيد التغيير")
+                                    </button>
+                                    <button type="button" class="et-btn ghost" disabled="@_designAssignSaving" @onclick="() => _designAssignOpen = false">إلغاء</button>
+                                </div>
+                            </div>
+                        }
+                    }
                     <p class="et-muted">تظهر في الورقة صورة 3D الخاصة بهذا الأمر، ورسم 2D وتصميم المصنع والصورة النهائية لكل قطعة؛ وعند غياب صورة الأمر تبقى صورة الكتالوج.</p>
                     <div class="et-actions">
                         <a class="et-btn" href="@SheetUrl(order)" target="_blank" rel="noopener">
@@ -506,6 +551,96 @@
                     }
                 </section>
             }
+        }
+    }
+    else if (_assignContext != null)
+    {
+        @* ============ إسناد مهندس لعميل دون رقم فاتورة ============ *@
+        @if (!_assignContext.Authorized)
+        {
+            <div class="et-empty">
+                <MudIcon Icon="@Icons.Material.Rounded.Lock" Size="Size.Large" />
+                <h2>تعذر فتح لوحة الإسناد</h2>
+                <p>هذا الإسناد غير متاح لحسابك، أو لم يعد قائمًا.</p>
+                <a class="et-btn ghost" href="/factory/job-order-review-center">عودة إلى مركز المراجعة</a>
+            </div>
+        }
+        else
+        {
+            <header class="et-hero">
+                <div class="et-hero-main">
+                    <div class="et-hero-icon"><MudIcon Icon="@Icons.Material.Rounded.Engineering" /></div>
+                    <div>
+                        <h1>@AssignSeatTitle للعميل @_assignContext.PartyName</h1>
+                        <p>@(string.IsNullOrWhiteSpace(_assignContext.CurrentName)
+                            ? "لا مهندس مسندًا إلى هذا العميل بعد في هذه الخانة."
+                            : $"المسند حاليًا: {_assignContext.CurrentName}")</p>
+                    </div>
+                </div>
+            </header>
+            <section class="et-card">
+                @if (_assignContext.OpenInvoices.Count > 1)
+                {
+                    <h2>اختر الفاتورة المفتوحة</h2>
+                    <p class="et-muted">لهذا العميل أكثر من فاتورة مفتوحة. اختر الفاتورة التي ستفتح عليها لوحة الإسناد، والإسناد نفسه على ملف العميل كله.</p>
+                    <div class="et-actions">
+                        @foreach (var invoice in _assignContext.OpenInvoices)
+                        {
+                            var inv = invoice;
+                            <a class="et-btn ghost" href="/factory/job-order-review-center/@inv.InvoiceId?assign=@AssignFocus">
+                                فاتورة @inv.Number@(inv.DueDate.HasValue ? $" · تسليم {inv.DueDate.Value:yyyy/MM/dd}" : "")
+                            </a>
+                        }
+                    </div>
+                }
+                else if (_assignContext.CanAssign)
+                {
+                    <h2>@AssignSeatTitle</h2>
+                    @if (_assignContext.OpenInvoices.Count == 0)
+                    {
+                        <p class="et-muted">لا توجد فاتورة مفتوحة لهذا العميل الآن، ويمكنك إتمام الإسناد من هنا على ملف العميل.</p>
+                    }
+                    <div class="et-assign">
+                        <div class="et-field">
+                            <label class="et-label" for="et-party-engineer">@AssignSeatTitle</label>
+                            <div class="et-field-box">
+                                <MudIcon Icon="@Icons.Material.Rounded.Engineering" Class="et-field-icon" />
+                                <select id="et-party-engineer" value="@(_partyAssignEmployeeId?.ToString() ?? "")" @onchange="OnPartyAssignPick">
+                                    <option value="">اختر المهندس</option>
+                                    @foreach (var candidate in _assignContext.Candidates)
+                                    {
+                                        <option value="@candidate.EmployeeId">@candidate.Name</option>
+                                    }
+                                </select>
+                            </div>
+                            @if (_assignContext.Candidates.Count == 0)
+                            {
+                                <span class="et-help">لا يوجد مهندس آخر متاح لهذه الخانة.</span>
+                            }
+                        </div>
+                        <div class="et-field">
+                            <label class="et-label" for="et-party-reason">سبب التعيين</label>
+                            <div class="et-field-box">
+                                <MudIcon Icon="@Icons.Material.Rounded.EditNote" Class="et-field-icon" />
+                                <input id="et-party-reason" maxlength="300" @bind="_partyAssignReason" placeholder="سبب التعيين" />
+                            </div>
+                        </div>
+                        <div class="et-actions">
+                            <button type="button" class="et-btn" disabled="@_partyAssignSaving" @onclick="ConfirmPartyAssign">تأكيد التعيين</button>
+                            <a class="et-btn ghost" href="/factory/job-order-review-center">عودة إلى مركز المراجعة</a>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <p class="et-muted">@(string.IsNullOrWhiteSpace(_assignContext.CurrentName)
+                        ? "ليست لديك صلاحية تعيين هذا المهندس."
+                        : "هذا المقعد مسند بالفعل، وتغييره لصاحبه أو الأدمن.")</p>
+                    <div class="et-actions">
+                        <a class="et-btn ghost" href="/factory/job-order-review-center">عودة إلى مركز المراجعة</a>
+                    </div>
+                }
+            </section>
         }
     }
     else
@@ -661,6 +796,7 @@
     [Parameter] public int? InvoiceId { get; set; }
     [SupplyParameterFromQuery(Name = "product")] public int? FocusProductId { get; set; }
     [SupplyParameterFromQuery(Name = "assign")] public string? AssignFocus { get; set; }
+    [SupplyParameterFromQuery(Name = "partyId")] public int? PartyIdQuery { get; set; }
 
     private static readonly string[] TabNames =
     {
@@ -712,6 +848,19 @@
     private int? _assignEmployeeId;
     private string _assignReason = "";
     private List<JobEngineerCandidate> _assignCandidates = new();
+    private bool _designAssignOpen;
+    private bool _designAssignSaving;
+    private int? _designAssignEmployeeId;
+    private string _designAssignReason = "";
+    private List<JobEngineerCandidate> _designAssignCandidates = new();
+    private JobEngineerAssignmentContext? _assignContext;
+    private string _assignContextKey = "";
+    private bool _partyAssignSaving;
+    private int? _partyAssignEmployeeId;
+    private string _partyAssignReason = "";
+    private string AssignSeatTitle =>
+        string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase)
+            ? "تعيين مهندس التصميم" : "تعيين مهندس التنفيذ";
 
     private string _reviewText = "";
     private bool _reviewAffectsCost;
@@ -816,12 +965,25 @@
             _tabChosen = false;
             _assignFocusHandled = false;
             _assignOpen = false;
+            _designAssignOpen = false;
             _tab = 0;
             _selectedDetailId = null;
             await LoadDetailAsync(invoiceId);
         }
+        else if (PartyIdQuery is int partyId && partyId > 0
+                 && (string.Equals(AssignFocus, "execution", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase)))
+        {
+            var key = $"{partyId}:{AssignFocus}";
+            if (_assignContextKey == key && _assignContext != null) return;
+            _assignContextKey = key;
+            _loadedInvoiceId = null;
+            await LoadAssignContextAsync(partyId);
+        }
         else
         {
+            _assignContext = null;
+            _assignContextKey = "";
             if (_listLoaded) return;
             _listLoaded = true;
             _loadedInvoiceId = null;
@@ -865,14 +1027,40 @@
                 // تبويب ورقة الجوب أوردر ولوحة الإسناد مباشرة، لا
                 // تبويب الصور الذي لا زر إسناد فيه.
                 if (!_assignFocusHandled
-                    && string.Equals(AssignFocus, "execution", StringComparison.OrdinalIgnoreCase)
-                    && _engineerView.CanTransferExecution)
+                    && string.Equals(AssignFocus, "execution", StringComparison.OrdinalIgnoreCase))
                 {
                     _assignFocusHandled = true;
                     _tab = 2;
                     _tabChosen = true;
-                    if (!_assignOpen)
-                        await ToggleExecutionAssign();
+                    if (_engineerView.CanTransferExecution)
+                    {
+                        if (!_assignOpen)
+                            await ToggleExecutionAssign();
+                    }
+                    else
+                    {
+                        Snackbar.Add(string.IsNullOrWhiteSpace(_engineerView.ExecutionName)
+                            ? "ليست لديك صلاحية تعيين مهندس التنفيذ لهذا العميل."
+                            : "مهندس التنفيذ مسند إلى هذا العميل بالفعل.", Severity.Warning);
+                    }
+                }
+                if (!_assignFocusHandled
+                    && string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase))
+                {
+                    _assignFocusHandled = true;
+                    _tab = 2;
+                    _tabChosen = true;
+                    if (_engineerView.CanTransferDesign)
+                    {
+                        if (!_designAssignOpen)
+                            await ToggleDesignAssign();
+                    }
+                    else
+                    {
+                        Snackbar.Add(string.IsNullOrWhiteSpace(_engineerView.DesignName)
+                            ? "ليست لديك صلاحية تعيين مهندس التصميم لهذا العميل."
+                            : "مهندس التصميم مسند إلى هذا العميل بالفعل.", Severity.Warning);
+                    }
                 }
                 if (FocusProductId is int focusProductId
                     && _detail.Products.FirstOrDefault(p => p.ProductId == focusProductId) is { } focusProduct)
@@ -944,6 +1132,112 @@
             Snackbar.Add("تعذر إسناد مهندس التنفيذ حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.", Severity.Error);
         }
         finally { _assignSaving = false; }
+    }
+
+    private async Task ToggleDesignAssign()
+    {
+        _designAssignOpen = !_designAssignOpen;
+        if (!_designAssignOpen || _detail?.Order == null) return;
+        _designAssignEmployeeId = null;
+        _designAssignReason = "";
+        _designAssignCandidates = await Engineers.CandidatesAsync(
+            _detail.Order.PartyId, JobOrderEngineerService.DesignSeat, _userName);
+    }
+
+    private void OnDesignAssignPick(ChangeEventArgs e) =>
+        _designAssignEmployeeId = int.TryParse(e.Value?.ToString(), out var id) && id > 0 ? id : null;
+
+    private async Task ConfirmDesignAssign()
+    {
+        if (_detail?.Order == null || _designAssignSaving) return;
+        if (_designAssignEmployeeId is not int employeeId)
+        {
+            Snackbar.Add("اختر مهندس التصميم.", Severity.Warning);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_designAssignReason))
+        {
+            Snackbar.Add(string.IsNullOrWhiteSpace(_engineerView.DesignName)
+                ? "اكتب سبب التعيين." : "اكتب سبب التغيير.", Severity.Warning);
+            return;
+        }
+        _designAssignSaving = true;
+        try
+        {
+            var (ok, message) = await Engineers.TransferAsync(
+                _detail.Order.PartyId, JobOrderEngineerService.DesignSeat,
+                employeeId, _designAssignReason, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (!ok) return;
+            _designAssignOpen = false;
+            await ReloadDetailAsync();
+        }
+        catch (Exception)
+        {
+            Snackbar.Add("تعذر إسناد مهندس التصميم حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.", Severity.Error);
+        }
+        finally { _designAssignSaving = false; }
+    }
+
+    private async Task LoadAssignContextAsync(int partyId)
+    {
+        _loading = true;
+        try
+        {
+            var seat = string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase)
+                ? JobOrderEngineerService.DesignSeat
+                : JobOrderEngineerService.ExecutionSeat;
+            _assignContext = await Engineers.AssignmentContextAsync(partyId, seat, _userName);
+            _partyAssignEmployeeId = null;
+            _partyAssignReason = "";
+            // فاتورة مفتوحة واحدة: تُفتح لوحة الإسناد عليها مباشرة.
+            if (_assignContext.Authorized && _assignContext.CanAssign
+                && _assignContext.OpenInvoices.Count == 1)
+            {
+                Navigation.NavigateTo(
+                    $"/factory/job-order-review-center/{_assignContext.OpenInvoices[0].InvoiceId}?assign={AssignFocus}");
+            }
+        }
+        catch (Exception)
+        {
+            _assignContext = new JobEngineerAssignmentContext();
+            Snackbar.Add("تعذر تحميل لوحة الإسناد.", Severity.Error);
+        }
+        finally { _loading = false; }
+    }
+
+    private void OnPartyAssignPick(ChangeEventArgs e) =>
+        _partyAssignEmployeeId = int.TryParse(e.Value?.ToString(), out var id) && id > 0 ? id : null;
+
+    private async Task ConfirmPartyAssign()
+    {
+        if (_assignContext == null || _partyAssignSaving) return;
+        if (_partyAssignEmployeeId is not int employeeId)
+        {
+            Snackbar.Add("اختر المهندس.", Severity.Warning);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_partyAssignReason))
+        {
+            Snackbar.Add("اكتب سبب التعيين.", Severity.Warning);
+            return;
+        }
+        _partyAssignSaving = true;
+        try
+        {
+            var (ok, message) = await Engineers.TransferAsync(
+                _assignContext.PartyId, _assignContext.Seat,
+                employeeId, _partyAssignReason, _userName);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+            if (!ok) return;
+            _assignContextKey = "";
+            await LoadAssignContextAsync(_assignContext.PartyId);
+        }
+        catch (Exception)
+        {
+            Snackbar.Add("تعذر إسناد المهندس حاليًا. حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام.", Severity.Error);
+        }
+        finally { _partyAssignSaving = false; }
     }
 
     private async Task ReloadDetailAsync()

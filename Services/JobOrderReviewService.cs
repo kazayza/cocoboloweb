@@ -688,7 +688,14 @@ WHERE PartyId = @party AND TransactionId = @invoice AND FollowUpSentAt IS NULL
         if (!isAdmin && !isFactoryManager && !isAssignedDesign)
             return (false, "تعيين مهندس التنفيذ لمهندس التصميم المسنَد إلى العميل، أو مدير المصنع، أو الأدمن.");
         if (currentEmployee == employeeId)
+        {
+            var currentName = await db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == employeeId).Select(e => e.FullName)
+                .FirstOrDefaultAsync();
+            await EngineerAssignmentTaskCloser.CloseAsync(db, partyId,
+                GeneralTaskLinks.ExecutionKind, by, currentName);
             return (true, "مهندس التنفيذ المختار هو المسؤول الحالي.");
+        }
         if (isAssignedDesign && currentEmployee.HasValue
             && await JobOrderEngineerService.ClientApprovedAsync(db, partyId))
             return (false, "وافق العميل على الجوب أوردر. تغيير مهندس التنفيذ لمدير المصنع أو الأدمن فقط.");
@@ -720,6 +727,11 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
             ("@party", partyId), ("@seat", JobOrderEngineerService.ExecutionSeat),
             ("@from", (object?)currentEmployee ?? DBNull.Value), ("@to", employeeId),
             ("@reason", reason), ("@by", by));
+        var assignedName = await db.Employees.AsNoTracking()
+            .Where(e => e.EmployeeId == employeeId).Select(e => e.FullName)
+            .FirstOrDefaultAsync();
+        await EngineerAssignmentTaskCloser.CloseAsync(db, partyId,
+            GeneralTaskLinks.ExecutionKind, by, assignedName);
         try
         {
             var partyName = await PartyNameAsync(db, partyId);

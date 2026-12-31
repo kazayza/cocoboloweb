@@ -1667,6 +1667,8 @@ else
     [Parameter] public int ProductId { get; set; }
     [SupplyParameterFromQuery(Name = "product")] public int? FocusProductId { get; set; }
     [SupplyParameterFromQuery(Name = "invoice")] public int? FocusInvoiceId { get; set; }
+    [SupplyParameterFromQuery(Name = "assign")] public string? AssignFocus { get; set; }
+    private bool _assignFocusHandled;
 
     private bool _loading = true;
     private bool _canView;
@@ -1982,6 +1984,20 @@ else
             {
                 await LoadEngineersAsync();
                 if (serial != _loadSerial) return;
+                // الوصول من تكليف إسناد يفتح لوحة تعيين المهندس مباشرة
+                // إن كانت صلاحية التعيين متاحة لهذا الحساب.
+                if (!_assignFocusHandled
+                    && (string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(AssignFocus, "execution", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _assignFocusHandled = true;
+                    var seat = string.Equals(AssignFocus, "design", StringComparison.OrdinalIgnoreCase)
+                        ? JobOrderEngineerService.DesignSeat
+                        : JobOrderEngineerService.ExecutionSeat;
+                    if ((seat == JobOrderEngineerService.DesignSeat && _canTransferDesign)
+                        || (seat == JobOrderEngineerService.ExecutionSeat && _canTransferExecution))
+                        await OpenTransfer(seat);
+                }
                 await LoadReviewAsync();
             }
             if (serial == _loadSerial && !redirected)

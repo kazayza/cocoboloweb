@@ -69,6 +69,7 @@ public class ExemptionApprovalDto
 // ── فلتر الاستثناءات ─────────────────────────────────────
 public class ExemptionFilterDto
 {
+    public int?      ExemptionId    { get; set; }
     public DateTime? DateFrom       { get; set; }
     public DateTime? DateTo         { get; set; }
     public int?      EmployeeId     { get; set; }

@@ -174,6 +174,9 @@ public class JobOrderEngineerService
 
         var names = await NamesAsync(db, seat == DesignSeat ? employeeId : row.DesignEmployeeId, seat == ExecutionSeat ? employeeId : row.ExecutionEmployeeId);
         var takenName = seat == DesignSeat ? names.Design : names.Execution;
+        await EngineerAssignmentTaskCloser.CloseAsync(db, partyId,
+            seat == DesignSeat ? GeneralTaskLinks.DesignKind : GeneralTaskLinks.ExecutionKind,
+            username.Trim(), takenName);
         try
         {
             await NotifyClaimAsync(db, partyId, seat, takenName, username.Trim());
@@ -275,6 +278,9 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
 
         var names = await NamesAsync(db, seat == DesignSeat ? toEmployeeId : null, seat == ExecutionSeat ? toEmployeeId : null);
         var newName = seat == DesignSeat ? names.Design : names.Execution;
+        await EngineerAssignmentTaskCloser.CloseAsync(db, partyId,
+            seat == DesignSeat ? GeneralTaskLinks.DesignKind : GeneralTaskLinks.ExecutionKind,
+            username?.Trim() ?? "System", newName);
         var oldName = current.HasValue ? (await NamesAsync(db, current, current)).Design : null;
         try
         {
@@ -286,7 +292,60 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
         }
         return (true, seat == ExecutionSeat
             ? current.HasValue ? "تم تغيير مهندس التنفيذ." : "تم تعيين مهندس التنفيذ."
-            : "تم التحويل.");
+            : current.HasValue ? "تم تغيير مهندس التصميم." : "تم تعيين مهندس التصميم.");
+    }
+
+    /// <summary>
+    /// سياق لوحة إسناد لعميل دون رقم فاتورة: صلاحية التعيين، والمهندس
+    /// الحالي، والمرشحون، وفواتير البيع المفتوحة للعميل ليختار المركز
+    /// فاتورة واحدة أو يعرض اختيارًا واضحًا. اسم العميل لا يظهر إلا
+    /// لمن يجوز له التعيين أو متابعة الإسناد.
+    /// </summary>
+    public async Task<JobEngineerAssignmentContext> AssignmentContextAsync(
+        int partyId, string seat, string? username)
+    {
+        var context = new JobEngineerAssignmentContext { PartyId = partyId, Seat = seat };
+        if (partyId <= 0 || (seat != DesignSeat && seat != ExecutionSeat))
+            return context;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TablesReadyAsync(db))
+            return context;
+        var actor = await ActorAsync(db, username);
+        var row = await ReadRowAsync(db, partyId);
+        var current = seat == DesignSeat ? row.DesignEmployeeId : row.ExecutionEmployeeId;
+        var canAssign = CanTransfer(actor, seat, row, await ClientApprovedAsync(db, partyId));
+        var authorized = canAssign || actor.IsAdmin || actor.IsFactoryManager
+            || actor.IsProductionManager || actor.IsGeneralManager || actor.IsAccountManager
+            || (actor.EmployeeId.HasValue
+                && (actor.EmployeeId == row.DesignEmployeeId || actor.EmployeeId == row.ExecutionEmployeeId));
+        if (!authorized)
+            return context;
+        context.Authorized = true;
+        context.CanAssign = canAssign;
+        context.PartyName = await db.Parties.AsNoTracking()
+            .Where(p => p.PartyId == partyId).Select(p => p.PartyName)
+            .FirstOrDefaultAsync() ?? "العميل";
+        if (current.HasValue)
+            context.CurrentName = (await NamesAsync(db, current, current)).Design;
+        context.Candidates = canAssign
+            ? await CandidatesAsync(partyId, seat, username)
+            : new List<JobEngineerCandidate>();
+        context.OpenInvoices = await db.Transactions.AsNoTracking()
+            .Where(t => t.PartyId == partyId
+                && t.TransactionType == TransactionTypes.Sale
+                && (t.InvoiceStatus == null || t.InvoiceStatus != InvoiceStatuses.Cancelled)
+                && t.IsDelivered != true)
+            .OrderBy(t => t.DueDate)
+            .ThenBy(t => t.TransactionId)
+            .Take(20)
+            .Select(t => new JobEngineerOpenInvoice
+            {
+                InvoiceId = t.TransactionId,
+                Number = t.ReferenceNumber ?? ("#" + t.TransactionId),
+                DueDate = t.DueDate
+            })
+            .ToListAsync();
+        return context;
     }
 
     public async Task NotifyAcceptedAsync(int quotationId, int partyId, string? reference, int? empId, string? createdBy, int? warehouseId, string actor)
@@ -380,7 +439,11 @@ VALUES (@party, @seat, @from, @to, @reason, @by)",
             return !clientApproved && actor.EmployeeId.HasValue
                 && actor.EmployeeId == row.ExecutionEmployeeId;
         }
-        return actor.EmployeeId.HasValue && actor.EmployeeId == row.DesignEmployeeId;
+        if (actor.EmployeeId.HasValue && actor.EmployeeId == row.DesignEmployeeId)
+            return true;
+        // مقعد تصميم فارغ: مهمة تعيينه لمدير المصنع في «مهامي»، فيعيّنه
+        // هو أو الأدمن. تغيير مهندس تصميم قائم يبقى لصاحب المقعد أو الأدمن.
+        return !row.DesignEmployeeId.HasValue && actor.IsFactoryManager;
     }
 
     /// <summary>
@@ -473,7 +536,7 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
         var label = seat == DesignSeat ? "مهندس التصميم" : "مهندس التنفيذ";
         var title = seat == ExecutionSeat
             ? oldEmployeeId.HasValue ? "تغيير مهندس التنفيذ" : "تعيين مهندس التنفيذ"
-            : "تحويل جوب أوردر";
+            : oldEmployeeId.HasValue ? "تغيير مهندس التصميم" : "تعيين مهندس التصميم";
         var message = oldEmployeeId.HasValue
             ? $"تم تغيير {label} في جوب أوردر العميل {partyName} من {oldName ?? "غير محدد"} إلى {newName ?? "المهندس"}. السبب: {reason}"
             : $"تم تعيين {newName ?? "المهندس"} {label} في جوب أوردر العميل {partyName}. السبب: {reason}";
@@ -491,9 +554,8 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
             if (!string.IsNullOrWhiteSpace(oldUser))
                 recipients.Add(oldUser);
         }
-        if (seat == ExecutionSeat)
         {
-            // مدير المصنع ومدير الإنتاج يعرفان بكل تعيين أو تغيير للتنفيذ.
+            // مدير المصنع ومدير الإنتاج يعرفان بكل تعيين أو تغيير للمهندسين.
             foreach (var holder in await RoleHoldersAsync(db, SystemRoles.FactoryManager))
                 if (!string.IsNullOrWhiteSpace(holder.Username)) recipients.Add(holder.Username);
             foreach (var holder in await RoleHoldersAsync(db, SystemRoles.ProductionManager))
@@ -623,7 +685,10 @@ VALUES (@party, @seat, @to, N'استلام عند فتح الإشعار', @by)",
                 || role.Equals("مهندستنفيذ", StringComparison.Ordinal)
                 || role.Equals("مهندسالتنفيذ", StringComparison.Ordinal),
             IsAdmin = role.Equals("Admin", StringComparison.OrdinalIgnoreCase),
-            IsFactoryManager = role.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase)
+            IsFactoryManager = role.Equals(SystemRoles.FactoryManager, StringComparison.OrdinalIgnoreCase),
+            IsProductionManager = role.Equals(SystemRoles.ProductionManager, StringComparison.OrdinalIgnoreCase),
+            IsGeneralManager = role.Equals(SystemRoles.GeneralManager, StringComparison.OrdinalIgnoreCase),
+            IsAccountManager = role.Equals(SystemRoles.AccountManager, StringComparison.OrdinalIgnoreCase)
         };
     }
 
@@ -766,6 +831,9 @@ IF NOT EXISTS (SELECT 1 FROM dbo.JobOrderEngineers WHERE PartyId = @party)
         public bool HasExecution { get; init; }
         public bool IsAdmin { get; init; }
         public bool IsFactoryManager { get; init; }
+        public bool IsProductionManager { get; init; }
+        public bool IsGeneralManager { get; init; }
+        public bool IsAccountManager { get; init; }
     }
 
     private sealed record SeatHolder(string Username, int? EmployeeId, int? BranchId);
@@ -802,4 +870,25 @@ public sealed class JobEngineerCandidate
 {
     public int EmployeeId { get; init; }
     public string Name { get; set; } = "";
+}
+
+
+/// <summary>سياق لوحة إسناد مهندس لعميل في مركز المراجعة.</summary>
+public sealed class JobEngineerAssignmentContext
+{
+    public int PartyId { get; init; }
+    public string Seat { get; init; } = "";
+    public bool Authorized { get; set; }
+    public bool CanAssign { get; set; }
+    public string? PartyName { get; set; }
+    public string? CurrentName { get; set; }
+    public List<JobEngineerCandidate> Candidates { get; set; } = new();
+    public List<JobEngineerOpenInvoice> OpenInvoices { get; set; } = new();
+}
+
+public sealed class JobEngineerOpenInvoice
+{
+    public int InvoiceId { get; init; }
+    public string Number { get; init; } = "";
+    public DateTime? DueDate { get; init; }
 }

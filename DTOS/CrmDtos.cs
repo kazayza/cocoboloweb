@@ -176,6 +176,10 @@ public class GeneralEmployeeTaskDto
     public int? LinkedEntityId { get; set; }
     /// <summary>دقائق التذكير قبل الموعد (اختياري — الافتراضي من إعداد العمود)</summary>
     public int? ReminderMinutes { get; set; }
+    /// <summary>مفتاح متابعة مصدر التصعيد — يمنع تكرار تصعيد مفتوح للمصدر نفسه</summary>
+    public string? PresetFollowUpKey { get; set; }
+    public string? PresetFollowUpTitle { get; set; }
+    public string? PresetFollowUpRoute { get; set; }
 }
 
 /// <summary>نتيجة تحقق ربط مستند: العنوان الرسمي للمستند كما سيُحفظ لقطة على التكليف</summary>
@@ -265,6 +269,10 @@ public class UpdateGeneralTaskDto
     public DateTime DueDate { get; set; }
     public TimeOnly? DueTime { get; set; }
     public string Priority { get; set; } = "Medium";
+    /// <summary>تغيير المستند المرتبط عند إرساله فقط؛ غيابه يبقي الرابط الحالي</summary>
+    public string? LinkedEntityType { get; set; }
+    public int? LinkedEntityId { get; set; }
+    public bool ClearLinkedEntity { get; set; }
 }
 
 public class LeadTaskDto

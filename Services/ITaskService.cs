@@ -15,7 +15,7 @@ public interface ITaskService
     Task<(bool Success, string Message)> StartAsync(int taskId, string? notes, string userName);
     Task<(bool Success, string Message)> CompleteAsync(int taskId, string notes, string userName, string? completionLink = null);
     Task<(bool Success, string Message)> DeleteAsync(int taskId, string userName);
-    // ─── تطوير التكليفات العامة: إلغاء موثّق + تعديل/إعادة إسناد (المنشئ أو مدير) ───
+    // ─── تطوير المهام العامة: إلغاء موثّق + تعديل/إعادة إسناد (المنشئ أو مدير) ───
     Task<(bool Success, string Message)> CancelGeneralTaskAsync(int taskId, string reason, string userName);
     Task<(bool Success, string Message)> UpdateGeneralTaskAsync(UpdateGeneralTaskDto dto, string userName);
     Task<TaskDetailDto?> GetTaskDetailAsync(int taskId, string userName);
@@ -23,10 +23,21 @@ public interface ITaskService
     Task<(bool Success, string Message)> AcknowledgeTaskAsync(int taskId, string userName);
     Task<(bool Success, string Message)> ReturnTaskAsync(int taskId, string reason, string userName);
     // ─── على مستوى النظام: ربط المستندات + «مهامي» ───
-    Task<LinkedEntityLookupDto?> ResolveLinkedEntityAsync(string entityType, int entityId);
+    /// <summary>
+    /// التحقق من مستند مرتبط وحسم عنوانه. يُفحص نوع المستند وحالته وصلاحية
+    /// المنشئ الحالي، وصلاحية المسؤول إن مُرّر رقمه، ولا يُكشف العنوان لمن
+    /// لا صلاحية له (النتيجة null). أنواع الإسناد رقمها رقم العميل.
+    /// </summary>
+    Task<LinkedEntityLookupDto?> ResolveLinkedEntityAsync(string entityType, int entityId, int? assignedToEmployeeId = null);
     Task<MyTasksDto> GetMyTasksAsync(string userName);
     Task<MyTasksSummaryDto> GetMyTasksSummaryAsync(string userName);
     Task<List<EmployeeTaskLoadDto>> GetGeneralTasksManagerSummaryAsync(string userName);
+    /// <summary>
+    /// إغلاق تصعيدات المتابعة المفتوحة لمفتاح بعينه بعد حل مصدرها، بسبب
+    /// واضح. يعيد عدد ما أُغلق. مفاتيح إسناد المهندسين تُغلق أيضًا تلقائيًا
+    /// عند تعيين المقعد وعند قراءة قوائم المهام.
+    /// </summary>
+    Task<int> CloseFollowUpTasksAsync(string followUpKey, string reason, string userName);
     Task<(bool Success, string Message)> CloseAllTasksForOpportunityAsync(
         int opportunityId, string status, string notes, string userName);
 }

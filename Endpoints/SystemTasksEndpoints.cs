@@ -7,7 +7,8 @@ namespace COCOBOLOERPNEW.Endpoints;
 /// «مهامي» المدمجة كبيانات: نفس تجميع الشاشة ونفس النطاق الخادمي،
 /// لمن يحتاج القائمة خارج صفحة الويب. الدخول بجلسة الويب الحالية؛
 /// تطبيق الهاتف له خدمته الخاصة ويحتاج نقطة مقابلة فيها بنفس النطاق.
-///   GET /api/system-tasks?scope=mine|team|branch|hr|factory|all
+///   GET /api/system-tasks?scope=mine|team|branch|hr|factory|all&amp;skip=0&amp;take=200
+/// أسماء النطاق ثابتة في الطلب والرد، وتُقبل أسماء enum القديمة توافقًا.
 /// </summary>
 public static class SystemTasksEndpoints
 {
@@ -15,32 +16,57 @@ public static class SystemTasksEndpoints
     {
         app.MapGet("/api/system-tasks", async (
             string? scope,
+            int? skip,
+            int? take,
             ClaimsPrincipal user,
             SystemTasksService service) =>
         {
-            var requested = (scope ?? "mine").Trim().ToLowerInvariant() switch
+            var requestedName = (scope ?? "mine").Trim().ToLowerInvariant();
+            SystemTaskScope? requested = requestedName switch
             {
+                "mine" => SystemTaskScope.Mine,
                 "team" => SystemTaskScope.Team,
                 "branch" => SystemTaskScope.Branch,
-                "hr" => SystemTaskScope.HumanResources,
-                "factory" => SystemTaskScope.FactoryFollowUp,
+                "hr" or "humanresources" or "human-resources" => SystemTaskScope.HumanResources,
+                "factory" or "factoryfollowup" or "factory-follow-up" => SystemTaskScope.FactoryFollowUp,
                 "all" => SystemTaskScope.All,
-                _ => SystemTaskScope.Mine
+                _ => null
             };
-            var view = await service.GetAsync(user, requested);
+            if (requested == null)
+                return Results.Json(new
+                {
+                    error = "نطاق غير معروف. النطاقات المتاحة: mine, team, branch, hr, factory, all."
+                }, statusCode: 400);
+
+            var safeSkip = Math.Max(0, skip ?? 0);
+            var safeTake = Math.Clamp(take ?? 200, 1, 500);
+            var view = await service.GetAsync(user, requested.Value);
             if (!view.Ready)
                 return Results.Json(new { error = view.Message }, statusCode: 403);
+
+            var scopeName = SystemTasksService.ScopeName(view.Scope);
+            var sensitiveIdsAllowed =
+                (view.Scope == SystemTaskScope.HumanResources && view.CanHumanResources)
+                || (view.Scope == SystemTaskScope.FactoryFollowUp && view.CanFactoryFollowUp);
+            var totalCount = view.Tasks.Count;
+            var page = view.Tasks.Skip(safeSkip).Take(safeTake).ToList();
             return Results.Ok(new
             {
-                scope = view.Scope.ToString().ToLowerInvariant(),
+                scope = scopeName,
+                requestedScope = SystemTasksService.ScopeName(requested.Value),
                 canTeam = view.CanTeam,
                 canBranch = view.CanBranch,
                 canAll = view.CanAll,
                 canManageGeneral = view.CanManageGeneral,
                 canHumanResources = view.CanHumanResources,
                 canFactoryFollowUp = view.CanFactoryFollowUp,
-                sourcesUnavailable = view.SourcesUnavailable,
-                tasks = view.Tasks.Select(t => new
+                sourcesUnavailable = view.SourcesUnavailableByScope
+                    .GetValueOrDefault(scopeName) ?? new List<string>(),
+                totalCount,
+                skip = safeSkip,
+                take = safeTake,
+                hasMore = safeSkip + page.Count < totalCount,
+                tasks = page.Select(t => new
                 {
                     kind = t.Kind,
                     generalTaskId = t.GeneralTaskId,
@@ -52,19 +78,30 @@ public static class SystemTasksEndpoints
                     employeeName = t.EmployeeName,
                     roleInTask = t.RoleInTask,
                     dueDate = t.DueDate,
+                    priority = t.Priority,
+                    priorityRank = t.PriorityRank,
+                    referenceLabel = t.ReferenceLabel,
+                    searchReference = t.SearchReference,
+                    followUpKey = t.FollowUpKey,
+                    status = t.Status,
+                    statusLabel = t.StatusLabel,
                     isApproval = t.IsApproval,
                     isOverdue = t.IsOverdue,
                     isDueToday = t.IsDueToday,
                     branchId = t.BranchId,
-                    branchName = t.BranchName, branchIds = t.BranchIds, documentBranchId = t.DocumentBranchId, documentBranchName = t.DocumentBranchName,
+                    branchName = t.BranchName,
+                    branchIds = t.BranchIds,
+                    documentBranchId = t.DocumentBranchId,
+                    documentBranchName = t.DocumentBranchName,
                     isCompleted = t.IsCompleted,
                     isCancelled = t.IsCancelled,
                     generalStatus = t.GeneralStatus,
                     area = t.Area,
                     hrOperational = t.HrOperational,
-                    subjectEmployeeId = t.SubjectEmployeeId,
-                    subjectEmployeeName = t.SubjectEmployeeName,
-                    escalationEmployeeIds = t.EscalationEmployeeIds,
+                    subjectEmployeeId = sensitiveIdsAllowed ? t.SubjectEmployeeId : null,
+                    subjectEmployeeName = sensitiveIdsAllowed ? t.SubjectEmployeeName : "",
+                    escalationEmployeeIds = sensitiveIdsAllowed
+                        ? t.EscalationEmployeeIds : new List<int>(),
                     route = t.Route
                 })
             });

@@ -205,6 +205,10 @@ public class EmployeePenaltyService : IEmployeePenaltyService
     private static IQueryable<PenaltyRow> ApplyFilters(
         IQueryable<PenaltyRow> query, PenaltyFilterDto filter, bool includeStatus)
     {
+        if (filter.PenaltyId.HasValue)
+            query = query.Where(x => x.Penalty.Id == filter.PenaltyId.Value);
+        if (filter.EmployeeId.HasValue)
+            query = query.Where(x => x.Penalty.EmployeeId == filter.EmployeeId.Value);
         if (includeStatus && !string.IsNullOrWhiteSpace(filter.Status))
             query = query.Where(x => x.Penalty.Status == filter.Status);
 
