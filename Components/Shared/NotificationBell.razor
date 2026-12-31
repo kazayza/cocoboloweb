@@ -60,6 +60,14 @@
                         </div>
                     }
                 }
+                else if (_loadFailed)
+                {
+                    <div class="bd-empty">
+                        <MudIcon Icon="@Icons.Material.Filled.CloudOff" />
+                        <p>تعذر تحميل الإشعارات</p>
+                        <button class="bd-link-btn" @onclick="RetryLoad">إعادة المحاولة</button>
+                    </div>
+                }
                 else
                 {
                     <div class="bd-empty">
@@ -272,34 +280,80 @@
     private string? _currentUserRole;
     private List<string> _userRoles = new();
     private Timer? _timer;
+    private bool _loadFailed;
     private DotNetObjectReference<NotificationBell>? _dotNetRef;
     private ElementReference _bellRef;
 
     protected override async Task OnInitializedAsync()
     {
-        var auth = await AuthProvider.GetAuthenticationStateAsync();
-        _currentUserName = auth.User.Identity?.Name;
-        _userRoles = auth.User.Claims
-            .Where(c => c.Type == ClaimTypes.Role || c.Type == "role" || c.Type.EndsWith("/role"))
-            .Select(c => c.Value)
-            .Distinct()
-            .ToList();
-        _currentUserRole = _userRoles.FirstOrDefault();
-
+        AuthProvider.AuthenticationStateChanged += OnAuthStateChanged;
+        await ResolveIdentityAsync();
         if (!string.IsNullOrEmpty(_currentUserName))
         {
             var countLoaded = await LoadUnreadCountAsync();
             _lastNotifiedCount = _unreadCount;
-
-            // سجّل الـ callback عشان JS يناديه لما Audio يتفتح
             _dotNetRef = DotNetObjectReference.Create(this);
             try { await JS.InvokeVoidAsync("setOnAudioUnlocked", _dotNetRef); } catch { }
-
-            _timer = new Timer(async _ =>
-            {
-                await InvokeAsync(RefreshUnreadAsync);
-            }, null, TimeSpan.FromSeconds(countLoaded ? 60 : 5), TimeSpan.FromSeconds(60));
+            StartTimer(countLoaded ? 60 : 5);
         }
+    }
+
+    private void StartTimer(int firstDelaySeconds)
+    {
+        _timer?.Dispose();
+        _timer = new Timer(async _ =>
+        {
+            await InvokeAsync(RefreshUnreadAsync);
+        }, null, TimeSpan.FromSeconds(firstDelaySeconds), TimeSpan.FromSeconds(60));
+    }
+
+    // الهوية قد لا تكون جاهزة لحظة التهيئة أو قد تتبدل؛ نعيد التقاطها
+    // عند فتح القائمة وعند تغير حالة المصادقة، بنفس شرط المستلم تمامًا.
+    private async Task ResolveIdentityAsync()
+    {
+        var auth = await AuthProvider.GetAuthenticationStateAsync();
+        var name = auth.User.Identity?.Name;
+        var roles = auth.User.Claims
+            .Where(c => c.Type == ClaimTypes.Role || c.Type == "role" || c.Type.EndsWith("/role"))
+            .Select(c => c.Value)
+            .Distinct()
+            .ToList();
+        if (!string.Equals(name, _currentUserName, StringComparison.Ordinal))
+        {
+            _notifications = new();
+            _unreadCount = 0;
+            _lastNotifiedCount = 0;
+            _loadFailed = false;
+        }
+        _currentUserName = name;
+        _userRoles = roles;
+        _currentUserRole = _userRoles.FirstOrDefault();
+    }
+
+    private async void OnAuthStateChanged(Task<AuthenticationState> task)
+    {
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                await ResolveIdentityAsync();
+                if (!string.IsNullOrEmpty(_currentUserName))
+                {
+                    await LoadUnreadCountAsync();
+                    _lastNotifiedCount = _unreadCount;
+                    if (_timer == null) StartTimer(60);
+                }
+                StateHasChanged();
+            });
+        }
+        catch { }
+    }
+
+    private async Task RetryLoad()
+    {
+        await ResolveIdentityAsync();
+        await LoadNotifications();
+        _lastNotifiedCount = _unreadCount;
     }
 
     // JS بينادي الدالة دي أول ما Audio يتفتح
@@ -318,6 +372,7 @@
         _isOpen = !_isOpen;
         if (_isOpen)
         {
+            await ResolveIdentityAsync();
             // عند الفتح نحدّث القائمة والعدد من القاعدة حتى يرى المستخدم أحدث حالة
             await LoadNotifications();
             _lastNotifiedCount = _unreadCount;
@@ -349,12 +404,14 @@
             using var scope = ScopeFactory.CreateScope();
             var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
             _unreadCount = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
+            _loadFailed = false;
             return true;
         }
         catch (Exception ex)
         {
             // الفشل لا يعني صفرًا؛ يُسجَّل وتُعاد المحاولة بعد ثوانٍ
             Logger.LogWarning(ex, "تعذر تحميل عدد الإشعارات غير المقروءة");
+            _loadFailed = true;
             return false;
         }
     }
@@ -367,8 +424,9 @@
             var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
             _notifications = await svc.GetLatestAsync(_currentUserName!, _userRoles, 15);
             _unreadCount = await svc.GetUnreadCountAsync(_currentUserName!, _userRoles);
+            _loadFailed = false;
         }
-        catch (Exception ex) { Logger.LogWarning(ex, "تعذر تحميل قائمة الإشعارات"); }
+        catch (Exception ex) { Logger.LogWarning(ex, "تعذر تحميل قائمة الإشعارات"); _loadFailed = true; }
     }
 
     // ⚡ الفحص الدوري: استعلام عدّ خفيف واحد فقط في كل مرة — القائمة الكاملة لا
@@ -378,9 +436,9 @@
     {
         try
         {
-            // فشل فحص الإخفاء يعني غالبًا انقطاع الدائرة؛ لا نستعلم عندها.
+            // فشل فحص الإخفاء لا يلغي الاستعلام؛ نعامله كتبويب ظاهر.
             try { if (await JS.InvokeAsync<bool>("cocoboloPageHidden")) return; }
-            catch { return; }
+            catch { }
 
             using var scope = ScopeFactory.CreateScope();
             var svc = scope.ServiceProvider.GetRequiredService<NotificationService>();
@@ -453,6 +511,7 @@
 
     public void Dispose()
     {
+        AuthProvider.AuthenticationStateChanged -= OnAuthStateChanged;
         _timer?.Dispose();
         _dotNetRef?.Dispose();
     }

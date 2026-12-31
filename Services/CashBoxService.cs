@@ -334,6 +334,7 @@ public class CashBoxService : ICashBoxService
         {
             var s = filter.SearchText.Trim();
             var pattern = StringExtensions.SearchLikePattern(s);
+            var variantPattern = StringExtensions.ArabicVariantLikePattern(s);
             var digits = s.PhoneDigits();
             query = query.Where(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.Notes, pattern)
                 .Or(StringExtensions.NormalizedContains<CashboxTransaction>(x => x.CreatedBy, pattern))
@@ -341,20 +342,20 @@ public class CashBoxService : ICashBoxService
                     && (t.ReferenceType == CashBoxRefTypes.SaleInvoice || t.ReferenceType == CashBoxRefTypes.PurchaseInvoice)
                     && ((inv.ReferenceNumber ?? "").Contains(s)
                         || db.Parties.Any(p => p.PartyId == inv.PartyId
-                            && ((p.PartyName ?? "").Contains(s)
+                            && (EF.Functions.Like(p.PartyName ?? "", variantPattern, "\\")
                                 || (digits != "" && ((p.Phone ?? "").Contains(digits) || (p.Phone2 ?? "").Contains(digits))))))))
                 || db.Expenses.Any(e => e.ExpenseId == t.ReferenceId
                     && t.ReferenceType == CashBoxRefTypes.Expense
-                    && ((e.ExpenseName ?? "").Contains(s) || (e.Torecipient ?? "").Contains(s)))
+                    && (EF.Functions.Like(e.ExpenseName ?? "", variantPattern, "\\") || EF.Functions.Like(e.Torecipient ?? "", variantPattern, "\\")))
                 || db.PersonalAccounts.Any(a => a.PersonalAccountId == t.ReferenceId
                     && t.ReferenceType == CashBoxRefTypes.Loan
-                    && (a.AccountName ?? "").Contains(s))
+                    && EF.Functions.Like(a.AccountName ?? "", variantPattern, "\\"))
                 || db.CashBoxes.Any(c => c.CashBoxId == t.ReferenceId
                     && (t.ReferenceType == CashBoxRefTypes.TransferIn || t.ReferenceType == CashBoxRefTypes.TransferOut)
-                    && (c.CashBoxName ?? "").Contains(s))
+                    && EF.Functions.Like(c.CashBoxName ?? "", variantPattern, "\\"))
                 || db.Payrolls.Any(pr => pr.PayrollId == t.ReferenceId
                     && (t.ReferenceType == CashBoxRefTypes.Payroll || t.ReferenceType == CashBoxRefTypes.BonusSeparate || t.ReferenceType == CashBoxRefTypes.CommissionSeparate)
-                    && db.Employees.Any(e => e.EmployeeId == pr.EmployeeId && (e.FullName ?? "").Contains(s)))));
+                    && db.Employees.Any(e => e.EmployeeId == pr.EmployeeId && EF.Functions.Like(e.FullName ?? "", variantPattern, "\\")))));
         }
 
         return query;

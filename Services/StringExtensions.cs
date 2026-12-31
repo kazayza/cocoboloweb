@@ -104,6 +104,28 @@ namespace COCOBOLOERPNEW.Services
             return $"%{normalized}%";
         }
 
+        /// <summary>
+        /// نمط LIKE يطابق صور الحرف العربي الواحد (ا/أ/إ/آ، ة/ه، ي/ى)
+        /// داخل قاعدة البيانات دون تطبيع العمود نفسه.
+        /// </summary>
+        public static string ArabicVariantLikePattern(string? term)
+        {
+            var result = new StringBuilder("%");
+            foreach (char c in (term ?? "").Trim().ToLowerInvariant())
+            {
+                switch (c)
+                {
+                    case 'ا': case 'أ': case 'إ': case 'آ': result.Append("[اأإآ]"); break;
+                    case 'ة': case 'ه': result.Append("[ةه]"); break;
+                    case 'ي': case 'ى': result.Append("[يى]"); break;
+                    case 'ؤ': case 'ئ': case 'ء': result.Append("[ؤئء]"); break;
+                    case '%': case '_': case '[': case '\\': result.Append('\\').Append(c); break;
+                    default: result.Append(c); break;
+                }
+            }
+            return result.Append('%').ToString();
+        }
+
         // نفس تحويلات NormalizeArabic لكن داخل قاعدة البيانات، حتى لا
         // يُستبعد الصف قبل وصوله للتحقق في الذاكرة. تُبنى كتعبير واحد
         // مشترك بدل تكرار سلسلة Replace في كل خدمة.
@@ -196,6 +218,26 @@ namespace COCOBOLOERPNEW.Services
             { _from = from; _to = to; }
             protected override Expression VisitParameter(ParameterExpression node)
                 => node == _from ? _to : base.VisitParameter(node);
+        }
+
+        /// <summary>
+        /// إصلاح عرض نص عربي تالف الترميز (UTF-8 قُرئ Latin-1) دون مساس
+        /// بالبيانات: لا يعمل إلا على نص بلا حروف عربية يحمل علامات التلف،
+        /// ولا يقبل النتيجة إلا إن ظهرت عربية سليمة بلا حرف استبدال.
+        /// </summary>
+        public static string RepairMojibake(this string? input)
+        {
+            if (string.IsNullOrEmpty(input)) return input ?? "";
+            if (input.Any(c => c >= '\u0600' && c <= '\u06FF')) return input;
+            if (!input.Any(c => c == 'Ã' || c == 'Ø' || c == 'Ù' || c == 'Ð' || c == 'Ñ')) return input;
+            try
+            {
+                var bytes = Encoding.Latin1.GetBytes(input);
+                var repaired = new UTF8Encoding(false, true).GetString(bytes);
+                return repaired.Any(c => c >= '\u0600' && c <= '\u06FF') && !repaired.Contains('\uFFFD')
+                    ? repaired : input;
+            }
+            catch { return input; }
         }
 
         public static string Truncate(this string value, int maxLength)

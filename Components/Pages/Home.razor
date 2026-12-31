@@ -1337,14 +1337,14 @@ else
     /* ══════════════════════════════════════════════════════════════
        STATS GRID (inside header)
     ══════════════════════════════════════════════════════════════ */
-    .stats-grid { display: flex; gap: 1rem; flex-wrap: wrap; }
+    .stats-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(210px,100%),1fr)); gap: 1rem; }
     .stat-card {
         position: relative;
         background: rgba(255,255,255,.06);
         border: 1px solid rgba(255,255,255,.1);
         border-radius: 16px; padding: 1rem 1.25rem;
         display: flex; align-items: center; gap: .875rem;
-        flex: 1; min-width: 150px; overflow: hidden;
+        min-width: 0; overflow: hidden;
         transition: all .4s ease; cursor: pointer;
     }
     .stat-card:hover {
@@ -1366,7 +1366,7 @@ else
     .stat-card:hover .stat-accent { transform: scaleX(1); }
     .stat-content {
         position: relative; z-index: 2;
-        display: flex; align-items: center; gap: .75rem;
+        display: flex; align-items: center; gap: .75rem; min-width: 0; width: 100%;
     }
     .stat-icon-box {
         width: 46px; height: 46px; border-radius: 12px;
@@ -1375,7 +1375,7 @@ else
     }
     .stat-card:hover .stat-icon-box { transform: scale(1.1); }
     .stat-data { min-width: 0; }
-    .stat-value-row { display: flex; align-items: center; gap: .5rem; }
+    .stat-value-row { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; min-width: 0; }
     .stat-value {
         font-size: 1.5rem; font-weight: 900;
         color: #ffffff; line-height: 1;
@@ -1389,13 +1389,13 @@ else
     .stat-percent {
         font-size: .65rem; font-weight: 700;
         background: rgba(16,185,129,.2); color: #10b981;
-        padding: .15rem .4rem; border-radius: 6px;
+        padding: .15rem .4rem; border-radius: 6px; flex: 0 0 auto; white-space: nowrap;
     }
     .stat-percent.warn { background: rgba(245,158,11,.2); color: #f59e0b; }
     .stat-trend {
         display: inline-flex; align-items: center; gap: .15rem;
         font-size: .6rem; font-weight: 700;
-        padding: .15rem .4rem; border-radius: 6px;
+        padding: .15rem .4rem; border-radius: 6px; flex: 0 0 auto; white-space: nowrap;
     }
     .stat-trend ::deep .mud-icon-root { font-size: 10px !important; }
     .stat-trend.trend-up   { background: rgba(16,185,129,.2); color: #10b981; }
@@ -2467,7 +2467,7 @@ else
         .focus-layout { grid-template-columns: 1fr; }
         .pro-card.full-width { grid-column: span 1; }
         .stats-grid { gap: .75rem; }
-        .stat-card { min-width: 130px; }
+        .stat-card { min-width: 0; }
         .card-hdr-chart { flex-direction: column; }
         .chart-controls { align-items: stretch; }
         .chart-summary-pills,
@@ -2483,7 +2483,9 @@ else
         .header-icon { width: 56px; height: 56px; }
         .greet-emoji { font-size: 1.7rem; }
         .stats-grid { gap: .5rem; }
-        .stat-card { flex: 1 1 calc(50% - .5rem); min-width: 120px; padding: .85rem 1rem; }
+        .stats-grid { grid-template-columns: repeat(auto-fit,minmax(min(160px,100%),1fr)); }
+        .stat-card { min-width: 0; padding: .85rem 1rem; }
+        .stat-icon-box { width: 38px; height: 38px; }
         .stat-value { font-size: 1.2rem; }
         .pro-card { padding: 1rem; }
         .quote-chart-hdr { flex-direction: column; }
@@ -2566,6 +2568,7 @@ else
     private List<DayData>   _expensesChart = new();
     private List<SliceData> _quotesDonut   = new();
     private int             _chartPeriod   = 30;
+    private int             _chartLoadSeq;
     private int             _chartRenderKey;
     private bool            _isChartLoading;
 
@@ -3151,6 +3154,7 @@ if (_p.ViewQuotes)
     private async Task LoadChartData()
     {
         if (!_p.ViewSales) return;
+        var seq = ++_chartLoadSeq;
         try
         {
             using var db  = await DbFactory.CreateDbContextAsync();
@@ -3174,6 +3178,7 @@ if (_p.ViewQuotes)
                     .ToListAsync()
                 : new();
 
+            if (seq != _chartLoadSeq) return;
             if (groupByHour)
             {
                 var baseDay = DateTime.Today;
@@ -3252,6 +3257,7 @@ if (_p.ViewQuotes)
                 }).ToList();
             }
 
+            if (seq != _chartLoadSeq) return;
             _chartRenderKey++;
         }
         catch (Exception ex) { Console.WriteLine($"[LoadChartData] {ex.Message}"); }
@@ -3999,8 +4005,9 @@ if (_p.ViewQuotes)
 
     private async Task SetChartPeriod(int days)
     {
-        if (_chartPeriod == days && _salesChart.Any())
+        if (_chartPeriod == days && _salesChart.Any() && !_isChartLoading)
             return;
+        var mySeq = _chartLoadSeq + 1;
 
         _isChartLoading = true;
         await InvokeAsync(StateHasChanged);
@@ -4013,7 +4020,7 @@ if (_p.ViewQuotes)
         }
         finally
         {
-            _isChartLoading = false;
+            if (_chartLoadSeq == mySeq) _isChartLoading = false;
         }
 
         await InvokeAsync(StateHasChanged);

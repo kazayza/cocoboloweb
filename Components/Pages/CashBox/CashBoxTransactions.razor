@@ -165,8 +165,10 @@ else
                     <!-- Search -->
                     <div class="search-box">
                         <div class="sb-icon"><MudIcon Icon="@Icons.Material.Filled.Search" Size="Size.Small" /></div>
-                        <input type="text" value="@_searchDisplay" @oninput="OnSearchInput"
-                               placeholder="بحث في الملاحظات أو الوصف..." class="sb-input" />
+                        <MudTextField T="string" Value="@_searchDisplay" ValueChanged="OnSearchDebounced"
+                                      Immediate="true" DebounceInterval="400"
+                                      Placeholder="بحث في الملاحظات أو الوصف..." Class="sb-input"
+                                      Variant="Variant.Text" Margin="Margin.Dense" Underline="false" />
                         @if (!string.IsNullOrWhiteSpace(_searchDisplay))
                         {
                             <button class="sb-clear" @onclick="ClearSearch"><MudIcon Icon="@Icons.Material.Filled.Close" Size="Size.Small" /></button>
@@ -634,6 +636,7 @@ else
     private string _searchDisplay = "";
 
     private readonly System.Threading.SemaphoreSlim _loadLock = new(1, 1);
+    private int _loadSeq;
     private CashBoxTransactionFilterDto _filter = new();
     private PagedResult<CashBoxTransactionDto> _pagedResult = new();
     private List<CashBoxListDto> _boxes = new();
@@ -647,7 +650,6 @@ else
     private string _actualBalanceLabel = "الرصيد الفعلي";
 
     private bool _canAdd = false;
-    private System.Timers.Timer? _searchTimer;
 
     protected override async Task OnInitializedAsync()
     {
@@ -684,6 +686,7 @@ else
     {
         if (_disposed)
             return;
+        var seq = ++_loadSeq;
 
         var lockTaken = false;
         try
@@ -691,7 +694,8 @@ else
             await _loadLock.WaitAsync();
             lockTaken = true;
 
-            if (_disposed)
+            // تحميل تجاوزه بحث أحدث لا يُنفَّذ ولا يعرض نتائج قديمة.
+            if (_disposed || seq != _loadSeq)
                 return;
 
             _isTableLoading = true;
@@ -700,9 +704,9 @@ else
             var filterSnapshot = CloneFilter(_filter);
             var result = await CashBoxService.GetTransactionsAsync(filterSnapshot);
             var totals = await CashBoxService.GetTransactionsTotalsAsync(filterSnapshot);
-            var boxes = await CashBoxService.GetCashBoxesAsync();
+            var boxes = _boxes.Count > 0 ? _boxes : await CashBoxService.GetCashBoxesAsync();
 
-            if (_disposed)
+            if (_disposed || seq != _loadSeq)
                 return;
 
             _pagedResult = result;
@@ -723,7 +727,7 @@ else
         }
         finally
         {
-            if (!_disposed)
+            if (!_disposed && seq == _loadSeq)
             {
                 _isTableLoading = false;
                 await InvokeAsync(StateHasChanged);
@@ -800,29 +804,17 @@ else
         }
     }
 
-    // Search with Arabic normalize + debounce
-    private void OnSearchInput(ChangeEventArgs e)
+    // النص المعروض والمحفوظ كما كتبه المستخدم حرفيًا؛ التطبيع عند
+    // الاستعلام في الخدمة فقط، والحقل لا يُعاد كتابته أثناء الكتابة.
+    private async Task OnSearchDebounced(string value)
     {
-        var value = e.Value?.ToString() ?? "";
-        _searchDisplay = value;
-        _filter.SearchText = value.NormalizeArabic();
-
-        _searchTimer?.Stop();
-        _searchTimer?.Dispose();
-        _searchTimer = new System.Timers.Timer(400);
-        _searchTimer.Elapsed += async (_, _) =>
-        {
-            _searchTimer?.Stop();
-            await InvokeAsync(async () =>
-            {
-                _filter.PageNumber = 1;
-                await SaveFilterStateAsync();
-                await LoadData();
-                StateHasChanged();
-            });
-        };
-        _searchTimer.AutoReset = false;
-        _searchTimer.Start();
+        _searchDisplay = value ?? "";
+        _filter.SearchText = _searchDisplay;
+        _filter.PageNumber = 1;
+        _isTableLoading = true;
+        StateHasChanged();
+        await SaveFilterStateAsync();
+        await LoadData();
     }
 
     private async Task ClearSearch()
@@ -1051,8 +1043,6 @@ private async Task ExportToExcelAsync()
 
         try
         {
-            _searchTimer?.Stop();
-            _searchTimer?.Dispose();
             _loadLock.Dispose();
         }
         catch

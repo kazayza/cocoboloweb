@@ -145,6 +145,13 @@ else
                 <div class="results-count">
                     <MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" />
                     <span>عرض @_pagedResult.Items.Count من @_pagedResult.TotalCount فاتورة</span>
+                    @if (_searchRestored && !string.IsNullOrWhiteSpace(_filter.SearchText))
+                    {
+                        <MudChip T="string" Color="Color.Info" Size="Size.Small"
+                                 OnClose="@(async () => { _filter.SearchText = ""; _searchRestored = false; _filter.PageNumber = 1; await SaveFilterStateAsync(); await LoadData(); })">
+                            بحث محفوظ: @_filter.SearchText — اضغط × لمسحه
+                        </MudChip>
+                    }
                 </div>
             </div>
         </div>
@@ -487,6 +494,7 @@ else
 @code {
     private bool _isLoading = true;
     private bool _isTableLoading;
+    private bool _searchRestored;
     private bool _canView;
     private bool _canManageReceipts;
     private string? _currentUserName;
@@ -534,8 +542,17 @@ else
     private async Task LoadData()
     {
         _isTableLoading = true;
-        _pagedResult = await InvoiceService.GetInvoicesAsync(_filter);
-        _isTableLoading = false;
+        StateHasChanged();
+        try
+        {
+            _pagedResult = await InvoiceService.GetInvoicesAsync(_filter);
+            if (_pagedResult.TotalCount > 0 && _filter.PageNumber > _pagedResult.TotalPages)
+            {
+                _filter.PageNumber = Math.Max(1, _pagedResult.TotalPages);
+                _pagedResult = await InvoiceService.GetInvoicesAsync(_filter);
+            }
+        }
+        finally { _isTableLoading = false; }
     }
 
     private async Task LoadStats()
@@ -581,6 +598,7 @@ else
 
     private async Task ResetFilters()
     {
+        _searchRestored = false;
         _filter = new() { TransactionType = TransactionTypes.Purchase };
         _dateFrom = null;
         _dateTo = null;
@@ -663,6 +681,7 @@ else
                 {
                     _filter = saved.Filter;
                     _filter.TransactionType = TransactionTypes.Purchase; // ✅ دايماً Purchase
+                    _searchRestored = !string.IsNullOrWhiteSpace(_filter.SearchText);
                     _dateFrom = saved.DateFrom;
                     _dateTo = saved.DateTo;
                 }
