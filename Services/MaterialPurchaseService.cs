@@ -696,7 +696,7 @@ public class MaterialPurchaseService : IMaterialPurchaseService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"تعذر إتمام الاستلام: {ex.Message}");
+            return (false, $"تعذر إتمام الاستلام: {UserFacingError.Message(ex)}");
         }
     }
 

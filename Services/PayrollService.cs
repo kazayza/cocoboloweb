@@ -456,7 +456,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
                 results.Add(new PayrollCalculationDto
                 {
                     EmployeeID = id,
-                    Warning    = $"خطأ في الحساب: {ex.Message}"
+                    Warning    = $"خطأ في الحساب: {UserFacingError.Message(ex)}"
                 });
             }
         }
@@ -579,8 +579,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            var inner = ex.InnerException?.Message ?? "";
-            return (false, $"خطأ: {ex.Message} | {inner}", null);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -815,8 +814,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
     catch (Exception ex)
     {
         await tx.RollbackAsync();
-        var inner = ex.InnerException?.Message ?? "";
-        return (false, $"خطأ: {ex.Message} | {inner}", null);
+        return (false, $"خطأ: {UserFacingError.Message(ex)}", null);
     }
 }
 
@@ -917,8 +915,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            var inner = ex.InnerException?.Message ?? "";
-            return (false, $"خطأ أثناء صرف {recordLabel}: {ex.Message} | {inner}");
+            return (false, $"خطأ أثناء صرف {recordLabel}: {UserFacingError.Message(ex)}");
         }
 
         if (!string.IsNullOrWhiteSpace(p.CreatedBy))
@@ -1112,8 +1109,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            var inner = ex.InnerException?.Message ?? "";
-            return (false, $"خطأ أثناء صرف الدفعة: {ex.Message} | {inner}");
+            return (false, $"خطأ أثناء صرف الدفعة: {UserFacingError.Message(ex)}");
         }
 
         // Audit
@@ -1561,8 +1557,7 @@ var lateDed  = Math.Round(minRate * att.LateMinutes, 2);
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            var inner = ex.InnerException?.Message ?? string.Empty;
-            return (false, $"خطأ: {ex.Message} | {inner}", null);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 

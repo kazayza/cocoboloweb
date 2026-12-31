@@ -73,7 +73,7 @@ public class PasswordService : IPasswordService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Change password failed for user {UserId}", userId);
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 
@@ -109,7 +109,7 @@ public class PasswordService : IPasswordService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Reset password failed");
-            return (false, "حدث خطأ: " + ex.Message);
+            return (false, "حدث خطأ: " + UserFacingError.Message(ex));
         }
     }
 

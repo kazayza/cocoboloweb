@@ -125,7 +125,7 @@ public class ProductImportService : IProductImportService
         catch (Exception ex)
         {
             _logger.LogError(ex, "Website products Excel parse failed");
-            return (false, "تعذّر قراءة الملف: " + ex.Message + " — تأكد أنه بصيغة .xlsx وسليم.", rows);
+            return (false, "تعذّر قراءة الملف: " + UserFacingError.Message(ex) + " — تأكد أنه بصيغة .xlsx وسليم.", rows);
         }
     }
 
@@ -289,7 +289,7 @@ public class ProductImportService : IProductImportService
         {
             await tx.RollbackAsync();
             _logger.LogError(ex, "Website products import failed");
-            return (false, "فشل الاستيراد وتم التراجع بالكامل: " + ex.Message, null);
+            return (false, "فشل الاستيراد وتم التراجع بالكامل: " + UserFacingError.Message(ex), null);
         }
     }
 

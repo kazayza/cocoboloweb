@@ -474,7 +474,7 @@ if (canViewCost && quoteIds.Any())
 
             // نرمي الخطأ بـ context واضح
             throw new InvalidOperationException(
-                $"فشل تحميل القائمة في الخطوة: {step}. التفاصيل: {ex.Message}",
+                $"فشل تحميل القائمة في الخطوة: {step}. التفاصيل: {UserFacingError.Message(ex)}",
                 ex);
         }
     }

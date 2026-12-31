@@ -981,7 +981,7 @@ public async Task RequestPeriodChangeAsync(
         Console.WriteLine("==================== ERROR ====================");
         Console.WriteLine("Message: " + ex.Message);
         Console.WriteLine("InnerException: " + ex.InnerException?.Message);
-        throw new Exception("خطأ أثناء حفظ الطلب: " + (ex.InnerException?.Message ?? ex.Message));
+        throw new Exception("خطأ أثناء حفظ الطلب: " + (UserFacingError.Message(ex)));
     }
 }
 

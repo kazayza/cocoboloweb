@@ -59,9 +59,9 @@ public class PartyStatementService
         var term = (search ?? "").Trim();
         // بحث فقط (قرار المالك 2026-12-22): لا اقتراحات عند فتح الشاشة.
         if (term.Length == 0) return new List<StatementPartyDto>();
-        query = query.Where(p => p.PartyName.Contains(term)
-                || (p.Phone != null && p.Phone.Contains(term))
-                || (p.Phone2 != null && p.Phone2.Contains(term)));
+        query = query.Where(StringExtensions.NormalizedContains<Party>(x => x.PartyName, StringExtensions.SearchLikePattern(term))
+                .Or(StringExtensions.PhoneContains<Party>(x => x.Phone, term.PhoneDigits()))
+                .Or(StringExtensions.PhoneContains<Party>(x => x.Phone2, term.PhoneDigits())));
         return await query.OrderBy(p => p.PartyName).Take(take)
             .Select(p => new StatementPartyDto
             {

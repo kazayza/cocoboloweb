@@ -441,7 +441,7 @@ public class MaterialIssueService : IMaterialIssueService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"تعذر إتمام التسليم: {ex.Message}");
+            return (false, $"تعذر إتمام التسليم: {UserFacingError.Message(ex)}");
         }
     }
 
@@ -580,7 +580,7 @@ public class MaterialIssueService : IMaterialIssueService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"تعذر إتمام الارتجاع: {ex.Message}");
+            return (false, $"تعذر إتمام الارتجاع: {UserFacingError.Message(ex)}");
         }
     }
 

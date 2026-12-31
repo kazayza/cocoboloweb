@@ -461,7 +461,7 @@ StageColor = p.Stage != null ? p.Stage.StageColor : null,
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}", 0);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", 0);
         }
     }
 
@@ -496,7 +496,7 @@ StageColor = p.Stage != null ? p.Stage.StageColor : null,
         }
         catch (Exception ex)
         {
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}");
+            return (false, $"خطأ: {UserFacingError.Message(ex)}");
         }
     }
 

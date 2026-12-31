@@ -995,7 +995,7 @@ private async Task NotifyOpportunityAssignedFromLeadConversionAsync(LeadsCrm lea
         {
             await transaction.RollbackAsync();
             _logger.LogError(ex, "Lead conversion failed for LeadId={LeadId}", dto.LeadId);
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}", 0, 0);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", 0, 0);
         }
     }
 

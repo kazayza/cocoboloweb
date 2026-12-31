@@ -281,7 +281,7 @@ public class MaintenanceStagePlanService
         catch (DbUpdateException ex)
         {
             await tx.RollbackAsync();
-            return (false, "تعذر حفظ خطة الصيانة: " + (ex.InnerException?.Message ?? ex.Message), null);
+            return (false, "تعذر حفظ خطة الصيانة: " + (UserFacingError.Message(ex)), null);
         }
 
         var client = order.PartyId.HasValue

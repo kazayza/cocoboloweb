@@ -357,7 +357,7 @@ public class MaterialPurchaseRequestService : IMaterialPurchaseRequestService
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"تعذر حفظ الطلب: {ex.Message}", null);
+            return (false, $"تعذر حفظ الطلب: {UserFacingError.Message(ex)}", null);
         }
     }
 

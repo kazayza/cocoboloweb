@@ -228,7 +228,7 @@ public class OpportunityService : IOpportunityService
 
         return (true, $"تم النقل إلى {(newStage?.StageNameAr ?? newStage?.StageName ?? "—")}");
     }
-    catch (Exception ex) { _logger.LogError(ex, "MoveStage failed"); return (false, $"خطأ: {ex.Message}"); }
+    catch (Exception ex) { _logger.LogError(ex, "MoveStage failed"); return (false, $"خطأ: {UserFacingError.Message(ex)}"); }
 }
 
     // ════════════════════ GET FOR EDIT ════════════════════
@@ -627,7 +627,7 @@ if (f.DateTo.HasValue)
         catch (Exception ex)
         {
             _logger.LogError(ex, "Save failed");
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}", 0);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", 0);
         }
     }
 
@@ -649,7 +649,7 @@ if (f.DateTo.HasValue)
             _db.SalesOpportunities.Remove(opp); await _db.SaveChangesAsync();
             return (true, "تم حذف الفرصة");
         }
-        catch (Exception ex) { return (false, $"خطأ: {ex.Message}"); }
+        catch (Exception ex) { return (false, $"خطأ: {UserFacingError.Message(ex)}"); }
     }
 
     // ════════════════════ LOOKUPS ════════════════════
@@ -1640,7 +1640,7 @@ if (stageBefore == 0 || dto.StageId != (stageBefore == 0 ? null : stageBefore) |
         {
             await transaction.RollbackAsync();
             _logger.LogError(ex, "SaveWorkflowAsync failed");
-            return (false, $"خطأ: {ex.InnerException?.Message ?? ex.Message}", 0);
+            return (false, $"خطأ: {UserFacingError.Message(ex)}", 0);
         }
     }
 

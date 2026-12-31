@@ -790,7 +790,7 @@ public async Task<IEnumerable<PartyLookupDto>> SearchPartiesAsync(string search)
     catch (Exception ex)
     {
         await tx.RollbackAsync();
-        return (false, $"حدث خطأ: {ex.Message}", null);
+        return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
     }
 }
 
@@ -855,7 +855,7 @@ public async Task<IEnumerable<PartyLookupDto>> SearchPartiesAsync(string search)
         catch (Exception ex)
         {
             await tx.RollbackAsync();
-            return (false, $"حدث خطأ: {ex.Message}");
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
         }
     }
     // ============================================================
@@ -1027,7 +1027,7 @@ public async Task<(bool Success, string Message)> UpdatePaymentAsync(
     catch (Exception ex)
     {
         await tx.RollbackAsync();
-        return (false, $"حدث خطأ: {ex.Message}");
+        return (false, $"حدث خطأ: {UserFacingError.Message(ex)}");
     }
     
 }

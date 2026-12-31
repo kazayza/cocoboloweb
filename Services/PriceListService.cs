@@ -215,7 +215,7 @@ public class PriceListService : IPriceListService
         {
             await tx.RollbackAsync();
             _logger.LogError(ex, "UpdatePriceAsync failed for {Pid}", productId);
-            return (false, "حدث خطأ أثناء حفظ السعر: " + ex.Message);
+            return (false, "حدث خطأ أثناء حفظ السعر: " + UserFacingError.Message(ex));
         }
     }
 
@@ -287,7 +287,7 @@ public class PriceListService : IPriceListService
         {
             await tx.RollbackAsync();
             _logger.LogError(ex, "UpdateCostAsync failed for {Pid}", productId);
-            return (false, "حدث خطأ أثناء حفظ التكلفة: " + ex.Message);
+            return (false, "حدث خطأ أثناء حفظ التكلفة: " + UserFacingError.Message(ex));
         }
     }
 

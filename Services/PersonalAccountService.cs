@@ -36,28 +36,37 @@ public class PersonalAccountService : IPersonalAccountService
         if (filter.IsActive.HasValue)
             query = query.Where(a => a.IsActive == filter.IsActive.Value);
 
-        var totalCount = await query.CountAsync();
-
-        var accounts = await query
-            .OrderByDescending(a => a.IsActive)
-            .ThenBy(a => a.AccountName)
-            .Skip((filter.PageNumber - 1) * filter.PageSize)
-            .Take(filter.PageSize)
-            .ToListAsync();
-
-        var items = new List<PersonalAccountListDto>();
-        foreach (var a in accounts)
-            items.Add(await BuildAccountDtoAsync(db, a));
-
-        if (!string.IsNullOrWhiteSpace(filter.BalanceFilter) && filter.BalanceFilter != "All")
+        var ordered = query.OrderByDescending(a => a.IsActive).ThenBy(a => a.AccountName);
+        var hasBalanceFilter = !string.IsNullOrWhiteSpace(filter.BalanceFilter) && filter.BalanceFilter != "All";
+        int totalCount;
+        List<PersonalAccountListDto> items;
+        if (hasBalanceFilter)
         {
-            items = filter.BalanceFilter switch
+            // الرصيد محسوب، فيُفلتر قبل التصفح ويُحسب العدد بعد الفلترة.
+            var all = await ordered.ToListAsync();
+            var built = new List<PersonalAccountListDto>();
+            foreach (var a in all)
+                built.Add(await BuildAccountDtoAsync(db, a));
+            built = filter.BalanceFilter switch
             {
-                "Positive" => items.Where(i => i.CurrentBalance > 0).ToList(),
-                "Negative" => items.Where(i => i.CurrentBalance < 0).ToList(),
-                "Zero" => items.Where(i => i.CurrentBalance == 0).ToList(),
-                _ => items
+                "Positive" => built.Where(i => i.CurrentBalance > 0).ToList(),
+                "Negative" => built.Where(i => i.CurrentBalance < 0).ToList(),
+                "Zero" => built.Where(i => i.CurrentBalance == 0).ToList(),
+                _ => built
             };
+            totalCount = built.Count;
+            items = built.Skip((filter.PageNumber - 1) * filter.PageSize).Take(filter.PageSize).ToList();
+        }
+        else
+        {
+            totalCount = await query.CountAsync();
+            var accounts = await ordered
+                .Skip((filter.PageNumber - 1) * filter.PageSize)
+                .Take(filter.PageSize)
+                .ToListAsync();
+            items = new List<PersonalAccountListDto>();
+            foreach (var a in accounts)
+                items.Add(await BuildAccountDtoAsync(db, a));
         }
 
         return new PagedResult<PersonalAccountListDto>
@@ -167,7 +176,7 @@ public class PersonalAccountService : IPersonalAccountService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
@@ -329,7 +338,7 @@ public class PersonalAccountService : IPersonalAccountService
         }
         catch (Exception ex)
         {
-            return (false, $"حدث خطأ: {ex.Message}", null);
+            return (false, $"حدث خطأ: {UserFacingError.Message(ex)}", null);
         }
     }
 
