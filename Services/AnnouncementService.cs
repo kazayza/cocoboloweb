@@ -120,7 +120,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         if (row == null) return ("", null, null);
         int? branchId = row.DefaultBranchId;
         DateTime? birthDate = null;
-        string displayName = row.FullName;
+        string displayName = !string.IsNullOrWhiteSpace(row.FullName) ? row.FullName.Trim() : row.Username;
         if (row.EmployeeId is int employeeId)
         {
             var emp = await db.Employees.AsNoTracking()
@@ -129,7 +129,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                 .FirstOrDefaultAsync();
             if (emp != null)
             {
-                if (!string.IsNullOrWhiteSpace(emp.FullName)) displayName = emp.FullName;
+                if (!string.IsNullOrWhiteSpace(emp.FullName)) displayName = emp.FullName.Trim();
                 branchId ??= emp.BranchId;
                 birthDate = emp.BirthDate;
             }

@@ -2532,6 +2532,7 @@ else
     private bool   _isLoading         = true;
     private bool   _fabOpen           = false;
     private string _currentUserName   = "User";
+    private string _greetingName      = "User";
     private int?   _currentUserId;
     private string _currentUserRole   = "";
     private string _greetingIcon      = "👋";
@@ -2688,15 +2689,16 @@ else
             catch { }
             _currentUserId = int.TryParse(user.FindFirst("UserId")?.Value, out var uid) ? uid : null;
             _currentUserRole = user.FindFirst(ClaimTypes.Role)?.Value ?? "";
+            _greetingName = await ResolveGreetingNameAsync();
 
             // Greeting
             var h = DateTime.Now.Hour;
             if (h < 12) {
-                _greetingIcon = "🌅"; _greetingMessage = $"صباح الخير، {_currentUserName}"; _greetingSubtext = "ابدأ يومك بإنجاز جديد وحقق أهدافك";
+                _greetingIcon = "🌅"; _greetingMessage = $"صباح الخير، {_greetingName}"; _greetingSubtext = "ابدأ يومك بإنجاز جديد وحقق أهدافك";
             } else if (h < 18) {
-                _greetingIcon = "☀️"; _greetingMessage = $"مساء النور، {_currentUserName}"; _greetingSubtext = "تابع إنجازاتك واستثمر وقتك بفعالية";
+                _greetingIcon = "☀️"; _greetingMessage = $"مساء النور، {_greetingName}"; _greetingSubtext = "تابع إنجازاتك واستثمر وقتك بفعالية";
             } else {
-                _greetingIcon = "🌙"; _greetingMessage = $"مساء الخير، {_currentUserName}"; _greetingSubtext = "ختام يوم مثمر بإذن الله";
+                _greetingIcon = "🌙"; _greetingMessage = $"مساء الخير، {_greetingName}"; _greetingSubtext = "ختام يوم مثمر بإذن الله";
             }
 
             // Permissions from Claims
@@ -3828,6 +3830,37 @@ if (_p.ViewQuotes)
     private bool ShouldShowCrmWidget() => _p.ViewTasks || _p.ViewLeads;
 
     private bool ShouldShowCrmTeamWidget() => _p.ViewCrmTeamSummary && (_p.ViewTasks || _p.ViewLeads);
+
+    // اسم التحية: الاسم الكامل للموظف المرتبط، وإلا الاسم الكامل
+    // المسجل للمستخدم، وإلا اسم المستخدم حتى لا تفرغ التحية أبدًا.
+    private async Task<string> ResolveGreetingNameAsync()
+    {
+        try
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            var row = await (from u in db.Users.AsNoTracking()
+                             join e in db.Employees.AsNoTracking()
+                                 on u.EmployeeId equals e.EmployeeId into emps
+                             from e in emps.DefaultIfEmpty()
+                             where (_currentUserId.HasValue && u.UserId == _currentUserId.Value)
+                                   || u.Username == _currentUserName
+                             orderby u.UserId == _currentUserId descending
+                             select new
+                             {
+                                 EmployeeName = e != null ? e.FullName : null,
+                                 u.FullName,
+                                 u.Username
+                             }).FirstOrDefaultAsync();
+            if (row != null)
+            {
+                if (!string.IsNullOrWhiteSpace(row.EmployeeName)) return row.EmployeeName.Trim();
+                if (!string.IsNullOrWhiteSpace(row.FullName)) return row.FullName.Trim();
+                if (!string.IsNullOrWhiteSpace(row.Username)) return row.Username.Trim();
+            }
+        }
+        catch { }
+        return string.IsNullOrWhiteSpace(_currentUserName) ? "User" : _currentUserName;
+    }
 
     private async Task<int?> ResolveCurrentEmployeeIdAsync(db24804Context db)
     {
