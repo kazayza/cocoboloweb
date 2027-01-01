@@ -1097,12 +1097,19 @@ else
 
             await RestoreFilterStateAsync();
             _invoiceEmployees = await InvoiceService.GetInvoiceEmployeesAsync(TransactionTypes.Sale);
-            await LoadData();
-            await LoadStats();
+            // أثناء التصيير المسبق لا JS فتفشل الاستعادة؛ لا نحمّل ولا
+            // نعرض تبويب المبيعات ببحث فارغ لحظيًا، بل يبقى مؤشر
+            // التحميل حتى تُستعاد الحالة في OnAfterRenderAsync.
+            if (_filterStateRestored)
+            {
+                await LoadData();
+                await LoadStats();
+            }
         }
         finally
         {
-            _isLoading = false;
+            if (_filterStateRestored || !_canView)
+                _isLoading = false;
         }
     }
 
@@ -1111,13 +1118,18 @@ else
     // تُعاد قراءة البيانات بالفلتر المستعاد وتظهر شارة «بحث محفوظ».
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _filterStateRestored || _userChangedFilter || !_canView) return;
+        if (!firstRender || _filterStateRestored || !_canView) return;
 
-        await RestoreFilterStateAsync();
-        if (_filterStateRestored)
+        try
         {
+            if (!_userChangedFilter)
+                await RestoreFilterStateAsync();
             await LoadData();
             await LoadStats();
+        }
+        finally
+        {
+            _isLoading = false;
             StateHasChanged();
         }
     }

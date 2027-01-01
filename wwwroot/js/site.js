@@ -154,7 +154,29 @@ window.zakiInitFab = function () {
     if (!btn || btn.dataset.zakiInit === '1') return;
     btn.dataset.zakiInit = '1';
 
-    const MARGIN = 12;
+    const MARGIN = 16;
+
+    // يبقي الزر كاملًا داخل الشاشة بهامش آمن. موضع محفوظ مقصوص عند
+    // حافة (من مقاس شاشة مختلف أو قياس قبل اكتمال التنسيق) يُلغى
+    // ويرجع الزر لركنه الافتراضي بدل بقائه نصف مقصوص فوق المحتوى.
+    function clampFab(resetIfClipped) {
+        const rect = btn.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const clipped = rect.left < 2 || rect.top < 2 ||
+            rect.right > window.innerWidth - 2 || rect.bottom > window.innerHeight - 2;
+        if (clipped && resetIfClipped) {
+            btn.style.right = (window.innerWidth <= 768 ? 12 : 24) + 'px';
+            btn.style.bottom = (window.innerWidth <= 768 ? 12 : 24) + 'px';
+            try { localStorage.removeItem('zakiFabPos'); } catch (e) { }
+            return;
+        }
+        const right = window.innerWidth - rect.right;
+        const bottom = window.innerHeight - rect.bottom;
+        const maxRight = Math.max(MARGIN, window.innerWidth - rect.width - MARGIN);
+        const maxBottom = Math.max(MARGIN, window.innerHeight - rect.height - MARGIN);
+        btn.style.right = Math.max(MARGIN, Math.min(right, maxRight)) + 'px';
+        btn.style.bottom = Math.max(MARGIN, Math.min(bottom, maxBottom)) + 'px';
+    }
 
     // حمّل المكان المحفوظ — إلا في العرض الضيق، حيث يبقى الزر
     // الصغير في الركن حتى لا يغطي بطاقة أو رقمًا بموضع قديم.
@@ -170,6 +192,11 @@ window.zakiInitFab = function () {
             }
         }
     } catch (e) { }
+
+    // القياس الأول قد يسبق اكتمال التنسيق/الخط؛ أعد الضبط بعد الرسم
+    // وبعد استقرار التخطيط حتى لا يبقى الزر مقصوصًا عند حافة.
+    requestAnimationFrame(function () { clampFab(true); });
+    setTimeout(function () { clampFab(true); }, 600);
 
     let dragging = false, moved = false;
     let startX = 0, startY = 0, startRight = 0, startBottom = 0;
@@ -224,18 +251,12 @@ window.zakiInitFab = function () {
     // لما المقاس يتغير نرجع الزرار جوه الشاشة
     window.addEventListener('resize', function () {
         if (window.innerWidth <= 768) {
-            btn.style.right = MARGIN + 'px';
-            btn.style.bottom = MARGIN + 'px';
+            btn.style.right = '12px';
+            btn.style.bottom = '12px';
             window.zakiAnchorPanel();
             return;
         }
-        const rect = btn.getBoundingClientRect();
-        const right = window.innerWidth - rect.right;
-        const bottom = window.innerHeight - rect.bottom;
-        const maxRight = window.innerWidth - btn.offsetWidth - MARGIN;
-        const maxBottom = window.innerHeight - btn.offsetHeight - MARGIN;
-        btn.style.right = Math.max(MARGIN, Math.min(right, maxRight)) + 'px';
-        btn.style.bottom = Math.max(MARGIN, Math.min(bottom, maxBottom)) + 'px';
+        clampFab(false);
         window.zakiAnchorPanel();
     });
 };
