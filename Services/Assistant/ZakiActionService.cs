@@ -206,9 +206,29 @@ public sealed class ZakiActionService
         }
 
         var assignee = matches[0];
+
+        // نوع مهمة حقيقي من الأنواع المفعّلة، لا فراغ ولا صفر: حوار
+        // «مهامي» يختار نوعًا من القائمة نفسها، وترك النوع فارغًا في
+        // مسار زكي كان الفرق الوحيد في المراجع الاختيارية عند الحفظ
+        // الذي اصطدم بقيد مفتاح خارجي حي (547). يُفضَّل نوع عام/متابعة
+        // إن وُجد، وإلا أول نوع مفعّل، ويظهر في بطاقة التأكيد.
+        var taskTypes = await db.TaskTypes.AsNoTracking()
+            .Where(t => t.IsActive)
+            .OrderBy(t => t.TaskTypeId)
+            .Select(t => new { t.TaskTypeId, t.TaskTypeName, t.TaskTypeNameAr })
+            .ToListAsync(ct);
+        var taskType = taskTypes.FirstOrDefault(t =>
+                (t.TaskTypeNameAr ?? "").Contains("عام")
+                || (t.TaskTypeNameAr ?? "").Contains("متابعة")
+                || (t.TaskTypeName ?? "").Contains("General", StringComparison.OrdinalIgnoreCase)
+                || (t.TaskTypeName ?? "").Contains("Follow", StringComparison.OrdinalIgnoreCase))
+            ?? taskTypes.FirstOrDefault();
+        var taskTypeLabel = taskType?.TaskTypeNameAr ?? taskType?.TaskTypeName;
+
         var dto = new GeneralEmployeeTaskDto
         {
             AssignedTo = assignee.EmployeeId,
+            TaskTypeId = taskType?.TaskTypeId,
             TaskDescription = description,
             DueDate = due,
             // نفس افتراضيات حوار «مهامي»: العاشرة صباحًا وتذكير قبلها بنصف ساعة.
@@ -216,14 +236,17 @@ public sealed class ZakiActionService
             ReminderMinutes = 30,
             Priority = priority
         };
+        var lines = new List<ZakiActionLine>
+        {
+            new("المهمة", description),
+            new("المسؤول", assignee.FullName ?? assigneeName),
+            new("الاستحقاق", due.ToString("yyyy-MM-dd") + " الساعة 10:00"),
+            new("الأولوية", PriorityLabel(priority))
+        };
+        if (!string.IsNullOrWhiteSpace(taskTypeLabel))
+            lines.Add(new ZakiActionLine("نوع المهمة", taskTypeLabel));
         var pending = NewPending(username, CreateTaskTool, "إنشاء مهمة عامة وإسنادها",
-            new[]
-            {
-                new ZakiActionLine("المهمة", description),
-                new ZakiActionLine("المسؤول", assignee.FullName ?? assigneeName),
-                new ZakiActionLine("الاستحقاق", due.ToString("yyyy-MM-dd") + " الساعة 10:00"),
-                new ZakiActionLine("الأولوية", PriorityLabel(priority))
-            },
+            lines,
             async confirmer =>
             {
                 // إعادة فحص الصلاحية الأصلية لحظة التنفيذ نفسها، بهوية

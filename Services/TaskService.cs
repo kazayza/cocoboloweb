@@ -1410,10 +1410,30 @@ public class TaskService : ITaskService
             var now = DateTime.Now;
             var assignmentSource = ResolveGeneralTaskAssignmentSource(principal);
 
+            // اسم المنشئ كما هو مسجل في جدول المستخدمين حرفيًا: ترتيب
+            // القاعدة حساس لحالة الأحرف، واسم الهوية قد يختلف في الحالة
+            // عن السجل فيصطدم بأي مرجع حي على اسم المنشئ. إن لم يوجد
+            // حساب مطابق بقي الاسم كما هو (لا رفض جديد).
+            var createdBy = userName;
+            if (!string.IsNullOrWhiteSpace(userName))
+            {
+                var lowered = userName.Trim().ToLower();
+                var storedUserName = await db.Users.AsNoTracking()
+                    .Where(u => u.Username.ToLower() == lowered)
+                    .Select(u => u.Username)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(storedUserName))
+                    createdBy = storedUserName;
+            }
+
             var task = new CrmTask
             {
+                // مراجع اختيارية فارغة صراحة، لا صفر أبدًا.
+                OpportunityId = null,
+                PartyId = null,
+                LeadId = null,
                 AssignedTo = dto.AssignedTo,
-                TaskTypeId = dto.TaskTypeId,
+                TaskTypeId = dto.TaskTypeId is > 0 ? dto.TaskTypeId : null,
                 TaskDescription = dto.TaskDescription.Trim(),
                 DueDate = dto.DueDate,
                 DueTime = dto.DueTime,
@@ -1427,7 +1447,7 @@ public class TaskService : ITaskService
                 LinkedEntityType = link?.EntityType,
                 LinkedEntityId = link is { EntityId: > 0 } ? link.EntityId : null,
                 LinkedEntityTitle = link?.Title,
-                CreatedBy = userName,
+                CreatedBy = createdBy,
                 CreatedAt = now
             };
 
@@ -1486,12 +1506,22 @@ public class TaskService : ITaskService
         string stage, Exception ex, GeneralEmployeeTaskDto dto, string userName)
     {
         var sqlNumber = SqlErrorNumber(ex);
+        var constraint = SqlConstraintName(ex);
         var code = sqlNumber?.ToString() ?? ex.GetType().Name;
         _logger.LogError(ex,
-            "General task creation failed at stage {Stage} (code {Code})", stage, code);
+            "General task creation failed at stage {Stage} (code {Code}, constraint {Constraint})",
+            stage, code, constraint);
         await _audit.LogAsync("CRM_Tasks", "GeneralEmployeeTaskCreateFailed",
             dto.AssignedTo.ToString(), null,
-            new { Stage = stage, ErrorType = ex.GetType().FullName, SqlNumber = sqlNumber },
+            new
+            {
+                Stage = stage,
+                ErrorType = ex.GetType().FullName,
+                SqlNumber = sqlNumber,
+                // اسم القيد وحده من رسالة SQL: بيانات مخطط لا بيانات
+                // مستخدم، ويحسم أي مرجع اصطدم به الحفظ دون تخمين.
+                Constraint = constraint
+            },
             userName);
         return (false,
             $"تعذر إنشاء المهمة العامة حاليًا عند مرحلة {stage} (رمز التشخيص: {code}). حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام وأخبره برمز التشخيص.",
@@ -1504,6 +1534,23 @@ public class TaskService : ITaskService
         for (var current = ex; current != null; current = current.InnerException)
             if (current is Microsoft.Data.SqlClient.SqlException sql)
                 return sql.Number;
+        return null;
+    }
+
+    /// <summary>
+    /// اسم القيد المتعارض وحده من رسالة SQL Server (مثل FK_Tasks_TaskTypes):
+    /// اسم مخطط لا يحمل أي بيانات مستخدم، ويُحفظ في التدقيق فقط.
+    /// </summary>
+    private static string? SqlConstraintName(Exception ex)
+    {
+        for (var current = ex; current != null; current = current.InnerException)
+        {
+            if (current is not Microsoft.Data.SqlClient.SqlException sql) continue;
+            var match = System.Text.RegularExpressions.Regex.Match(
+                sql.Message, "constraint\\s+\"([A-Za-z0-9_]+)\"",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return match.Success ? match.Groups[1].Value : null;
+        }
         return null;
     }
 
