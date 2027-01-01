@@ -165,7 +165,11 @@ window.zakiInitFab = function () {
         const clipped = rect.left < 2 || rect.top < 2 ||
             rect.right > window.innerWidth - 2 || rect.bottom > window.innerHeight - 2;
         if (clipped && resetIfClipped) {
-            btn.style.right = (window.innerWidth <= 768 ? 12 : 24) + 'px';
+            // الركن الافتراضي في العرض العادي أسفل اليسار، بعيدًا عن
+            // القائمة الجانبية اليمنى حتى لا يغطي آخر عناصرها.
+            btn.style.right = (window.innerWidth <= 768
+                ? 12
+                : Math.max(MARGIN, window.innerWidth - rect.width - 24)) + 'px';
             btn.style.bottom = (window.innerWidth <= 768 ? 12 : 24) + 'px';
             try { localStorage.removeItem('zakiFabPos'); } catch (e) { }
             return;
@@ -392,6 +396,8 @@ window.cocoboloFont = (function () {
     }
     return {
         get: function () {
+            // المطبق فعليًا على الصفحة هو المرجع أولًا، ثم المحفوظ.
+            if (document.documentElement.dataset.font) return document.documentElement.dataset.font;
             try { return localStorage.getItem(KEY) || 'system'; } catch (e) { return 'system'; }
         },
         set: function (key) {
