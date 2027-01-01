@@ -10,6 +10,7 @@
 @inject AuthenticationStateProvider AuthState
 @inject IEmployeeService EmployeeService
 @inject NavigationManager Navigation
+@inject IJSRuntime JS
 
 <PageTitle>سجلات البصمة الخام</PageTitle>
 
@@ -198,6 +199,14 @@
                             @_totalCount سجل
                         </MudChip>
                     </div>
+                    <MudButton Variant="Variant.Outlined"
+                               Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.FileDownload"
+                               OnClick="ExportToExcelAsync"
+                               Disabled="@(_isExporting || _isLoading || _totalCount == 0)"
+                               Style="border-radius: 10px; min-height: 40px;">
+                        @(_isExporting ? "جاري التصدير..." : "تصدير Excel")
+                    </MudButton>
                 </div>
 
                 <MudDivider />
@@ -252,9 +261,9 @@
                                         <MudText Typo="Typo.body1" Class="font-weight-bold">
                                             @(log.EmployeeName ?? $"كود: {log.BiometricCode}")
                                         </MudText>
-                                        @if (!string.IsNullOrEmpty(log.Department))
+                                        @if (!string.IsNullOrEmpty(log.Department) || !string.IsNullOrEmpty(log.BranchName))
                                         {
-                                            <MudText Typo="Typo.caption" Color="Color.Secondary">@log.Department</MudText>
+                                            <MudText Typo="Typo.caption" Color="Color.Secondary">@string.Join(" • ", new[] { log.Department, log.BranchName }.Where(x => !string.IsNullOrEmpty(x)))</MudText>
                                         }
                                     </div>
                                 </div>
@@ -274,7 +283,7 @@
                             </MudTd>
                             <MudTd DataLabel="النوع">
                                 @{
-                                    var logType = GetExpectedLogType(log);
+                                    var logType = log.ExpectedType;
                                 }
                                 <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
                                          Style="@(logType == "حضور" ? "background: #E8F5E9; color: #2E7D32;" : "background: #E3F2FD; color: #1565C0;")">
@@ -507,6 +516,8 @@
 
     // State
     private bool _isLoading = true;
+    private bool _isExporting;
+    private System.Security.Claims.ClaimsPrincipal? _user;
     private bool _isProcessing;
     private bool _hasProcessPermission;
     private bool _canView;
@@ -565,13 +576,11 @@
         BackdropClick = false
     };
 
-    // Track first log per employee per day for type detection
-    private Dictionary<string, TimeOnly> _firstLogPerEmployee = new();
-
     protected override async Task OnInitializedAsync()
     {
         var authState = await AuthState.GetAuthenticationStateAsync();
         var user = authState.User;
+        _user = user;
 
         _hasProcessPermission = user.IsInRole("Admin") || 
                                 user.IsInRole("Account") ||
@@ -617,22 +626,15 @@
         _filter.DateTo = _dateTo;
         _filter.BiometricCode = _biometricCode;
 
-        var result = await AttendanceService.GetBiometricLogsAsync(_filter);
+        var result = await AttendanceService.GetBiometricLogsAsync(_filter, _user);
 
         _logs = result.Items;
         _totalCount = result.TotalCount;
+        _employeeCount = result.SecondaryCount;
         _totalPages = result.TotalPages;
         _hasPrevious = result.HasPrevious;
         _hasNext = result.HasNext;
 
-        // Build first-log lookup
-        _firstLogPerEmployee.Clear();
-        var grouped = _logs.GroupBy(l => $"{l.BiometricCode}_{l.LogDate:yyyyMMdd}");
-        foreach (var group in grouped)
-        {
-            var firstLog = group.OrderBy(l => l.LogTime).First();
-            _firstLogPerEmployee[group.Key] = firstLog.LogTime;
-        }
     }
 
     private async Task LoadQuickStats()
@@ -644,11 +646,9 @@
             DateTo = DateTime.Today,
             PageSize = 1
         };
-        var todayResult = await AttendanceService.GetBiometricLogsAsync(todayFilter);
+        var todayResult = await AttendanceService.GetBiometricLogsAsync(todayFilter, _user);
         _todayCount = todayResult.TotalCount;
-        
-        // عدد الموظفين الفريدين في الفترة المحددة
-        _employeeCount = _logs.Select(l => l.BiometricCode).Distinct().Count();
+
     }
 
     private Task ApplyFilter() => ApplyFilterCore(showLoading: true, searchVersion: null);
@@ -713,8 +713,6 @@
                     await LoadProcessingReviewAsync();
                 if (showLoading)
                     await LoadQuickStats();
-                else
-                    _employeeCount = _logs.Select(l => l.BiometricCode).Distinct().Count();
             }
             catch (Exception)
             {
@@ -1021,14 +1019,40 @@
         StateHasChanged();
     }
 
-    private string GetExpectedLogType(BiometricLogDto log)
+    private async Task ExportToExcelAsync()
     {
-        var key = $"{log.BiometricCode}_{log.LogDate:yyyyMMdd}";
-        if (_firstLogPerEmployee.TryGetValue(key, out var firstTime))
+        if (!_canView || _isExporting) return;
+        _isExporting = true;
+        StateHasChanged();
+        try
         {
-            return log.LogTime == firstTime ? "حضور" : "انصراف";
+            var exportFilter = new BiometricLogFilterDto
+            {
+                DateFrom = _dateFrom,
+                DateTo = _dateTo,
+                BiometricCode = _biometricCode,
+                SearchText = _searchText
+            };
+            var result = await AttendanceService.ExportBiometricLogsToExcelAsync(exportFilter, _user);
+            if (!result.Success || result.Content == null)
+            {
+                Snackbar.Add(result.Message, Severity.Warning);
+                return;
+            }
+            var fileName = $"سجلات_البصمة_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx";
+            await JS.InvokeVoidAsync("downloadFileFromBase64",
+                Convert.ToBase64String(result.Content), fileName);
+            Snackbar.Add(result.Message, Severity.Success);
         }
-        return "حضور";
+        catch (Exception)
+        {
+            Snackbar.Add("تعذر تصدير سجلات البصمة حاليًا. تواصل مع مدير النظام.", Severity.Error);
+        }
+        finally
+        {
+            _isExporting = false;
+            StateHasChanged();
+        }
     }
 
     public void Dispose()

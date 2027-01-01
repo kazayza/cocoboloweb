@@ -382,6 +382,8 @@ public class BiometricLogDto
     public int BiometricCode { get; set; }
     public string? EmployeeName { get; set; }
     public string? Department { get; set; }
+    public string? BranchName { get; set; }
+    public string ExpectedType { get; set; } = "حضور";
     public DateTime LogDate { get; set; }
     public TimeOnly LogTime { get; set; }
     
@@ -401,6 +403,14 @@ public class BiometricLogFilterDto
     public string? SearchText { get; set; }
     public int PageNumber { get; set; } = 1;
     public int PageSize { get; set; } = 50;
+}
+
+public class BiometricLogsExportResultDto
+{
+    public bool Success { get; set; }
+    public string Message { get; set; } = "";
+    public byte[]? Content { get; set; }
+    public int RowCount { get; set; }
 }
 
 // ═══════════════════════════════════════════════════════════

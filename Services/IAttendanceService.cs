@@ -20,7 +20,8 @@ public interface IAttendanceService
     Task<byte[]> ExportReportToExcelAsync(AttendanceReportFilterDto filter);
     
     // ═══════════════ سجلات البصمة الخام ═══════════════
-    Task<PagedResult<BiometricLogDto>> GetBiometricLogsAsync(BiometricLogFilterDto filter);
+    Task<PagedResult<BiometricLogDto>> GetBiometricLogsAsync(BiometricLogFilterDto filter, ClaimsPrincipal? user);
+    Task<BiometricLogsExportResultDto> ExportBiometricLogsToExcelAsync(BiometricLogFilterDto filter, ClaimsPrincipal? user);
     Task<(bool Success, string Message)> ProcessBiometricLogsAsync(DateTime date, string currentUserName);
     // بداية ونهاية وردية الموظف نفسه في يوم، لمعاينة التأخير قبل الحفظ
     Task<(TimeOnly? Start, TimeOnly? End)> GetEmployeeShiftWindowAsync(int employeeId, DateTime date);
