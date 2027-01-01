@@ -160,7 +160,19 @@ public static class ScreenPermissions
     public static async Task EnsureZakiAssistantPermissionAsync(db24804Context db)
     {
         var byForm = await db.Permissions.FirstOrDefaultAsync(p => p.FormName == "frm_ZakiAssistant");
-        if (byForm != null) return;
+        if (byForm != null)
+        {
+            // توحيد الاسم الظاهر للصف الموجود أصلًا (كان «Zaki مساعد الشركة الزكى»
+            // فلا يجده بحث «المساعد الذكي زكي») — الاسم والوصف فقط،
+            // بلا مساس بـFormName أو أي منح قائم.
+            if (byForm.PermissionName != "المساعد الذكي زكي")
+            {
+                byForm.PermissionName = "المساعد الذكي زكي";
+                byForm.Description = "استخدام المساعد الذكي زكي والسؤال ضمن صلاحيات المستخدم الأصلية؛ التعديل محفوظ لتنفيذ مستقبلي بعد التأكيد";
+                await db.SaveChangesAsync();
+            }
+            return;
+        }
 
         var byName = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionName == "المساعد الذكي زكي");
         if (byName != null)

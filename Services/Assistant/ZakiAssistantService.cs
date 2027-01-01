@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Security.Claims;
 using Microsoft.Extensions.Options;
 
@@ -239,6 +240,10 @@ public class ZakiAssistantService
             .ToList();
         var toolsUsed = new List<string>();
         var tables = new List<ZakiTable>();
+        // روابط «المصدر» كما رجعت من الأدوات حرفيًا — الخادم يلحقها بالرد
+        // النهائي بنفسه، فلا يعتمد href على نسخ النموذج (غيّر مرة
+        // /factory/stage-follow إلى /production/stages فأعطى 404).
+        var sourceLinks = new List<string>();
         var toolLogs = new List<ToolLog>();
         var totalTokens = 0;
         var promptTokens = 0;
@@ -387,8 +392,9 @@ public class ZakiAssistantService
             // رد نهائي
             if (result.ToolCalls.Count == 0)
             {
-                messageId = await LogAsync(conversationId, loggedQuestion, result.Content, true, null, promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
-                return new ZakiAnswer(true, result.Content ?? "", totalTokens, toolsUsed, tables, conversationId, messageId);
+                var finalText = AppendSourceLinks(result.Content ?? "", sourceLinks);
+                messageId = await LogAsync(conversationId, loggedQuestion, finalText, true, null, promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
+                return new ZakiAnswer(true, finalText, totalTokens, toolsUsed, tables, conversationId, messageId);
             }
 
             // الموديل طلب أدوات: نسجّل طلبه، ننفّذ كل أداة، ونرجّع النتايج
@@ -432,6 +438,11 @@ public class ZakiAssistantService
                 var rows = outcome.Table?.Rows.Count ?? 0;
                 if (outcome.Table != null)
                     tables.Add(outcome.Table);
+                foreach (Match m in SourceLinkRegex.Matches(outcome.Json))
+                {
+                    var link = $"[{m.Groups[1].Value}]({m.Groups[2].Value})";
+                    if (!sourceLinks.Contains(link)) sourceLinks.Add(link);
+                }
 
                 toolLogs.Add(new ToolLog(call.Name, ZakiSecurity.RedactForLog(call.ArgumentsJson), rows, outcome.IsDenied, (int)toolSw.ElapsedMilliseconds));
 
@@ -443,6 +454,23 @@ public class ZakiAssistantService
         const string maxText = "ما قدرتش أكمل الإجابة، جرّب سؤال أبسط.";
         messageId = await LogAsync(conversationId, loggedQuestion, maxText, false, "MAX_ROUNDS", promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
         return new ZakiAnswer(false, maxText, totalTokens, toolsUsed, tables, conversationId, messageId);
+    }
+
+    /// <summary>رابط «المصدر» داخل نتيجة أداة: [نص](/مسار) تحت مفتاح «المصدر» فقط</summary>
+    private static readonly Regex SourceLinkRegex = new(
+        @"""المصدر""\s*:\s*""\[([^\]]+)\]\((/[^)]+)\)""",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// يلحق روابط مصدر الأدوات حرفيًا بآخر الرد، بعد حذف أي رابط ماركداون
+    /// كتبه النموذج بنفسه (يبقى نصه) — فالـhref دائمًا مسار الأداة الحقيقي.
+    /// </summary>
+    private static string AppendSourceLinks(string text, IReadOnlyList<string> sourceLinks)
+    {
+        if (sourceLinks.Count == 0) return text;
+        var clean = Regex.Replace(text, @"\[([^\]]+)\]\(/[^)]+\)", "$1").TrimEnd();
+        var label = sourceLinks.Count == 1 ? "المصدر" : "المصادر";
+        return clean + "\n\n" + label + ": " + string.Join(" · ", sourceLinks);
     }
 
     /// <summary>
@@ -598,10 +626,10 @@ public class ZakiAssistantService
 - اكتب عربي مصري واضح ومحترف، مختصر، من غير حشو ولا تكرار.
 - الأرقام بالجنيه بالشكل «1,250 ج.م». التواريخ بالشكل yyyy-MM-dd. واذكر الفترة اللي الرد عليها (الشهر ده، اليوم، كل الفترات...).
 - الجداول بتتعرض تحت ردك تلقائياً، فماتكتبش جداول Markdown ولا تعيد سرد كل الصفوف.
-- لو نتيجة أداة فيها حقل «المصدر» (رابط بصيغة ماركداون)، انسخه حرفيًا زي ما هو في آخر سطر من ردك — من غير ما تغيّر نص الرابط أو عنوانه، وماتضيفش مصادر من عندك.
+- ماتكتبش أي رابط ماركداون في ردك؛ رابط «المصدر» بيتلحق تلقائيًا من النظام بعد ردك.
 - ماتذكرش أسماء الأدوات ولا الحقول الإنجليزية ولا أي تفاصيل تقنية أو JSON.
 - لو الرد مش كامل بسبب الصلاحيات، قول ده في جملة واحدة من غير ما تشرح الصلاحيات الداخلية.
-- لو الأداة رجعت إجمالي صفر أو ملاحظة صريحة بعدم وجود نتائج، دي نتيجة حقيقية مش رفض صلاحية: قولها صراحة بصيغة الملاحظة نفسها (مثلاً: «لا توجد مراحل متأخرة حاليًا»)، واذكر إنها في نطاقك لو الملاحظة بتقول كده، ولو السؤال عن مسؤول/جودة لعناصر مش موجودة قول إنها لا تنطبق لعدم وجودها. وانسخ رابط «المصدر» في آخر الرد حتى لو النتيجة صفر. ماتقولش «مفيش بيانات مطابقة في نطاق صلاحياتك» كإجابة عامة بدل النتيجة الصريحة.
+- لو الأداة رجعت إجمالي صفر أو ملاحظة صريحة بعدم وجود نتائج، دي نتيجة حقيقية مش رفض صلاحية: قولها صراحة بصيغة الملاحظة نفسها (مثلاً: «لا توجد مراحل متأخرة حاليًا»)، واذكر إنها في نطاقك لو الملاحظة بتقول كده، ولو السؤال عن مسؤول/جودة لعناصر مش موجودة قول إنها لا تنطبق لعدم وجودها. ماتقولش «مفيش بيانات مطابقة في نطاق صلاحياتك» كإجابة عامة بدل النتيجة الصريحة.
 - لو الأداة رجعت رفض صلاحية، ارفض بجملة واحدة قصيرة من غير ما تؤكد وجود البيانات أو تنفيه، ومن غير أي رقم أو اسم.
 - لو السؤال عن فرع معين (مثلاً «فرع المعادي»)، مرّر اسم الفرع في حقل الفرع للأداة، واذكر اسم الفرع في ردك. لو مذكورش فرع، الأرقام لكل الفروع. «فرعي» = فرع المستخدم.
 - لو السؤال متابعة لرد قبله، استخدم سياق المحادثة السابقة.
