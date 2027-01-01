@@ -416,7 +416,11 @@ public class ZakiFactoryService
         }
 
         if (rows.Count == 0)
-            return Message("لا توجد بيانات مصنع في نطاق صلاحياتك.");
+            return new ZakiToolOutcome(ToJson(new Dictionary<string, object?>
+            {
+                ["ملاحظة"] = "لا توجد بيانات مصنع مطابقة في نطاقك حاليًا.",
+                ["المصدر"] = "[متابعة مراحل التصنيع](/factory/stage-follow)"
+            }), null);
 
         data["النطاق"] = CanViewPlansGlobally(user) ? "كل المصنع بحسب صلاحيتك" : "المسند إليك فقط";
         data["المصدر"] = "[متابعة مراحل التصنيع](/factory/stage-follow)";
@@ -546,7 +550,14 @@ public class ZakiFactoryService
             ["عدد المعروض"] = rows.Count,
             ["خطط الإنتاج"] = ToObjects(headers, rows),
             ["ملاحظة"] = total == 0
-                ? "لا توجد خطط مطابقة في نطاق صلاحياتك."
+                ? filter switch
+                    {
+                        "late" => "لا توجد خطط متأخرة حاليًا في نطاقك.",
+                        "no_plan" => "لا توجد أوامر مفتوحة بلا خطة محفوظة حاليًا في نطاقك.",
+                        "awaiting" => "لا توجد خطط بانتظار جودة أو اعتماد حاليًا في نطاقك.",
+                        "all" => "لا توجد خطط إنتاج في نطاقك.",
+                        _ => "لا توجد خطط إنتاج مفتوحة حاليًا في نطاقك."
+                    }
                 : "التقدم = مراحل اكتملت اعتماداتها من إجمالي مراحل الخطة المحفوظة.",
             ["المصدر"] = "[خطة الإنتاج](/factory/production-plans)"
         });
@@ -646,7 +657,19 @@ public class ZakiFactoryService
             ["إجمالي المراحل المطابقة في نطاقك"] = total,
             ["عدد المعروض"] = rows.Count,
             ["مراحل التصنيع"] = ToObjects(headers, rows),
-            ["ملاحظة"] = total == 0 ? "لا توجد مراحل مطابقة في نطاق صلاحياتك." : "",
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "late" => "لا توجد مراحل متأخرة حاليًا في نطاقك، فلا مسؤول ولا جودة لمراحل متأخرة.",
+                    "running" => "لا توجد مراحل جارية حاليًا في نطاقك.",
+                    "quality" => "لا توجد مراحل بانتظار الجودة حاليًا في نطاقك.",
+                    "approvals" => "لا توجد مراحل بانتظار الاعتماد حاليًا في نطاقك.",
+                    "unassigned" => "لا توجد مراحل بلا مسؤول أو جودة حاليًا في نطاقك.",
+                    "mine" => "لا توجد مراحل مسندة إليك حاليًا.",
+                    "all" => "لا توجد مراحل تصنيع في نطاقك.",
+                    _ => "لا توجد مراحل تحتاج متابعة حاليًا في نطاقك."
+                }
+                : "",
             ["المصدر"] = "[متابعة مراحل التصنيع](/factory/stage-follow)"
         });
         return new ZakiToolOutcome(json,
@@ -738,7 +761,16 @@ public class ZakiFactoryService
             ["إجمالي العينات المطابقة في نطاقك"] = total,
             ["عدد المعروض"] = rows.Count,
             ["العينات"] = ToObjects(headers, rows),
-            ["ملاحظة"] = total == 0 ? "لا توجد عينات مطابقة في نطاق صلاحياتك." : "",
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "overdue" => "لا توجد عينات متأخرة حاليًا في نطاقك.",
+                    "due_soon" => "لا توجد عينات تستحق خلال يومين في نطاقك.",
+                    "delivered" => "لا توجد عينات سُلّمت في نطاقك.",
+                    "all" => "لا توجد عينات مطلوبة في نطاقك.",
+                    _ => "لا توجد عينات لم تُسلَّم حاليًا في نطاقك."
+                }
+                : "",
             ["المصدر"] = "[خطة الإنتاج](/factory/production-plans)"
         });
         return new ZakiToolOutcome(json,
@@ -859,7 +891,15 @@ public class ZakiFactoryService
             ["إجمالي أوامر الصيانة المطابقة في نطاقك"] = total,
             ["عدد المعروض"] = rows.Count,
             ["أوامر الصيانة"] = ToObjects(headers.ToArray(), rows),
-            ["ملاحظة"] = total == 0 ? "لا توجد أوامر صيانة مطابقة في نطاق صلاحياتك." : "",
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "overdue" => "لا توجد أوامر صيانة متأخرة حاليًا في نطاقك.",
+                    "ready" => "لا توجد أوامر صيانة جاهزة لإعادة التسليم حاليًا في نطاقك.",
+                    "all" => "لا توجد أوامر صيانة في نطاقك.",
+                    _ => "لا توجد أوامر صيانة مفتوحة حاليًا في نطاقك."
+                }
+                : "",
             ["المصدر"] = "[صيانة التسليمات](/delivery-maintenance)"
         });
         return new ZakiToolOutcome(json,
@@ -923,6 +963,9 @@ public class ZakiFactoryService
             ["عدد المعروض"] = rows.Count,
             ["منها دون الحد الأدنى"] = enriched.Count(x => x.Low),
             ["مخزون الخامات"] = ToObjects(headers, rows),
+            ["ملاحظة"] = total == 0
+                ? lowOnly ? "لا توجد خامات دون الحد الأدنى حاليًا." : "لا توجد خامات مطابقة في مخزون الخامات."
+                : "",
             ["المصدر"] = "[مخزون الخامات](/factory/material-stock)"
         };
 
@@ -1029,6 +1072,14 @@ public class ZakiFactoryService
             ["إجمالي طلبات شراء الخامات المطابقة في نطاقك"] = total,
             ["عدد المعروض"] = rows.Count,
             ["طلبات شراء الخامات"] = ToObjects(headers, rows),
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "approved" => "لا توجد طلبات شراء خامات معتمدة في نطاقك.",
+                    "all" => "لا توجد طلبات شراء خامات في نطاقك.",
+                    _ => "لا توجد طلبات شراء خامات بانتظار المراجعة أو الاعتماد في نطاقك."
+                }
+                : "",
             ["المصدر"] = "[طلبات شراء الخامات](/factory/material-purchase-requests)"
         });
         return new ZakiToolOutcome(json,
@@ -1106,6 +1157,15 @@ public class ZakiFactoryService
             ["إجمالي المتبقي على المعروض"] =
                 Money(invoices.Sum(i => Math.Max(0, i.GrandTotal - i.PaidAmount))),
             ["فواتير شراء الخامات"] = ToObjects(headers, rows),
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "unreceived" => "لا توجد فواتير شراء خامات لم تُستلم.",
+                    "unpaid" => "لا توجد فواتير شراء خامات عليها متبقي.",
+                    "all" => "لا توجد فواتير شراء خامات مطابقة.",
+                    _ => "لا توجد فواتير شراء خامات مفتوحة (لم تُستلم أو عليها متبقي)."
+                }
+                : "",
             ["المصدر"] = "[فواتير شراء الخامات](/factory/material-purchases)"
         });
         return new ZakiToolOutcome(json,
@@ -1181,6 +1241,14 @@ public class ZakiFactoryService
             ["إجمالي طلبات الصرف المطابقة في نطاقك"] = total,
             ["عدد المعروض"] = rows.Count,
             ["طلبات صرف الخامات"] = ToObjects(headers, rows),
+            ["ملاحظة"] = total == 0
+                ? filter switch
+                {
+                    "delivered" => "لا توجد طلبات صرف خامات تم تسليمها في نطاقك.",
+                    "all" => "لا توجد طلبات صرف خامات في نطاقك.",
+                    _ => "لا توجد طلبات صرف خامات معلقة حاليًا في نطاقك."
+                }
+                : "",
             ["المصدر"] = "[صرف الخامات](/factory/material-issues)"
         });
         return new ZakiToolOutcome(json,
