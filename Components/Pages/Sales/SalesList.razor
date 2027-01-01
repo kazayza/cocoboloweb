@@ -1029,6 +1029,43 @@ else
     private bool _canViewHistory;
     private string _activeTab = "Sale";
 
+    // حالة كل تبويب منفصلة تمامًا: فلتر وبحث وصفحة وتواريخ وشارة خاصة به،
+    // ومفتاح تخزين خاص به. _filter والتواريخ والشارة أعلاه هي عرض التبويب
+    // النشط فقط، وتُبدَّل من حامل التبويب عند التنقل بين التبويبين.
+    private sealed class TabFilterState
+    {
+        public InvoiceFilterDto Filter { get; set; } = new();
+        public DateTime? DateFrom { get; set; }
+        public DateTime? DateTo { get; set; }
+        public bool SearchRestored { get; set; }
+    }
+
+    private readonly TabFilterState _saleState = new() { Filter = new() { TransactionType = TransactionTypes.Sale } };
+    private readonly TabFilterState _purchaseState = new() { Filter = new() { TransactionType = TransactionTypes.Purchase } };
+    private bool _filterStateRestored;
+    private bool _userChangedFilter;
+
+    private TabFilterState StateFor(string tab) => tab == "Purchase" ? _purchaseState : _saleState;
+    private TabFilterState ActiveState => StateFor(_activeTab);
+
+    private void ApplyActiveState()
+    {
+        var state = ActiveState;
+        _filter = state.Filter;
+        _dateFrom = state.DateFrom;
+        _dateTo = state.DateTo;
+        _searchRestored = state.SearchRestored;
+    }
+
+    private void CaptureActiveState()
+    {
+        var state = ActiveState;
+        state.Filter = _filter;
+        state.DateFrom = _dateFrom;
+        state.DateTo = _dateTo;
+        state.SearchRestored = _searchRestored;
+    }
+
     protected override async Task OnInitializedAsync()
     {
         try
@@ -1064,6 +1101,22 @@ else
         finally
         {
             _isLoading = false;
+        }
+    }
+
+    // استدعاءات JS لا تعمل أثناء التصيير المسبق؛ إن فشلت الاستعادة في
+    // OnInitializedAsync تُعاد هنا بعد أول عرض (حيث JS متاح حتمًا) ثم
+    // تُعاد قراءة البيانات بالفلتر المستعاد وتظهر شارة «بحث محفوظ».
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _filterStateRestored || _userChangedFilter || !_canView) return;
+
+        await RestoreFilterStateAsync();
+        if (_filterStateRestored)
+        {
+            await LoadData();
+            await LoadStats();
+            StateHasChanged();
         }
     }
 
@@ -1140,12 +1193,17 @@ else
     private async Task SwitchTab(string tab)
     {
         if (tab == "Purchase" && !_canViewPurchases) return;
+        if (tab != "Sale" && tab != "Purchase") return;
+
+        // حفظ حالة التبويب الحالي في حامله ومفتاحه فقط، ثم عرض حالة
+        // التبويب الجديد كما هي (بحثه وصفحته وفلاتره وشارتُه) دون أن
+        // ينتقل إليه أي شيء من التبويب السابق.
+        CaptureActiveState();
+        await SaveTabStateAsync(_activeTab);
         _activeTab = tab;
+        ApplyActiveState();
         _filter.TransactionType = tab;
-        _filter.EmployeeId = null;
-        _filter.IsDirectFactoryPurchase = null;
-        _filter.PageNumber = 1;
-        await SaveFilterStateAsync();
+        await SaveActiveTabAsync();
         await LoadData();
         await LoadStats();
     }
@@ -1300,48 +1358,123 @@ else
         public DateTime? DateTo { get; set; }
     }
 
+    // مفاتيح منفصلة لكل تبويب؛ المفتاح القديم كان مشتركًا بين التبويبين
+    // فانتقل البحث والفلاتر بينهما وطُمس أحدهما بالآخر عند كل حفظ.
+    private const string SaleFilterStateKey = "sales_invoices_list_filter_state_sale";
+    private const string PurchaseFilterStateKey = "sales_invoices_list_filter_state_purchase";
+    private const string ActiveTabKey = "sales_invoices_list_active_tab";
+    private const string LegacySharedFilterStateKey = "sales_invoices_list_filter_state";
+
+    private static string FilterStateKeyFor(string tab)
+        => tab == "Purchase" ? PurchaseFilterStateKey : SaleFilterStateKey;
+
+    private bool TryLoadTabState(string? json, string tab)
+    {
+        if (string.IsNullOrEmpty(json)) return false;
+        try
+        {
+            var saved = System.Text.Json.JsonSerializer.Deserialize<SalesFilterSessionState>(json);
+            if (saved?.Filter == null) return false;
+
+            var state = StateFor(tab);
+            state.Filter = saved.Filter;
+            // نوع التبويب ثابت لا يأتي من التخزين، وحقول تبويب لا تدخل الآخر.
+            state.Filter.TransactionType = tab;
+            if (tab == "Purchase")
+                state.Filter.EmployeeId = null;
+            else
+                state.Filter.IsDirectFactoryPurchase = null;
+            state.DateFrom = saved.DateFrom ?? saved.Filter.DateFrom;
+            state.DateTo = saved.DateTo ?? saved.Filter.DateTo;
+            state.Filter.DateFrom = state.DateFrom;
+            state.Filter.DateTo = state.DateTo;
+            if (state.Filter.PageNumber < 1) state.Filter.PageNumber = 1;
+            state.SearchRestored = !string.IsNullOrWhiteSpace(state.Filter.SearchText);
+            return true;
+        }
+        catch { return false; }
+    }
+
     private async Task RestoreFilterStateAsync()
     {
         try
         {
-            var json = await JS.InvokeAsync<string>("localStorage.getItem", "sales_invoices_list_filter_state");
-            if (!string.IsNullOrEmpty(json))
+            var saleJson = await JS.InvokeAsync<string>("localStorage.getItem", SaleFilterStateKey);
+            var purchaseJson = await JS.InvokeAsync<string>("localStorage.getItem", PurchaseFilterStateKey);
+            var activeTab = await JS.InvokeAsync<string>("localStorage.getItem", ActiveTabKey);
+
+            var saleLoaded = TryLoadTabState(saleJson, "Sale");
+            var purchaseLoaded = TryLoadTabState(purchaseJson, "Purchase");
+
+            if (!saleLoaded && !purchaseLoaded)
             {
-                var saved = System.Text.Json.JsonSerializer.Deserialize<SalesFilterSessionState>(json);
-                if (saved != null && saved.Filter != null)
+                // ترحيل الحالة القديمة المشتركة مرة واحدة إلى تبويبها
+                // الأصلي فقط (لا إلى التبويبين)، ثم حذف المفتاح المشترك
+                // حتى لا يعود التسرب أو تُطمس حالة تبويب بالأخرى.
+                var legacyJson = await JS.InvokeAsync<string>("localStorage.getItem", LegacySharedFilterStateKey);
+                if (!string.IsNullOrEmpty(legacyJson))
                 {
-                    _filter = saved.Filter;
-                    _activeTab = saved.ActiveTab ?? "Sale";
-                    if (_activeTab == "Purchase" && !_canViewPurchases)
+                    string? legacyTab = null;
+                    try
                     {
-                        _activeTab = "Sale";
-                        _filter.TransactionType = "Sale";
-                        _filter.PageNumber = 1;
+                        var legacy = System.Text.Json.JsonSerializer.Deserialize<SalesFilterSessionState>(legacyJson);
+                        legacyTab = legacy?.Filter?.TransactionType is "Sale" or "Purchase"
+                            ? legacy.Filter.TransactionType
+                            : legacy?.ActiveTab is "Sale" or "Purchase" ? legacy.ActiveTab : "Sale";
                     }
-                    _searchRestored = !string.IsNullOrWhiteSpace(_filter.SearchText);
-                    _dateFrom = saved.DateFrom;
-                    _dateTo = saved.DateTo;
+                    catch { /* حالة قديمة تالفة: تُحذف ولا تُرحَّل */ }
+
+                    if (legacyTab != null && TryLoadTabState(legacyJson, legacyTab))
+                    {
+                        activeTab = legacyTab;
+                        await SaveTabStateAsync(legacyTab);
+                    }
                 }
             }
+            await JS.InvokeVoidAsync("localStorage.removeItem", LegacySharedFilterStateKey);
+
+            _activeTab = activeTab == "Purchase" && _canViewPurchases ? "Purchase" : "Sale";
+            ApplyActiveState();
+            _filterStateRestored = true;
         }
-        catch { /* ignore JS errors during prerendering */ }
+        catch { /* JS غير متاح أثناء التصيير المسبق؛ تُعاد المحاولة في OnAfterRenderAsync */ }
     }
 
-    private async Task SaveFilterStateAsync()
+    private async Task SaveTabStateAsync(string tab)
     {
         try
         {
-            var state = new SalesFilterSessionState
+            var state = StateFor(tab);
+            var saved = new SalesFilterSessionState
             {
-                Filter = _filter,
-                ActiveTab = _activeTab,
-                DateFrom = _dateFrom,
-                DateTo = _dateTo
+                Filter = state.Filter,
+                ActiveTab = tab,
+                DateFrom = state.DateFrom,
+                DateTo = state.DateTo
             };
-            var json = System.Text.Json.JsonSerializer.Serialize(state);
-            await JS.InvokeVoidAsync("localStorage.setItem", "sales_invoices_list_filter_state", json);
+            var json = System.Text.Json.JsonSerializer.Serialize(saved);
+            await JS.InvokeVoidAsync("localStorage.setItem", FilterStateKeyFor(tab), json);
         }
         catch { /* ignore */ }
+    }
+
+    private async Task SaveActiveTabAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("localStorage.setItem", ActiveTabKey, _activeTab);
+        }
+        catch { /* ignore */ }
+    }
+
+    // الحفظ يكتب حالة التبويب النشط في مفتاحه وحده؛ مفتاح التبويب الآخر
+    // لا يُمسّ أبدًا من هنا.
+    private async Task SaveFilterStateAsync()
+    {
+        _userChangedFilter = true;
+        CaptureActiveState();
+        await SaveTabStateAsync(_activeTab);
+        await SaveActiveTabAsync();
     }
 }
 
