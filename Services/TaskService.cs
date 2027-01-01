@@ -2772,13 +2772,16 @@ public class TaskService : ITaskService
     }
 
     // مفردات أولوية واحدة في كل الشاشات: منخفضة/متوسطة/عالية/عاجلة.
-    // «Normal» القديمة تعني متوسطة، و«Urgent» لا تُخفَّض بصمت.
+    // قيمة المتوسطة المخزنة حيًا هي «Normal» لا «Medium»: قيد الفحص
+    // CHK_Tasks_Priority على CRM_Tasks يرفض «Medium» (547 عند الحفظ،
+    // ثبت حيًا 2027-01-02)، وخدمات التفاعل/الفرص تحوّل إليها أصلًا،
+    // وطبقات العرض تعرض «Normal» متوسطة. «Urgent» لا تُخفَّض بصمت.
     private static string NormalizePriority(string? priority) => (priority ?? "").Trim() switch
     {
         "Urgent" or "عاجلة" or "عاجل" => "Urgent",
         "High" or "عالية" or "عالي" => "High",
         "Low" or "منخفضة" or "منخفض" => "Low",
-        _ => "Medium"
+        _ => "Normal"
     };
 
     private static string? ValidatePriority(string? priority)
