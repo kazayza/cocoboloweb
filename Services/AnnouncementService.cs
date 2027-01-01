@@ -183,11 +183,15 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                 .ToListAsync();
             var seen = seenIds.ToHashSet();
 
-            // عيد ميلاد الموظف/المستخدم باسمه، مرة واحدة في يومه كل عام.
+            // عيد ميلاد الموظف/المستخدم باسمه، مرة واحدة كل عام: في يومه،
+            // أو عند أول دخول خلال 3 أيام بعده إن كان في إجازة يومها،
+            // ولا تظهر بعد ذلك. مفتاح السنة يمنع تكرارها في العام نفسه.
             var today = DateTime.Today;
-            if (birthDate is DateTime bd && IsBirthdayToday(bd, today))
+            if (birthDate is DateTime bd
+                && BirthdayDaysLate(bd, today) is int daysLate and >= 0 and <= 3)
             {
-                var key = $"Birthday:{today.Year}";
+                var birthdayYear = today.AddDays(-daysLate).Year;
+                var key = $"Birthday:{birthdayYear}";
                 var already = await db.AnnouncementViews.AsNoTracking()
                     .AnyAsync(v => v.UserId == userId && v.OccasionKey == key);
                 // إعلان عيد ميلاد محفوظ يخصّص النص، وإيقافه يوقف التهنئة.
@@ -204,10 +208,12 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                         Kind = "Occasion",
                         OccasionType = "Birthday",
                         Title = custom?.Title ?? "عيد ميلاد سعيد",
-                        Body = custom?.Body
-                            ?? "تتمنى لك إدارة كوكوبولو عامًا جديدًا مليئًا بالصحة والنجاح، وشكرًا لجهدك وعطائك معنا.",
+                        Body = daysLate == 0
+                            ? custom?.Body
+                              ?? "تتمنى لك إدارة كوكوبولو عامًا جديدًا مليئًا بالصحة والنجاح، وشكرًا لجهدك وعطائك معنا."
+                            : LateBirthdayBody(daysLate, custom?.Body),
                         UserDisplayName = displayName,
-                        Year = today.Year
+                        Year = birthdayYear
                     });
                 }
             }
@@ -227,13 +233,32 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         return result;
     }
 
-    private static bool IsBirthdayToday(DateTime birthDate, DateTime today)
+    /// <summary>
+    /// كم يومًا مضى على عيد ميلاده هذا العام: 0 في يومه، و1..3 إن
+    /// تأخر دخوله، وسالب إن لم يأتِ بعد. مولود 29 فبراير يُهنَّأ في
+    /// 28 فبراير في السنوات غير الكبيسة، وعيد ميلاد آخر ديسمبر يلحق
+    /// صاحبه في أول يناير ضمن المهلة نفسها.
+    /// </summary>
+    private static int BirthdayDaysLate(DateTime birthDate, DateTime today)
     {
-        if (birthDate.Month == today.Month && birthDate.Day == today.Day) return true;
-        // مولود 29 فبراير يُهنَّأ في 28 فبراير في السنوات غير الكبيسة.
-        return birthDate.Month == 2 && birthDate.Day == 29
-               && today.Month == 2 && today.Day == 28
-               && !DateTime.IsLeapYear(today.Year);
+        var thisYear = BirthdayInYear(birthDate, today.Year);
+        var birthday = thisYear <= today ? thisYear : BirthdayInYear(birthDate, today.Year - 1);
+        return (today - birthday).Days;
+    }
+
+    private static string LateBirthdayBody(int daysLate, string? customBody)
+    {
+        var when = daysLate switch
+        {
+            1 => "أمس",
+            2 => "قبل يومين",
+            _ => "قبل ثلاثة أيام"
+        };
+        var opening = $"كل عام وأنت بخير، وإن تأخرت تهنئتنا قليلًا فقد كان عيد ميلادك {when}، "
+                      + "ولم نشأ أن يمر دون أن نهنئك.";
+        return string.IsNullOrWhiteSpace(customBody)
+            ? opening + " تتمنى لك إدارة كوكوبولو عامًا جديدًا مليئًا بالصحة والنجاح، وشكرًا لجهدك وعطائك معنا."
+            : opening + " " + customBody.Trim();
     }
 
     private static AnnouncementItem ToItem(Announcement a, string displayName) => new()
@@ -483,30 +508,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                 .ToListAsync();
             if (announcements.Count == 0) return result;
 
-            var users = await db.Users.AsNoTracking()
-                .Where(u => u.IsActive != false)
-                .Select(u => new { u.UserId, u.Role, u.DefaultBranchId, u.EmployeeId })
-                .ToListAsync();
-            var employeeBranch = await db.Employees.AsNoTracking()
-                .Select(e => new { e.EmployeeId, e.BranchId })
-                .ToDictionaryAsync(e => e.EmployeeId, e => e.BranchId);
-            var viewForms = await (from up in db.UserPermissions.AsNoTracking()
-                                   join p in db.Permissions.AsNoTracking()
-                                       on up.PermissionId equals p.PermissionId
-                                   where up.CanView
-                                   select new { up.UserId, p.FormName }).ToListAsync();
-            var formsByUser = viewForms
-                .GroupBy(v => v.UserId)
-                .ToDictionary(g => g.Key,
-                    g => g.Select(v => v.FormName).ToHashSet(StringComparer.OrdinalIgnoreCase));
-
-            bool CanOpen(int userId, string? role, string? formName)
-            {
-                if (string.IsNullOrWhiteSpace(formName)) return true;
-                if (string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase)
-                    && !ClaimOnlyForms.Contains(formName)) return true;
-                return formsByUser.TryGetValue(userId, out var forms) && forms.Contains(formName);
-            }
+            var (users, formsByUser) = await LoadAudienceAsync(db);
 
             var seenRows = await db.AnnouncementViews.AsNoTracking()
                 .Where(v => v.AnnouncementId != null)
@@ -519,30 +521,123 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
 
             foreach (var a in announcements)
             {
-                var targeted = 0;
-                foreach (var u in users)
-                {
-                    if (!CanOpen(u.UserId, u.Role, a.TargetFormName)) continue;
-                    var branchId = u.DefaultBranchId
-                        ?? (u.EmployeeId is int eid && employeeBranch.TryGetValue(eid, out var b) ? b : null);
-                    var matches = a.AudienceType switch
-                    {
-                        "Role" => !string.IsNullOrWhiteSpace(a.AudienceValue)
-                                  && string.Equals(u.Role, a.AudienceValue, StringComparison.OrdinalIgnoreCase),
-                        "Branch" => int.TryParse(a.AudienceValue, out var branch) && branchId == branch,
-                        "Permission" => CanOpen(u.UserId, u.Role, a.AudienceValue),
-                        _ => true
-                    };
-                    if (matches) targeted++;
-                }
                 result[a.AnnouncementId] = new ViewStat
                 {
                     Seen = seenByAnnouncement.GetValueOrDefault(a.AnnouncementId),
-                    Targeted = targeted
+                    Targeted = users.Count(u => AudienceMatchesUser(
+                        u, formsByUser, a.TargetFormName, a.AudienceType, a.AudienceValue))
                 };
             }
         }
         catch { /* الإحصاء لا يكسر قائمة الإدارة أبدًا */ }
+        return result;
+    }
+
+    private sealed record AudienceUser(int UserId, string? Role, int? BranchId, string DisplayName);
+
+    /// <summary>المستخدمون النشطون وصلاحيات عرضهم وفرع كل منهم، لحساب الجمهور المستحق.</summary>
+    private static async Task<(List<AudienceUser> Users, Dictionary<int, HashSet<string>> FormsByUser)>
+        LoadAudienceAsync(db24804Context db)
+    {
+        var rows = await db.Users.AsNoTracking()
+            .Where(u => u.IsActive != false)
+            .Select(u => new { u.UserId, u.Role, u.DefaultBranchId, u.EmployeeId, u.FullName, u.Username })
+            .ToListAsync();
+        var employeeBranch = await db.Employees.AsNoTracking()
+            .Select(e => new { e.EmployeeId, e.BranchId })
+            .ToDictionaryAsync(e => e.EmployeeId, e => e.BranchId);
+        var viewForms = await (from up in db.UserPermissions.AsNoTracking()
+                               join p in db.Permissions.AsNoTracking()
+                                   on up.PermissionId equals p.PermissionId
+                               where up.CanView
+                               select new { up.UserId, p.FormName }).ToListAsync();
+        var formsByUser = viewForms
+            .GroupBy(v => v.UserId)
+            .ToDictionary(g => g.Key,
+                g => g.Select(v => v.FormName).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        var users = rows.Select(u => new AudienceUser(
+            u.UserId,
+            u.Role,
+            u.DefaultBranchId
+                ?? (u.EmployeeId is int eid && employeeBranch.TryGetValue(eid, out var b) ? b : null),
+            string.IsNullOrWhiteSpace(u.FullName) ? u.Username : u.FullName)).ToList();
+        return (users, formsByUser);
+    }
+
+    private static bool AudienceMatchesUser(AudienceUser u, Dictionary<int, HashSet<string>> formsByUser,
+        string? targetFormName, string audienceType, string? audienceValue)
+    {
+        bool CanOpen(string? formName)
+        {
+            if (string.IsNullOrWhiteSpace(formName)) return true;
+            if (string.Equals(u.Role, "Admin", StringComparison.OrdinalIgnoreCase)
+                && !ClaimOnlyForms.Contains(formName)) return true;
+            return formsByUser.TryGetValue(u.UserId, out var forms) && forms.Contains(formName);
+        }
+
+        if (!CanOpen(targetFormName)) return false;
+        return audienceType switch
+        {
+            "Role" => !string.IsNullOrWhiteSpace(audienceValue)
+                      && string.Equals(u.Role, audienceValue, StringComparison.OrdinalIgnoreCase),
+            "Branch" => int.TryParse(audienceValue, out var branch) && u.BranchId == branch,
+            "Permission" => CanOpen(audienceValue),
+            _ => true
+        };
+    }
+
+    /// <summary>من رأى إعلانًا فعلًا ومتى، ومن لم يره بعد من جمهوره المستحق.</summary>
+    public sealed class ViewerList
+    {
+        public List<(string Name, DateTime SeenAt)> Seen { get; init; } = new();
+        public List<string> NotSeen { get; init; } = new();
+    }
+
+    /// <summary>
+    /// أسماء من سجّلوا مشاهدة الإعلان فعلًا مع وقت أول مشاهدة، وأسماء
+    /// المستحقين الآن بنفس قواعد الجمهور والصلاحيات ممن لم يروه بعد.
+    /// الاسم والوقت فقط، بلا أي بيان حساس. تُستدعى من شاشة الإدارة
+    /// وحدها، وبوابتها كما هي للأدمن وحامل صلاحية الشاشة.
+    /// </summary>
+    public async Task<ViewerList> ViewersAsync(int announcementId)
+    {
+        var result = new ViewerList();
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
+            var announcement = await db.Announcements.AsNoTracking()
+                .Where(a => a.AnnouncementId == announcementId)
+                .Select(a => new { a.TargetFormName, a.AudienceType, a.AudienceValue })
+                .FirstOrDefaultAsync();
+            if (announcement == null) return result;
+
+            var views = await db.AnnouncementViews.AsNoTracking()
+                .Where(v => v.AnnouncementId == announcementId)
+                .GroupBy(v => v.UserId)
+                .Select(g => new { UserId = g.Key, SeenAt = g.Min(v => v.SeenAt) })
+                .ToListAsync();
+            var seenIds = views.Select(v => v.UserId).ToHashSet();
+
+            // أسماء من رأوه حتى لو تغيّرت صلاحياتهم أو نشاطهم بعد المشاهدة.
+            var seenNames = await db.Users.AsNoTracking()
+                .Where(u => seenIds.Contains(u.UserId))
+                .Select(u => new { u.UserId, u.FullName, u.Username })
+                .ToDictionaryAsync(u => u.UserId,
+                    u => string.IsNullOrWhiteSpace(u.FullName) ? u.Username : u.FullName);
+            result.Seen.AddRange(views
+                .Select(v => (Name: seenNames.GetValueOrDefault(v.UserId, "مستخدم"), v.SeenAt))
+                .OrderByDescending(v => v.SeenAt));
+
+            var (users, formsByUser) = await LoadAudienceAsync(db);
+            result.NotSeen.AddRange(users
+                .Where(u => !seenIds.Contains(u.UserId)
+                            && AudienceMatchesUser(u, formsByUser, announcement.TargetFormName,
+                                announcement.AudienceType, announcement.AudienceValue))
+                .Select(u => u.DisplayName)
+                .OrderBy(n => n));
+        }
+        catch { /* القائمة لا تكسر شاشة الإدارة أبدًا */ }
         return result;
     }
 
