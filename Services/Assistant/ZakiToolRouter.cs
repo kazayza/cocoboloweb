@@ -186,6 +186,8 @@ public static class ZakiToolRouter
         new("actions", new[]
             {
                 "انشئ", "أنشئ", "اعمل مهمة", "اعمل مهمه", "كلف", "كلّف", "اسند", "أسند", "إسناد",
+                "اطلب مهمة", "اطلب مهمه", "طلب مهمة", "ابعت مهمة", "أرسل مهمة", "ارسل مهمة",
+                "عيّن مهمة", "عين مهمة", "وزع مهمة", "وزّع مهمة", "مهمة من", "مهمة ل",
                 "صعّد", "صعد", "علق على", "علّق على", "سجل تقدم", "سجّل تقدم", "اعلان ما الجديد",
                 "إعلان ما الجديد", "انشر اعلان", "انشر إعلان", "نفذ", "نفّذ"
             },
@@ -220,12 +222,16 @@ public static class ZakiToolRouter
                 matchedNames.Add(g.Name);
         }
 
-        // سؤال عام أو غامض: أدوات الملخص بس (مش كل الأدوات) عشان التوكنز
+        // سؤال عام أو غامض: أدوات الملخص بس (مش كل الأدوات) عشان التوكنز.
+        // أدوات الاقتراح التنفيذي استثناء دائم: موجودة في allowed فقط لمن
+        // يجتاز باب التنفيذ وصلاحية الفعل أصلًا، وحذفها بصياغة غير متوقعة
+        // («اطلب مهمة من ندى») كان يجعل النموذج يرفض فعلًا مسموحًا.
         if (matchedNames.Count == 0)
         {
             var summaryTools = new HashSet<string>(AlwaysTools.Concat(
                 Groups.Single(g => g.Name == "management").Tools));
-            return allowed.Where(d => summaryTools.Contains(d.Name)).ToList();
+            return allowed.Where(d => summaryTools.Contains(d.Name)
+                                      || ZakiActionService.Handles(d.Name)).ToList();
         }
 
         return SelectForGroups(allowed, matchedNames);
@@ -239,6 +245,9 @@ public static class ZakiToolRouter
         IReadOnlyList<AiToolDefinition> allowed, IReadOnlyCollection<string> groupNames)
     {
         var wanted = new HashSet<string>(AlwaysTools);
+        // أدوات الاقتراح التنفيذي دائمة الحضور متى كانت مسموحة أصلًا (انظر Select).
+        foreach (var d in allowed)
+            if (ZakiActionService.Handles(d.Name)) wanted.Add(d.Name);
         foreach (var g in Groups)
         {
             if (groupNames.Contains(g.Name))
@@ -250,6 +259,26 @@ public static class ZakiToolRouter
         return allowed
             .Where(d => wanted.Contains(d.Name) || !classified.Contains(d.Name))
             .ToList();
+    }
+
+    /// <summary>
+    /// طلب تنفيذ صريح بصياغات المالك المعتادة (إنشاء/طلب/تكليف مهمة، تعليق
+    /// على مهمة، إعلان ما الجديد). يُستخدم فقط لإعادة توجيه النموذج مرة
+    /// واحدة إن رد نصيًا دون استدعاء أداة الاقتراح — لا ينفذ شيئًا بنفسه،
+    /// والبطاقة والتأكيد والصلاحيات كما هي.
+    /// </summary>
+    public static bool IsExplicitActionRequest(string question)
+    {
+        var q = Normalize(question ?? "");
+        string[] verbs = { "انشء", "انشئ", "اعمل", "اطلب", "كلف", "اسند", "ابعت", "ارسل", "عين", "وزع", "صعد" };
+        // «كلّف/أسند فلانًا بـ…» تكليف بذاته حتى بلا كلمة مهمة.
+        var asksTask = ((q.Contains("مهمه") || q.Contains("تكليف"))
+                        && verbs.Any(v => q.Contains(Normalize(v))))
+                       || q.Contains("كلف") || q.Contains("اسند");
+        var asksComment = q.Contains("علق") && q.Contains("مهمه");
+        var asksAnnouncement = q.Contains("اعلان") && q.Contains("ما الجديد")
+                               && verbs.Any(v => q.Contains(Normalize(v)));
+        return asksTask || asksComment || asksAnnouncement;
     }
 
     private static string Normalize(string text) =>

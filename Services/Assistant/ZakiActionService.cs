@@ -27,7 +27,8 @@ public sealed class ZakiPendingAction
 }
 
 /// <summary>نتيجة اقتراح فعل: بطاقة تأكيد، أو رفض/توضيح بلا أي كتابة.</summary>
-public sealed record ZakiActionProposal(ZakiPendingAction? Pending, string ModelJson, bool Denied);
+public sealed record ZakiActionProposal(
+    ZakiPendingAction? Pending, string ModelJson, bool Denied, string? UserText = null);
 
 /// <summary>
 /// «زكي المنفذ» — مرحلة أولى آمنة.
@@ -182,10 +183,20 @@ public sealed class ZakiActionService
             .Where(e => e.FullName != null)
             .Select(e => new { e.EmployeeId, e.FullName, e.Status, e.EndDate })
             .ToListAsync(ct);
-        var matches = employees
-            .Where(e => IsAssignable(e.Status, e.EndDate)
-                        && e.FullName!.NormalizeArabic().Contains(needle))
+        var assignable = employees.Where(e => IsAssignable(e.Status, e.EndDate)).ToList();
+        var matches = assignable
+            .Where(e => e.FullName!.NormalizeArabic().Contains(needle))
             .ToList();
+        // الاسم الأول وحده («ندى») يطابق بداية الاسم الكامل؛ إن كان وحيدًا
+        // بهذه الصورة فهو المقصود حتى لو ظهرت الحروف داخل اسم آخر.
+        var startsWith = assignable
+            .Where(e =>
+            {
+                var full = e.FullName!.NormalizeArabic();
+                return full == needle || full.StartsWith(needle + " ", StringComparison.Ordinal);
+            })
+            .ToList();
+        if (startsWith.Count == 1) matches = startsWith;
         if (matches.Count == 0)
             return Clarify($"لم أجد موظفًا نشطًا باسم «{assigneeName}». تحقق من الاسم.");
         if (matches.Count > 1)
@@ -440,13 +451,16 @@ public sealed class ZakiActionService
 
     private static ZakiActionProposal Ready(ZakiPendingAction pending) => new(pending,
         "{\"حالة\":\"بانتظار تأكيد المستخدم\",\"تعليمات\":\"عُرضت بطاقة تأكيد للمستخدم. قل له إن التنفيذ ينتظر ضغطة تأكيده، ولا تدّعِ أن شيئًا نُفذ.\"}",
-        Denied: false);
+        Denied: false,
+        UserText: "جهزت لك بطاقة التأكيد بالبيانات الحقيقية. راجعها واضغط «تأكيد التنفيذ» إن كانت صحيحة، ولن يُنفذ شيء قبل ضغطتك.");
 
     private static ZakiActionProposal Denied(string message) => new(null,
-        JsonSerializer.Serialize(new Dictionary<string, string> { ["رفض"] = message }), Denied: true);
+        JsonSerializer.Serialize(new Dictionary<string, string> { ["رفض"] = message }), Denied: true,
+        UserText: message);
 
     private static ZakiActionProposal Clarify(string message) => new(null,
-        JsonSerializer.Serialize(new Dictionary<string, string> { ["توضيح"] = message }), Denied: false);
+        JsonSerializer.Serialize(new Dictionary<string, string> { ["توضيح"] = message }), Denied: false,
+        UserText: message);
 
     private static bool IsAssignable(string? status, DateTime? endDate)
         => (endDate == null || endDate.Value.Date > DateTime.Today)

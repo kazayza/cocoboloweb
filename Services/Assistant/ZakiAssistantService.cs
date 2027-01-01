@@ -251,6 +251,8 @@ public class ZakiAssistantService
         var sourceLinks = new List<string>();
         var toolLogs = new List<ToolLog>();
         ZakiPendingAction? pendingAction = null;
+        ZakiActionProposal? proposalOutcome = null;
+        var actionRetryDone = false;
         var totalTokens = 0;
         var promptTokens = 0;
         var completionTokens = 0;
@@ -384,7 +386,8 @@ public class ZakiAssistantService
                         ? (result.ErrorMessage ?? "حصل خطأ.") + " الجدول اللي فوق فيه البيانات اللي قدرت أجيبها قبل ما الرد يتقطع."
                         : result.ErrorMessage ?? "حصل خطأ.";
                 }
-                return new ZakiAnswer(false, failText, totalTokens, toolsUsed, tables, conversationId, messageId);
+                return new ZakiAnswer(false, failText, totalTokens, toolsUsed, tables, conversationId, messageId,
+                    PendingAction: pendingAction);
             }
 
             _logger.LogInformation(
@@ -398,7 +401,23 @@ public class ZakiAssistantService
             // رد نهائي
             if (result.ToolCalls.Count == 0)
             {
+                // طلب تنفيذ صريح رد عليه النموذج نصيًا دون أداة الاقتراح:
+                // لا بطاقة ولا تنفيذ، وقد يدّعي النص انتظار تأكيد غير موجود.
+                // إعادة توجيه واحدة صريحة ثم نكمل الحلقة كالمعتاد.
+                if (!actionRetryDone && proposalOutcome == null && pendingAction == null
+                    && ZakiActionService.CanExecute(user)
+                    && tools.Any(t => ZakiActionService.Handles(t.Name))
+                    && ZakiToolRouter.IsExplicitActionRequest(question))
+                {
+                    actionRetryDone = true;
+                    messages.Add(new AiMessage("assistant", result.Content));
+                    messages.Add(new AiMessage("user",
+                        "هذا طلب تنفيذ صريح. استدعِ أداة الاقتراح المناسبة الآن بوسائطها من طلبي، ولا ترد نصيًا قبلها ولا تدّعِ انتظار تأكيد أو تنفيذًا."));
+                    continue;
+                }
                 var finalText = AppendSourceLinks(result.Content ?? "", sourceLinks);
+                if (string.IsNullOrWhiteSpace(finalText))
+                    finalText = "لم يصلني رد مكتمل. أعد صياغة الطلب وسأحاول من جديد.";
                 messageId = await LogAsync(conversationId, loggedQuestion, finalText, true, null, promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
                 return new ZakiAnswer(true, finalText, totalTokens, toolsUsed, tables, conversationId, messageId,
                     PendingAction: pendingAction);
@@ -433,8 +452,10 @@ public class ZakiAssistantService
                     // بطاقة تأكيد. لا كتابة هنا أبدًا.
                     var proposal = pendingAction != null
                         ? new ZakiActionProposal(null,
-                            "{\"توضيح\":\"يوجد طلب تنفيذ بانتظار التأكيد أصلًا، فلا يُقترح ثانٍ قبل حسمه.\"}", false)
+                            "{\"توضيح\":\"يوجد طلب تنفيذ بانتظار التأكيد أصلًا، فلا يُقترح ثانٍ قبل حسمه.\"}", false,
+                            UserText: "يوجد طلب تنفيذ بانتظار تأكيدك أصلًا. أكّده أو ألغه أولًا، ثم اطلب الجديد.")
                         : await _actions.ProposeAsync(user, call.Name, call.ArgumentsJson, ct);
+                    proposalOutcome = proposal;
                     pendingAction ??= proposal.Pending;
                     outcome = new ZakiToolOutcome(proposal.ModelJson, null, IsDenied: proposal.Denied);
                     toolSw.Stop();
@@ -456,6 +477,14 @@ public class ZakiAssistantService
                     await Task.Delay(500, ct);
                     outcome = await RunToolAsync(user, call.Name, call.ArgumentsJson, info, isSales, ct);
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // فشل أداة قراءة لا يهدم الرد كله ولا يضيّع بطاقة تأكيد
+                    // جُهزت في الجولة نفسها؛ النموذج يرى خطأً صريحًا ويكمل.
+                    _logger.LogWarning(ex, "Zaki tool {Tool} failed", call.Name);
+                    outcome = new ZakiToolOutcome(
+                        "{\"خطأ\":\"تعذر جلب هذه البيانات الآن.\"}", null, IsDenied: false);
+                }
                 toolSw.Stop();
 
                 var rows = outcome.Table?.Rows.Count ?? 0;
@@ -471,12 +500,28 @@ public class ZakiAssistantService
 
                 messages.Add(new AiMessage("tool", outcome.Json, ToolCallId: call.Id, Name: call.Name));
             }
+
+            // اقتراح تنفيذي حُسم خادميًا (بطاقة جاهزة أو رفض أو توضيح):
+            // نرجع فورًا بنص الخادم والبطاقة نفسها، فلا جولة نموذج لاحقة
+            // تضيّع البطاقة أو تستبدل سبب الرفض أو تدّعي تنفيذًا لم يحدث.
+            if (proposalOutcome != null)
+            {
+                var proposalText = AppendSourceLinks(
+                    proposalOutcome.UserText ?? "راجع بطاقة التأكيد واضغط «تأكيد التنفيذ» إن كانت صحيحة.",
+                    sourceLinks);
+                messageId = await LogAsync(conversationId, loggedQuestion, proposalText,
+                    !proposalOutcome.Denied, proposalOutcome.Denied ? "ACTION_DENIED" : null,
+                    promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
+                return new ZakiAnswer(!proposalOutcome.Denied, proposalText, totalTokens,
+                    toolsUsed, tables, conversationId, messageId, PendingAction: pendingAction);
+            }
         }
 
         _logger.LogWarning("Zaki reached max tool rounds");
         const string maxText = "ما قدرتش أكمل الإجابة، جرّب سؤال أبسط.";
         messageId = await LogAsync(conversationId, loggedQuestion, maxText, false, "MAX_ROUNDS", promptTokens, completionTokens, totalTokens, sw, toolLogs, userName, ct, isTest);
-        return new ZakiAnswer(false, maxText, totalTokens, toolsUsed, tables, conversationId, messageId);
+        return new ZakiAnswer(false, maxText, totalTokens, toolsUsed, tables, conversationId, messageId,
+            PendingAction: pendingAction);
     }
 
     /// <summary>رابط «المصدر» داخل نتيجة أداة: [نص](/مسار) تحت مفتاح «المصدر» فقط</summary>

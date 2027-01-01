@@ -1034,9 +1034,10 @@ else
             result = await ZakiService.AskStreamingAsync(auth.User, question, State.ConversationId, history,
                 partial =>
                 {
+                    // لا فقاعة فارغة: تُنشأ فقط مع أول نص حقيقي يصل.
+                    if (string.IsNullOrEmpty(partial)) return;
                     BotItem().Text = partial;
-                    if (!string.IsNullOrEmpty(partial))
-                        _statusText = "يكتب الرد…";
+                    _statusText = "يكتب الرد…";
                     State.NotifyChanged();
                 },
                 _sendCts.Token,
@@ -1062,26 +1063,48 @@ else
         }
         catch (Exception)
         {
-            // البثّ وقع لأي سبب: الطريق العادي المضمون هو البديل — الشاشة لازم تفضل شغالة
-            result = await ZakiService.AskAsync(auth.User, question, State.ConversationId, history);
+            // البثّ وقع لأي سبب: الطريق العادي هو البديل، وإن وقع هو أيضًا
+            // نعرض خطأً صريحًا بدل فقاعة فارغة وحالة انشغال لا تنتهي.
+            try
+            {
+                result = await ZakiService.AskAsync(auth.User, question, State.ConversationId, history);
+            }
+            catch (Exception)
+            {
+                result = new ZakiAnswer(false,
+                    "تعذر إكمال الرد الآن. لم يُنفذ أي شيء؛ حاول مرة أخرى.",
+                    0, Array.Empty<string>(), Array.Empty<ZakiTable>(), State.ConversationId);
+            }
         }
 
-        State.ConversationId = result.ConversationId ?? State.ConversationId;
+        try
+        {
+            State.ConversationId = result.ConversationId ?? State.ConversationId;
 
-        var finalItem = BotItem();
-        finalItem.Text = result.Text;
-        finalItem.Ok = result.Success;
-        finalItem.Tokens = result.TotalTokens;
-        finalItem.Tools = result.ToolsUsed.ToList();
-        finalItem.Tables = result.Tables.ToList();
-        finalItem.MessageId = result.MessageId;
-        finalItem.PendingAction = result.PendingAction;
-
-        _statusText = null;
-        State.SetBusy(false);
+            var finalItem = BotItem();
+            finalItem.Text = string.IsNullOrWhiteSpace(result.Text)
+                ? "لم يصل رد مكتمل. حاول مرة أخرى."
+                : result.Text;
+            finalItem.Ok = result.Success;
+            finalItem.Tokens = result.TotalTokens;
+            finalItem.Tools = result.ToolsUsed.ToList();
+            finalItem.Tables = result.Tables.ToList();
+            finalItem.MessageId = result.MessageId;
+            // البطاقة تُربط بالرسالة نفسها وتُعرض معها في المصغر والكامل.
+            finalItem.PendingAction = result.PendingAction;
+        }
+        finally
+        {
+            _statusText = null;
+            State.SetBusy(false);
+            State.NotifyChanged();
+        }
 
         if (!Compact)
-            await State.RefreshHistoryAsync(LogService, _userName ?? "");
+        {
+            try { await State.RefreshHistoryAsync(LogService, _userName ?? ""); }
+            catch { /* السجل جانبي: فشله لا يخفي الرد أو البطاقة */ }
+        }
     }
 
     /// <summary>آخر رسائل المحادثة الناجحة (سؤال/رد بس، من غير الجداول)</summary>
