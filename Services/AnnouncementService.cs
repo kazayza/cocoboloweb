@@ -29,11 +29,14 @@ public sealed class AnnouncementItem
 /// </summary>
 public sealed class AnnouncementService
 {
-    private readonly db24804Context _db;
+    // سياق مستقل لكل عملية: القائمة الجانبية ونافذة التهنئة وشاشة الإدارة
+    // تعمل معًا في الدائرة نفسها، وتشارك سياق واحد يجعل تحميل القائمة
+    // يفشل متقطعًا («عملية ثانية بدأت على السياق نفسه») رغم وجود البيانات.
+    private readonly IDbContextFactory<db24804Context> _dbFactory;
     private static int _schemaReady;
     private static readonly SemaphoreSlim SchemaLock = new(1, 1);
 
-    public AnnouncementService(db24804Context db) => _db = db;
+    public AnnouncementService(IDbContextFactory<db24804Context> dbFactory) => _dbFactory = dbFactory;
 
     // نفس استثناءي مواءمة القائمة: بوابتهما بالصلاحية وحدها حتى للأدمن.
     private static readonly string[] ClaimOnlyForms = { "frm_PartiesList", "frmEmployeeLoans" };
@@ -62,14 +65,14 @@ public sealed class AnnouncementService
         => int.TryParse(user?.FindFirst("UserId")?.Value, out var id) ? id : null;
 
     /// <summary>إنشاء الجدولين وصلاحية الإدارة إن غابت — إضافة فقط وآمن للتكرار.</summary>
-    public async Task EnsureSchemaAsync()
+    private async Task EnsureSchemaAsync(db24804Context db)
     {
         if (Volatile.Read(ref _schemaReady) == 1) return;
         await SchemaLock.WaitAsync();
         try
         {
             if (_schemaReady == 1) return;
-            await _db.Database.ExecuteSqlRawAsync(@"
+            await db.Database.ExecuteSqlRawAsync(@"
 IF OBJECT_ID(N'dbo.Announcements', N'U') IS NULL
 CREATE TABLE dbo.Announcements (
     AnnouncementID INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Announcements PRIMARY KEY,
@@ -102,15 +105,15 @@ CREATE TABLE dbo.AnnouncementViews (
 );
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_AnnouncementViews_User' AND object_id = OBJECT_ID(N'dbo.AnnouncementViews'))
 CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, AnnouncementID);");
-            await ScreenPermissions.EnsureAnnouncementsPermissionAsync(_db);
+            await ScreenPermissions.EnsureAnnouncementsPermissionAsync(db);
             Volatile.Write(ref _schemaReady, 1);
         }
         finally { SchemaLock.Release(); }
     }
 
-    private async Task<(string displayName, int? branchId, DateTime? birthDate)> UserFactsAsync(int userId)
+    private async Task<(string displayName, int? branchId, DateTime? birthDate)> UserFactsAsync(db24804Context db, int userId)
     {
-        var row = await _db.Users.AsNoTracking()
+        var row = await db.Users.AsNoTracking()
             .Where(u => u.UserId == userId)
             .Select(u => new { u.FullName, u.Username, u.EmployeeId, u.DefaultBranchId })
             .FirstOrDefaultAsync();
@@ -120,7 +123,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         string displayName = row.FullName;
         if (row.EmployeeId is int employeeId)
         {
-            var emp = await _db.Employees.AsNoTracking()
+            var emp = await db.Employees.AsNoTracking()
                 .Where(e => e.EmployeeId == employeeId)
                 .Select(e => new { e.FullName, e.BranchId, e.BirthDate })
                 .FirstOrDefaultAsync();
@@ -146,10 +149,10 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         };
     }
 
-    private async Task<List<Announcement>> ActiveForAsync(ClaimsPrincipal user, int? branchId)
+    private async Task<List<Announcement>> ActiveForAsync(db24804Context db, ClaimsPrincipal user, int? branchId)
     {
         var today = DateTime.Today;
-        var rows = await _db.Announcements.AsNoTracking()
+        var rows = await db.Announcements.AsNoTracking()
             .Where(a => a.IsActive && a.StartDate <= today.AddDays(1))
             .OrderBy(a => a.StartDate).ThenBy(a => a.AnnouncementId)
             .ToListAsync();
@@ -170,10 +173,11 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             return result;
         try
         {
-            await EnsureSchemaAsync();
-            var (displayName, branchId, birthDate) = await UserFactsAsync(userId);
-            var active = await ActiveForAsync(user, branchId);
-            var seenIds = await _db.AnnouncementViews.AsNoTracking()
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
+            var (displayName, branchId, birthDate) = await UserFactsAsync(db, userId);
+            var active = await ActiveForAsync(db, user, branchId);
+            var seenIds = await db.AnnouncementViews.AsNoTracking()
                 .Where(v => v.UserId == userId && v.AnnouncementId != null)
                 .Select(v => v.AnnouncementId!.Value)
                 .ToListAsync();
@@ -184,12 +188,12 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             if (birthDate is DateTime bd && IsBirthdayToday(bd, today))
             {
                 var key = $"Birthday:{today.Year}";
-                var already = await _db.AnnouncementViews.AsNoTracking()
+                var already = await db.AnnouncementViews.AsNoTracking()
                     .AnyAsync(v => v.UserId == userId && v.OccasionKey == key);
                 // إعلان عيد ميلاد محفوظ يخصّص النص، وإيقافه يوقف التهنئة.
                 var custom = active.FirstOrDefault(a =>
                     a.Kind == "Occasion" && a.OccasionType == "Birthday");
-                var suppressed = await _db.Announcements.AsNoTracking().AnyAsync(a =>
+                var suppressed = await db.Announcements.AsNoTracking().AnyAsync(a =>
                     a.Kind == "Occasion" && a.OccasionType == "Birthday" && !a.IsActive);
                 if (!already && !suppressed && (custom == null || !seen.Contains(custom.AnnouncementId)))
                 {
@@ -253,10 +257,11 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             return new List<string>();
         try
         {
-            await EnsureSchemaAsync();
-            var (_, branchId, _) = await UserFactsAsync(userId);
-            var active = await ActiveForAsync(user, branchId);
-            var openedIds = await _db.AnnouncementViews.AsNoTracking()
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
+            var (_, branchId, _) = await UserFactsAsync(db, userId);
+            var active = await ActiveForAsync(db, user, branchId);
+            var openedIds = await db.AnnouncementViews.AsNoTracking()
                 .Where(v => v.UserId == userId && v.AnnouncementId != null && v.OpenedAt != null)
                 .Select(v => v.AnnouncementId!.Value)
                 .ToListAsync();
@@ -287,19 +292,20 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         if (UserIdOf(user) is not int userId) return;
         try
         {
-            await EnsureSchemaAsync();
-            var exists = await _db.AnnouncementViews.AnyAsync(v => v.UserId == userId
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
+            var exists = await db.AnnouncementViews.AnyAsync(v => v.UserId == userId
                 && ((announcementId != null && v.AnnouncementId == announcementId)
                     || (occasionKey != null && v.OccasionKey == occasionKey)));
             if (exists) return;
-            _db.AnnouncementViews.Add(new AnnouncementView
+            db.AnnouncementViews.Add(new AnnouncementView
             {
                 AnnouncementId = announcementId,
                 OccasionKey = occasionKey,
                 UserId = userId,
                 SeenAt = DateTime.Now
             });
-            await _db.SaveChangesAsync();
+            await db.SaveChangesAsync();
         }
         catch { /* المشاهدة لا تكسر التنقل أبدًا */ }
     }
@@ -310,9 +316,10 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         if (UserIdOf(user) is not int userId) return;
         try
         {
-            await EnsureSchemaAsync();
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
             var path = NormalizeUrl(url);
-            var ids = await _db.Announcements.AsNoTracking()
+            var ids = await db.Announcements.AsNoTracking()
                 .Where(a => a.Kind == "WhatsNew" && a.TargetUrl != null)
                 .Select(a => new { a.AnnouncementId, a.TargetUrl })
                 .ToListAsync();
@@ -321,7 +328,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                 .Select(a => a.AnnouncementId)
                 .ToList();
             if (matchIds.Count == 0) return;
-            var views = await _db.AnnouncementViews
+            var views = await db.AnnouncementViews
                 .Where(v => v.UserId == userId && v.AnnouncementId != null
                             && matchIds.Contains(v.AnnouncementId.Value))
                 .ToListAsync();
@@ -330,7 +337,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                 var view = views.FirstOrDefault(v => v.AnnouncementId == id);
                 if (view == null)
                 {
-                    _db.AnnouncementViews.Add(new AnnouncementView
+                    db.AnnouncementViews.Add(new AnnouncementView
                     {
                         AnnouncementId = id,
                         UserId = userId,
@@ -343,7 +350,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
                     view.OpenedAt = DateTime.Now;
                 }
             }
-            await _db.SaveChangesAsync();
+            await db.SaveChangesAsync();
         }
         catch { /* الشارة لا تكسر التنقل أبدًا */ }
     }
@@ -351,15 +358,29 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
     // ---------- إدارة المالك ----------
     public async Task<List<Announcement>> ListAllAsync()
     {
-        await EnsureSchemaAsync();
-        return await _db.Announcements.AsNoTracking()
-            .OrderByDescending(a => a.StartDate).ThenByDescending(a => a.AnnouncementId)
-            .ToListAsync();
+        // محاولتان بسياق مستقل لكل منهما: أول فتح بعد النشر ينشئ الجداول،
+        // وأي تعثر عابر لا يترك القائمة فارغة رغم وجود البيانات.
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                await using var db = await _dbFactory.CreateDbContextAsync();
+                await EnsureSchemaAsync(db);
+                return await db.Announcements.AsNoTracking()
+                    .OrderByDescending(a => a.StartDate).ThenByDescending(a => a.AnnouncementId)
+                    .ToListAsync();
+            }
+            catch when (attempt == 0)
+            {
+                await Task.Delay(300);
+            }
+        }
     }
 
     public async Task SaveAsync(Announcement item, string? username)
     {
-        await EnsureSchemaAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        await EnsureSchemaAsync(db);
         item.Title = item.Title.Trim();
         item.TargetUrl = string.IsNullOrWhiteSpace(item.TargetUrl) ? null : NormalizeUrl(item.TargetUrl);
         item.TargetFormName = string.IsNullOrWhiteSpace(item.TargetFormName) ? null : item.TargetFormName.Trim();
@@ -369,13 +390,28 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             item.EndDate = item.StartDate.Date.AddDays(item.DurationDays.Value - 1);
         if (item.AnnouncementId == 0)
         {
+            // حماية من الحفظ المزدوج: نفس الإعلان من نفس المستخدم خلال
+            // دقيقتين يُعد إرسالًا مكررًا فلا تُنشأ نسخة ثانية.
+            var since = DateTime.Now.AddMinutes(-2);
+            var duplicate = await db.Announcements.AsNoTracking().FirstOrDefaultAsync(a =>
+                a.Title == item.Title && a.Kind == item.Kind
+                && a.OccasionType == item.OccasionType
+                && a.StartDate == item.StartDate
+                && a.AudienceType == item.AudienceType
+                && a.AudienceValue == item.AudienceValue
+                && a.CreatedBy == username && a.CreatedAt >= since);
+            if (duplicate != null)
+            {
+                item.AnnouncementId = duplicate.AnnouncementId;
+                return;
+            }
             item.CreatedBy = username;
             item.CreatedAt = DateTime.Now;
-            _db.Announcements.Add(item);
+            db.Announcements.Add(item);
         }
         else
         {
-            var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == item.AnnouncementId)
+            var existing = await db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == item.AnnouncementId)
                 ?? throw new InvalidOperationException("الإعلان غير موجود.");
             existing.Kind = item.Kind;
             existing.OccasionType = item.OccasionType;
@@ -393,34 +429,37 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             existing.IsActive = item.IsActive;
             existing.UpdatedAt = DateTime.Now;
         }
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
     }
 
     public async Task SetActiveAsync(int announcementId, bool isActive)
     {
-        await EnsureSchemaAsync();
-        var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        await EnsureSchemaAsync(db);
+        var existing = await db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
         if (existing == null) return;
         existing.IsActive = isActive;
         existing.UpdatedAt = DateTime.Now;
-        await _db.SaveChangesAsync();
+        await db.SaveChangesAsync();
     }
 
     public async Task DeleteAsync(int announcementId)
     {
-        await EnsureSchemaAsync();
-        var views = await _db.AnnouncementViews.Where(v => v.AnnouncementId == announcementId).ToListAsync();
-        _db.AnnouncementViews.RemoveRange(views);
-        var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
-        if (existing != null) _db.Announcements.Remove(existing);
-        await _db.SaveChangesAsync();
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        await EnsureSchemaAsync(db);
+        var views = await db.AnnouncementViews.Where(v => v.AnnouncementId == announcementId).ToListAsync();
+        db.AnnouncementViews.RemoveRange(views);
+        var existing = await db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
+        if (existing != null) db.Announcements.Remove(existing);
+        await db.SaveChangesAsync();
     }
 
     public async Task<List<Branch>> BranchesAsync()
     {
         try
         {
-            return await _db.Branches.AsNoTracking()
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            return await db.Branches.AsNoTracking()
                 .Where(b => b.IsActive)
                 .OrderBy(b => b.BranchNameAr)
                 .ToListAsync();
