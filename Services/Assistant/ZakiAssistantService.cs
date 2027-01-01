@@ -169,11 +169,16 @@ public class ZakiAssistantService
         return list;
     }
 
-    /// <summary>هل المستخدم عنده أي أداة من أدوات زكي؟ (يتحكم في ظهور الصفحة)</summary>
-    public bool CanUse(ClaimsPrincipal user) => DefinitionsFor(user).Count > 0;
+    /// <summary>
+    /// هل يحق للمستخدم استخدام زكي أصلًا وعنده أداة واحدة على الأقل؟
+    /// صلاحية الاستخدام باب أول، وصلاحيات الأدوات باب ثانٍ لا يتوسع بها.
+    /// </summary>
+    public bool CanUse(ClaimsPrincipal user)
+        => ScreenPermissions.CanUseZaki(user) && DefinitionsFor(user).Count > 0;
 
-    /// <summary>قائمة أدوات المستخدم — للتدقيق الحي في صفحة اختبار زكي (P2)</summary>
-    public IReadOnlyList<AiToolDefinition> ToolsFor(ClaimsPrincipal user) => DefinitionsFor(user);
+    /// <summary>قائمة أدوات المستخدم — فارغة لمن لا صلاحية استخدام له.</summary>
+    public IReadOnlyList<AiToolDefinition> ToolsFor(ClaimsPrincipal user)
+        => ScreenPermissions.CanUseZaki(user) ? DefinitionsFor(user) : Array.Empty<AiToolDefinition>();
 
     /// <param name="conversationId">رقم المحادثة الحالية. لو null بنفتح محادثة جديدة.</param>
     /// <param name="history">الرسائل السابقة في نفس المحادثة (سؤال/رد بس) عشان الأسئلة المتابعة.</param>
@@ -212,6 +217,18 @@ public class ZakiAssistantService
         Action<string>? onPartial,
         Action<string>? onToolExecuting = null)
     {
+        // باب الاستخدام أولًا: الرفض قبل تعريف الأدوات أو قراءة بيانات
+        // المستخدم أو بدء محادثة أو استدعاء النموذج، حتى عند وصول مباشر للخدمة.
+        if (!ScreenPermissions.CanUseZaki(user))
+        {
+            return new ZakiAnswer(
+                false,
+                "ليس لديك صلاحية لاستخدام زكي.",
+                0,
+                Array.Empty<string>(),
+                Array.Empty<ZakiTable>());
+        }
+
         long? messageId = null;
         var sw = Stopwatch.StartNew();
         var userName = user.Identity?.Name ?? "";

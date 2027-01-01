@@ -121,6 +121,11 @@ public class ZakiDailyDigestService : BackgroundService
     {
         await using var db = await _dbFactory.CreateDbContextAsync(ct);
 
+        var principal = await BuildPrincipalAsync(db, u, ct);
+        // ملخص زكي جزء من استخدام زكي: لا يُرسل لمن لا صلاحية استخدام له.
+        if (!ScreenPermissions.CanUseZaki(principal))
+            return false;
+
         // ما نبعتش تاني لو الملخص اتبعت النهارده
         var alreadySent = await db.Notifications.AsNoTracking().AnyAsync(n =>
             n.RecipientUser == u.Username && n.CreatedBy == DigestCreator
@@ -128,7 +133,6 @@ public class ZakiDailyDigestService : BackgroundService
         if (alreadySent)
             return false;
 
-        var principal = await BuildPrincipalAsync(db, u, ct);
         var lines = await BuildLinesAsync(db, principal, day, ct);
         if (lines.Count == 0)
             return false;
@@ -331,12 +335,18 @@ public class ZakiDailyDigestService : BackgroundService
         var perms = await (
             from up in db.UserPermissions.AsNoTracking()
             join p in db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
-            where up.UserId == u.UserId && up.CanView
-            select p.FormName
+            where up.UserId == u.UserId && (up.CanView || (p.FormName == "frm_ZakiAssistant" && up.CanEdit))
+            select new { p.FormName, up.CanView, up.CanEdit }
         ).ToListAsync(ct);
 
-        foreach (var form in perms.Where(f => !string.IsNullOrWhiteSpace(f)))
-            claims.Add(new Claim("Permission", $"{form}:View"));
+        foreach (var perm in perms.Where(p => !string.IsNullOrWhiteSpace(p.FormName)))
+        {
+            if (perm.CanView)
+                claims.Add(new Claim("Permission", $"{perm.FormName}:View"));
+            // تعديل زكي وحده يكفي لاستخدامه سؤالًا، دون أي أداة أو تنفيذ إضافي.
+            if (perm.FormName == "frm_ZakiAssistant" && perm.CanEdit)
+                claims.Add(new Claim("Permission", ScreenPermissions.ZakiAssistantEdit));
+        }
 
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "ZakiDigest"));
     }

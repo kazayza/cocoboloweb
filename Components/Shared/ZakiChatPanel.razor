@@ -16,6 +16,12 @@
 @inject ZakiReportPdfService PdfReports
 @inject NavigationManager Nav
 
+@if (!_canUse)
+{
+    <MudAlert Severity="Severity.Warning" Class="mt-4">ليس لديك صلاحية لاستخدام زكي.</MudAlert>
+}
+else
+{
 <div class="zk-panel @(Compact ? "zk-compact" : "")">
 
     <!-- ═══ شريط السجل ═══ -->
@@ -297,6 +303,7 @@
 
     <div class="zk-note">لا تكتب بيانات عملاء حساسة في الأسئلة العامة.</div>
 </div>
+}
 
 @code {
     /// <summary>بينسخ نص الرد (بنفس طريقة النسخ في باقي التطبيق: حافظة المتصفح عبر JS)
@@ -328,6 +335,7 @@
     /// <summary>بيسجل 👍 / 👎 على رد زكي</summary>
     private async Task GiveFeedbackAsync(ZakiChatItem item, bool useful)
     {
+        if (!_canUse) return;
         if (item.MessageId is not { } messageId)
             return;
 
@@ -586,6 +594,7 @@
     private bool _transcribing;
     private string? _voiceStatus;
     private ClaimsPrincipal? _user;
+    private bool _canUse;
 
     // سطر حالة التنفيذ أثناء الرد (بيفكر… / بيجيب أداة… / بيكتب الرد…)
     private string? _statusText;
@@ -607,6 +616,8 @@
         var auth = await AuthProvider.GetAuthenticationStateAsync();
         _userName = auth.User.Identity?.Name ?? "";
         _user = auth.User;
+        _canUse = ZakiService.CanUse(auth.User);
+        if (!_canUse) return;
 
         // قايمة أدوات المستخدم المسموحة — كل الجمل الجاهزة (شيبسات/بداية/متابعة) بتتفلتر عليها
         _allowedTools = ZakiService.ToolsFor(_user)
@@ -669,7 +680,7 @@
     private async Task SendAsync()
     {
         var question = _question.Trim();
-        if (State.IsBusy || _recording || _speechActive || question.Length == 0)
+        if (!_canUse || State.IsBusy || _recording || _speechActive || question.Length == 0)
             return;
 
         var history = BuildHistory();
@@ -758,6 +769,7 @@
     // ════════════════════════════════════════════════════════════
     private async Task ToggleVoiceAsync()
     {
+        if (!_canUse) return;
         if (_speechActive)
         {
             await StopSpeechAsync();
@@ -884,7 +896,7 @@
     // ════════════════════════════════════════════════════════════
     private async Task OpenLinkAsync(ZakiRowLink link)
     {
-        if (_user is null) return;
+        if (!_canUse || _user is null) return;
 
         var ok = await Notifs.MarkAsReadAsync(link.NotificationId, _user);
         if (!ok)
@@ -906,6 +918,7 @@
     // ════════════════════════════════════════════════════════════
     private async Task ToggleHistoryAsync()
     {
+        if (!_canUse) return;
         if (State.HistoryOpen)
         {
             State.SetHistoryOpen(false);
@@ -919,7 +932,7 @@
 
     private async Task OpenHistoryAsync(long conversationId)
     {
-        if (State.IsBusy) return;
+        if (!_canUse || State.IsBusy) return;
         _voiceStatus = null;
         await State.OpenConversationAsync(LogService, _userName ?? "", conversationId);
     }
@@ -940,7 +953,7 @@
                          : mime.Contains("ogg") ? "voice.ogg"
                          : "voice.webm";
 
-            var result = await VoiceService.TranscribeAsync(bytes, fileName, mime);
+            var result = await VoiceService.TranscribeAsync(_user ?? new ClaimsPrincipal(), bytes, fileName, mime);
 
             if (result.Success)
             {

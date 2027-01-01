@@ -87,6 +87,7 @@ public static class ZakiScreenMap
         new("التقارير", "كشف الرواتب", "/hr/reports/payroll", new string[] { "frmPayrollReport:View" }, new string[] {  }),
         new("إدارة النظام", "المستخدمين", "/admin/users", new string[] { "frm_AllUsers:View" }, new string[] {  }),
         new("إدارة النظام", "الصلاحيات", "/admin/permissions", new string[] { "frm_AddPermission:View" }, new string[] {  }),
+        new("عام", "المساعد الذكي زكي", "/zaki", new string[] { "frm_ZakiAssistant:View", "frm_ZakiAssistant:Edit" }, new string[] { "Admin" }),
         new("إدارة النظام", "استخدام زكي", "/assistant/usage", new string[] {  }, new string[] { "Admin" }),
         new("إدارة النظام", "اختبار زكي", "/assistant/golden-test", new string[] {  }, new string[] { "Admin" }),
         new("إدارة النظام", "ربط الصلاحيات", "/admin/permissions/manage", new string[] { "frmManagePermissions:View" }, new string[] {  }),

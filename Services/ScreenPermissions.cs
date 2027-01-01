@@ -37,6 +37,20 @@ public static class ScreenPermissions
     public const string AnnouncementsView = "frm_Announcements:View";
     public const string AnnouncementsEdit = "frm_Announcements:Edit";
 
+    /// <summary>
+    /// استخدام المساعد الذكي زكي — العرض يفتح الزر واللوحة والسؤال ضمن
+    /// صلاحيات المستخدم الأصلية. التعديل محفوظ لتنفيذ مستقبلي بعد تأكيد
+    /// المستخدم، ولا يمنح الآن أي تنفيذ أو أداة إضافية؛ ومن مُنح التعديل
+    /// وحده يستطيع السؤال كالعرض حتى لا يحتاج منحين لاستخدام واحد.
+    /// </summary>
+    public const string ZakiAssistantView = "frm_ZakiAssistant:View";
+    public const string ZakiAssistantEdit = "frm_ZakiAssistant:Edit";
+
+    /// <summary>الأدمن يستخدم زكي بدوره؛ غيره يحتاج عرضًا أو تعديلًا صريحًا.</summary>
+    public static bool CanUseZaki(ClaimsPrincipal? user)
+        => user?.Identity?.IsAuthenticated == true
+           && (user.IsInRole("Admin") || Has(user, ZakiAssistantView) || Has(user, ZakiAssistantEdit));
+
     public static bool Has(ClaimsPrincipal? user, string claim)
         => user?.Identity?.IsAuthenticated == true && user.HasClaim("Permission", claim);
 
@@ -131,6 +145,38 @@ public static class ScreenPermissions
                 Description = "إدارة إعلانات ما الجديد وتهنئات المناسبات وعيد ميلاد الموظف",
                 Category = "Forms",
                 FormName = "frm_Announcements",
+                CreatedBy = "system",
+                CreatedAt = DateTime.Now
+            });
+        }
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// يضمن وجود صلاحية «المساعد الذكي زكي» (frm_ZakiAssistant) حتى تظهر
+    /// في شاشة الربط وتُمنح لمستخدمين محددين. إضافة فقط وآمن للتكرار،
+    /// ولا يمنحها لأي مستخدم تلقائيًا؛ الأدمن يستخدم زكي بدوره.
+    /// </summary>
+    public static async Task EnsureZakiAssistantPermissionAsync(db24804Context db)
+    {
+        var byForm = await db.Permissions.FirstOrDefaultAsync(p => p.FormName == "frm_ZakiAssistant");
+        if (byForm != null) return;
+
+        var byName = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionName == "المساعد الذكي زكي");
+        if (byName != null)
+        {
+            byName.FormName = "frm_ZakiAssistant";
+            byName.Category = "Forms";
+            byName.Description = "استخدام المساعد الذكي زكي والسؤال ضمن صلاحيات المستخدم الأصلية؛ التعديل محفوظ لتنفيذ مستقبلي بعد التأكيد";
+        }
+        else
+        {
+            db.Permissions.Add(new Permission
+            {
+                PermissionName = "المساعد الذكي زكي",
+                Description = "استخدام المساعد الذكي زكي والسؤال ضمن صلاحيات المستخدم الأصلية؛ التعديل محفوظ لتنفيذ مستقبلي بعد التأكيد",
+                Category = "Forms",
+                FormName = "frm_ZakiAssistant",
                 CreatedBy = "system",
                 CreatedAt = DateTime.Now
             });

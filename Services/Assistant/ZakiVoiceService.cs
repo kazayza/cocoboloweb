@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
 
@@ -34,8 +35,12 @@ public class ZakiVoiceService
     }
 
     public async Task<ZakiVoiceResult> TranscribeAsync(
-        byte[] audio, string fileName, string contentType, CancellationToken ct = default)
+        ClaimsPrincipal user, byte[] audio, string fileName, string contentType, CancellationToken ct = default)
     {
+        // الرفض قبل أي إرسال صوت إلى Groq.
+        if (!ScreenPermissions.CanUseZaki(user))
+            return new ZakiVoiceResult(false, "", "ليس لديك صلاحية لاستخدام زكي.");
+
         if (string.IsNullOrWhiteSpace(_opt.GroqApiKey))
             return new ZakiVoiceResult(false, "", "خدمة الذكاء الاصطناعي غير متاحة حاليًا. تواصل مع مدير النظام.");
 

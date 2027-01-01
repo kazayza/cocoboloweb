@@ -36,7 +36,8 @@ public static class ZakiPermissionPolicy
     };
 
     /// <summary>
-    /// Principal اصطناعي لاختبارات الأدوار والتدقيق — دور واحد من غير صلاحيات شاشات.
+    /// Principal اصطناعي لاختبارات الأدوار والتدقيق — دور واحد مُنح استخدام
+    /// زكي لفحص أدواته، من غير صلاحيات شاشات أخرى.
     /// (الاسم golden-test مش مستخدم حقيقي، والاختبارات بتتعلم في اللوج.)
     /// </summary>
     public static ClaimsPrincipal MakePrincipal(string role, params string[] permissions)
@@ -44,7 +45,8 @@ public static class ZakiPermissionPolicy
         var claims = new List<Claim>
         {
             new(ClaimTypes.Name, "golden-test"),
-            new(ClaimTypes.Role, role)
+            new(ClaimTypes.Role, role),
+            new("Permission", ScreenPermissions.ZakiAssistantView)
         };
         claims.AddRange(permissions.Select(p => new Claim("Permission", p)));
 
