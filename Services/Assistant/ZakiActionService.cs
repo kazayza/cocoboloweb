@@ -217,12 +217,22 @@ public sealed class ZakiActionService
             .OrderBy(t => t.TaskTypeId)
             .Select(t => new { t.TaskTypeId, t.TaskTypeName, t.TaskTypeNameAr })
             .ToListAsync(ct);
+        // مهمة داخلية: نوع عام/داخلي فقط، لا «متابعة مع العميل» ولا أي
+        // نوع عميل/ليد/فرصة. إن لم يوجد نوع عام بقي النوع فارغًا تمامًا
+        // كافتراضي حوار «مهامي» — لا يُخترع نوع ولا يُفرض نوع غريب.
+        bool IsClientType(string? ar, string? en) =>
+            (ar ?? "").Contains("عميل") || (ar ?? "").Contains("ليد")
+            || (ar ?? "").Contains("فرصة")
+            || (en ?? "").Contains("Customer", StringComparison.OrdinalIgnoreCase)
+            || (en ?? "").Contains("Client", StringComparison.OrdinalIgnoreCase)
+            || (en ?? "").Contains("Lead", StringComparison.OrdinalIgnoreCase)
+            || (en ?? "").Contains("Opportunity", StringComparison.OrdinalIgnoreCase);
         var taskType = taskTypes.FirstOrDefault(t =>
-                (t.TaskTypeNameAr ?? "").Contains("عام")
-                || (t.TaskTypeNameAr ?? "").Contains("متابعة")
-                || (t.TaskTypeName ?? "").Contains("General", StringComparison.OrdinalIgnoreCase)
-                || (t.TaskTypeName ?? "").Contains("Follow", StringComparison.OrdinalIgnoreCase))
-            ?? taskTypes.FirstOrDefault();
+                !IsClientType(t.TaskTypeNameAr, t.TaskTypeName)
+                && ((t.TaskTypeNameAr ?? "").Contains("عام")
+                    || (t.TaskTypeNameAr ?? "").Contains("داخلي")
+                    || (t.TaskTypeName ?? "").Contains("General", StringComparison.OrdinalIgnoreCase)
+                    || (t.TaskTypeName ?? "").Contains("Internal", StringComparison.OrdinalIgnoreCase)));
         var taskTypeLabel = taskType?.TaskTypeNameAr ?? taskType?.TaskTypeName;
 
         var dto = new GeneralEmployeeTaskDto
