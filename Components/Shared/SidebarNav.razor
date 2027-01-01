@@ -766,6 +766,7 @@
     private string _sidebarSearchTextValue = "";
     private string _sidebarSearchInputValue = "";
     private bool _searchPending;
+    private DateTime _searchPendingSince;
     private int _searchSequence;
     private CancellationTokenSource? _searchCts;
 
@@ -804,7 +805,9 @@
             return;
         }
 
+        if (!_searchPending) _searchPendingSince = DateTime.UtcNow;
         _searchPending = true;
+        StateHasChanged();
         _ = ApplySidebarSearchAsync(sequence, text, token);
     }
 
@@ -812,9 +815,12 @@
     {
         try
         {
-            // 450ms: مهلة تكفي لرؤية مؤشر التحديث فعلًا أثناء الكتابة
-            // البطيئة، دون إبطاء محسوس لظهور النتائج بعد التوقف.
-            await Task.Delay(450, token);
+            // مهلة توقف 450ms، وبحد أدنى 900ms لظهور المؤشر منذ بدايته:
+            // بلا الحد الأدنى كان المؤشر يختفي قبل أن يُرى أو يُلتقط،
+            // فيوجد في DOM ولا يظهر بصريًا أثناء الكتابة البطيئة.
+            var elapsed = (DateTime.UtcNow - _searchPendingSince).TotalMilliseconds;
+            var wait = Math.Max(450, 900 - elapsed);
+            await Task.Delay((int)wait, token);
             if (token.IsCancellationRequested || sequence != _searchSequence) return;
             await InvokeAsync(() =>
             {
