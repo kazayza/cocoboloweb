@@ -163,6 +163,19 @@ public class ZakiDailyDigestService : BackgroundService
         return true;
     }
 
+    /// <summary>
+    /// بنود موجز الصباح لعرضها في صفحة زكي الكاملة: نفس بنود الملخص الصباحي
+    /// وبنفس فحص الصلاحيات، قراءة فقط وبلا إرسال إشعار.
+    /// </summary>
+    public async Task<List<string>> GetMorningBriefLinesAsync(ClaimsPrincipal principal, CancellationToken ct = default)
+    {
+        if (!ScreenPermissions.CanUseZaki(principal))
+            return new List<string>();
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        return await BuildLinesAsync(db, principal, CairoNow().Date, ct);
+    }
+
     /// <summary>البنود المستعجلة للمستخدم، كل بند بنفس شروط الشاشة/الأداة المقابلة</summary>
     private async Task<List<string>> BuildLinesAsync(
         db24804Context db, ClaimsPrincipal principal, DateTime day, CancellationToken ct)

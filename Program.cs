@@ -194,7 +194,8 @@ builder.Services.AddScoped<ZakiKnowledgeService>();
 builder.Services.AddScoped<ZakiFinancialStatementsService>();
 if (!disableBackgroundServices) builder.Services.AddHostedService<ZakiRetentionService>();
 builder.Services.AddSingleton<ZakiDigestPreferences>();
-if (!disableBackgroundServices) builder.Services.AddHostedService<ZakiDailyDigestService>();
+builder.Services.AddSingleton<ZakiDailyDigestService>();
+if (!disableBackgroundServices) builder.Services.AddHostedService(sp => sp.GetRequiredService<ZakiDailyDigestService>());
 if (!disableBackgroundServices) builder.Services.AddHostedService<DeliveryReminderService>(); // ⏰ تنبيه التسليم قبل الموعد بأسبوع (حسب فئة التاريخ)
 builder.Services.AddScoped<ExecutionSampleService>();
 if (!disableBackgroundServices) builder.Services.AddHostedService<ExecutionSampleClockService>();

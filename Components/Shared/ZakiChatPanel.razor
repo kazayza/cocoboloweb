@@ -15,6 +15,7 @@
 @inject ZakiNotificationService Notifs
 @inject ZakiReportPdfService PdfReports
 @inject NavigationManager Nav
+@inject ZakiDailyDigestService Digest
 
 @if (!_canUse)
 {
@@ -22,8 +23,48 @@
 }
 else
 {
-<div class="zk-panel @(Compact ? "zk-compact" : "")">
+<div class="zk-panel @(Compact ? "zk-compact" : "zk-full")">
 
+    @if (!Compact)
+    {
+        <aside class="zk-side">
+            <button class="zk-newchat" disabled="@State.IsBusy" @onclick="NewChatAsync">
+                <MudIcon Icon="@Icons.Material.Filled.Add" Size="Size.Small" />
+                <span>محادثة جديدة</span>
+            </button>
+            @if (State.History.Count == 0)
+            {
+                <div class="zk-side-empty">لا محادثات سابقة بعد.</div>
+            }
+            @foreach (var group in HistoryGroups)
+            {
+                <div class="zk-side-group">@group.Title</div>
+                @foreach (var h in group.Items)
+                {
+                    <button class="zk-side-item @(h.ConversationId == State.ConversationId ? "zk-side-on" : "")"
+                            disabled="@State.IsBusy"
+                            @onclick="() => OpenHistoryAsync(h.ConversationId)">
+                        <span class="zk-side-title">@(string.IsNullOrWhiteSpace(h.Title) ? "محادثة" : h.Title)</span>
+                        <span class="zk-side-when">@RelativeWhen(h.StartedAt)</span>
+                    </button>
+                }
+            }
+        </aside>
+    }
+
+    <div class="zk-main">
+
+    @if (!string.IsNullOrWhiteSpace(ContextTitle))
+    {
+        <div class="zk-ctx">
+            <MudIcon Icon="@Icons.Material.Filled.Visibility" Size="Size.Small" Class="zk-ctx-icon" />
+            <span>يعرف أين تقف: <b>@ContextTitle</b></span>
+        </div>
+    }
+
+
+    @if (Compact)
+    {
     <!-- ═══ شريط السجل ═══ -->
     <div class="zk-bar">
         <button class="zk-chip @(State.HistoryOpen ? "zk-chip-on" : "")"
@@ -39,7 +80,7 @@ else
         <div class="zk-history">
             @if (State.History.Count == 0)
             {
-                <div class="zk-note">مفيش محادثات سابقة ليك لسه.</div>
+                <div class="zk-note">لا محادثات سابقة بعد.</div>
             }
 
             @foreach (var h in State.History)
@@ -53,12 +94,15 @@ else
             }
         </div>
     }
+    }
 
     <!-- ═══ أسئلة سريعة (متفلترة حسب صلاحيات المستخدم) ═══ -->
     <div class="zk-suggest">
-        @foreach (var s in Compact ? VisibleChips.Take(4) : VisibleChips)
+        @{ var chips = (Compact ? VisibleChips.Take(4) : VisibleChips).ToList(); }
+        @for (int ci = 0; ci < chips.Count; ci++)
         {
-            <button class="zk-chip" disabled="@State.IsBusy" @onclick="() => AskSuggestion(s.Text)">
+            var s = chips[ci];
+            <button class="zk-chip @(ci == 0 ? "zk-chip-hot" : "")" disabled="@State.IsBusy" @onclick="() => AskSuggestion(s.Text)">
                 <MudIcon Icon="@s.Icon" Size="Size.Small" Class="zk-chip-icon" />
                 <span>@s.Text</span>
             </button>
@@ -97,12 +141,17 @@ else
             else
             {
                 <div class="zk-row zk-row-bot">
-                    <div class="zk-bot-avatar">
-                        <MudIcon Icon="@Icons.Material.Filled.SmartToy" Size="Size.Small" />
-                    </div>
+                    <div class="zk-bot-avatar" aria-hidden="true">ز</div>
                     <div class="zk-bot-body">
 
                         <div class="zk-bubble @(item.Ok ? "" : "zk-bubble-error")">@RenderRich(item.Text)</div>
+
+                        @if (FirstInternalLink(item.Text) is { } actionUrl)
+                        {
+                            <div class="zk-actions">
+                                <button class="zk-action-gold" @onclick="() => OpenActionAsync(actionUrl)">افتح الشاشة</button>
+                            </div>
+                        }
 
                         @if (!string.IsNullOrWhiteSpace(item.Text))
                         {
@@ -118,12 +167,12 @@ else
                                                    Color="@(item.Useful == true ? Color.Success : Color.Default)"
                                                    OnClick="@(() => GiveFeedbackAsync(item, true))" />
                                     <MudIconButton Icon="@(item.Useful == false ? Icons.Material.Filled.ThumbDown : Icons.Material.Outlined.ThumbDown)"
-                                                   Size="Size.Small" Title="مش مفيد"
+                                                   Size="Size.Small" Title="غير مفيد"
                                                    Color="@(item.Useful == false ? Color.Error : Color.Default)"
                                                    OnClick="@(() => GiveFeedbackAsync(item, false))" />
                                     @if (item.Useful != null)
                                     {
-                                        <span class="zk-feedback-note">@(item.Useful == true ? "اتسجل: مفيد ✓" : "اتسجل: مش مفيد. هنحسّن الرد ده")</span>
+                                        <span class="zk-feedback-note">@(item.Useful == true ? "سُجّل: مفيد ✓" : "سُجّل: غير مفيد، وسنحسّن هذا الرد")</span>
                                     }
                                 }
                             </div>
@@ -158,6 +207,20 @@ else
                                     </button>
                                     </span>
                                 </div>
+                                @if (IsTileTable(t))
+                                {
+                                    <div class="zk-tiles">
+                                        @foreach (var row in t.Rows.Take(8))
+                                        {
+                                            <div class="zk-tile">
+                                                <div class="zk-tile-v @TileTone(row)">@row[1]</div>
+                                                <div class="zk-tile-k">@row[0]</div>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                                else
+                                {
                                 <div class="zk-table-scroll">
                                     <table class="zk-table">
                                         <thead>
@@ -196,6 +259,7 @@ else
                                         </tbody>
                                     </table>
                                 </div>
+                                }
                                 <div class="zk-table-stamp">البيانات حتى @item.CreatedAt.ToString("dd/MM/yyyy HH:mm")</div>
                             </div>
                         }
@@ -209,8 +273,8 @@ else
         {
             <div class="zk-empty">
                 <img src="img/zaki-icon.jpeg" class="zk-empty-img" alt="زكي" />
-                <div class="zk-empty-title">اسأل زكي عن شغلك أو عن أي حاجة</div>
-                <div class="zk-empty-sub">اكتب سؤالك، أو ابدأ بضغطة:</div>
+                <div class="zk-empty-title">اسأل زكي عن أي شيء في النظام</div>
+                <div class="zk-empty-sub">اكتب سؤالك، أو ابدأ بأحد هذه الأسئلة:</div>
                 @{
                     RenderFragment<Suggestion> starterBtn = st =>
                     @<button type="button" class="zk-starter" disabled="@State.IsBusy" @onclick="() => AskSuggestion(st.Text)">
@@ -258,6 +322,23 @@ else
             </div>
         }
 
+        @if (!Compact && _brief is not null)
+        {
+            <div class="zk-brief">
+                <div class="zk-brief-title">موجز صباحك — ما يحتاج قرارك اليوم</div>
+                @if (_brief.Count == 0)
+                {
+                    <div class="zk-brief-row"><span>لا بنود عاجلة في حدود صلاحياتك اليوم.</span></div>
+                }
+                @foreach (var line in _brief)
+                {
+                    <div class="zk-brief-row @(line.TrimStart().StartsWith("-") ? "zk-brief-sub" : "")">
+                        <span>@line.Trim().TrimStart('•').Trim()</span>
+                    </div>
+                }
+            </div>
+        }
+
         @if (!State.IsBusy && Suggestions.Count > 0)
         {
             <div class="zk-followup">
@@ -270,10 +351,14 @@ else
         }
     </div>
 
+    <div class="zk-future">
+        <b>قريبًا — التنفيذ بعد تأكيدك:</b> سيعرض زكي ما سيفعله أولًا، ولا ينفذ إلا بضغطة تأكيد منك.
+    </div>
+
     <!-- ═══ شريط الكتابة ═══ -->
     <div class="zk-input">
         <MudTextField @bind-Value="_question"
-                      Placeholder="اكتب سؤالك لزكي..."
+                      Placeholder="اسأل زكي عن أي شيء في النظام…"
                       Variant="Variant.Text"
                       DisableUnderLine="true"
                       Immediate="true"
@@ -291,7 +376,7 @@ else
                            Disabled="@(State.IsBusy || _transcribing)" />
         }
 
-        <MudIconButton Icon="@Icons.Material.Filled.Send"
+        <MudIconButton Icon="@Icons.Material.Filled.ArrowBack"
                        Variant="Variant.Filled"
                        Class="zk-send"
                        OnClick="SendAsync"
@@ -303,7 +388,8 @@ else
         <div class="zk-note">@_voiceStatus</div>
     }
 
-    <div class="zk-note">لا تكتب بيانات عملاء حساسة في الأسئلة العامة.</div>
+    <div class="zk-note">زكي يجيب في حدود صلاحياتك فقط، ويذكر مصدر كل رقم. لا تكتب بيانات عملاء حساسة في الأسئلة العامة.</div>
+    </div>
 </div>
 }
 
@@ -330,7 +416,7 @@ else
         }
         catch (Exception)
         {
-            Snackbar.Add("ماقدرتش أنسخ الرد", Severity.Warning);
+            Snackbar.Add("تعذر نسخ الرد", Severity.Warning);
         }
     }
 
@@ -348,11 +434,11 @@ else
         if (await LogService.SaveFeedbackAsync(messageId, userName, useful))
         {
             item.Useful = useful;
-            Snackbar.Add(useful ? "شكراً، اتسجل إنه مفيد" : "شكراً، اتسجل إنه مش مفيد", Severity.Success);
+            Snackbar.Add(useful ? "شكرًا، سُجّل أنه مفيد" : "شكرًا، سُجّل أنه غير مفيد", Severity.Success);
         }
         else
         {
-            Snackbar.Add("ماقدرتش أسجل التقييم دلوقتي", Severity.Warning);
+            Snackbar.Add("تعذر تسجيل التقييم الآن", Severity.Warning);
         }
     }
 
@@ -371,23 +457,23 @@ else
 
     private readonly Suggestion[] _suggestions =
     {
-        new("عندي كام فرصة مفتوحة؟", Icons.Material.Filled.TrendingUp, new[] { "get_open_opportunities" }),
-        new("المهام المتأخرة عندي", Icons.Material.Filled.AlarmOn, new[] { "get_overdue_tasks", "get_open_tasks" }),
+        new("كم فرصة مفتوحة لدي؟", Icons.Material.Filled.TrendingUp, new[] { "get_open_opportunities" }),
+        new("المهام المتأخرة لدي", Icons.Material.Filled.AlarmOn, new[] { "get_overdue_tasks", "get_open_tasks" }),
         new("اعرض ملخص أرقامي", Icons.Material.Filled.Dashboard, new[] { "get_executive_summary", "get_marketing_summary" }),
         new("ملخص العملاء المحتملين", Icons.Material.Filled.PersonSearch, new[] { "get_leads" }),
-        new("مؤشرات التسويق للشهر ده", Icons.Material.Filled.Campaign, new[] { "get_marketing_summary" }),
-        new("المؤشرات التنفيذية للشهر ده", Icons.Material.Filled.AccountBalance, new[] { "get_executive_summary" }),
-        new("إيه تسليمات النهاردة؟", Icons.Material.Filled.LocalShipping, new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }),
-        new("إيه التسليمات المتأخرة؟", Icons.Material.Filled.Schedule, new[] { "get_overdue_deliveries" }),
-        new("حمل مناديب التسليم عامل إزاي؟", Icons.Material.Filled.Groups, new[] { "get_delivery_loads" })
+        new("مؤشرات التسويق هذا الشهر", Icons.Material.Filled.Campaign, new[] { "get_marketing_summary" }),
+        new("المؤشرات التنفيذية هذا الشهر", Icons.Material.Filled.AccountBalance, new[] { "get_executive_summary" }),
+        new("ما تسليمات اليوم؟", Icons.Material.Filled.LocalShipping, new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }),
+        new("ما التسليمات المتأخرة؟", Icons.Material.Filled.Schedule, new[] { "get_overdue_deliveries" }),
+        new("كيف هو حمل مناديب التسليم؟", Icons.Material.Filled.Groups, new[] { "get_delivery_loads" })
     };
 
     /// <summary>جمل آمنة لأي مستخدم مسجل دخول — أدواتها (إشعاراتي + البحث عن شاشة) متاحة للجميع أصلاً،
     /// وبتتكمل بيها قايمة الشيبسات، ولو القايمة فضيت خالص بتبقى هي البديلة عشان محدش يواجه منطقة اقتراحات فاضية</summary>
     private static readonly Suggestion[] SafeSuggestions =
     {
-        new("إيه إشعاراتي الجديدة؟", Icons.Material.Filled.Notifications, new[] { "get_unread_notifications" }),
-        new("ألاقي شاشة الفواتير فين؟", Icons.Material.Filled.Search, new[] { "find_screen" })
+        new("ما إشعاراتي الجديدة؟", Icons.Material.Filled.Notifications, new[] { "get_unread_notifications" }),
+        new("أين أجد شاشة الفواتير؟", Icons.Material.Filled.Search, new[] { "find_screen" })
     };
 
     /// <summary>الشيبسات السريعة الظاهرة للمستخدم الحالي: المتفلترة حسب أدواته + الجمل الآمنة، ولو مفيش حاجة خالص بنرجع للآمنة</summary>
@@ -441,7 +527,7 @@ else
 
                 builder.OpenElement(seq++, "a");
                 builder.AddAttribute(seq++, "href", url);
-                builder.AddAttribute(seq++, "style", "text-decoration: underline;");
+                builder.AddAttribute(seq++, "class", "zk-src-link");
                 builder.AddContent(seq++, s[(open + 1)..mid]);
                 builder.CloseElement();
 
@@ -493,26 +579,26 @@ else
     {
         new("مبيعات وعملاء", new Suggestion[]
         {
-            new("ملخص المبيعات الشهر ده", Icons.Material.Rounded.TrendingUp, new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }),
-            new("مديونيات العملاء كام؟", Icons.Material.Rounded.AccountBalanceWallet, new[] { "get_customer_balances" }),
-            new("كام فرصة مفتوحة دلوقتي؟", Icons.Material.Rounded.Handshake, new[] { "get_open_opportunities" })
+            new("ملخص مبيعات هذا الشهر", Icons.Material.Rounded.TrendingUp, new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }),
+            new("كم مديونيات العملاء؟", Icons.Material.Rounded.AccountBalanceWallet, new[] { "get_customer_balances" }),
+            new("كم فرصة مفتوحة الآن؟", Icons.Material.Rounded.Handshake, new[] { "get_open_opportunities" })
         }),
         new("تسليمات", new Suggestion[]
         {
-            new("إيه تسليمات النهاردة؟", Icons.Material.Rounded.LocalShipping, new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }),
-            new("إيه التسليمات المتأخرة؟", Icons.Material.Rounded.Schedule, new[] { "get_overdue_deliveries" }),
-            new("حمل مناديب التسليم عامل إزاي؟", Icons.Material.Rounded.Groups, new[] { "get_delivery_loads" })
+            new("ما تسليمات اليوم؟", Icons.Material.Rounded.LocalShipping, new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }),
+            new("ما التسليمات المتأخرة؟", Icons.Material.Rounded.Schedule, new[] { "get_overdue_deliveries" }),
+            new("كيف هو حمل مناديب التسليم؟", Icons.Material.Rounded.Groups, new[] { "get_delivery_loads" })
         }),
         new("مخزون ومالية", new Suggestion[]
         {
-            new("قيمة المخزون كام؟", Icons.Material.Rounded.Inventory2, new[] { "get_stock_value" }),
-            new("إيه الأصناف اللي خلصت؟", Icons.Material.Rounded.WarningAmber, new[] { "get_low_stock", "get_product_stock" }),
-            new("رصيد الخزينة كام؟", Icons.Material.Rounded.Savings, new[] { "get_cashbox_summary" })
+            new("كم قيمة المخزون؟", Icons.Material.Rounded.Inventory2, new[] { "get_stock_value" }),
+            new("ما الأصناف النافدة؟", Icons.Material.Rounded.WarningAmber, new[] { "get_low_stock", "get_product_stock" }),
+            new("كم رصيد الخزينة؟", Icons.Material.Rounded.Savings, new[] { "get_cashbox_summary" })
         }),
         new("مهام وموارد بشرية", new Suggestion[]
         {
-            new("إيه المهام المتأخرة؟", Icons.Material.Rounded.TaskAlt, new[] { "get_overdue_tasks", "get_open_tasks" }),
-            new("الحضور النهاردة عامل إزاي؟", Icons.Material.Rounded.Badge, new[] { "get_attendance_today" })
+            new("ما المهام المتأخرة؟", Icons.Material.Rounded.TaskAlt, new[] { "get_overdue_tasks", "get_open_tasks" }),
+            new("كيف هو حضور اليوم؟", Icons.Material.Rounded.Badge, new[] { "get_attendance_today" })
         })
     };
 
@@ -539,29 +625,29 @@ else
     /// <summary>أسئلة عامة بتكمل اقتراحات المتابعة — بتتفلتر هي كمان حسب أدوات المستخدم</summary>
     private static readonly FollowUp[] GenericSuggestions =
     {
-        new("ملخص المبيعات الشهر ده", new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }),
-        new("قيمة المخزون كام؟", new[] { "get_stock_value" }),
-        new("مديونيات العملاء كام؟", new[] { "get_customer_balances" }),
-        new("إيه المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" })
+        new("ملخص مبيعات هذا الشهر", new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }),
+        new("كم قيمة المخزون؟", new[] { "get_stock_value" }),
+        new("كم مديونيات العملاء؟", new[] { "get_customer_balances" }),
+        new("ما المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" })
     };
 
     private List<string> SuggestionsFor(List<string> tools)
     {
         (string Tool, FollowUp[] Next)[] map =
         {
-            ("get_open_opportunities", new FollowUp[] { new("ملخص الـ CRM إيه؟", new[] { "get_crm_summary" }), new("إيه المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" }) }),
-            ("get_crm_summary", new FollowUp[] { new("كام فرصة مفتوحة دلوقتي؟", new[] { "get_open_opportunities" }), new("آخر التواصلات إيه؟", new[] { "get_recent_interactions" }) }),
-            ("get_sales_invoices_summary", new FollowUp[] { new("مين أكبر العملاء؟", new[] { "get_top_customers" }), new("إيه الفواتير اللي عليها متبقي؟", new[] { "get_open_sales_invoices" }) }),
-            ("get_top_customers", new FollowUp[] { new("ملخص فواتير البيع", new[] { "get_sales_invoices_summary" }), new("مديونيات العملاء كام؟", new[] { "get_customer_balances" }) }),
-            ("get_customer_balances", new FollowUp[] { new("رصيد الخزينة كام؟", new[] { "get_cashbox_summary" }), new("حركة الخزينة النهاردة إيه؟", new[] { "get_cashbox_transactions" }) }),
-            ("get_cashbox_summary", new FollowUp[] { new("حركة الخزينة النهاردة إيه؟", new[] { "get_cashbox_transactions" }), new("مديونيات العملاء كام؟", new[] { "get_customer_balances" }) }),
-            ("get_stock_value", new FollowUp[] { new("إيه الأصناف اللي خلصت؟", new[] { "get_low_stock", "get_product_stock" }), new("المخزون موزع إزاي على المخازن؟", new[] { "get_stock_by_warehouse" }) }),
-            ("get_low_stock", new FollowUp[] { new("قيمة المخزون كام؟", new[] { "get_stock_value" }), new("آخر حركات المخزون إيه؟", new[] { "get_stock_movements" }) }),
-            ("get_exemptions", new FollowUp[] { new("الحضور النهاردة عامل إزاي؟", new[] { "get_attendance_today" }), new("عندي إشعارات جديدة إيه؟", new[] { "get_unread_notifications" }) }),
-            ("get_unread_notifications", new FollowUp[] { new("إيه المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" }), new("ملخص المبيعات الشهر ده", new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }) }),
-            ("get_today_deliveries_summary", new FollowUp[] { new("إيه التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }), new("حمل مناديب التسليم عامل إزاي؟", new[] { "get_delivery_loads" }) }),
-            ("get_overdue_deliveries", new FollowUp[] { new("إيه تسليمات النهاردة؟", new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }), new("نسبة الالتزام بمواعيد التسليم كام؟", new[] { "get_delivery_performance" }) }),
-            ("get_deliveries_schedule", new FollowUp[] { new("إيه التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }) })
+            ("get_open_opportunities", new FollowUp[] { new("ما ملخص إدارة علاقات العملاء؟", new[] { "get_crm_summary" }), new("ما المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" }) }),
+            ("get_crm_summary", new FollowUp[] { new("كم فرصة مفتوحة الآن؟", new[] { "get_open_opportunities" }), new("ما آخر التواصلات؟", new[] { "get_recent_interactions" }) }),
+            ("get_sales_invoices_summary", new FollowUp[] { new("من أكبر العملاء؟", new[] { "get_top_customers" }), new("ما الفواتير ذات المتبقي؟", new[] { "get_open_sales_invoices" }) }),
+            ("get_top_customers", new FollowUp[] { new("ملخص فواتير البيع", new[] { "get_sales_invoices_summary" }), new("كم مديونيات العملاء؟", new[] { "get_customer_balances" }) }),
+            ("get_customer_balances", new FollowUp[] { new("كم رصيد الخزينة؟", new[] { "get_cashbox_summary" }), new("ما حركة الخزينة اليوم؟", new[] { "get_cashbox_transactions" }) }),
+            ("get_cashbox_summary", new FollowUp[] { new("ما حركة الخزينة اليوم؟", new[] { "get_cashbox_transactions" }), new("كم مديونيات العملاء؟", new[] { "get_customer_balances" }) }),
+            ("get_stock_value", new FollowUp[] { new("ما الأصناف النافدة؟", new[] { "get_low_stock", "get_product_stock" }), new("كيف يتوزع المخزون على المخازن؟", new[] { "get_stock_by_warehouse" }) }),
+            ("get_low_stock", new FollowUp[] { new("كم قيمة المخزون؟", new[] { "get_stock_value" }), new("ما آخر حركات المخزون؟", new[] { "get_stock_movements" }) }),
+            ("get_exemptions", new FollowUp[] { new("كيف هو حضور اليوم؟", new[] { "get_attendance_today" }), new("ما إشعاراتي الجديدة؟", new[] { "get_unread_notifications" }) }),
+            ("get_unread_notifications", new FollowUp[] { new("ما المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" }), new("ملخص مبيعات هذا الشهر", new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }) }),
+            ("get_today_deliveries_summary", new FollowUp[] { new("ما التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }), new("كيف هو حمل مناديب التسليم؟", new[] { "get_delivery_loads" }) }),
+            ("get_overdue_deliveries", new FollowUp[] { new("ما تسليمات اليوم؟", new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }), new("كم نسبة الالتزام بمواعيد التسليم؟", new[] { "get_delivery_performance" }) }),
+            ("get_deliveries_schedule", new FollowUp[] { new("ما التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }) })
         };
 
         var picks = new List<string>();
@@ -592,6 +678,99 @@ else
         await SendAsync();
     }
     private string? _userName;
+
+    // بنود موجز الصباح في الوضع الكامل (نفس بنود الملخص الصباحي وبنفس الصلاحيات)
+    private List<string>? _brief;
+
+    /// <summary>اسم الشاشة الحالية من خريطة الشاشات، إن كانت معروفة ومسموحة للمستخدم</summary>
+    private string? ContextTitle
+    {
+        get
+        {
+            if (_user is null) return null;
+            var path = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].Trim('/');
+            if (path == "/zaki") return null;
+            var screen = ZakiScreenMap.All
+                .Where(x => x.Route != "/" && (path == x.Route ||
+                    path.StartsWith(x.Route + "/", StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(x => x.Route.Length)
+                .FirstOrDefault();
+            return screen is not null && ZakiScreenMap.CanSee(screen, _user) ? screen.Title : null;
+        }
+    }
+
+    /// <summary>سجل المحادثات مجمعًا: اليوم / أمس / هذا الأسبوع / أقدم</summary>
+    private List<(string Title, List<ZakiConversationRow> Items)> HistoryGroups
+    {
+        get
+        {
+            var today = DateTime.Today;
+            string GroupOf(DateTime at) =>
+                at.Date == today ? "اليوم" :
+                at.Date == today.AddDays(-1) ? "أمس" :
+                at.Date >= today.AddDays(-7) ? "هذا الأسبوع" : "أقدم";
+            return State.History
+                .GroupBy(h => GroupOf(h.StartedAt))
+                .OrderBy(g => g.Key switch { "اليوم" => 0, "أمس" => 1, "هذا الأسبوع" => 2, _ => 3 })
+                .Select(g => (g.Key, g.ToList()))
+                .ToList();
+        }
+    }
+
+    private static string RelativeWhen(DateTime at)
+    {
+        var today = DateTime.Today;
+        if (at.Date == today)
+        {
+            var mins = (int)(DateTime.Now - at).TotalMinutes;
+            if (mins < 1) return "الآن";
+            if (mins < 60) return mins == 1 ? "قبل دقيقة" : mins == 2 ? "قبل دقيقتين" : $"قبل {mins} دقيقة";
+            var hours = mins / 60;
+            return hours == 1 ? "قبل ساعة" : hours == 2 ? "قبل ساعتين" : $"قبل {hours} ساعات";
+        }
+        if (at.Date == today.AddDays(-1)) return $"أمس {at:HH:mm}";
+        return at.ToString("yyyy-MM-dd");
+    }
+
+    private async Task NewChatAsync()
+    {
+        if (State.IsBusy) return;
+        State.Clear();
+        State.SetHistoryOpen(false);
+        await State.RefreshHistoryAsync(LogService, _userName ?? "");
+    }
+
+    /// <summary>جدول من عمودين (بند/قيمة) يُعرض بلاطات أرقام بدل جدول</summary>
+    private static bool IsTileTable(ZakiTable t) =>
+        t.Headers.Count == 2 && t.Rows.Count is >= 2 and <= 12 &&
+        t.Rows.All(r => r.Count == 2);
+
+    private static string TileTone(IReadOnlyList<string> row)
+    {
+        if (row[1].Trim() is "0" or "٠") return "zk-tile-ok";
+        if (row[0].Contains("متأخر")) return "zk-tile-bad";
+        if (row[0].Contains("تحت الحد") || row[0].Contains("بانتظار") || row[0].Contains("بلا "))
+            return "zk-tile-warn";
+        return "";
+    }
+
+    /// <summary>أول رابط داخلي في نص الرد (رابط المصدر) لزر إجراء واضح</summary>
+    private static string? FirstInternalLink(string text)
+    {
+        var mid = text.IndexOf("](", StringComparison.Ordinal);
+        if (mid < 0) return null;
+        var close = text.IndexOf(')', mid + 2);
+        if (close < 0) return null;
+        var url = text[(mid + 2)..close];
+        return url.StartsWith('/') && !url.StartsWith("//") ? url : null;
+    }
+
+    private void OpenActionAsync(string url)
+    {
+        if (Compact) State.SetMiniOpen(false);
+        Nav.NavigateTo(url);
+    }
+
     private bool _recording;
     private bool _transcribing;
     private string? _voiceStatus;
@@ -614,6 +793,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         State.Changed += OnStateChanged;
+        Nav.LocationChanged += OnLocationChanged;
 
         var auth = await AuthProvider.GetAuthenticationStateAsync();
         _userName = auth.User.Identity?.Name ?? "";
@@ -625,6 +805,13 @@ else
         _allowedTools = ZakiService.ToolsFor(_user)
             .Select(d => d.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (!Compact)
+        {
+            // الوضع الكامل: السجل الجانبي وموجز الصباح من أول فتح
+            await State.RefreshHistoryAsync(LogService, _userName ?? "");
+            _ = LoadBriefAsync(auth.User);
+        }
 
         // فتح جديد = محادثة جديدة: لا نستأنف آخر محادثة تلقائيًا حتى لا
         // تختلط إجابات قديمة بالجديدة. السجل متاح من زر «السجل» أعلاه،
@@ -650,9 +837,26 @@ else
 
     private void OnStateChanged() => InvokeAsync(StateHasChanged);
 
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)
+        => InvokeAsync(StateHasChanged);
+
+    private async Task LoadBriefAsync(ClaimsPrincipal user)
+    {
+        try
+        {
+            _brief = await Digest.GetMorningBriefLinesAsync(user);
+        }
+        catch
+        {
+            _brief = new List<string>();
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
     public void Dispose()
     {
         State.Changed -= OnStateChanged;
+        Nav.LocationChanged -= OnLocationChanged;
         _sendCts?.Cancel();
         _sendCts?.Dispose();
 
@@ -690,7 +894,7 @@ else
         State.Items.Add(new ZakiChatItem { IsUser = true, Text = question });
         _question = "";
         State.SetBusy(true);
-        _statusText = "بيفكر…";
+        _statusText = "يفكر…";
 
         var auth = await AuthProvider.GetAuthenticationStateAsync();
 
@@ -714,14 +918,14 @@ else
                 {
                     BotItem().Text = partial;
                     if (!string.IsNullOrEmpty(partial))
-                        _statusText = "بيكتب الرد…";
+                        _statusText = "يكتب الرد…";
                     State.NotifyChanged();
                 },
                 _sendCts.Token,
                 toolName =>
                 {
                     // سطر الحالة بيعرض اسم الأداة الجاري تنفيذها بلابلها العربي الجاهز (ZakiLabels)
-                    _statusText = $"بيجيب {ToolLabel(toolName)}…";
+                    _statusText = $"يجلب {ToolLabel(toolName)}…";
                     State.NotifyChanged();
                 });
         }
@@ -731,7 +935,7 @@ else
             if (botItem != null)
             {
                 botItem.Ok = false;
-                botItem.Text += "\n(اتوقف الرد.)";
+                botItem.Text += "\n(توقف الرد.)";
                 State.NotifyChanged();
             }
             _statusText = null;
@@ -756,6 +960,9 @@ else
 
         _statusText = null;
         State.SetBusy(false);
+
+        if (!Compact)
+            await State.RefreshHistoryAsync(LogService, _userName ?? "");
     }
 
     /// <summary>آخر رسائل المحادثة الناجحة (سؤال/رد بس، من غير الجداول)</summary>
@@ -804,7 +1011,7 @@ else
 
         _speechBase = _question.Trim();
         _speechActive = true;
-        _voiceStatus = "بيسمع… اتكلم، واضغط المايك تاني للإيقاف.";
+        _voiceStatus = "يستمع… تحدث، واضغط الميكروفون مرة أخرى للإيقاف.";
         return true;
     }
 
@@ -814,7 +1021,7 @@ else
         catch { }
 
         _speechActive = false;
-        if (_voiceStatus?.StartsWith("بيسمع") == true) _voiceStatus = null;
+        if (_voiceStatus?.StartsWith("يستمع") == true) _voiceStatus = null;
     }
 
     /// <summary>النص المُملَى (نهائي + مؤقت) من المتصفح — بيتحط في صندوق السؤال ورا أي نص مكتوب قبله</summary>
@@ -835,7 +1042,7 @@ else
         if (_speechActive)
         {
             _speechActive = false;
-            if (_voiceStatus?.StartsWith("بيسمع") == true) _voiceStatus = null;
+            if (_voiceStatus?.StartsWith("يستمع") == true) _voiceStatus = null;
             return InvokeAsync(StateHasChanged);
         }
         return Task.CompletedTask;
@@ -851,9 +1058,9 @@ else
         {
             "not-allowed" or "service-not-allowed" => MicErrorText("denied"),
             "audio-capture" => MicErrorText("notfound"),
-            "no-speech" => "ماسمعتش كلام واضح. حاول تاني.",
+            "no-speech" => "لم أسمع كلامًا واضحًا. حاول مرة أخرى.",
             "aborted" => null,
-            _ => "الإملاء الصوتي وقف. حاول تاني."
+            _ => "توقف الإملاء الصوتي. حاول مرة أخرى."
         };
         return InvokeAsync(StateHasChanged);
     }
@@ -876,7 +1083,7 @@ else
         if (string.IsNullOrEmpty(reason))
         {
             _recording = true;
-            _voiceStatus = "جاري التسجيل. اضغط الزر الأحمر للإيقاف.";
+            _voiceStatus = "جارٍ التسجيل. اضغط الزر الأحمر للإيقاف.";
             return;
         }
 
@@ -904,7 +1111,7 @@ else
         var ok = await Notifs.MarkAsReadAsync(link.NotificationId, _user);
         if (!ok)
         {
-            _voiceStatus = "الإشعار ده مش متاح ليك دلوقتي.";
+            _voiceStatus = "هذا الإشعار غير متاح لك الآن.";
             return;
         }
 
@@ -944,7 +1151,7 @@ else
     {
         _recording = false;
         _transcribing = true;
-        _voiceStatus = "جاري تحويل الصوت لنص...";
+        _voiceStatus = "جارٍ تحويل الصوت إلى نص…";
 
         try
         {
@@ -970,7 +1177,7 @@ else
         }
         catch (Exception)
         {
-            _voiceStatus = "حصل خطأ أثناء تسجيل الصوت. حاول تاني.";
+            _voiceStatus = "حدث خطأ أثناء تسجيل الصوت. حاول مرة أخرى.";
         }
         finally
         {
