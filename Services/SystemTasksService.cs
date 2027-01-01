@@ -522,27 +522,115 @@ public class SystemTasksService
 
     private async Task<ContextSnapshot> BuildSnapshotAsync(db24804Context db)
     {
-        var employees = await db.Employees.AsNoTracking()
-            .Select(e => new EmployeeRow(e.EmployeeId, e.FullName, e.BranchId, e.DirectManagerId, e.JobTitle,
-                e.Status, e.Department,
-                e.NationalId != null && e.NationalId.Trim().Length == 14
-                    && !EF.Functions.Like(e.NationalId.Trim(), "%[^0-9]%"),
-                e.MobilePhone != null && e.MobilePhone.Trim() != "",
-                e.HireDate, e.EndDate, e.BioEmployeeId, e.IsPermanentlyExempt == true))
-            .ToListAsync();
-        var users = await db.Users.AsNoTracking()
-            .Where(u => u.IsActive != false && u.Username != null)
-            .Select(u => new UserRow(u.UserId, u.Username!, u.EmployeeId, u.Role ?? ""))
-            .ToListAsync();
+        // استعلامات اللقطة مستقلة تمامًا؛ تعمل بتوازٍ بسياق قاعدة
+        // لكل استعلام حتى لا ينتظر مستخدم ثانٍ إعادة بناء اللقطة
+        // كلها متتابعة عند انتهاء عمرها. النتائج والقواميس كما كانت.
+        async Task<List<EmployeeRow>> LoadEmployeesAsync()
+        {
+            await using var d = await _dbFactory.CreateDbContextAsync();
+            return await d.Employees.AsNoTracking()
+                .Select(e => new EmployeeRow(e.EmployeeId, e.FullName, e.BranchId, e.DirectManagerId, e.JobTitle,
+                    e.Status, e.Department,
+                    e.NationalId != null && e.NationalId.Trim().Length == 14
+                        && !EF.Functions.Like(e.NationalId.Trim(), "%[^0-9]%"),
+                    e.MobilePhone != null && e.MobilePhone.Trim() != "",
+                    e.HireDate, e.EndDate, e.BioEmployeeId, e.IsPermanentlyExempt == true))
+                .ToListAsync();
+        }
+        async Task<List<UserRow>> LoadUsersAsync()
+        {
+            await using var d = await _dbFactory.CreateDbContextAsync();
+            return await d.Users.AsNoTracking()
+                .Where(u => u.IsActive != false && u.Username != null)
+                .Select(u => new UserRow(u.UserId, u.Username!, u.EmployeeId, u.Role ?? ""))
+                .ToListAsync();
+        }
+        async Task<Dictionary<int, string>> LoadPartyNamesAsync()
+        {
+            await using var d = await _dbFactory.CreateDbContextAsync();
+            return (await d.Parties.AsNoTracking()
+                    .Select(p => new { p.PartyId, p.PartyName }).ToListAsync())
+                .GroupBy(p => p.PartyId).ToDictionary(g => g.Key, g => g.First().PartyName);
+        }
+        async Task<List<(int BranchId, string BranchName, int? ManagerEmployeeId)>> LoadBranchesAsync()
+        {
+            await using var d = await _dbFactory.CreateDbContextAsync();
+            var rows = await d.Branches.AsNoTracking()
+                .Where(b => b.IsActive)
+                .Select(b => new { b.BranchId, BranchName = b.BranchNameAr, b.ManagerEmployeeId })
+                .ToListAsync();
+            return rows.Select(b => (b.BranchId, b.BranchName, b.ManagerEmployeeId)).ToList();
+        }
+
+
+        // صلاحيات الشاشات المقصودة فقط، لتقييم قدرة المسند إليه على
+        // فتح وجهته دون تحميل كل صلاحيات النظام.
+        var destinationForms = new[]
+        {
+            "frmDeliveryMaintenance", "frmInvoiceDeliveryStatus", "frm_Complaints_Main",
+            "frm_LeadsCRM", "frmNewInteraction", "frmDailyTasks", "frmCrmTasks",
+            "frm_LostRecovery", "frmDailyExemptions", "frm_EmployeePenalties",
+            "frm_EmployeePenaltiesDirectSign", "frm_EmpolyeeShifts", "frm_Employeeslist"
+        };
+        async Task<Dictionary<int, HashSet<string>>> LoadPermissionsAsync()
+        {
+            await using var d = await _dbFactory.CreateDbContextAsync();
+            var rows = await (
+                from up in d.UserPermissions.AsNoTracking()
+                join permission in d.Permissions.AsNoTracking()
+                    on up.PermissionId equals permission.PermissionId
+                where destinationForms.Contains(permission.FormName)
+                select new
+                {
+                    up.UserId, permission.FormName, up.CanView, up.CanAdd, up.CanEdit, up.CanDelete
+                }).ToListAsync();
+            var byUser = new Dictionary<int, HashSet<string>>();
+            foreach (var row in rows)
+            {
+                if (!byUser.TryGetValue(row.UserId, out var set))
+                    byUser[row.UserId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (row.CanView) set.Add(row.FormName + ":View");
+                if (row.CanAdd) set.Add(row.FormName + ":Add");
+                if (row.CanEdit) set.Add(row.FormName + ":Edit");
+                if (row.CanDelete) set.Add(row.FormName + ":Delete");
+            }
+            return byUser;
+        }
+        async Task<(Dictionary<int, (int? Design, int? Execution)> Seats, int State)> LoadSeatsAsync()
+        {
+            var seats = new Dictionary<int, (int? Design, int? Execution)>();
+            try
+            {
+                await using var d = await _dbFactory.CreateDbContextAsync();
+                if (!await TableExistsAsync(d, "JobOrderEngineers"))
+                    return (seats, 1);
+                await RawAsync(d,
+                    "SELECT PartyId, DesignEmployeeId, ExecutionEmployeeId FROM dbo.JobOrderEngineers",
+                    r =>
+                    {
+                        seats[r.GetInt32(0)] = (
+                            r.IsDBNull(1) ? null : r.GetInt32(1),
+                            r.IsDBNull(2) ? null : r.GetInt32(2));
+                    });
+                return (seats, 0);
+            }
+            catch { return (seats, 2); }
+        }
+
+        var employeesTask = LoadEmployeesAsync();
+        var usersTask = LoadUsersAsync();
+        var partyNamesTask = LoadPartyNamesAsync();
+        var branchRowsTask = LoadBranchesAsync();
+        var permissionsTask = LoadPermissionsAsync();
+        var seatsTask = LoadSeatsAsync();
+        var employees = await employeesTask;
+        var users = await usersTask;
+        var partyNames = await partyNamesTask;
+        var branchRows = await branchRowsTask;
+        var permissionsByUser = await permissionsTask;
+        var (seats, seatsState) = await seatsTask;
         var employeeById = employees.GroupBy(e => e.Id)
             .ToDictionary(g => g.Key, g => g.First());
-        var partyNames = (await db.Parties.AsNoTracking()
-                .Select(p => new { p.PartyId, p.PartyName }).ToListAsync())
-            .GroupBy(p => p.PartyId).ToDictionary(g => g.Key, g => g.First().PartyName);
-        var branchRows = await db.Branches.AsNoTracking()
-            .Where(b => b.IsActive)
-            .Select(b => new { b.BranchId, BranchName = b.BranchNameAr, b.ManagerEmployeeId })
-            .ToListAsync();
         var branchNames = branchRows.GroupBy(b => b.BranchId)
             .ToDictionary(g => g.Key, g => g.First().BranchName);
         var managedBranches = branchRows
@@ -574,57 +662,6 @@ public class SystemTasksService
                 if (!aliasList.Any(x => x.Id == u.Id)) aliasList.Add(u);
             }
         }
-
-        // صلاحيات الشاشات المقصودة فقط، لتقييم قدرة المسند إليه على
-        // فتح وجهته دون تحميل كل صلاحيات النظام.
-        var destinationForms = new[]
-        {
-            "frmDeliveryMaintenance", "frmInvoiceDeliveryStatus", "frm_Complaints_Main",
-            "frm_LeadsCRM", "frmNewInteraction", "frmDailyTasks", "frmCrmTasks",
-            "frm_LostRecovery", "frmDailyExemptions", "frm_EmployeePenalties",
-            "frm_EmployeePenaltiesDirectSign", "frm_EmpolyeeShifts", "frm_Employeeslist"
-        };
-        var permissionRows = await (
-            from up in db.UserPermissions.AsNoTracking()
-            join permission in db.Permissions.AsNoTracking()
-                on up.PermissionId equals permission.PermissionId
-            where destinationForms.Contains(permission.FormName)
-            select new
-            {
-                up.UserId, permission.FormName, up.CanView, up.CanAdd, up.CanEdit, up.CanDelete
-            }).ToListAsync();
-        var permissionsByUser = new Dictionary<int, HashSet<string>>();
-        foreach (var row in permissionRows)
-        {
-            if (!permissionsByUser.TryGetValue(row.UserId, out var set))
-                permissionsByUser[row.UserId] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (row.CanView) set.Add(row.FormName + ":View");
-            if (row.CanAdd) set.Add(row.FormName + ":Add");
-            if (row.CanEdit) set.Add(row.FormName + ":Edit");
-            if (row.CanDelete) set.Add(row.FormName + ":Delete");
-        }
-
-        var seats = new Dictionary<int, (int? Design, int? Execution)>();
-        var seatsState = 0;
-        try
-        {
-            if (!await TableExistsAsync(db, "JobOrderEngineers"))
-            {
-                seatsState = 1;
-            }
-            else
-            {
-                await RawAsync(db,
-                    "SELECT PartyId, DesignEmployeeId, ExecutionEmployeeId FROM dbo.JobOrderEngineers",
-                    r =>
-                    {
-                        seats[r.GetInt32(0)] = (
-                            r.IsDBNull(1) ? null : r.GetInt32(1),
-                            r.IsDBNull(2) ? null : r.GetInt32(2));
-                    });
-            }
-        }
-        catch { seatsState = 2; }
 
         return new ContextSnapshot
         {
@@ -879,51 +916,194 @@ public class SystemTasksService
         };
         var factory = ordinary.Concat(new[] { SystemTaskScope.FactoryFollowUp }).ToArray();
 
-        // المصادر متتابعة عمدًا لا متوازية: تشترك في سياق الطلب
-        // (فواتير محمّلة، مقاعد إسناد مسجلة، خطط/مراحل مشتركة) وفي
-        // سياق قاعدة واحد، ومراجعة أمر التشغيل يجب أن تسبق المراحل
-        // والمهام العامة تعتمد على مفاتيح كل ما قبلها. التوازي هنا
-        // يحتاج نسخ سياق لكل مصدر ودمجًا، ولم يثبت أمانه على النتائج.
+        // الاعتماديات الحقيقية فقط تبقى متتابعة: مراجعة أمر التشغيل
+        // تسجل مقاعد الإسناد والفواتير المفتوحة، والمراحل تسجل مقاعد
+        // إسناد إضافية، والمهام العامة أخيرًا لأن إخفاء مهام الإسناد
+        // القديمة يعتمد على تلك المقاعد. ما بينهما مصادر مستقلة:
+        // لا يقرأ أحدها نتيجة آخر، وكل ما تشترك فيه ذاكرة تحميل داخل
+        // الطلب (خطط/مراحل/صيانة/فواتير) وهي مجرد حفظ لصفوف قاعدة
+        // البيانات. لذلك تعمل بتوازٍ محدود، كل مصدر بسياق قاعدة
+        // ونسخة سياق وقائمة خاصة به، ثم تُدمج النتائج بترتيب المصادر
+        // الأصلي نفسه فلا يتغير ترتيب ولا عدد ولا رؤية.
         if (ctx.RunFactory)
         {
             await TryAsync(() => JobOrderTasksAsync(db, ctx, all, view), view,
                 "مراجعة أمر التشغيل", factory, all);
             await TryAsync(() => StageTasksAsync(db, ctx, all), view, "مراحل الإنتاج", factory, all);
-            await TryAsync(() => PeerReviewTasksAsync(db, ctx, all), view,
-                "مراجعة النظير", factory, all);
-            await TryAsync(() => SampleTasksAsync(db, ctx, all, view), view, "العينة", factory, all);
-            await TryAsync(() => PlanInvitationTasksAsync(db, ctx, all), view,
-                "دعوات خطة الإنتاج", factory, all);
-            await TryAsync(() => PlanCreationTasksAsync(db, ctx, all), view,
-                "حفظ خطة الإنتاج", factory, all);
+        }
+
+        var units = new List<SourceUnit>();
+        if (ctx.RunFactory)
+        {
+            units.Add(new("مراجعة النظير", factory,
+                (d, c, l, v) => PeerReviewTasksAsync(d, c, l)));
+            units.Add(new("العينة", factory,
+                (d, c, l, v) => SampleTasksAsync(d, c, l, v)));
+            units.Add(new("دعوات خطة الإنتاج", factory,
+                (d, c, l, v) => PlanInvitationTasksAsync(d, c, l)));
+            units.Add(new("حفظ خطة الإنتاج", factory,
+                (d, c, l, v) => PlanCreationTasksAsync(d, c, l)));
         }
         if (ctx.RunOrdinary)
         {
-            if (ComplaintPermissions.CanViewAll(ctx.Principal) || ctx.TeamIds.Count > 0
-                || ctx.ManagedBranchIds.Count > 0 || ctx.IsAdmin || ctx.IsGeneralManager)
-                await TryAsync(() => ComplaintTasksAsync(db, ctx, all), view, "الشكاوى", ordinary, all);
-            else
-                await TryAsync(() => ComplaintTasksAsync(db, ctx, all), view, "الشكاوى",
-                    new[] { SystemTaskScope.Mine }, all);
+            var complaintScopes = ComplaintPermissions.CanViewAll(ctx.Principal)
+                || ctx.TeamIds.Count > 0 || ctx.ManagedBranchIds.Count > 0
+                || ctx.IsAdmin || ctx.IsGeneralManager
+                ? ordinary : new[] { SystemTaskScope.Mine };
+            units.Add(new("الشكاوى", complaintScopes,
+                (d, c, l, v) => ComplaintTasksAsync(d, c, l)));
             if (DeliveryPermissions.CanViewMaintenance(ctx.Principal))
-                await TryAsync(() => MaintenanceTasksAsync(db, ctx, all), view, "الصيانة", ordinary, all);
+                units.Add(new("الصيانة", ordinary,
+                    (d, c, l, v) => MaintenanceTasksAsync(d, c, l)));
             if (DeliveryPermissions.CanView(ctx.Principal))
-                await TryAsync(() => DeliveryTasksAsync(db, ctx, all), view, "التسليمات", ordinary, all);
+                units.Add(new("التسليمات", ordinary,
+                    (d, c, l, v) => DeliveryTasksAsync(d, c, l)));
             if (ctx.PurchaseAllowed)
-                await TryAsync(() => PurchaseRequestTasksAsync(db, ctx, all), view,
-                    "طلبات شراء الخامات", ordinary, all);
+                units.Add(new("طلبات شراء الخامات", ordinary,
+                    (d, c, l, v) => PurchaseRequestTasksAsync(d, c, l)));
             if (ctx.IssueAllowed)
-                await TryAsync(() => MaterialIssueTasksAsync(db, ctx, all), view,
-                    "صرف الخامات", ordinary, all);
+                units.Add(new("صرف الخامات", ordinary,
+                    (d, c, l, v) => MaterialIssueTasksAsync(d, c, l)));
             if (CrmSecurity.CanViewLeads(ctx.Principal)
                 || CrmSecurity.CanViewCrmTasks(ctx.Principal)
                 || ctx.IsAdmin || ctx.Permissions.Contains("frmNewInteraction:View"))
-                await TryAsync(() => CrmTasksAsync(db, ctx, all), view, "متابعات العملاء", ordinary, all);
+                units.Add(new("متابعات العملاء", ordinary,
+                    (d, c, l, v) => CrmTasksAsync(d, c, l)));
         }
         if (ctx.RunHr)
-            await HumanResourcesTasksAsync(db, ctx, all, view);
+            units.AddRange(HumanResourcesUnits(ctx));
+
+        await RunUnitsAsync(db, ctx, units, all, view);
+
         if (ctx.RunGeneral)
             await TryAsync(() => GeneralTasksAsync(db, ctx, all, view), view, "المهام العامة", ordinary, all);
+    }
+
+    private sealed record SourceUnit(string Label, SystemTaskScope[] Scopes,
+        Func<db24804Context, Viewer, List<SystemTaskItem>, SystemTasksView, Task> Work);
+
+    /// <summary>
+    /// نسخة سياق لمصدر متوازٍ: مراجع اللقطة المشتركة قراءةً فقط كما
+    /// هي، وذاكرات التحميل القابلة للكتابة تُنسخ حتى لا يتشارك
+    /// مصدران قاموسًا واحدًا. لا قرار رؤية جديد هنا؛ النسخة تحمل
+    /// دور العارض وصلاحياته ومقاعده نفسها حرفيًا.
+    /// </summary>
+    private static Viewer CloneViewer(Viewer ctx) => new()
+    {
+        Principal = ctx.Principal,
+        UserId = ctx.UserId,
+        Username = ctx.Username,
+        Role = ctx.Role,
+        EmployeeId = ctx.EmployeeId,
+        EmployeeName = ctx.EmployeeName,
+        BranchId = ctx.BranchId,
+        IsAdmin = ctx.IsAdmin,
+        IsGeneralManager = ctx.IsGeneralManager,
+        IsHrManager = ctx.IsHrManager,
+        IsHrOperation = ctx.IsHrOperation,
+        CanHumanResources = ctx.CanHumanResources,
+        CanFactoryFollowUp = ctx.CanFactoryFollowUp,
+        CanManageGeneral = ctx.CanManageGeneral,
+        PurchaseAllowed = ctx.PurchaseAllowed,
+        IssueAllowed = ctx.IssueAllowed,
+        CanSeeRealDeliveryDate = ctx.CanSeeRealDeliveryDate,
+        Permissions = ctx.Permissions,
+        TeamIds = ctx.TeamIds,
+        ManagedBranchIds = ctx.ManagedBranchIds,
+        BranchEmployeeIds = ctx.BranchEmployeeIds,
+        ExecutionAssignmentPartyIds = new(ctx.ExecutionAssignmentPartyIds),
+        DesignAssignmentPartyIds = new(ctx.DesignAssignmentPartyIds),
+        SeatsUnavailable = ctx.SeatsUnavailable,
+        ReviewStatesUnavailable = ctx.ReviewStatesUnavailable,
+        ImagesUnavailable = ctx.ImagesUnavailable,
+        Employees = ctx.Employees,
+        UsersById = ctx.UsersById,
+        UsersByName = ctx.UsersByName,
+        UsersByEmployee = ctx.UsersByEmployee,
+        PermissionsByUser = ctx.PermissionsByUser,
+        PartyNames = ctx.PartyNames,
+        BranchNames = ctx.BranchNames,
+        RoleHolders = ctx.RoleHolders,
+        Seats = ctx.Seats,
+        Orders = ctx.Orders,
+        Transactions = new(ctx.Transactions),
+        RunFactory = ctx.RunFactory,
+        RunOrdinary = ctx.RunOrdinary,
+        RunHr = ctx.RunHr,
+        RunGeneral = ctx.RunGeneral,
+        SavedPlans = ctx.SavedPlans,
+        PlansById = new(ctx.PlansById),
+        StagesByPlan = new(ctx.StagesByPlan),
+        StagePlansLoaded = new(ctx.StagePlansLoaded),
+        StagesById = new(ctx.StagesById),
+        MaintenanceById = new(ctx.MaintenanceById),
+        MaintenanceLoaded = new(ctx.MaintenanceLoaded),
+        OpenSaleInvoices = ctx.OpenSaleInvoices
+    };
+
+    /// <summary>
+    /// تشغيل المصادر المستقلة بتوازٍ محدود (ثلاثة كحد أقصى حتى لا
+    /// يتحول مستخدمان متزامنان إلى سيل استعلامات على القاعدة).
+    /// كل مصدر يحتفظ بسلوك فشله القديم: جزئيته تبقى، واسمه يُسجل
+    /// في نطاقاته، والدمج بترتيب القائمة الأصلي لا بترتيب الانتهاء.
+    /// </summary>
+    private async Task RunUnitsAsync(db24804Context db, Viewer ctx,
+        List<SourceUnit> units, List<SystemTaskItem> all, SystemTasksView view)
+    {
+        if (units.Count == 0) return;
+
+        // الخطط المحفوظة يحتاجها أكثر من مصدر؛ تُقرأ مرة قبل التوازي
+        // بدل أن يقرأها كل مصدر في نسخته. فشلها هنا لا يُسقط شيئًا:
+        // كل مصدر يعيد المحاولة بنفسه ويسجل فشله كما كان.
+        if (ctx.SavedPlans == null
+            && units.Any(u => u.Label is "دعوات خطة الإنتاج" or "حفظ خطة الإنتاج" or "التسليمات"))
+        {
+            try { await EnsureSavedPlansAsync(db, ctx); }
+            catch { /* المصادر نفسها تتعامل مع الفشل وتسجله */ }
+        }
+
+        var results = new List<SystemTaskItem>[units.Count];
+        var unavailable = new SystemTasksView[units.Count];
+        using var gate = new SemaphoreSlim(3, 3);
+        var running = units.Select(async (unit, index) =>
+        {
+            await gate.WaitAsync();
+            try
+            {
+                var list = new List<SystemTaskItem>();
+                var localView = new SystemTasksView();
+                await using var unitDb = await _dbFactory.CreateDbContextAsync();
+                await TryAsync(() => unit.Work(unitDb, CloneViewer(ctx), list, localView),
+                    localView, unit.Label, unit.Scopes, list);
+                results[index] = list;
+                unavailable[index] = localView;
+            }
+            finally { gate.Release(); }
+        }).ToList();
+        await Task.WhenAll(running);
+
+        for (var i = 0; i < units.Count; i++)
+        {
+            all.AddRange(results[i]);
+            foreach (var label in unavailable[i].SourcesUnavailable)
+            {
+                var scopes = unavailable[i].SourcesUnavailableByScope
+                    .Where(kv => kv.Value.Contains(label))
+                    .Select(kv => Enum.Parse<SystemTaskScope>(
+                        kv.Key switch
+                        {
+                            "team" => nameof(SystemTaskScope.Team),
+                            "branch" => nameof(SystemTaskScope.Branch),
+                            "hr" => nameof(SystemTaskScope.HumanResources),
+                            "factory" => nameof(SystemTaskScope.FactoryFollowUp),
+                            "all" => nameof(SystemTaskScope.All),
+                            _ => nameof(SystemTaskScope.Mine)
+                        }))
+                    .ToArray();
+                AddSourceUnavailable(view, label,
+                    scopes.Length > 0 ? scopes : units[i].Scopes);
+            }
+        }
     }
 
     private static void AddSourceUnavailable(SystemTasksView? view, string? sourceLabel,
@@ -2657,38 +2837,41 @@ public class SystemTasksService
             .Where(id => id != subjectEmployeeId && id != creatorEmployeeId)
             .Distinct().ToList();
 
-    private async Task HumanResourcesTasksAsync(db24804Context db, Viewer ctx,
-        List<SystemTaskItem> all, SystemTasksView view)
+    // بوابات مصادر الموارد البشرية كما هي حرفيًا؛ صارت وحدات مستقلة
+    // لتعمل مع بقية المصادر المستقلة بتوازٍ محدود ودمج مرتب.
+    private List<SourceUnit> HumanResourcesUnits(Viewer ctx)
     {
         var hrScopes = new[] { SystemTaskScope.Mine, SystemTaskScope.HumanResources,
             SystemTaskScope.All };
+        var units = new List<SourceUnit>();
         var canApproveExemption = ctx.IsAdmin || ctx.IsGeneralManager
             || RoleIs(ctx.Role, SystemRoles.AccountManager) || ctx.IsHrManager;
         if (canApproveExemption || ctx.CanHumanResources)
-            await TryAsync(() => ExemptionApprovalTasksAsync(db, ctx, all), view,
-                "طلبات الأذونات", hrScopes, all);
+            units.Add(new("طلبات الأذونات", hrScopes,
+                (d, c, l, v) => ExemptionApprovalTasksAsync(d, c, l)));
 
         var isDirectManager = ctx.EmployeeId is int me
             && ctx.Employees.Values.Any(e => e.ManagerId == me && IsWorkingEmployee(e));
         var hasDirectSign = ctx.Permissions.Contains("frm_EmployeePenaltiesDirectSign:View");
         if (ctx.CanHumanResources || isDirectManager || hasDirectSign || ctx.IsAdmin)
-            await TryAsync(() => PenaltyApprovalTasksAsync(db, ctx, all), view,
-                "الجزاءات", hrScopes, all);
+            units.Add(new("الجزاءات", hrScopes,
+                (d, c, l, v) => PenaltyApprovalTasksAsync(d, c, l)));
 
         if (ctx.CanHumanResources || ctx.IsAdmin)
         {
-            await TryAsync(() => BiometricFollowUpTasksAsync(db, ctx, all), view,
-                "البصمة", hrScopes, all);
-            await TryAsync(() => ShiftFollowUpTasksAsync(db, ctx, all), view,
-                "الشيفتات", hrScopes, all);
-            await TryAsync(() => EmployeeDataTasksAsync(db, ctx, all), view,
-                "بيانات الموظفين", hrScopes, all);
+            units.Add(new("البصمة", hrScopes,
+                (d, c, l, v) => BiometricFollowUpTasksAsync(d, c, l)));
+            units.Add(new("الشيفتات", hrScopes,
+                (d, c, l, v) => ShiftFollowUpTasksAsync(d, c, l)));
+            units.Add(new("بيانات الموظفين", hrScopes,
+                (d, c, l, v) => EmployeeDataTasksAsync(d, c, l)));
         }
 
         if (ctx.CanHumanResources || ctx.IsAdmin
             || RoleIs(ctx.Role, SystemRoles.ProductionManager))
-            await TryAsync(() => MaintenanceCauserTasksAsync(db, ctx, all), view,
-                "متسبب الصيانة", hrScopes, all);
+            units.Add(new("متسبب الصيانة", hrScopes,
+                (d, c, l, v) => MaintenanceCauserTasksAsync(d, c, l)));
+        return units;
     }
 
     private async Task ExemptionApprovalTasksAsync(db24804Context db, Viewer ctx, List<SystemTaskItem> all)
