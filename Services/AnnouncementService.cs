@@ -454,6 +454,98 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         await db.SaveChangesAsync();
     }
 
+    /// <summary>إحصاء مشاهدة إعلان: من رآه فعلًا ومن يستهدفه أصلًا.</summary>
+    public sealed class ViewStat
+    {
+        public int Seen { get; init; }
+        public int Targeted { get; init; }
+        public int Percent => Targeted <= 0 ? 0
+            : Math.Min(100, (int)Math.Round(100.0 * Seen / Targeted));
+    }
+
+    /// <summary>
+    /// «رآه X من Y» لكل إعلان. X مستخدمون متميزون سجّلوا مشاهدة، وY
+    /// المستخدمون النشطون الذين يطابقون الجمهور فعلًا الآن بنفس قواعد
+    /// الظهور: بوابة الشاشة المرتبطة (الأدمن يتجاوزها إلا الاستثناءين
+    /// بالصلاحية وحدها)، والدور، وفرع المستخدم (الافتراضي أو فرع
+    /// الموظف)، وصلاحية العرض. الأساس هو الحالة الحالية للمستخدمين
+    /// والصلاحيات، فتغيّر الجمهور بعد النشر ينعكس في الرقم.
+    /// </summary>
+    public async Task<Dictionary<int, ViewStat>> ViewStatsAsync()
+    {
+        var result = new Dictionary<int, ViewStat>();
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            await EnsureSchemaAsync(db);
+            var announcements = await db.Announcements.AsNoTracking()
+                .Select(a => new { a.AnnouncementId, a.TargetFormName, a.AudienceType, a.AudienceValue })
+                .ToListAsync();
+            if (announcements.Count == 0) return result;
+
+            var users = await db.Users.AsNoTracking()
+                .Where(u => u.IsActive != false)
+                .Select(u => new { u.UserId, u.Role, u.DefaultBranchId, u.EmployeeId })
+                .ToListAsync();
+            var employeeBranch = await db.Employees.AsNoTracking()
+                .Select(e => new { e.EmployeeId, e.BranchId })
+                .ToDictionaryAsync(e => e.EmployeeId, e => e.BranchId);
+            var viewForms = await (from up in db.UserPermissions.AsNoTracking()
+                                   join p in db.Permissions.AsNoTracking()
+                                       on up.PermissionId equals p.PermissionId
+                                   where up.CanView
+                                   select new { up.UserId, p.FormName }).ToListAsync();
+            var formsByUser = viewForms
+                .GroupBy(v => v.UserId)
+                .ToDictionary(g => g.Key,
+                    g => g.Select(v => v.FormName).ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+            bool CanOpen(int userId, string? role, string? formName)
+            {
+                if (string.IsNullOrWhiteSpace(formName)) return true;
+                if (string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase)
+                    && !ClaimOnlyForms.Contains(formName)) return true;
+                return formsByUser.TryGetValue(userId, out var forms) && forms.Contains(formName);
+            }
+
+            var seenRows = await db.AnnouncementViews.AsNoTracking()
+                .Where(v => v.AnnouncementId != null)
+                .Select(v => new { AnnouncementId = v.AnnouncementId!.Value, v.UserId })
+                .Distinct()
+                .ToListAsync();
+            var seenByAnnouncement = seenRows
+                .GroupBy(v => v.AnnouncementId)
+                .ToDictionary(g => g.Key, g => g.Count());
+
+            foreach (var a in announcements)
+            {
+                var targeted = 0;
+                foreach (var u in users)
+                {
+                    if (!CanOpen(u.UserId, u.Role, a.TargetFormName)) continue;
+                    var branchId = u.DefaultBranchId
+                        ?? (u.EmployeeId is int eid && employeeBranch.TryGetValue(eid, out var b) ? b : null);
+                    var matches = a.AudienceType switch
+                    {
+                        "Role" => !string.IsNullOrWhiteSpace(a.AudienceValue)
+                                  && string.Equals(u.Role, a.AudienceValue, StringComparison.OrdinalIgnoreCase),
+                        "Branch" => int.TryParse(a.AudienceValue, out var branch) && branchId == branch,
+                        "Permission" => CanOpen(u.UserId, u.Role, a.AudienceValue),
+                        _ => true
+                    };
+                    if (matches) targeted++;
+                }
+                result[a.AnnouncementId] = new ViewStat
+                {
+                    Seen = seenByAnnouncement.GetValueOrDefault(a.AnnouncementId),
+                    Targeted = targeted
+                };
+            }
+        }
+        catch { /* الإحصاء لا يكسر قائمة الإدارة أبدًا */ }
+        return result;
+    }
+
     public async Task<List<Branch>> BranchesAsync()
     {
         try

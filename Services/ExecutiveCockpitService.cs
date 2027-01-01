@@ -55,6 +55,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
     private readonly CacheService _cache;
     private readonly ILogger<ExecutiveCockpitService> _logger;
     private readonly bool _logTimings;
+    private readonly PerformanceMonitor? _monitor;
 
     public ExecutiveCockpitService(
         IDbContextFactory<db24804Context> factory,
@@ -64,7 +65,8 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         ISalesDeliveryStatusService deliveryStatus,
         CacheService cache,
         ILogger<ExecutiveCockpitService> logger,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        PerformanceMonitor? monitor = null)
     {
         _factory = factory;
         _financial = financial;
@@ -74,6 +76,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         _cache = cache;
         _logger = logger;
         _logTimings = configuration?.GetValue<bool>("Performance:LogTimings") == true;
+        _monitor = monitor;
     }
 
     // ─── ترجمات لسجل التدقيق ────────────────────────────────
@@ -490,6 +493,7 @@ public class ExecutiveCockpitService : IExecutiveCockpitService
         try
         {
             var result = await work();
+            _monitor?.Record($"لوحة القيادة: {section}", stopwatch.ElapsedMilliseconds);
             if (_logTimings)
                 _logger.LogInformation(
                     "Performance timing {Operation} elapsedMs={ElapsedMs}",

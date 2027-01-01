@@ -33,6 +33,7 @@ public class SystemTasksService
     private readonly IMemoryCache? _cache;
     private readonly ILogger<SystemTasksService>? _logger;
     private readonly bool _logTimings;
+    private readonly PerformanceMonitor? _monitor;
 
     // سياق مشترك قصير العمر (موظفون/مستخدمون/أطراف/صلاحيات وجهات/
     // مقاعد/فحص بنية): 30 ثانية فقط، فلا تتأخر إزالة صلاحية أو تغيير
@@ -45,11 +46,13 @@ public class SystemTasksService
     public SystemTasksService(IDbContextFactory<db24804Context> dbFactory,
         IConfiguration? configuration = null,
         IMemoryCache? cache = null,
-        ILogger<SystemTasksService>? logger = null)
+        ILogger<SystemTasksService>? logger = null,
+        PerformanceMonitor? monitor = null)
     {
         _dbFactory = dbFactory;
         _cache = cache;
         _logger = logger;
+        _monitor = monitor;
         var buffer = configuration?.GetValue<int?>("Delivery:DateBufferDays");
         _deliveryDateBufferDays = buffer is >= 0 ? buffer.Value : 4;
         // قياس زمن المصادر مغلق افتراضيًا؛ يُفتح بإعداد
@@ -59,6 +62,12 @@ public class SystemTasksService
 
     private void LogTiming(string source, long elapsedMs, int taskCount, bool failed = false)
     {
+        // قياس المالك المرئي يعمل دائمًا في الذاكرة؛ سجل التشخيص وحده
+        // يبقى مشروطًا بـ Performance:LogTimings.
+        if (!string.IsNullOrWhiteSpace(source))
+            _monitor?.Record(source == "total" ? "مهامي: الإجمالي"
+                : source == "context" ? "مهامي: السياق المشترك"
+                : $"مهامي: {source}", elapsedMs);
         if (!_logTimings || _logger == null) return;
         // زمن وعدد فقط: لا أسماء ولا بيانات حساسة ولا سجل لكل صف.
         _logger.LogInformation(
@@ -76,7 +85,7 @@ public class SystemTasksService
     public async Task<SystemTasksView> GetAsync(ClaimsPrincipal user, SystemTaskScope requested,
         bool includeAllScopes = true)
     {
-        var totalWatch = _logTimings ? Stopwatch.StartNew() : null;
+        var totalWatch = (_logTimings || _monitor != null) ? Stopwatch.StartNew() : null;
         var view = new SystemTasksView();
         if (user?.Identity?.IsAuthenticated != true)
         {
@@ -510,7 +519,7 @@ public class SystemTasksService
                 && _cache.TryGetValue(ContextCacheKey, out cached)
                 && cached != null)
                 return cached;
-            var watch = _logTimings ? Stopwatch.StartNew() : null;
+            var watch = (_logTimings || _monitor != null) ? Stopwatch.StartNew() : null;
             var snapshot = await BuildSnapshotAsync(db);
             _cache?.Set(ContextCacheKey, snapshot, ContextCacheTtl);
             if (watch != null)
@@ -1131,7 +1140,7 @@ public class SystemTasksService
         List<SystemTaskItem>? all = null)
     {
         var before = all?.Count ?? 0;
-        var watch = _logTimings ? Stopwatch.StartNew() : null;
+        var watch = (_logTimings || _monitor != null) ? Stopwatch.StartNew() : null;
         var failed = false;
         try { await work(); }
         catch

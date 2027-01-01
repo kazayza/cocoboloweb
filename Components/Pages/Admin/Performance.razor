@@ -1,0 +1,139 @@
+@page "/admin/performance"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using Microsoft.AspNetCore.Components.Authorization
+@using COCOBOLOERPNEW.Services
+@inject PerformanceMonitor Monitor
+@inject AuthenticationStateProvider AuthStateProvider
+
+<PageTitle>قياس الأداء</PageTitle>
+
+<div class="perf-admin">
+    <div class="perf-head">
+        <div class="perf-head-icon"><MudIcon Icon="@Icons.Material.Rounded.Speed" /></div>
+        <div class="perf-head-text">
+            <h1>قياس الأداء</h1>
+            <p>أبطأ الشاشات والعمليات بزمن الخادم الحقيقي أثناء التشغيل، مرتبة من الأبطأ متوسطًا. القياس منذ @Monitor.Since.ToString("yyyy-MM-dd HH:mm") ويُصفَّر عند إعادة تشغيل الموقع أو بزر التصفير.</p>
+        </div>
+        @if (_isAdmin)
+        {
+            <div class="perf-actions">
+                <button type="button" class="perf-btn" @onclick="Refresh">
+                    <MudIcon Icon="@Icons.Material.Rounded.Refresh" /> تحديث
+                </button>
+                <button type="button" class="perf-btn danger" @onclick="Reset">
+                    <MudIcon Icon="@Icons.Material.Rounded.RestartAlt" /> تصفير القياس
+                </button>
+            </div>
+        }
+    </div>
+
+    @if (!_isAdmin)
+    {
+        <MudAlert Severity="Severity.Warning">قياس الأداء متاح للأدمن فقط.</MudAlert>
+    }
+    else if (_rows.Count == 0)
+    {
+        <section class="perf-card">
+            <div class="perf-empty">
+                <MudIcon Icon="@Icons.Material.Rounded.HourglassEmpty" Size="Size.Large" />
+                <strong>لا قياسات بعد</strong>
+                <span>تصفح الشاشات كالمعتاد ثم ارجع هنا؛ ستجد كل شاشة وعملية بمتوسط زمنها وعدد مراتها.</span>
+            </div>
+        </section>
+    }
+    else
+    {
+        <section class="perf-card">
+            <div class="perf-table-wrap">
+                <table class="perf-table">
+                    <thead>
+                        <tr>
+                            <th>الشاشة / العملية</th><th>مرات القياس</th><th>متوسط الزمن</th>
+                            <th>أبطأ مرة</th><th>آخر قياس</th><th>وقت آخر قياس</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in _rows)
+                        {
+                            <tr @key="row.Name">
+                                <td class="perf-name" dir="auto">@row.Name</td>
+                                <td>@row.Count</td>
+                                <td><span class="perf-avg @AvgClass(row.AverageMs)">@FormatMs(row.AverageMs)</span></td>
+                                <td>@FormatMs(row.MaxMs)</td>
+                                <td>@FormatMs(row.LastMs)</td>
+                                <td>@row.LastAt.ToString("HH:mm:ss")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <p class="perf-note">الزمن زمن الخادم وحده، بلا زمن الشبكة أو متصفح المستخدم. صفوف «مهامي» و«لوحة القيادة» قياس داخلي لمصادر البيانات وأقسام اللوحة، وبقية الصفوف زمن تحميل الشاشة أو العملية من الخادم. لا أسماء مستخدمين ولا بيانات حساسة في هذا القياس.</p>
+        </section>
+    }
+</div>
+
+<style>
+    .perf-admin{font-family:'Tajawal',sans-serif;padding:4px 4px 32px}
+    .perf-head{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:18px;
+        background:var(--mud-palette-drawer-background);border:1px solid var(--gold-border);
+        border-radius:16px;padding:20px}
+    .perf-head-icon{width:58px;height:58px;flex:0 0 58px;display:flex;align-items:center;justify-content:center;
+        border:1px solid var(--gold-border);border-radius:14px;color:var(--gold);background:var(--gold-subtle)}
+    .perf-head-icon .mud-icon-root{font-size:1.9rem}
+    .perf-head-text{flex:1;min-width:240px}
+    .perf-head h1{margin:0 0 4px;font-size:24px;font-weight:800;color:var(--mud-palette-drawer-text)}
+    .perf-head p{margin:0;color:var(--mud-palette-drawer-text,#cfd8e3);line-height:1.8;font-size:14px}
+    .perf-actions{display:flex;gap:10px;flex-wrap:wrap}
+    .perf-btn{display:inline-flex;align-items:center;gap:7px;min-height:42px;padding:.55rem 1.1rem;cursor:pointer;
+        border-radius:12px;border:1px solid var(--gold-border);background:transparent;color:var(--mud-palette-drawer-text);
+        font-family:inherit;font-weight:700;font-size:14px}
+    .perf-btn:hover{background:var(--gold-subtle)}
+    .perf-btn.danger{border-color:var(--mud-palette-error);color:var(--mud-palette-error)}
+    .perf-card{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);
+        border-radius:16px;padding:20px}
+    .perf-table-wrap{overflow:auto;border:1px solid var(--mud-palette-divider);border-radius:16px}
+    .perf-table{width:100%;min-width:760px;border-collapse:collapse;color:var(--mud-palette-text-primary)}
+    .perf-table th{font-size:.72rem;font-weight:800;color:var(--mud-palette-text-secondary);
+        background:var(--mud-palette-background-grey,var(--mud-palette-background));
+        border-bottom:2px solid var(--mud-palette-divider);padding:.8rem;text-align:start;white-space:nowrap}
+    .perf-table td{padding:.7rem .8rem;border-bottom:1px solid var(--mud-palette-divider);white-space:nowrap}
+    .perf-table tbody tr:hover{background:var(--gold-subtle)}
+    .perf-name{font-weight:700;white-space:normal;min-width:220px}
+    .perf-avg{display:inline-block;border-radius:999px;padding:2px 12px;font-weight:800;font-size:13px;
+        background:var(--gold-subtle);color:var(--gold-dark);border:1px solid var(--gold-border)}
+    .perf-avg.slow{background:color-mix(in srgb,var(--mud-palette-warning) 16%,transparent);
+        color:var(--mud-palette-warning);border-color:var(--mud-palette-warning)}
+    .perf-avg.very-slow{background:color-mix(in srgb,var(--mud-palette-error) 14%,transparent);
+        color:var(--mud-palette-error);border-color:var(--mud-palette-error)}
+    .perf-empty{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;
+        min-height:240px;justify-content:center;color:var(--mud-palette-text-secondary)}
+    .perf-empty strong{color:var(--mud-palette-text-primary);font-size:17px}
+    .perf-note{font-size:13.5px;color:var(--mud-palette-text-secondary);line-height:1.8;margin:14px 2px 0}
+</style>
+
+@code {
+    private bool _isAdmin;
+    private List<PerformanceMonitor.Stat> _rows = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _isAdmin = state.User.IsInRole("Admin");
+        if (_isAdmin) Refresh();
+    }
+
+    private void Refresh() => _rows = Monitor.Snapshot();
+
+    private void Reset()
+    {
+        Monitor.Reset();
+        Refresh();
+    }
+
+    private static string FormatMs(double ms)
+        => ms >= 1000 ? $"{ms / 1000:0.00} ثانية" : $"{ms:0} مللي ثانية";
+
+    private static string AvgClass(double ms)
+        => ms >= 2000 ? "very-slow" : ms >= 800 ? "slow" : "";
+}

@@ -201,6 +201,7 @@ if (!disableBackgroundServices) builder.Services.AddHostedService<ExecutionSampl
 builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddScoped<FactoryReportsService>();
 builder.Services.AddScoped<AnnouncementService>(); // ما الجديد والمناسبات: شارة ونافذة وتهنئات
+builder.Services.AddSingleton<PerformanceMonitor>(); // قياس أداء الخادم في الذاكرة، يعرضه الأدمن فقط
 builder.Services.AddScoped<ManufacturingDashboardService>();
 builder.Services.AddScoped<PartyStatementService>(); // كشف حساب العملاء والموردين
 builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع
@@ -332,6 +333,37 @@ app.UseStaticFiles(new StaticFileOptions
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
+
+// قياس زمن الخادم لكل شاشة وعملية في الذاكرة المؤقتة (صفحة «قياس
+// الأداء» للأدمن): مسار بلا أرقام تعريف ولا سلسلة استعلام ولا اسم
+// مستخدم. تُستثنى الملفات الثابتة وقناة Blazor الحية لأن زمنها عمر
+// الجلسة لا زمن تحميل، وقياس داخل الشاشات يأتي من الخدمات نفسها.
+var performanceMonitor = app.Services.GetRequiredService<PerformanceMonitor>();
+app.Use(async (context, next) =>
+{
+    var path = context.Request.Path.Value ?? "/";
+    var isStatic = path.Contains('.')
+        && !path.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+    if (isStatic || path.StartsWith("/_blazor", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("/_content", StringComparison.OrdinalIgnoreCase))
+    {
+        await next();
+        return;
+    }
+    var watch = System.Diagnostics.Stopwatch.StartNew();
+    try { await next(); }
+    finally
+    {
+        watch.Stop();
+        var segments = path.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Select(s => s.All(char.IsDigit) || Guid.TryParse(s, out _) ? "{id}" : s);
+        var name = "/" + string.Join("/", segments);
+        if (name.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("/auth/", StringComparison.OrdinalIgnoreCase))
+            name = $"{context.Request.Method} {name}";
+        performanceMonitor.Record(name, watch.ElapsedMilliseconds);
+    }
+});
 
 // ============================================================
 // 📎 مرفق فاتورة شراء خامات — معاينة وتنزيل ببوابة رؤية الفاتورة نفسها
