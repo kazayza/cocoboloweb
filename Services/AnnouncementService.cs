@@ -275,7 +275,12 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         Year = DateTime.Today.Year
     };
 
-    /// <summary>روابط الشاشات التي تحمل شارة «جديد» لهذا المستخدم الآن.</summary>
+    /// <summary>
+    /// روابط الشاشات التي تحمل شارة «جديد» لهذا المستخدم الآن. الشارة
+    /// تبقى طوال مدة الإعلان حتى بعد فتح الشاشة أو مشاهدة النافذة،
+    /// وتختفي فقط بانتهاء المدة أو إيقاف الإعلان أو حذفه، وتبقى
+    /// مقيدة بجمهور الإعلان وصلاحية شاشته كما هي.
+    /// </summary>
     public async Task<List<string>> GetBadgeUrlsAsync(ClaimsPrincipal? user)
     {
         if (user?.Identity?.IsAuthenticated != true || UserIdOf(user) is not int userId)
@@ -286,15 +291,9 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
             await EnsureSchemaAsync(db);
             var (_, branchId, _) = await UserFactsAsync(db, userId);
             var active = await ActiveForAsync(db, user, branchId);
-            var openedIds = await db.AnnouncementViews.AsNoTracking()
-                .Where(v => v.UserId == userId && v.AnnouncementId != null && v.OpenedAt != null)
-                .Select(v => v.AnnouncementId!.Value)
-                .ToListAsync();
-            var opened = openedIds.ToHashSet();
             return active
                 .Where(a => a.Kind == "WhatsNew"
-                            && !string.IsNullOrWhiteSpace(a.TargetUrl)
-                            && !opened.Contains(a.AnnouncementId))
+                            && !string.IsNullOrWhiteSpace(a.TargetUrl))
                 .Select(a => NormalizeUrl(a.TargetUrl!))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
@@ -335,7 +334,7 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         catch { /* المشاهدة لا تكسر التنقل أبدًا */ }
     }
 
-    /// <summary>فتح المستخدم شاشة مرتبطة: تسقط شارتها.</summary>
+    /// <summary>فتح المستخدم شاشة مرتبطة: يُسجَّل الفتح كما هو، والشارة تبقى طوال المدة.</summary>
     public async Task MarkOpenedByUrlAsync(ClaimsPrincipal? user, string url)
     {
         if (UserIdOf(user) is not int userId) return;
