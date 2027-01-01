@@ -677,7 +677,12 @@ public class InvoiceService : IInvoiceService
                 // المرشحة فقط، ثم يُعاد التحقق منها بنفس ContainsArabic
                 // حرفيًا في الذاكرة فتبقى المعرفات المطابقة مطابقة تمامًا.
                 var pattern = SearchLikePattern(sv);
-                var digits = sv.PhoneDigits();
+                // أرقام داخل كلمة (مثل SALESCHK01) ليست بحث هاتف؛
+                // مطابقة «01» في الهواتف كانت تُرجع أطرافًا كثيرة فلا
+                // تُصفَّى القائمة. بحث الهاتف لأرقام فقط، وبثلاثة أرقام
+                // على الأقل كما في ContainsArabic.
+                var digits = sv.Any(char.IsLetter) ? "" : sv.PhoneDigits();
+                if (digits.Length < 3) digits = "";
                 var candidates = await _db.Parties
                     .AsNoTracking()
                     .Where(NormalizedContains<Party>(x => x.PartyName, pattern)

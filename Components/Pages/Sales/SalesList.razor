@@ -999,6 +999,8 @@ else
 @code {
     private bool _isLoading = true;
     private bool _isTableLoading = false;
+    private int _loadSequence;
+    private int _statsSequence;
     private bool _searchRestored;
     private bool _showCancelDialog = false;
     private bool _isCancelling = false;
@@ -1120,26 +1122,63 @@ else
         }
     }
 
+    private static InvoiceFilterDto CloneFilter(InvoiceFilterDto f) => new()
+    {
+        SearchText = f.SearchText,
+        PartyId = f.PartyId,
+        WarehouseId = f.WarehouseId,
+        EmployeeId = f.EmployeeId,
+        DateFrom = f.DateFrom,
+        DateTo = f.DateTo,
+        InvoiceStatus = f.InvoiceStatus,
+        PaymentMethod = f.PaymentMethod,
+        IsDelivered = f.IsDelivered,
+        HasRemaining = f.HasRemaining,
+        IsOverdue = f.IsOverdue,
+        IsDirectFactoryPurchase = f.IsDirectFactoryPurchase,
+        TransactionType = f.TransactionType,
+        PageNumber = f.PageNumber,
+        PageSize = f.PageSize,
+        SortBy = f.SortBy,
+        SortDescending = f.SortDescending
+    };
+
     private async Task LoadData()
     {
+        // لقطة فلتر ورقم تسلسل: تحميل أقدم (بحث أو تبويب سابق) لا
+        // يكتب فوق نتيجة الأحدث، ولا يقرأ فلترًا تغيّر أثناء انتظاره.
+        var sequence = ++_loadSequence;
+        var tab = _activeTab;
+        var filter = CloneFilter(_filter);
         _isTableLoading = true;
         StateHasChanged();
         try
         {
-            _pagedResult = await InvoiceService.GetInvoicesAsync(_filter);
-            if (_pagedResult.TotalCount > 0 && _filter.PageNumber > _pagedResult.TotalPages)
+            var result = await InvoiceService.GetInvoicesAsync(filter);
+            if (sequence != _loadSequence || tab != _activeTab) return;
+            if (result.TotalCount > 0 && filter.PageNumber > result.TotalPages)
             {
-                _filter.PageNumber = Math.Max(1, _pagedResult.TotalPages);
-                _pagedResult = await InvoiceService.GetInvoicesAsync(_filter);
+                filter.PageNumber = Math.Max(1, result.TotalPages);
+                _filter.PageNumber = filter.PageNumber;
+                result = await InvoiceService.GetInvoicesAsync(filter);
+                if (sequence != _loadSequence || tab != _activeTab) return;
             }
+            _pagedResult = result;
         }
-        finally { _isTableLoading = false; }
+        finally
+        {
+            if (sequence == _loadSequence) _isTableLoading = false;
+        }
     }
 
     private async Task LoadStats()
     {
         // ⭐ الكروت تتبع كل الفلاتر (موظف/حالة/سداد/بحث...)
-        _stats = await InvoiceService.GetStatsAsync(_filter);
+        var sequence = ++_statsSequence;
+        var tab = _activeTab;
+        var stats = await InvoiceService.GetStatsAsync(CloneFilter(_filter));
+        if (sequence == _statsSequence && tab == _activeTab)
+            _stats = stats;
     }
 
     private async Task OnSearchChanged()
@@ -1199,10 +1238,19 @@ else
         // التبويب الجديد كما هي (بحثه وصفحته وفلاتره وشارتُه) دون أن
         // ينتقل إليه أي شيء من التبويب السابق.
         CaptureActiveState();
-        await SaveTabStateAsync(_activeTab);
+        var previousTab = _activeTab;
         _activeTab = tab;
         ApplyActiveState();
         _filter.TransactionType = tab;
+        // إفراغ صفوف وإحصائيات التبويب السابق فورًا قبل أي انتظار،
+        // حتى لا تومض صفوفه أو بحثه داخل التبويب الجديد.
+        _loadSequence++;
+        _statsSequence++;
+        _pagedResult = new();
+        _stats = new();
+        _isTableLoading = true;
+        StateHasChanged();
+        await SaveTabStateAsync(previousTab);
         await SaveActiveTabAsync();
         await LoadData();
         await LoadStats();

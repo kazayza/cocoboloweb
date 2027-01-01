@@ -156,9 +156,10 @@ window.zakiInitFab = function () {
 
     const MARGIN = 12;
 
-    // حمّل المكان المحفوظ
+    // حمّل المكان المحفوظ — إلا في العرض الضيق، حيث يبقى الزر
+    // الصغير في الركن حتى لا يغطي بطاقة أو رقمًا بموضع قديم.
     try {
-        const saved = localStorage.getItem('zakiFabPos');
+        const saved = window.innerWidth > 768 ? localStorage.getItem('zakiFabPos') : null;
         if (saved) {
             const p = saved.split('|');
             const right = parseFloat(p[0]);
@@ -222,6 +223,12 @@ window.zakiInitFab = function () {
 
     // لما المقاس يتغير نرجع الزرار جوه الشاشة
     window.addEventListener('resize', function () {
+        if (window.innerWidth <= 768) {
+            btn.style.right = MARGIN + 'px';
+            btn.style.bottom = MARGIN + 'px';
+            window.zakiAnchorPanel();
+            return;
+        }
         const rect = btn.getBoundingClientRect();
         const right = window.innerWidth - rect.right;
         const bottom = window.innerHeight - rect.bottom;

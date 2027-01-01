@@ -1,3 +1,4 @@
+@implements IDisposable
 @using System.Security.Claims
 @using COCOBOLOERPNEW.Services
 
@@ -8,19 +9,28 @@
     <div class="sidebar-search-wrapper">
         <MudIcon Icon="@Icons.Material.Rounded.Search" Class="sidebar-search-icon" />
         <input type="text"
-               @bind="_sidebarSearchText"
+               @bind="_sidebarSearchInput"
                @bind:event="oninput"
                placeholder="ابحث في القوائم..."
                class="sidebar-search-input" />
-        @if (!string.IsNullOrWhiteSpace(_sidebarSearchText))
+        @if (!string.IsNullOrWhiteSpace(_sidebarSearchInput))
         {
-            <button class="sidebar-search-clear" @onclick='() => _sidebarSearchText = ""'>
+            <button class="sidebar-search-clear" @onclick="ClearSidebarSearch">
                 <MudIcon Icon="@Icons.Material.Rounded.Close" Size="Size.Small" />
             </button>
         }
     </div>
 </div>
 
+@if (_searchPending)
+{
+    <div class="no-results" role="status" aria-live="polite">
+        <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+        <span>جارٍ تحديث النتائج…</span>
+    </div>
+}
+
+<div style="@(_searchPending ? "display:none" : null)">
 <MudNavMenu Dense="false" Class="nav-menu">
 
     @* ========== الرئيسية ========== *@
@@ -745,17 +755,85 @@
         </div>
     }
 </MudNavMenu>
+</div>
 
 @code {
     [Parameter] public ClaimsPrincipal? CurrentUser { get; set; }
     [Parameter] public EventCallback<string> OnSearchChanged { get; set; }
 
     private string _sidebarSearchTextValue = "";
+    private string _sidebarSearchInputValue = "";
+    private bool _searchPending;
+    private int _searchSequence;
+    private CancellationTokenSource? _searchCts;
+
+    // النص المكتوب لا يُطبَّق على القائمة إلا بعد توقف قصير عن الكتابة؛
+    // أثناء الانتظار تُخفى القائمة ويظهر مؤشر تحديث، فلا تظهر مجموعات
+    // فارغة لحظيًا ولا نتائج النص السابق قبل استقرار النص الجديد.
+    private string _sidebarSearchInput
+    {
+        get => _sidebarSearchInputValue;
+        set
+        {
+            _sidebarSearchInputValue = value ?? "";
+            ScheduleSidebarSearch();
+        }
+    }
+
     private string _sidebarSearchText
     {
         get => _sidebarSearchTextValue;
         set { _sidebarSearchTextValue = value; _hasResults = false; _resultsAnnouncedFor = null; _resultsSettledFor = null; }
     }
+
+    private void ScheduleSidebarSearch()
+    {
+        var sequence = ++_searchSequence;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = new CancellationTokenSource();
+        var token = _searchCts.Token;
+        var text = _sidebarSearchInputValue;
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _searchPending = false;
+            _sidebarSearchText = "";
+            return;
+        }
+
+        _searchPending = true;
+        _ = ApplySidebarSearchAsync(sequence, text, token);
+    }
+
+    private async Task ApplySidebarSearchAsync(int sequence, string text, CancellationToken token)
+    {
+        try
+        {
+            await Task.Delay(250, token);
+            if (token.IsCancellationRequested || sequence != _searchSequence) return;
+            await InvokeAsync(() =>
+            {
+                if (sequence != _searchSequence) return;
+                _sidebarSearchText = text;
+                _searchPending = false;
+                StateHasChanged();
+            });
+        }
+        catch (TaskCanceledException) { }
+    }
+
+    private void ClearSidebarSearch()
+    {
+        _sidebarSearchInput = "";
+    }
+
+    public void Dispose()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+    }
+
     private bool _isSearching => !string.IsNullOrWhiteSpace(_sidebarSearchText);
     private bool _hasResults;
     private string? _resultsAnnouncedFor;
