@@ -154,7 +154,7 @@ window.zakiInitFab = function () {
     if (!btn || btn.dataset.zakiInit === '1') return;
     btn.dataset.zakiInit = '1';
 
-    const MARGIN = 16;
+    const MARGIN = 24;
 
     // يبقي الزر كاملًا داخل الشاشة بهامش آمن. موضع محفوظ مقصوص عند
     // حافة (من مقاس شاشة مختلف أو قياس قبل اكتمال التنسيق) يُلغى
@@ -167,6 +167,7 @@ window.zakiInitFab = function () {
         if (clipped && resetIfClipped) {
             // الركن الافتراضي في العرض العادي أسفل اليسار، بعيدًا عن
             // القائمة الجانبية اليمنى حتى لا يغطي آخر عناصرها.
+            btn.style.left = 'auto';
             btn.style.right = (window.innerWidth <= 768
                 ? 12
                 : Math.max(MARGIN, window.innerWidth - rect.width - 24)) + 'px';
@@ -178,6 +179,7 @@ window.zakiInitFab = function () {
         const bottom = window.innerHeight - rect.bottom;
         const maxRight = Math.max(MARGIN, window.innerWidth - rect.width - MARGIN);
         const maxBottom = Math.max(MARGIN, window.innerHeight - rect.height - MARGIN);
+        btn.style.left = 'auto';
         btn.style.right = Math.max(MARGIN, Math.min(right, maxRight)) + 'px';
         btn.style.bottom = Math.max(MARGIN, Math.min(bottom, maxBottom)) + 'px';
     }
@@ -191,6 +193,7 @@ window.zakiInitFab = function () {
             const right = parseFloat(p[0]);
             const bottom = parseFloat(p[1]);
             if (!isNaN(right) && !isNaN(bottom)) {
+                btn.style.left = 'auto';
                 btn.style.right = Math.max(MARGIN, Math.min(right, window.innerWidth - btn.offsetWidth - MARGIN)) + 'px';
                 btn.style.bottom = Math.max(MARGIN, Math.min(bottom, window.innerHeight - btn.offsetHeight - MARGIN)) + 'px';
             }
@@ -227,6 +230,7 @@ window.zakiInitFab = function () {
 
         const maxRight = window.innerWidth - btn.offsetWidth - MARGIN;
         const maxBottom = window.innerHeight - btn.offsetHeight - MARGIN;
+        btn.style.left = 'auto';
         btn.style.right = Math.max(MARGIN, Math.min(startRight - dx, maxRight)) + 'px';
         btn.style.bottom = Math.max(MARGIN, Math.min(startBottom - dy, maxBottom)) + 'px';
     });
@@ -255,6 +259,7 @@ window.zakiInitFab = function () {
     // لما المقاس يتغير نرجع الزرار جوه الشاشة
     window.addEventListener('resize', function () {
         if (window.innerWidth <= 768) {
+            btn.style.left = 'auto';
             btn.style.right = '12px';
             btn.style.bottom = '12px';
             window.zakiAnchorPanel();
