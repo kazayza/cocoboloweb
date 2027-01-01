@@ -294,7 +294,9 @@ window.zakiAnchorPanel = function () {
     // سقف ارتفاعها ما بين موضعها وأسفل الترويسة بهامش آمن
     const maxPanelHeight = Math.max(320, window.innerHeight - 76 - panelBottom);
     panel.style.maxHeight = maxPanelHeight + 'px';
-    if (panel.offsetHeight > maxPanelHeight) panel.style.height = maxPanelHeight + 'px';
+    // الارتفاع يُضبط صراحة كل مرة: قيمة قديمة صغيرة من مقاس شاشة سابق
+    // كانت تبقى وتخنق المحادثة حتى بعد تكبير الشاشة
+    panel.style.height = Math.min(720, maxPanelHeight) + 'px';
 };
 
 
