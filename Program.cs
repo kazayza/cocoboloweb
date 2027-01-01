@@ -502,7 +502,8 @@ app.MapRazorComponents<COCOBOLOERPNEW.Components.App>()
 app.MapPost("/auth/login", async (
     [FromBody] LoginRequest request,
     HttpContext http,
-    db24804Context db) =>
+    db24804Context db,
+    IDbContextFactory<db24804Context> dbFactory) =>
 {
     var username = request.Username?.Trim();
     var password = request.Password ?? string.Empty;
@@ -510,24 +511,40 @@ app.MapPost("/auth/login", async (
     if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
         return Results.BadRequest("يرجى إدخال اسم المستخدم وكلمة المرور.");
 
-    // ⚠️ بدون AsNoTracking عشان نقدر نعمل Update
-    var user = await db.Users.SingleOrDefaultAsync(u => u.Username == username);
+    // استعلام واحد يجلب المستخدم وصلاحياته معًا (كانا استعلامين متتابعين)،
+    // وبإسقاط الحقول اللازمة فقط وبلا تتبع تغييرات.
+    var user = await db.Users.AsNoTracking()
+        .Where(u => u.Username == username)
+        .Select(u => new
+        {
+            u.UserId,
+            u.Username,
+            u.Role,
+            u.IsActive,
+            u.Password,
+            u.HashedPassword,
+            u.CrmAccessFromDate,
+            Permissions = (from up in db.UserPermissions.AsNoTracking()
+                           join p in db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
+                           where up.UserId == u.UserId
+                           select new { p.FormName, up.CanView, up.CanAdd, up.CanEdit, up.CanDelete }).ToList()
+        })
+        .SingleOrDefaultAsync();
 
     if (user is null) return Results.BadRequest("بيانات الدخول غير صحيحة.");
     if (user.IsActive == false) return Results.BadRequest("بيانات الدخول غير صحيحة.");
 
     // ✅ تحقق ذكي - BCrypt أو Plain Text (Migration تلقائي)
+    // قوة BCrypt (عامل عمل 12) مقصودة أمنيًا ولا تُضعف لتسريع الدخول.
     bool passwordValid;
     bool needsMigration = false;
 
     if (!string.IsNullOrEmpty(user.HashedPassword) && PasswordHasher.IsBcryptHash(user.HashedPassword))
     {
-        // مشفر → تحقق بـ BCrypt
         passwordValid = PasswordHasher.VerifyPassword(password, user.HashedPassword);
     }
     else
     {
-        // قديم → تحقق بـ Plain Text + علّم للـ Migration
         passwordValid   = string.Equals(user.Password, password, StringComparison.Ordinal);
         needsMigration  = passwordValid;
     }
@@ -535,13 +552,35 @@ app.MapPost("/auth/login", async (
     if (!passwordValid)
         return Results.BadRequest("بيانات الدخول غير صحيحة.");
 
-    // ✅ Migration تلقائي عند أول Login
-    if (needsMigration)
-        user.HashedPassword = PasswordHasher.HashPassword(password);
-
-    // ✅ تسجيل آخر دخول
-    user.LastLogin = DateTime.Now;
-    await db.SaveChangesAsync();
+    // تسجيل آخر دخول وترحيل كلمة السر القديمة إلى BCrypt لا يحتاجان أن
+    // ينتظرهما المستخدم: كانا حفظًا (وتجزئة كاملة عند الترحيل) قبل الرد.
+    // يعملان الآن في الخلفية بسياق مستقل، وفشلهما لا يمنع الدخول ويُعاد
+    // الترحيل تلقائيًا في الدخول التالي.
+    var userId = user.UserId;
+    _ = Task.Run(async () =>
+    {
+        try
+        {
+            await using var bgDb = await dbFactory.CreateDbContextAsync();
+            if (needsMigration)
+            {
+                var hash = PasswordHasher.HashPassword(password);
+                await bgDb.Users.Where(u => u.UserId == userId)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(u => u.HashedPassword, hash)
+                        .SetProperty(u => u.LastLogin, DateTime.Now));
+            }
+            else
+            {
+                await bgDb.Users.Where(u => u.UserId == userId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(u => u.LastLogin, DateTime.Now));
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Login] تعذر تسجيل آخر دخول للمستخدم {userId}: {ex.Message}");
+        }
+    });
 
     // ✅ Claims
     var claims = new List<Claim>
@@ -550,19 +589,12 @@ app.MapPost("/auth/login", async (
         new(ClaimTypes.Role, string.IsNullOrWhiteSpace(user.Role) ? "User" : user.Role),
         new("UserId", user.UserId.ToString())
     };
-    
+
     // ⭐ CRM Data Scoping — تاريخ بدء الاطلاع للمستخدم
     if (user.CrmAccessFromDate.HasValue)
         claims.Add(new Claim("CrmAccessFrom", user.CrmAccessFromDate.Value.ToString("yyyy-MM-dd")));
 
-    var permissions = await (
-        from up in db.UserPermissions.AsNoTracking()
-        join p  in db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
-        where up.UserId == user.UserId
-        select new { p.FormName, up.CanView, up.CanAdd, up.CanEdit, up.CanDelete }
-    ).ToListAsync();
-
-    foreach (var item in permissions)
+    foreach (var item in user.Permissions)
     {
         if (item.CanView)   claims.Add(new Claim("Permission", $"{item.FormName}:View"));
         if (item.CanAdd)    claims.Add(new Claim("Permission", $"{item.FormName}:Add"));
@@ -573,22 +605,17 @@ app.MapPost("/auth/login", async (
     var principal = new ClaimsPrincipal(
         new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme));
 
-    // ✅ RememberMe - 30 يوم أو 8 ساعات
     await http.SignInAsync(
         CookieAuthenticationDefaults.AuthenticationScheme,
         principal,
         new AuthenticationProperties
         {
-            //IsPersistent = request.RememberMe,
             IsPersistent = false,
             AllowRefresh  = true,
-            //ExpiresUtc    = request.RememberMe
-               // ? DateTimeOffset.UtcNow.AddDays(30)
-              //  : DateTimeOffset.UtcNow.AddHours(8)
         });
 
     return Results.Ok(new { message = "Authenticated" });
-    
+
 }).RequireRateLimiting("login"); 
 
 // ============================================================

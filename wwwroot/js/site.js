@@ -360,3 +360,47 @@ window.cocoboloEnsureApex = function () {
     });
     return window.__cocoboloApexPromise;
 };
+
+// ─── اختيار خط شخصي ───
+// الافتراضي خط النظام؛ اختيار المستخدم يُحفظ في متصفحه ويُطبق فورًا
+// على المشروع كله. يُحمَّل ملف الخط المختار وحده، وعند فتح قائمة
+// الاختيار أول مرة تُحمَّل بقية الخطوط لمعاينة كل خط بخطه نفسه.
+window.cocoboloFont = (function () {
+    var KEY = 'cocobolo.font';
+    var FAMILIES = {
+        tajawal: 'Tajawal:wght@400;500;700;800',
+        cairo: 'Cairo:wght@400;600;700;800',
+        almarai: 'Almarai:wght@400;700;800',
+        plex: 'IBM+Plex+Sans+Arabic:wght@400;500;600;700',
+        rubik: 'Rubik:wght@400;500;600;700'
+    };
+    function load(key) {
+        if (!FAMILIES[key] || document.getElementById('cocobolo-font-' + key)) return;
+        var link = document.createElement('link');
+        link.id = 'cocobolo-font-' + key;
+        link.rel = 'stylesheet';
+        link.href = 'https://fonts.googleapis.com/css2?family=' + FAMILIES[key] + '&display=swap';
+        document.head.appendChild(link);
+    }
+    function apply(key) {
+        if (key && FAMILIES[key]) {
+            load(key);
+            document.documentElement.dataset.font = key;
+        } else {
+            delete document.documentElement.dataset.font;
+        }
+    }
+    return {
+        get: function () {
+            try { return localStorage.getItem(KEY) || 'system'; } catch (e) { return 'system'; }
+        },
+        set: function (key) {
+            try {
+                if (key === 'system') localStorage.removeItem(KEY);
+                else localStorage.setItem(KEY, key);
+            } catch (e) { }
+            apply(key === 'system' ? null : key);
+        },
+        loadAll: function () { Object.keys(FAMILIES).forEach(load); }
+    };
+})();

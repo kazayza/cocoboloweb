@@ -558,4 +558,57 @@ CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, Announc
         }
         catch { return new List<Branch>(); }
     }
+
+    /// <summary>عيد ميلاد قريب لموظف على رأس العمل.</summary>
+    public sealed class UpcomingBirthday
+    {
+        public string FullName { get; init; } = "";
+        public DateTime Date { get; init; }
+        public int DaysRemaining { get; init; }
+    }
+
+    /// <summary>
+    /// أعياد ميلاد الموظفين على رأس العمل (نشط أو بالإجازة) خلال الأيام
+    /// القادمة مرتبة بالأقرب، وعدد من بلا تاريخ ميلاد مسجل. الاسم
+    /// والتاريخ فقط، بلا رقم قومي ولا أي بيان حساس. مولود 29 فبراير
+    /// يُحسب في 28 فبراير في السنوات غير الكبيسة كما في التهنئة نفسها.
+    /// </summary>
+    public async Task<(List<UpcomingBirthday> Items, int WithoutBirthDate)> UpcomingBirthdaysAsync(int days = 30)
+    {
+        var items = new List<UpcomingBirthday>();
+        var without = 0;
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            var employees = await db.Employees.AsNoTracking()
+                .Where(e => e.Status == "نشط" || e.Status == "بالإجازة")
+                .Select(e => new { e.FullName, e.BirthDate })
+                .ToListAsync();
+            var today = DateTime.Today;
+            foreach (var e in employees)
+            {
+                if (e.BirthDate is not DateTime bd) { without++; continue; }
+                var next = BirthdayInYear(bd, today.Year);
+                if (next < today) next = BirthdayInYear(bd, today.Year + 1);
+                var remaining = (next - today).Days;
+                if (remaining <= days)
+                    items.Add(new UpcomingBirthday
+                    {
+                        FullName = e.FullName,
+                        Date = next,
+                        DaysRemaining = remaining
+                    });
+            }
+            items = items.OrderBy(i => i.DaysRemaining).ThenBy(i => i.FullName).ToList();
+        }
+        catch { /* القسم لا يكسر شاشة الإدارة أبدًا */ }
+        return (items, without);
+    }
+
+    private static DateTime BirthdayInYear(DateTime birthDate, int year)
+    {
+        var day = birthDate.Month == 2 && birthDate.Day == 29 && !DateTime.IsLeapYear(year)
+            ? 28 : birthDate.Day;
+        return new DateTime(year, birthDate.Month, day);
+    }
 }
