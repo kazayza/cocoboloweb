@@ -1,0 +1,430 @@
+using System.Security.Claims;
+using COCOBOLOERPNEW.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace COCOBOLOERPNEW.Services;
+
+/// <summary>عنصر جاهز للعرض في نافذة «ما الجديد والمناسبات».</summary>
+public sealed class AnnouncementItem
+{
+    public int? AnnouncementId { get; set; }
+    public string? OccasionKey { get; set; }
+    public string Kind { get; set; } = "WhatsNew";
+    public string? OccasionType { get; set; }
+    public string Title { get; set; } = "";
+    public string? Body { get; set; }
+    public string? Benefit1 { get; set; }
+    public string? Benefit2 { get; set; }
+    public string? TargetUrl { get; set; }
+    public string UserDisplayName { get; set; } = "";
+    public int Year { get; set; } = DateTime.Today.Year;
+}
+
+/// <summary>
+/// نظام «ما الجديد والمناسبات»: شارة «جديد» في القائمة، نافذة بعد الدخول
+/// مرة واحدة لكل مستخدم، وتهنئات مناسبات متحركة وعيد ميلاد الموظف باسمه.
+/// الجداول تُنشأ تلقائيًا بأمان عند أول استخدام إن غابت، وأي فشل قراءة
+/// يتحلل إلى «لا شيء يُعرض» فلا خطأ أحمر ولا بطء عند الدخول، ولا توسيع
+/// لأي صلاحية: الإعلان المرتبط بشاشة لا يظهر إلا لمن يفتحها أصلًا.
+/// </summary>
+public sealed class AnnouncementService
+{
+    private readonly db24804Context _db;
+    private static int _schemaReady;
+    private static readonly SemaphoreSlim SchemaLock = new(1, 1);
+
+    public AnnouncementService(db24804Context db) => _db = db;
+
+    // نفس استثناءي مواءمة القائمة: بوابتهما بالصلاحية وحدها حتى للأدمن.
+    private static readonly string[] ClaimOnlyForms = { "frm_PartiesList", "frmEmployeeLoans" };
+
+    public static bool CanOpenForm(ClaimsPrincipal? user, string? formName)
+    {
+        if (string.IsNullOrWhiteSpace(formName)) return true;
+        if (user?.Identity?.IsAuthenticated != true) return false;
+        if (user.IsInRole("Admin") && !ClaimOnlyForms.Contains(formName)) return true;
+        return user.HasClaim("Permission", $"{formName}:View");
+    }
+
+    public static bool CanManage(ClaimsPrincipal? user)
+        => user?.Identity?.IsAuthenticated == true
+           && (user.IsInRole("Admin")
+               || user.HasClaim("Permission", ScreenPermissions.AnnouncementsView)
+               || user.HasClaim("Permission", ScreenPermissions.AnnouncementsEdit));
+
+    public static bool CanEdit(ClaimsPrincipal? user)
+        => user?.Identity?.IsAuthenticated == true
+           && (user.IsInRole("Admin")
+               || user.HasClaim("Permission", ScreenPermissions.AnnouncementsEdit)
+               || user.HasClaim("Permission", "frm_Announcements:Add"));
+
+    private static int? UserIdOf(ClaimsPrincipal? user)
+        => int.TryParse(user?.FindFirst("UserId")?.Value, out var id) ? id : null;
+
+    /// <summary>إنشاء الجدولين وصلاحية الإدارة إن غابت — إضافة فقط وآمن للتكرار.</summary>
+    public async Task EnsureSchemaAsync()
+    {
+        if (Volatile.Read(ref _schemaReady) == 1) return;
+        await SchemaLock.WaitAsync();
+        try
+        {
+            if (_schemaReady == 1) return;
+            await _db.Database.ExecuteSqlRawAsync(@"
+IF OBJECT_ID(N'dbo.Announcements', N'U') IS NULL
+CREATE TABLE dbo.Announcements (
+    AnnouncementID INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_Announcements PRIMARY KEY,
+    Kind NVARCHAR(20) NOT NULL CONSTRAINT DF_Announcements_Kind DEFAULT N'WhatsNew',
+    OccasionType NVARCHAR(30) NULL,
+    Title NVARCHAR(200) NOT NULL,
+    Body NVARCHAR(1000) NULL,
+    Benefit1 NVARCHAR(300) NULL,
+    Benefit2 NVARCHAR(300) NULL,
+    TargetUrl NVARCHAR(300) NULL,
+    TargetFormName NVARCHAR(100) NULL,
+    AudienceType NVARCHAR(20) NOT NULL CONSTRAINT DF_Announcements_Audience DEFAULT N'All',
+    AudienceValue NVARCHAR(100) NULL,
+    StartDate DATETIME2 NOT NULL,
+    EndDate DATETIME2 NULL,
+    DurationDays INT NULL,
+    IsActive BIT NOT NULL CONSTRAINT DF_Announcements_Active DEFAULT 1,
+    CreatedBy NVARCHAR(100) NULL,
+    CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_Announcements_CreatedAt DEFAULT SYSDATETIME(),
+    UpdatedAt DATETIME2 NULL
+);
+IF OBJECT_ID(N'dbo.AnnouncementViews', N'U') IS NULL
+CREATE TABLE dbo.AnnouncementViews (
+    AnnouncementViewID INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_AnnouncementViews PRIMARY KEY,
+    AnnouncementID INT NULL,
+    OccasionKey NVARCHAR(60) NULL,
+    UserID INT NOT NULL,
+    SeenAt DATETIME2 NOT NULL CONSTRAINT DF_AnnouncementViews_SeenAt DEFAULT SYSDATETIME(),
+    OpenedAt DATETIME2 NULL
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_AnnouncementViews_User' AND object_id = OBJECT_ID(N'dbo.AnnouncementViews'))
+CREATE INDEX IX_AnnouncementViews_User ON dbo.AnnouncementViews (UserID, AnnouncementID);");
+            await ScreenPermissions.EnsureAnnouncementsPermissionAsync(_db);
+            Volatile.Write(ref _schemaReady, 1);
+        }
+        finally { SchemaLock.Release(); }
+    }
+
+    private async Task<(string displayName, int? branchId, DateTime? birthDate)> UserFactsAsync(int userId)
+    {
+        var row = await _db.Users.AsNoTracking()
+            .Where(u => u.UserId == userId)
+            .Select(u => new { u.FullName, u.Username, u.EmployeeId, u.DefaultBranchId })
+            .FirstOrDefaultAsync();
+        if (row == null) return ("", null, null);
+        int? branchId = row.DefaultBranchId;
+        DateTime? birthDate = null;
+        string displayName = row.FullName;
+        if (row.EmployeeId is int employeeId)
+        {
+            var emp = await _db.Employees.AsNoTracking()
+                .Where(e => e.EmployeeId == employeeId)
+                .Select(e => new { e.FullName, e.BranchId, e.BirthDate })
+                .FirstOrDefaultAsync();
+            if (emp != null)
+            {
+                if (!string.IsNullOrWhiteSpace(emp.FullName)) displayName = emp.FullName;
+                branchId ??= emp.BranchId;
+                birthDate = emp.BirthDate;
+            }
+        }
+        return (displayName, branchId, birthDate);
+    }
+
+    private bool AudienceMatches(Announcement a, ClaimsPrincipal user, int? branchId)
+    {
+        if (!CanOpenForm(user, a.TargetFormName)) return false;
+        return a.AudienceType switch
+        {
+            "Role" => !string.IsNullOrWhiteSpace(a.AudienceValue) && user.IsInRole(a.AudienceValue),
+            "Branch" => int.TryParse(a.AudienceValue, out var b) && branchId == b,
+            "Permission" => CanOpenForm(user, a.AudienceValue),
+            _ => true
+        };
+    }
+
+    private async Task<List<Announcement>> ActiveForAsync(ClaimsPrincipal user, int? branchId)
+    {
+        var today = DateTime.Today;
+        var rows = await _db.Announcements.AsNoTracking()
+            .Where(a => a.IsActive && a.StartDate <= today.AddDays(1))
+            .OrderBy(a => a.StartDate).ThenBy(a => a.AnnouncementId)
+            .ToListAsync();
+        return rows
+            .Where(a => a.StartDate.Date <= today && today <= a.EffectiveEndDate)
+            .Where(a => AudienceMatches(a, user, branchId))
+            .ToList();
+    }
+
+    /// <summary>
+    /// طابور النوافذ بعد الدخول: عيد الميلاد أولًا، ثم التهنئات، ثم «ما الجديد».
+    /// كل عنصر مرة واحدة لكل مستخدم.
+    /// </summary>
+    public async Task<List<AnnouncementItem>> GetPopupQueueAsync(ClaimsPrincipal? user)
+    {
+        var result = new List<AnnouncementItem>();
+        if (user?.Identity?.IsAuthenticated != true || UserIdOf(user) is not int userId)
+            return result;
+        try
+        {
+            await EnsureSchemaAsync();
+            var (displayName, branchId, birthDate) = await UserFactsAsync(userId);
+            var active = await ActiveForAsync(user, branchId);
+            var seenIds = await _db.AnnouncementViews.AsNoTracking()
+                .Where(v => v.UserId == userId && v.AnnouncementId != null)
+                .Select(v => v.AnnouncementId!.Value)
+                .ToListAsync();
+            var seen = seenIds.ToHashSet();
+
+            // عيد ميلاد الموظف/المستخدم باسمه، مرة واحدة في يومه كل عام.
+            var today = DateTime.Today;
+            if (birthDate is DateTime bd && IsBirthdayToday(bd, today))
+            {
+                var key = $"Birthday:{today.Year}";
+                var already = await _db.AnnouncementViews.AsNoTracking()
+                    .AnyAsync(v => v.UserId == userId && v.OccasionKey == key);
+                // إعلان عيد ميلاد محفوظ يخصّص النص، وإيقافه يوقف التهنئة.
+                var custom = active.FirstOrDefault(a =>
+                    a.Kind == "Occasion" && a.OccasionType == "Birthday");
+                var suppressed = await _db.Announcements.AsNoTracking().AnyAsync(a =>
+                    a.Kind == "Occasion" && a.OccasionType == "Birthday" && !a.IsActive);
+                if (!already && !suppressed && (custom == null || !seen.Contains(custom.AnnouncementId)))
+                {
+                    result.Add(new AnnouncementItem
+                    {
+                        AnnouncementId = custom?.AnnouncementId,
+                        OccasionKey = key,
+                        Kind = "Occasion",
+                        OccasionType = "Birthday",
+                        Title = custom?.Title ?? "عيد ميلاد سعيد",
+                        Body = custom?.Body
+                            ?? "تتمنى لك إدارة كوكوبولو عامًا جديدًا مليئًا بالصحة والنجاح، وشكرًا لجهدك وعطائك معنا.",
+                        UserDisplayName = displayName,
+                        Year = today.Year
+                    });
+                }
+            }
+
+            foreach (var a in active.Where(a => a.Kind == "Occasion" && a.OccasionType != "Birthday"))
+            {
+                if (seen.Contains(a.AnnouncementId)) continue;
+                result.Add(ToItem(a, displayName));
+            }
+            foreach (var a in active.Where(a => a.Kind == "WhatsNew"))
+            {
+                if (seen.Contains(a.AnnouncementId)) continue;
+                result.Add(ToItem(a, displayName));
+            }
+        }
+        catch { return new List<AnnouncementItem>(); }
+        return result;
+    }
+
+    private static bool IsBirthdayToday(DateTime birthDate, DateTime today)
+    {
+        if (birthDate.Month == today.Month && birthDate.Day == today.Day) return true;
+        // مولود 29 فبراير يُهنَّأ في 28 فبراير في السنوات غير الكبيسة.
+        return birthDate.Month == 2 && birthDate.Day == 29
+               && today.Month == 2 && today.Day == 28
+               && !DateTime.IsLeapYear(today.Year);
+    }
+
+    private static AnnouncementItem ToItem(Announcement a, string displayName) => new()
+    {
+        AnnouncementId = a.AnnouncementId,
+        Kind = a.Kind,
+        OccasionType = a.OccasionType,
+        Title = a.Title,
+        Body = a.Body,
+        Benefit1 = a.Benefit1,
+        Benefit2 = a.Benefit2,
+        TargetUrl = a.TargetUrl,
+        UserDisplayName = displayName,
+        Year = DateTime.Today.Year
+    };
+
+    /// <summary>روابط الشاشات التي تحمل شارة «جديد» لهذا المستخدم الآن.</summary>
+    public async Task<List<string>> GetBadgeUrlsAsync(ClaimsPrincipal? user)
+    {
+        if (user?.Identity?.IsAuthenticated != true || UserIdOf(user) is not int userId)
+            return new List<string>();
+        try
+        {
+            await EnsureSchemaAsync();
+            var (_, branchId, _) = await UserFactsAsync(userId);
+            var active = await ActiveForAsync(user, branchId);
+            var openedIds = await _db.AnnouncementViews.AsNoTracking()
+                .Where(v => v.UserId == userId && v.AnnouncementId != null && v.OpenedAt != null)
+                .Select(v => v.AnnouncementId!.Value)
+                .ToListAsync();
+            var opened = openedIds.ToHashSet();
+            return active
+                .Where(a => a.Kind == "WhatsNew"
+                            && !string.IsNullOrWhiteSpace(a.TargetUrl)
+                            && !opened.Contains(a.AnnouncementId))
+                .Select(a => NormalizeUrl(a.TargetUrl!))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch { return new List<string>(); }
+    }
+
+    public static string NormalizeUrl(string url)
+    {
+        var path = url.Trim();
+        var q = path.IndexOfAny(new[] { '?', '#' });
+        if (q >= 0) path = path[..q];
+        if (!path.StartsWith('/')) path = "/" + path;
+        return path.Length > 1 ? path.TrimEnd('/') : path;
+    }
+
+    /// <summary>تسجيل مشاهدة نافذة حتى لا تتكرر.</summary>
+    public async Task MarkSeenAsync(ClaimsPrincipal? user, int? announcementId, string? occasionKey)
+    {
+        if (UserIdOf(user) is not int userId) return;
+        try
+        {
+            await EnsureSchemaAsync();
+            var exists = await _db.AnnouncementViews.AnyAsync(v => v.UserId == userId
+                && ((announcementId != null && v.AnnouncementId == announcementId)
+                    || (occasionKey != null && v.OccasionKey == occasionKey)));
+            if (exists) return;
+            _db.AnnouncementViews.Add(new AnnouncementView
+            {
+                AnnouncementId = announcementId,
+                OccasionKey = occasionKey,
+                UserId = userId,
+                SeenAt = DateTime.Now
+            });
+            await _db.SaveChangesAsync();
+        }
+        catch { /* المشاهدة لا تكسر التنقل أبدًا */ }
+    }
+
+    /// <summary>فتح المستخدم شاشة مرتبطة: تسقط شارتها.</summary>
+    public async Task MarkOpenedByUrlAsync(ClaimsPrincipal? user, string url)
+    {
+        if (UserIdOf(user) is not int userId) return;
+        try
+        {
+            await EnsureSchemaAsync();
+            var path = NormalizeUrl(url);
+            var ids = await _db.Announcements.AsNoTracking()
+                .Where(a => a.Kind == "WhatsNew" && a.TargetUrl != null)
+                .Select(a => new { a.AnnouncementId, a.TargetUrl })
+                .ToListAsync();
+            var matchIds = ids
+                .Where(a => string.Equals(NormalizeUrl(a.TargetUrl!), path, StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.AnnouncementId)
+                .ToList();
+            if (matchIds.Count == 0) return;
+            var views = await _db.AnnouncementViews
+                .Where(v => v.UserId == userId && v.AnnouncementId != null
+                            && matchIds.Contains(v.AnnouncementId.Value))
+                .ToListAsync();
+            foreach (var id in matchIds)
+            {
+                var view = views.FirstOrDefault(v => v.AnnouncementId == id);
+                if (view == null)
+                {
+                    _db.AnnouncementViews.Add(new AnnouncementView
+                    {
+                        AnnouncementId = id,
+                        UserId = userId,
+                        SeenAt = DateTime.Now,
+                        OpenedAt = DateTime.Now
+                    });
+                }
+                else if (view.OpenedAt == null)
+                {
+                    view.OpenedAt = DateTime.Now;
+                }
+            }
+            await _db.SaveChangesAsync();
+        }
+        catch { /* الشارة لا تكسر التنقل أبدًا */ }
+    }
+
+    // ---------- إدارة المالك ----------
+    public async Task<List<Announcement>> ListAllAsync()
+    {
+        await EnsureSchemaAsync();
+        return await _db.Announcements.AsNoTracking()
+            .OrderByDescending(a => a.StartDate).ThenByDescending(a => a.AnnouncementId)
+            .ToListAsync();
+    }
+
+    public async Task SaveAsync(Announcement item, string? username)
+    {
+        await EnsureSchemaAsync();
+        item.Title = item.Title.Trim();
+        item.TargetUrl = string.IsNullOrWhiteSpace(item.TargetUrl) ? null : NormalizeUrl(item.TargetUrl);
+        item.TargetFormName = string.IsNullOrWhiteSpace(item.TargetFormName) ? null : item.TargetFormName.Trim();
+        item.AudienceValue = item.AudienceType == "All" || string.IsNullOrWhiteSpace(item.AudienceValue)
+            ? null : item.AudienceValue.Trim();
+        if (item.DurationDays is > 0)
+            item.EndDate = item.StartDate.Date.AddDays(item.DurationDays.Value - 1);
+        if (item.AnnouncementId == 0)
+        {
+            item.CreatedBy = username;
+            item.CreatedAt = DateTime.Now;
+            _db.Announcements.Add(item);
+        }
+        else
+        {
+            var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == item.AnnouncementId)
+                ?? throw new InvalidOperationException("الإعلان غير موجود.");
+            existing.Kind = item.Kind;
+            existing.OccasionType = item.OccasionType;
+            existing.Title = item.Title;
+            existing.Body = item.Body;
+            existing.Benefit1 = item.Benefit1;
+            existing.Benefit2 = item.Benefit2;
+            existing.TargetUrl = item.TargetUrl;
+            existing.TargetFormName = item.TargetFormName;
+            existing.AudienceType = item.AudienceType;
+            existing.AudienceValue = item.AudienceValue;
+            existing.StartDate = item.StartDate;
+            existing.EndDate = item.EndDate;
+            existing.DurationDays = item.DurationDays;
+            existing.IsActive = item.IsActive;
+            existing.UpdatedAt = DateTime.Now;
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    public async Task SetActiveAsync(int announcementId, bool isActive)
+    {
+        await EnsureSchemaAsync();
+        var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
+        if (existing == null) return;
+        existing.IsActive = isActive;
+        existing.UpdatedAt = DateTime.Now;
+        await _db.SaveChangesAsync();
+    }
+
+    public async Task DeleteAsync(int announcementId)
+    {
+        await EnsureSchemaAsync();
+        var views = await _db.AnnouncementViews.Where(v => v.AnnouncementId == announcementId).ToListAsync();
+        _db.AnnouncementViews.RemoveRange(views);
+        var existing = await _db.Announcements.FirstOrDefaultAsync(a => a.AnnouncementId == announcementId);
+        if (existing != null) _db.Announcements.Remove(existing);
+        await _db.SaveChangesAsync();
+    }
+
+    public async Task<List<Branch>> BranchesAsync()
+    {
+        try
+        {
+            return await _db.Branches.AsNoTracking()
+                .Where(b => b.IsActive)
+                .OrderBy(b => b.BranchNameAr)
+                .ToListAsync();
+        }
+        catch { return new List<Branch>(); }
+    }
+}

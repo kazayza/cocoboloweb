@@ -200,6 +200,7 @@ builder.Services.AddScoped<ExecutionSampleService>();
 if (!disableBackgroundServices) builder.Services.AddHostedService<ExecutionSampleClockService>();
 builder.Services.AddScoped<ProductionStageScheduleService>();
 builder.Services.AddScoped<FactoryReportsService>();
+builder.Services.AddScoped<AnnouncementService>(); // ما الجديد والمناسبات: شارة ونافذة وتهنئات
 builder.Services.AddScoped<ManufacturingDashboardService>();
 builder.Services.AddScoped<PartyStatementService>(); // كشف حساب العملاء والموردين
 builder.Services.AddScoped<MaintenanceStagePlanService>(); // خطة مراحل الصيانة // 📊 مركز تقارير المصنع

@@ -33,6 +33,10 @@ public static class ScreenPermissions
     /// <summary>صيانة التسليمات — العرض يفتح الشاشة فقط؛ التكلفة والجزاء وتجاوز السداد لأصحابها.</summary>
     public const string DeliveryMaintenanceView = "frmDeliveryMaintenance:View";
 
+    /// <summary>إدارة «ما الجديد والمناسبات» — العرض يفتح شاشة الإدارة، والتعديل ينشئ ويوقف الإعلانات والتهنئات.</summary>
+    public const string AnnouncementsView = "frm_Announcements:View";
+    public const string AnnouncementsEdit = "frm_Announcements:Edit";
+
     public static bool Has(ClaimsPrincipal? user, string claim)
         => user?.Identity?.IsAuthenticated == true && user.HasClaim("Permission", claim);
 
@@ -95,6 +99,38 @@ public static class ScreenPermissions
                 Description = "عرض شاشة صيانة التسليمات فقط — التكلفة والجزاء وتجاوز السداد لأصحابها",
                 Category = "Forms",
                 FormName = "frmDeliveryMaintenance",
+                CreatedBy = "system",
+                CreatedAt = DateTime.Now
+            });
+        }
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// يضمن وجود صلاحية إدارة «ما الجديد والمناسبات» (frm_Announcements)
+    /// حتى تظهر في شاشة الربط وتُمنح لمستخدمين محددين. إضافة فقط وآمن
+    /// للتكرار، ولا يمنحها لأي مستخدم تلقائيًا؛ الأدمن يديرها بدوره.
+    /// </summary>
+    public static async Task EnsureAnnouncementsPermissionAsync(db24804Context db)
+    {
+        var byForm = await db.Permissions.FirstOrDefaultAsync(p => p.FormName == "frm_Announcements");
+        if (byForm != null) return;
+
+        var byName = await db.Permissions.FirstOrDefaultAsync(p => p.PermissionName == "ما الجديد والمناسبات");
+        if (byName != null)
+        {
+            byName.FormName = "frm_Announcements";
+            byName.Category = "Forms";
+            byName.Description = "إدارة إعلانات ما الجديد وتهنئات المناسبات وعيد ميلاد الموظف";
+        }
+        else
+        {
+            db.Permissions.Add(new Permission
+            {
+                PermissionName = "ما الجديد والمناسبات",
+                Description = "إدارة إعلانات ما الجديد وتهنئات المناسبات وعيد ميلاد الموظف",
+                Category = "Forms",
+                FormName = "frm_Announcements",
                 CreatedBy = "system",
                 CreatedAt = DateTime.Now
             });

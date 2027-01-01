@@ -4,6 +4,8 @@
 
 @inject NavigationManager Navigation
 @inject JobOrderReviewService Reviews
+@inject AnnouncementService Announcements
+@inject IJSRuntime JS
 
 <div class="sidebar-search">
     <div class="sidebar-search-wrapper">
@@ -663,8 +665,8 @@
 
 
     @* ========== إدارة النظام ========== *@
-     @if ((CurrentUser?.IsInRole("Admin") == true || HasAnyViewPermission("frm_AllUsers","frm_AddUser","frm_AddPermission","frmManagePermissions","Frm_MainList_Edit","frm_NotificationsAll","frm_ChangePassword","frm_AuditViewer","frmContactSourses","frmSalesStages","frmInterestCategories","frmContactStatus","frmTaskTypes","frmLostReasons","frmAdCampain","frm_PricingMargins","frm_PriceHistory","frm_PricingHistory"))
-                && IsGroupVisible("إدارة النظام", "زكي", "استخدام زكي", "اختبار زكي", "مراحل", "إدارة المراحل", "تسعير", "إدارة تسعير المنتجات","المستخدمين","إضافة مستخدم","الصلاحيات","ربط الصلاحيات","قوائم الشاشة","الإشعارات","اشعارات","تغيير كلمة السر","كلمة المرور","متابعة النظام","مصادر العملاء","نسب الربح","تاريخ الاسعار","متغيرات المنتجات","مستخدم","المستخدمون","الإعدادات","إعدادات","صلاحية","المساعد","audit","اسعار","متغيرات","قوائم","إعدادات المراحل"))
+     @if ((CurrentUser?.IsInRole("Admin") == true || HasAnyViewPermission("frm_AllUsers","frm_AddUser","frm_AddPermission","frmManagePermissions","Frm_MainList_Edit","frm_NotificationsAll","frm_ChangePassword","frm_AuditViewer","frmContactSourses","frmSalesStages","frmInterestCategories","frmContactStatus","frmTaskTypes","frmLostReasons","frmAdCampain","frm_PricingMargins","frm_PriceHistory","frm_PricingHistory","frm_Announcements"))
+                && IsGroupVisible("إدارة النظام", "زكي", "استخدام زكي", "اختبار زكي", "مراحل", "إدارة المراحل", "تسعير", "إدارة تسعير المنتجات","المستخدمين","إضافة مستخدم","الصلاحيات","ربط الصلاحيات","قوائم الشاشة","الإشعارات","اشعارات","تغيير كلمة السر","كلمة المرور","متابعة النظام","مصادر العملاء","نسب الربح","تاريخ الاسعار","متغيرات المنتجات","مستخدم","المستخدمون","الإعدادات","إعدادات","صلاحية","المساعد","audit","اسعار","متغيرات","قوائم","إعدادات المراحل","ما الجديد والمناسبات","ما الجديد","المناسبات","تهنئة"))
             {
                 <MudNavGroup Title="إدارة النظام"
                              Icon="@Icons.Material.Rounded.Settings"
@@ -753,6 +755,10 @@
                     @if (CurrentUser?.IsInRole("Admin") == true && IsVisible("إدارة المراحل","مراحل","إعدادات المراحل","الإعدادات","إعدادات","إدارة النظام"))
                     {
                         <MudNavLink Href="/admin/stage-management" Icon="@Icons.Material.Rounded.AccountTree">إدارة المراحل</MudNavLink>
+                    }
+                    @if (AnnouncementService.CanManage(CurrentUser) && IsVisible("ما الجديد والمناسبات","ما الجديد","المناسبات","تهنئة","عيد ميلاد","إعلانات","جديد"))
+                    {
+                        <MudNavLink Href="/admin/announcements" Icon="@Icons.Material.Rounded.Celebration">ما الجديد والمناسبات</MudNavLink>
                     }
                 </MudNavGroup>
             }
@@ -853,6 +859,31 @@
     {
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+        Navigation.LocationChanged -= OnLocationChangedForBadges;
+    }
+
+    // شارة «جديد» النابضة بجانب رابط الشاشة الجديدة، فقط لمن يرى الرابط
+    // أصلًا ببوابات القائمة، وتختفي بعد فتح الشاشة أو انتهاء المدة.
+    private List<string> _badgeUrls = new();
+    private string? _badgeSignature;
+    private bool _badgesHooked;
+
+    private async Task RefreshBadgesAsync()
+    {
+        try { _badgeUrls = await Announcements.GetBadgeUrlsAsync(CurrentUser); }
+        catch { _badgeUrls = new List<string>(); }
+        _badgeSignature = null;
+        StateHasChanged();
+    }
+
+    private async void OnLocationChangedForBadges(object? sender, LocationChangedEventArgs e)
+    {
+        try
+        {
+            await Announcements.MarkOpenedByUrlAsync(CurrentUser, new Uri(e.Location).AbsolutePath);
+            await InvokeAsync(RefreshBadgesAsync);
+        }
+        catch { /* الشارة لا تكسر التنقل */ }
     }
 
     private bool _isSearching => !string.IsNullOrWhiteSpace(_sidebarSearchText);
@@ -874,8 +905,25 @@
         }
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // الشارة تُرسم على الروابط الظاهرة فعلًا بعد كل تصيير تغيّر فيه
+        // مجموعة الروابط (بحث القائمة يخفي ويظهر روابط).
+        var signature = string.Join("|", _badgeUrls) + "#" + _sidebarSearchText;
+        if (signature == _badgeSignature) return;
+        _badgeSignature = signature;
+        try { await JS.InvokeVoidAsync("cocoboloAnnouncements.applyBadges", _badgeUrls); }
+        catch { /* الشارة لا تكسر القائمة */ }
+    }
+
     protected override async Task OnParametersSetAsync()
     {
+        if (!_badgesHooked)
+        {
+            _badgesHooked = true;
+            Navigation.LocationChanged += OnLocationChangedForBadges;
+            _ = RefreshBadgesAsync();
+        }
         var username = CurrentUser?.Identity?.Name;
         if (string.Equals(_seatCheckedFor, username, StringComparison.OrdinalIgnoreCase))
             return;

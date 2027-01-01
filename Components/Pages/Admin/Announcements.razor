@@ -1,0 +1,595 @@
+@page "/admin/announcements"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize]
+@using System.Security.Claims
+@using Microsoft.AspNetCore.Components.Authorization
+@using COCOBOLOERPNEW.Models
+@using COCOBOLOERPNEW.Services
+@inject AnnouncementService AnnouncementSvc
+@inject AuthenticationStateProvider AuthStateProvider
+@inject ISnackbar Snackbar
+@inject IJSRuntime JS
+
+<PageTitle>ما الجديد والمناسبات</PageTitle>
+
+<div class="ann-admin">
+    <div class="ann-head">
+        <div class="ann-head-icon"><MudIcon Icon="@Icons.Material.Rounded.Celebration" /></div>
+        <div>
+            <h1>ما الجديد والمناسبات</h1>
+            <p>إعلان جديد بشارة «جديد» ونافذة بعد الدخول، وتهنئات المناسبات وعيد ميلاد الموظف — بالمدة والجمهور اللذين تحددهما.</p>
+        </div>
+        @if (_canEdit)
+        {
+            <button type="button" class="ann-btn-primary" @onclick="NewItem">
+                <MudIcon Icon="@Icons.Material.Rounded.Add" /> إعلان أو تهنئة جديدة
+            </button>
+        }
+    </div>
+
+    @if (!_canManage)
+    {
+        <MudAlert Severity="Severity.Warning">ليست لديك صلاحية إدارة «ما الجديد والمناسبات».</MudAlert>
+    }
+    else
+    {
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-4">@_error</MudAlert>
+        }
+
+        <div class="ann-grid">
+            <section class="ann-card-box">
+                <h2>الإعلانات والتهنئات</h2>
+                @if (_loading)
+                {
+                    <MudProgressLinear Indeterminate="true" Color="Color.Primary" />
+                }
+                else if (_items.Count == 0)
+                {
+                    <div class="ann-empty">
+                        <MudIcon Icon="@Icons.Material.Rounded.Campaign" Size="Size.Large" />
+                        <strong>لا إعلانات بعد</strong>
+                        <span>أنشئ أول إعلان «ما الجديد» أو تهنئة مناسبة، وسيظهر للمستخدمين مرة واحدة بعد الدخول.</span>
+                    </div>
+                }
+                else
+                {
+                    @foreach (var item in _items)
+                    {
+                        <div class="ann-row @(item.IsActive ? "" : "off")">
+                            <div class="ann-row-main">
+                                <strong>@item.Title</strong>
+                                <span>@KindLabel(item) · @item.StartDate.ToString("yyyy-MM-dd") إلى @item.EffectiveEndDate.ToString("yyyy-MM-dd") · @AudienceLabel(item)</span>
+                            </div>
+                            <span class="ann-state @(item.IsActive ? "on" : "")">@(item.IsActive ? "مفعّل" : "موقوف")</span>
+                            @if (_canEdit)
+                            {
+                                <button type="button" class="ann-mini" @onclick="() => EditItem(item)">تعديل</button>
+                                <button type="button" class="ann-mini" @onclick="() => ToggleAsync(item)">@(item.IsActive ? "إيقاف" : "تفعيل")</button>
+                                <button type="button" class="ann-mini danger" @onclick="() => DeleteAsync(item)">حذف</button>
+                            }
+                        </div>
+                    }
+                }
+                <p class="ann-note">تهنئة عيد ميلاد الموظف تعمل تلقائيًا في يوم ميلاده باسمه. لإيقافها أنشئ تهنئة «عيد ميلاد الموظف» ثم أوقفها، ولتخصيص نصها فعّلها بالنص الذي تريده.</p>
+            </section>
+
+            @if (_canEdit)
+            {
+                <section class="ann-card-box">
+                    <h2>@(_form.AnnouncementId == 0 ? "إنشاء جديد" : "تعديل")</h2>
+                    <div class="ann-form">
+                        <div class="field">
+                            <span class="field-label">النوع</span>
+                            <div class="status-chips">
+                                <button type="button" class="@(_form.Kind == "WhatsNew" ? "on" : "")" @onclick='() => SetKind("WhatsNew")'>ما الجديد</button>
+                                <button type="button" class="@(_form.Kind == "Occasion" ? "on" : "")" @onclick='() => SetKind("Occasion")'>تهنئة مناسبة</button>
+                            </div>
+                        </div>
+                        @if (_form.Kind == "Occasion")
+                        {
+                            <div class="field">
+                                <span class="field-label">المناسبة</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Celebration" Class="field-icon" />
+                                    <MudSelect T="string" @bind-Value="_form.OccasionType" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        <MudSelectItem T="string" Value="@("NewYear")">العام الجديد</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Ramadan")">رمضان</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Eid")">العيد</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Birthday")">عيد ميلاد الموظف</MudSelectItem>
+                                        <MudSelectItem T="string" Value="@("Custom")">مناسبة عامة</MudSelectItem>
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        }
+                        <div class="field">
+                            <span class="field-label">العنوان</span>
+                            <div class="field-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.Title" Class="field-icon" />
+                                <MudTextField T="string" @bind-Value="_form.Title" Immediate="true" Placeholder="مثال: مركز تقارير المصنع" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                            </div>
+                        </div>
+                        <div class="field">
+                            <span class="field-label">النص</span>
+                            <div class="field-box tall">
+                                <MudTextField T="string" @bind-Value="_form.Body" Immediate="true" Lines="3" Placeholder="شرح قصير بسطرين يفهمه المستخدم" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                            </div>
+                        </div>
+                        @if (_form.Kind == "WhatsNew")
+                        {
+                            <div class="field">
+                                <span class="field-label">فائدة أولى</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Class="field-icon" />
+                                    <MudTextField T="string" @bind-Value="_form.Benefit1" Immediate="true" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                                </div>
+                            </div>
+                            <div class="field">
+                                <span class="field-label">فائدة ثانية</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" Class="field-icon" />
+                                    <MudTextField T="string" @bind-Value="_form.Benefit2" Immediate="true" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                                </div>
+                            </div>
+                            <div class="field">
+                                <span class="field-label">الشاشة المرتبطة</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Link" Class="field-icon" />
+                                    <MudSelect T="string" Value="_screenKey" ValueChanged="OnScreenChanged" Variant="Variant.Text" Margin="Margin.Dense" Clearable="true" Placeholder="بدون شاشة" Class="bare-field">
+                                        @foreach (var screen in Screens)
+                                        {
+                                            <MudSelectItem T="string" Value="@screen.Url">@screen.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                                <span class="field-help">الشارة والنافذة تظهران فقط لمن له صلاحية هذه الشاشة، وزر «افتحها الآن» يأخذه إليها.</span>
+                            </div>
+                        }
+                        <div class="field">
+                            <span class="field-label">الجمهور</span>
+                            <div class="field-box">
+                                <MudIcon Icon="@Icons.Material.Outlined.Groups" Class="field-icon" />
+                                <MudSelect T="string" @bind-Value="_form.AudienceType" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                    <MudSelectItem T="string" Value="@("All")">كل المستخدمين</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@("Role")">دور محدد</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@("Branch")">فرع محدد</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@("Permission")">أصحاب صلاحية شاشة</MudSelectItem>
+                                </MudSelect>
+                            </div>
+                        </div>
+                        @if (_form.AudienceType == "Role")
+                        {
+                            <div class="field">
+                                <span class="field-label">الدور</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.WorkspacePremium" Class="field-icon" />
+                                    <MudSelect T="string" @bind-Value="_form.AudienceValue" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        @foreach (var role in Roles)
+                                        {
+                                            <MudSelectItem T="string" Value="@role">@role</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        }
+                        else if (_form.AudienceType == "Branch")
+                        {
+                            <div class="field">
+                                <span class="field-label">الفرع</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Store" Class="field-icon" />
+                                    <MudSelect T="string" @bind-Value="_form.AudienceValue" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        @foreach (var branch in _branches)
+                                        {
+                                            <MudSelectItem T="string" Value="@branch.BranchId.ToString()">@branch.BranchNameAr</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        }
+                        else if (_form.AudienceType == "Permission")
+                        {
+                            <div class="field">
+                                <span class="field-label">شاشة الجمهور</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.VpnKey" Class="field-icon" />
+                                    <MudSelect T="string" @bind-Value="_form.AudienceValue" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field">
+                                        @foreach (var screen in Screens.Where(s => !string.IsNullOrWhiteSpace(s.FormName)))
+                                        {
+                                            <MudSelectItem T="string" Value="@screen.FormName">@screen.Label</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </div>
+                            </div>
+                        }
+                        <div class="ann-two">
+                            <div class="field">
+                                <span class="field-label">تاريخ البدء</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.CalendarMonth" Class="field-icon" />
+                                    <MudDatePicker @bind-Date="_startDate" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" DateFormat="yyyy-MM-dd" />
+                                </div>
+                            </div>
+                            <div class="field">
+                                <span class="field-label">المدة بالأيام</span>
+                                <div class="field-box">
+                                    <MudIcon Icon="@Icons.Material.Outlined.Schedule" Class="field-icon" />
+                                    <MudNumericField T="int?" @bind-Value="_form.DurationDays" Min="1" Max="365" Variant="Variant.Text" Margin="Margin.Dense" Class="bare-field" />
+                                </div>
+                                <span class="field-help">أنت تحددها؛ بعدها تختفي الشارة والنافذة.</span>
+                            </div>
+                        </div>
+                        <div class="field">
+                            <span class="field-label">الحالة</span>
+                            <div class="status-chips">
+                                <button type="button" class="@(_form.IsActive ? "on" : "")" @onclick="() => _form.IsActive = true">مفعّل</button>
+                                <button type="button" class="@(!_form.IsActive ? "on" : "")" @onclick="() => _form.IsActive = false">موقوف</button>
+                            </div>
+                        </div>
+                        <div class="ann-actions">
+                            <button type="button" class="ann-btn-primary" disabled="@_saving" @onclick="SaveAsync">حفظ</button>
+                            <button type="button" class="ann-btn-ghost" @onclick="PreviewAsync">معاينة</button>
+                        </div>
+                    </div>
+                </section>
+            }
+        </div>
+    }
+</div>
+
+@if (_preview)
+{
+    <div class="ann-overlay" role="dialog" aria-modal="true">
+        <canvas id="ann-fx"></canvas>
+        <section class="ann-card @(_form.Kind == "WhatsNew" ? "ann-light" : "")">
+            <div class="ann-glow"></div>
+            <button type="button" class="ann-close" aria-label="إغلاق" @onclick="ClosePreviewAsync">✕</button>
+            <div class="ann-logo-wrap">
+                <div class="ann-logo-medallion"><img src="/logo.png" alt="شعار كوكوبولو" class="ann-logo" /></div>
+                <div class="ann-brand">COCOBOLO</div>
+            </div>
+            @if (_form.Kind == "WhatsNew")
+            {
+                <div style="text-align:center"><span class="ann-newbadge">✦ ما الجديد</span></div>
+                <h2 class="ann-title" style="text-align:center">@_form.Title</h2>
+                <p class="ann-text" style="text-align:center">@_form.Body</p>
+                @if (!string.IsNullOrWhiteSpace(_form.Benefit1))
+                {
+                    <div class="ann-feat"><span class="ann-tick">✓</span><span>@_form.Benefit1</span></div>
+                }
+                @if (!string.IsNullOrWhiteSpace(_form.Benefit2))
+                {
+                    <div class="ann-feat"><span class="ann-tick">✓</span><span>@_form.Benefit2</span></div>
+                }
+                <div class="ann-cta">
+                    <button type="button" class="ann-primary" @onclick="ClosePreviewAsync">افتحها الآن ←</button>
+                    <button type="button" class="ann-secondary" @onclick="ClosePreviewAsync">فهمت</button>
+                </div>
+            }
+            else
+            {
+                @if (_form.OccasionType == "NewYear")
+                {
+                    <div class="ann-orn"><i></i><b></b><i></i></div>
+                    <div class="ann-eyebrow">تهنئة بالعام الجديد</div>
+                    <div class="ann-count"><span class="ann-n">3</span><span class="ann-n">2</span><span class="ann-n">1</span></div>
+                    <div class="ann-year" hidden>@foreach (var d in DateTime.Today.Year.ToString()) { <span>@d</span> }</div>
+                }
+                else if (_form.OccasionType == "Ramadan")
+                {
+                    <div class="ann-sky" data-stars="26"><div class="ann-crescent"></div></div>
+                    <div class="ann-eyebrow">تهنئة بشهر رمضان</div>
+                    <h2 class="ann-title">@_form.Title</h2>
+                }
+                else if (_form.OccasionType == "Eid")
+                {
+                    <div class="ann-sky" data-stars="16"><div class="ann-bunting"></div>
+                        <div class="ann-crescent" style="right:auto;left:50%;margin-left:-43px;top:34px;width:74px;height:74px"></div></div>
+                    <div class="ann-eyebrow">تهنئة بالعيد</div>
+                    <h2 class="ann-title">@_form.Title</h2>
+                }
+                else if (_form.OccasionType == "Birthday")
+                {
+                    <div class="ann-eyebrow">تهنئة من إدارة كوكوبولو</div>
+                    <h2 class="ann-title">@_form.Title</h2>
+                    <div class="ann-name" style="font-size:26px">اسم الموظف</div>
+                    <div class="ann-cake-zone">
+                        <div class="ann-candles">
+                            <div class="ann-candle"><span class="ann-fl"></span></div>
+                            <div class="ann-candle"><span class="ann-fl"></span></div>
+                            <div class="ann-candle"><span class="ann-fl"></span></div>
+                        </div>
+                        <div class="ann-cake">
+                            <div class="ann-layer l3"></div><div class="ann-layer l2"></div><div class="ann-layer l1"></div>
+                            <div class="ann-plate"></div>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="ann-orn"><i></i><b></b><i></i></div>
+                    <div class="ann-eyebrow">تهنئة من إدارة كوكوبولو</div>
+                    <h2 class="ann-title">@_form.Title</h2>
+                }
+                <p class="ann-text">@_form.Body</p>
+                <div class="ann-cta"><button type="button" class="ann-primary" @onclick="ClosePreviewAsync">شكرًا، لنبدأ</button></div>
+            }
+        </section>
+    </div>
+}
+
+<style>
+    .ann-admin{font-family:'Tajawal',sans-serif;padding:4px}
+    .ann-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;background:var(--mud-palette-drawer-background);
+        color:#fff;border-radius:16px;padding:20px 22px;margin-bottom:18px}
+    .ann-head-icon{width:58px;height:58px;flex:none;display:flex;align-items:center;justify-content:center;
+        border:1px solid var(--gold-border);border-radius:14px;color:var(--gold-light)}
+    .ann-head h1{font-size:24px;font-weight:800;margin:0}
+    .ann-head p{margin:4px 0 0;opacity:.85;font-size:14px;max-width:640px}
+    .ann-head .ann-btn-primary{margin-inline-start:auto}
+    .ann-btn-primary{display:inline-flex;align-items:center;gap:8px;border:none;cursor:pointer;border-radius:12px;
+        padding:11px 22px;font-family:inherit;font-size:15px;font-weight:800;min-height:44px;
+        background:linear-gradient(135deg,var(--gold),var(--gold-dark));color:var(--mud-palette-drawer-background)}
+    .ann-btn-primary:disabled{opacity:.55;cursor:default}
+    .ann-btn-ghost{border:1px solid var(--mud-palette-divider);background:transparent;cursor:pointer;border-radius:12px;
+        padding:11px 22px;font-family:inherit;font-size:15px;font-weight:700;min-height:44px;color:var(--mud-palette-text-primary)}
+    .ann-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(440px,100%),1fr));gap:18px;align-items:start}
+    .ann-card-box{background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);
+        border-radius:14px;padding:20px}
+    .ann-card-box h2{font-size:18px;font-weight:800;margin:0 0 14px;padding-bottom:10px;
+        border-bottom:1px solid var(--mud-palette-divider);color:var(--mud-palette-text-primary)}
+    .ann-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 10px;border-radius:12px;
+        border:1px solid var(--mud-palette-divider);margin-bottom:10px;background:var(--mud-palette-background)}
+    .ann-row.off{opacity:.6}
+    .ann-row-main{flex:1;min-width:180px;display:flex;flex-direction:column;gap:2px}
+    .ann-row-main strong{color:var(--mud-palette-text-primary)}
+    .ann-row-main span{font-size:13px;color:var(--mud-palette-text-secondary)}
+    .ann-state{font-size:12px;font-weight:800;border-radius:999px;padding:2px 12px;
+        background:var(--mud-palette-background-grey);color:var(--mud-palette-text-secondary)}
+    .ann-state.on{background:var(--gold-subtle);color:var(--gold-dark);border:1px solid var(--gold-border)}
+    .ann-mini{border:1px solid var(--mud-palette-divider);background:var(--mud-palette-surface);cursor:pointer;
+        border-radius:10px;padding:7px 14px;font-family:inherit;font-weight:700;font-size:13.5px;
+        color:var(--mud-palette-text-primary);min-height:38px}
+    .ann-mini.danger{color:var(--mud-palette-error)}
+    .ann-empty{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;
+        min-height:240px;justify-content:center;color:var(--mud-palette-text-secondary)}
+    .ann-empty strong{color:var(--mud-palette-text-primary);font-size:17px}
+    .ann-note{font-size:13.5px;color:var(--mud-palette-text-secondary);line-height:1.8}
+    .ann-form{display:flex;flex-direction:column;gap:14px}
+    .ann-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:14px}
+    .ann-admin .field{display:flex;flex-direction:column;gap:6px;min-width:0}
+    .ann-admin .field-label{font-size:13px;font-weight:800;color:var(--mud-palette-text-secondary)}
+    .ann-admin .field-box{display:flex;align-items:center;gap:8px;min-height:48px;padding:0 12px;
+        background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider);border-radius:12px}
+    .ann-admin .field-box:focus-within{background:var(--mud-palette-surface);border-color:var(--gold);
+        box-shadow:0 0 0 3px var(--gold-subtle)}
+    .ann-admin .field-box.tall{align-items:flex-start;padding-top:6px}
+    .ann-admin .field-icon{color:var(--gold);flex:none}
+    .ann-admin .bare-field{flex:1;min-width:0}
+    .ann-admin .bare-field.mud-input-control{margin:0}
+    .ann-admin .field-help{font-size:12.5px;color:var(--mud-palette-text-secondary)}
+    .ann-admin .status-chips{display:flex;gap:4px;min-height:48px;padding:4px;border-radius:12px;
+        background:var(--mud-palette-background);border:1px solid var(--mud-palette-divider)}
+    .ann-admin .status-chips button{flex:1;border:none;background:transparent;cursor:pointer;border-radius:9px;
+        font-family:inherit;font-weight:800;font-size:14.5px;color:var(--mud-palette-text-secondary);min-height:40px}
+    .ann-admin .status-chips button.on{background:var(--gold);color:var(--mud-palette-drawer-background)}
+    .ann-actions{display:flex;gap:12px;flex-wrap:wrap}
+</style>
+
+@code {
+    private sealed record ScreenOption(string Label, string Url, string? FormName);
+
+    private static readonly ScreenOption[] Screens =
+    {
+        new("الرئيسية", "/", "frmDashboard"),
+        new("مهامي", "/my-tasks", null),
+        new("مركز تقارير المصنع", "/factory/reports", "frm_FactoryReports"),
+        new("خامات المصنع", "/factory/materials", null),
+        new("متابعة التصنيع", "/factory/production-dashboard", "frm_ProductionPlans"),
+        new("خطة الإنتاج", "/factory/production-plans", "frm_ProductionPlans"),
+        new("متابعة المراحل", "/factory/stage-follow", "frm_ProductionPlans"),
+        new("مركز مراجعة أوامر التشغيل", "/factory/job-order-review-center", "frm_EngineerTasks"),
+        new("الجوب أوردر", "/job-spec", "frm_JobOrders"),
+        new("ورقة الجوب أوردر", "/production/job-order-sheet", "frm_JobOrderSheet"),
+        new("العملاء", "/customers", "frm_PartiesList"),
+        new("الفواتير", "/sales/invoices", null),
+        new("عروض الأسعار", "/quotations", null),
+        new("المنتجات", "/products", null),
+        new("لوحة الخزينة", "/cashbox/dashboard", null),
+        new("حركات الخزينة", "/cashbox/transactions", null),
+        new("الموظفون", "/employees", null),
+        new("الرواتب", "/hr/payroll", null),
+        new("سلف الموظفين", "/hr/loans", "frmEmployeeLoans"),
+        new("الحضور والانصراف", "/attendance/logs", null),
+        new("المستخدمين", "/admin/users", "frm_AllUsers"),
+        new("الصلاحيات", "/admin/permissions", "frm_AddPermission"),
+        new("ربط الصلاحيات", "/admin/permissions/manage", "frmManagePermissions"),
+    };
+
+    private static readonly string[] Roles =
+    {
+        "Admin", "GeneralManager", "AccountManager", "Account", "Sales", "SalesManager",
+        "FactoryManager", "ProductionManager", "ProductionOfficer", "factory",
+        "DesignEngineer", "ExecutionEngineer", "HrManager", "HrOperation", "User"
+    };
+
+    private ClaimsPrincipal? _user;
+    private bool _canManage;
+    private bool _canEdit;
+    private bool _loading = true;
+    private bool _saving;
+    private bool _preview;
+    private string? _error;
+    private List<Announcement> _items = new();
+    private List<Branch> _branches = new();
+    private Announcement _form = NewForm();
+    private DateTime? _startDate = DateTime.Today;
+    private string? _screenKey;
+
+    private static Announcement NewForm() => new()
+    {
+        Kind = "WhatsNew",
+        OccasionType = "NewYear",
+        AudienceType = "All",
+        StartDate = DateTime.Today,
+        DurationDays = 14,
+        IsActive = true
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthStateProvider.GetAuthenticationStateAsync();
+        _user = state.User;
+        _canManage = AnnouncementService.CanManage(_user);
+        _canEdit = AnnouncementService.CanEdit(_user);
+        if (!_canManage) { _loading = false; return; }
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            _items = await AnnouncementSvc.ListAllAsync();
+            _branches = await AnnouncementSvc.BranchesAsync();
+            _error = null;
+        }
+        catch { _error = "تعذر تحميل الإعلانات الآن. حاول مرة أخرى."; }
+        _loading = false;
+    }
+
+    private void NewItem()
+    {
+        _form = NewForm();
+        _startDate = DateTime.Today;
+        _screenKey = null;
+    }
+
+    private void SetKind(string kind)
+    {
+        _form.Kind = kind;
+        if (kind == "Occasion" && string.IsNullOrWhiteSpace(_form.OccasionType))
+            _form.OccasionType = "NewYear";
+    }
+
+    private void EditItem(Announcement item)
+    {
+        _form = new Announcement
+        {
+            AnnouncementId = item.AnnouncementId,
+            Kind = item.Kind,
+            OccasionType = item.OccasionType ?? "NewYear",
+            Title = item.Title,
+            Body = item.Body,
+            Benefit1 = item.Benefit1,
+            Benefit2 = item.Benefit2,
+            TargetUrl = item.TargetUrl,
+            TargetFormName = item.TargetFormName,
+            AudienceType = item.AudienceType,
+            AudienceValue = item.AudienceValue,
+            StartDate = item.StartDate,
+            EndDate = item.EndDate,
+            DurationDays = item.DurationDays,
+            IsActive = item.IsActive
+        };
+        _startDate = item.StartDate;
+        _screenKey = item.TargetUrl;
+    }
+
+    private void OnScreenChanged(string? url)
+    {
+        _screenKey = url;
+        var screen = Screens.FirstOrDefault(s => s.Url == url);
+        _form.TargetUrl = screen?.Url;
+        _form.TargetFormName = screen?.FormName;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_form.Title))
+        {
+            Snackbar.Add("اكتب العنوان أولًا.", Severity.Warning);
+            return;
+        }
+        if (_form.AudienceType != "All" && string.IsNullOrWhiteSpace(_form.AudienceValue))
+        {
+            Snackbar.Add("اختر الجمهور المحدد أولًا.", Severity.Warning);
+            return;
+        }
+        _saving = true;
+        try
+        {
+            _form.StartDate = (_startDate ?? DateTime.Today).Date;
+            if (_form.Kind == "Occasion") { _form.TargetUrl = null; _form.TargetFormName = null; }
+            await AnnouncementSvc.SaveAsync(_form, _user?.Identity?.Name);
+            Snackbar.Add("تم الحفظ.", Severity.Success);
+            NewItem();
+            await LoadAsync();
+        }
+        catch { Snackbar.Add("تعذر الحفظ الآن. حاول مرة أخرى.", Severity.Error); }
+        _saving = false;
+    }
+
+    private async Task ToggleAsync(Announcement item)
+    {
+        try
+        {
+            await AnnouncementSvc.SetActiveAsync(item.AnnouncementId, !item.IsActive);
+            await LoadAsync();
+        }
+        catch { Snackbar.Add("تعذر تغيير الحالة الآن.", Severity.Error); }
+    }
+
+    private async Task DeleteAsync(Announcement item)
+    {
+        try
+        {
+            await AnnouncementSvc.DeleteAsync(item.AnnouncementId);
+            Snackbar.Add("تم الحذف.", Severity.Success);
+            await LoadAsync();
+        }
+        catch { Snackbar.Add("تعذر الحذف الآن.", Severity.Error); }
+    }
+
+    private async Task PreviewAsync()
+    {
+        _preview = true;
+        StateHasChanged();
+        await Task.Delay(60);
+        try
+        {
+            var scene = _form.Kind == "WhatsNew"
+                ? "whatsnew"
+                : (_form.OccasionType ?? "custom").ToLowerInvariant();
+            await JS.InvokeVoidAsync("cocoboloAnnouncements.play", scene);
+        }
+        catch { }
+    }
+
+    private async Task ClosePreviewAsync()
+    {
+        _preview = false;
+        try { await JS.InvokeVoidAsync("cocoboloAnnouncements.stop"); } catch { }
+    }
+
+    private static string KindLabel(Announcement item) => item.Kind == "WhatsNew"
+        ? "ما الجديد"
+        : item.OccasionType switch
+        {
+            "NewYear" => "تهنئة العام الجديد",
+            "Ramadan" => "تهنئة رمضان",
+            "Eid" => "تهنئة العيد",
+            "Birthday" => "عيد ميلاد الموظف",
+            _ => "تهنئة مناسبة"
+        };
+
+    private string AudienceLabel(Announcement item) => item.AudienceType switch
+    {
+        "Role" => $"دور {item.AudienceValue}",
+        "Branch" => "فرع " + (_branches.FirstOrDefault(b => b.BranchId.ToString() == item.AudienceValue)?.BranchNameAr ?? item.AudienceValue),
+        "Permission" => "أصحاب صلاحية شاشة",
+        _ => "كل المستخدمين"
+    };
+}
