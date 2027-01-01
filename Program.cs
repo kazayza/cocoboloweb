@@ -177,6 +177,7 @@ builder.Services.Configure<AssistantOptions>(builder.Configuration.GetSection("A
 builder.Services.AddHttpClient<IAiProvider, GroqAiProvider>();
 builder.Services.AddScoped<ZakiToolExecutor>();
 builder.Services.AddScoped<ZakiAssistantService>();
+builder.Services.AddScoped<ZakiActionService>(); // زكي المنفذ: اقتراح + تأكيد صريح + تدقيق
 builder.Services.AddScoped<ZakiUserContext>();
 builder.Services.AddScoped<ZakiLogService>();
 builder.Services.AddScoped<ZakiEmployeeActivityService>();

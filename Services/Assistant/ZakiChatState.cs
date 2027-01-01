@@ -18,6 +18,9 @@ public class ZakiChatItem
 
     /// <summary>التقييم اللي اتسجل: true = مفيد، false = مش مفيد، null = لسه</summary>
     public bool? Useful { get; set; }
+
+    /// <summary>بطاقة تأكيد تنفيذ بانتظار ضغطة صاحب الطلب (إن وُجدت)</summary>
+    public ZakiPendingAction? PendingAction { get; set; }
 }
 
 /// <summary>

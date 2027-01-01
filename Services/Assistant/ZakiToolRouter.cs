@@ -183,6 +183,18 @@ public static class ZakiToolRouter
                 "get_open_complaints", "get_customer_care_summary", "get_customer_feedback"
             }),
 
+        new("actions", new[]
+            {
+                "انشئ", "أنشئ", "اعمل مهمة", "اعمل مهمه", "كلف", "كلّف", "اسند", "أسند", "إسناد",
+                "صعّد", "صعد", "علق على", "علّق على", "سجل تقدم", "سجّل تقدم", "اعلان ما الجديد",
+                "إعلان ما الجديد", "انشر اعلان", "انشر إعلان", "نفذ", "نفّذ"
+            },
+            new[]
+            {
+                ZakiActionService.CreateTaskTool, ZakiActionService.CommentTool,
+                ZakiActionService.AnnouncementTool
+            }),
+
         new("management", new[]
             {
                 "تسويق", "حمله", "حملة", "حملات", "تنفيذي", "مؤشر", "مؤشرات", "تقرير", "تقارير", "اداء",
@@ -250,7 +262,7 @@ public static class ZakiToolRouter
     // ════════════════════════════════════════════════════════════
 
     /// <summary>مجموعات «ميتا»: بتتقاطع مع كل المواضيع (تقارير/مؤشرات، أخبار/عملات) فمابتشاركش في كشف الغموض</summary>
-    private static readonly string[] MetaGroups = { "management", "general" };
+    private static readonly string[] MetaGroups = { "management", "general", "actions" };
 
     /// <summary>
     /// عنقود كل مجموعة: الغموض الحقيقي بيحصل بين عنقودين مختلفين.
@@ -280,7 +292,8 @@ public static class ZakiToolRouter
         ["inventory"] = "المخزون",
         ["hr"] = "الموظفين والحضور والرواتب",
         ["crm"] = "فرص البيع ومهام الـ CRM",
-        ["care"] = "شكاوى وخدمة العملاء"
+        ["care"] = "شكاوى وخدمة العملاء",
+        ["actions"] = "تنفيذ بعد التأكيد"
     };
 
     private static string LabelOf(string groupName) => Labels.GetValueOrDefault(groupName, groupName);

@@ -6,6 +6,7 @@
 @using System.Security.Claims
 
 @inject ZakiAssistantService ZakiService
+@inject ZakiActionService ActionService
 @inject ZakiChatState State
 @inject ZakiLogService LogService
 @inject ISnackbar Snackbar
@@ -158,6 +159,43 @@ else
                     <div class="zk-bot-body">
 
                         <div class="zk-bubble @(item.Ok ? "" : "zk-bubble-error")">@RenderRich(item.Text)</div>
+
+                        @if (item.PendingAction is { } pending)
+                        {
+                            <div class="zk-confirm">
+                                <div class="zk-confirm-title">
+                                    <MudIcon Icon="@Icons.Material.Filled.FactCheck" Size="Size.Small" />
+                                    <span>@pending.Title — بانتظار تأكيدك</span>
+                                </div>
+                                @foreach (var line in pending.Lines)
+                                {
+                                    <div class="zk-confirm-row">
+                                        <span class="zk-confirm-label">@line.Label</span>
+                                        <span class="zk-confirm-value">@line.Value</span>
+                                    </div>
+                                }
+                                @if (pending.State == "Pending")
+                                {
+                                    <div class="zk-confirm-note">لن يُنفذ شيء إلا بضغطة «تأكيد التنفيذ».</div>
+                                    <div class="zk-confirm-actions">
+                                        <button class="zk-confirm-yes" disabled="@_actionBusy"
+                                                @onclick="() => ConfirmActionAsync(item)">
+                                            تأكيد التنفيذ
+                                        </button>
+                                        <button class="zk-confirm-no" disabled="@_actionBusy"
+                                                @onclick="() => CancelActionAsync(item)">
+                                            إلغاء
+                                        </button>
+                                    </div>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(pending.ResultText))
+                                {
+                                    <div class="zk-confirm-result @(pending.State == "Executed" ? "zk-confirm-ok" : "")">
+                                        @pending.ResultText
+                                    </div>
+                                }
+                            </div>
+                        }
 
                         @* بلا جداول: زر فتح الشاشة وحده. ومع الجداول ينتقل لصف
                            إجراءات البطاقة مع التصدير في سطر واحد مرتب *@
@@ -362,7 +400,14 @@ else
     </div>
 
     <div class="zk-future">
-        <b>قريبًا — التنفيذ بعد تأكيدك:</b> سيعرض زكي ما سيفعله أولًا، ولا ينفذ إلا بضغطة تأكيد منك.
+        @if (_canExecute)
+        {
+            <b>التنفيذ بعد تأكيدك:</b> <span>اطلب إنشاء مهمة أو التعليق على مهمة أو إعلان ما الجديد، وسيعرض زكي بطاقة تأكيد قبل أي تنفيذ.</span>
+        }
+        else
+        {
+            <b>للقراءة فقط:</b> <span>التنفيذ يحتاج صلاحية «تعديل» في «المساعد الذكي زكي» من الإدارة.</span>
+        }
     </div>
 
     <!-- ═══ شريط الكتابة ═══ -->
@@ -820,6 +865,8 @@ else
     private string? _voiceStatus;
     private ClaimsPrincipal? _user;
     private bool _canUse;
+    private bool _canExecute;
+    private bool _actionBusy;
 
     // سطر حالة التنفيذ أثناء الرد (بيفكر… / بيجيب أداة… / بيكتب الرد…)
     private string? _statusText;
@@ -843,6 +890,7 @@ else
         _userName = auth.User.Identity?.Name ?? "";
         _user = auth.User;
         _canUse = ZakiService.CanUse(auth.User);
+        _canExecute = ZakiActionService.CanExecute(auth.User);
         if (!_canUse) return;
 
         // قايمة أدوات المستخدم المسموحة — كل الجمل الجاهزة (شيبسات/بداية/متابعة) بتتفلتر عليها
@@ -928,6 +976,32 @@ else
     /// <summary>إلغاء البثّ الجاري (بيتفعل لما المكوّن يتشال/الصفحة تتقفل)</summary>
     private CancellationTokenSource? _sendCts;
 
+    private async Task ConfirmActionAsync(ZakiChatItem item)
+    {
+        if (item.PendingAction is not { State: "Pending" } pending || _actionBusy) return;
+        _actionBusy = true;
+        try
+        {
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            var (ok, message) = await ActionService.ConfirmAsync(auth.User, pending.Token);
+            Snackbar.Add(message, ok ? Severity.Success : Severity.Warning);
+        }
+        finally { _actionBusy = false; State.NotifyChanged(); }
+    }
+
+    private async Task CancelActionAsync(ZakiChatItem item)
+    {
+        if (item.PendingAction is not { State: "Pending" } pending || _actionBusy) return;
+        _actionBusy = true;
+        try
+        {
+            var auth = await AuthProvider.GetAuthenticationStateAsync();
+            var (_, message) = await ActionService.CancelAsync(auth.User, pending.Token);
+            Snackbar.Add(message, Severity.Info);
+        }
+        finally { _actionBusy = false; State.NotifyChanged(); }
+    }
+
     private async Task SendAsync()
     {
         var question = _question.Trim();
@@ -1001,6 +1075,7 @@ else
         finalItem.Tools = result.ToolsUsed.ToList();
         finalItem.Tables = result.Tables.ToList();
         finalItem.MessageId = result.MessageId;
+        finalItem.PendingAction = result.PendingAction;
 
         _statusText = null;
         State.SetBusy(false);
