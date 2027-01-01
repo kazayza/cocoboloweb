@@ -105,6 +105,9 @@ public class ZakiFinanceExtraService
             .OrderByDescending(g => g.Total)
             .ToListAsync(ct);
 
+        if (!ZakiFinancialStatementsService.CanViewPayroll(user))
+            groups = groups.Where(g => !ZakiSecurity.IsPayrollLabel(g.Group)).ToList();
+
         if (groups.Count == 0)
             return Message($"مفيش مصروفات في الفترة دي ({label}).");
 
@@ -197,7 +200,10 @@ public class ZakiFinanceExtraService
 
         // أكبر 5 بنود داخلة وخارجة (زي الشاشة) عشان الرد يشرح الأرقام
         var inflows = statement.Inflows.OrderByDescending(c => c.Amount).Take(5).ToList();
-        var outflows = statement.Outflows.OrderByDescending(c => c.Amount).Take(5).ToList();
+        var outflows = statement.Outflows
+            .Where(c => ZakiFinancialStatementsService.CanViewPayroll(user)
+                        || !ZakiSecurity.IsPayrollLabel(c.CategoryName))
+            .OrderByDescending(c => c.Amount).Take(5).ToList();
 
         foreach (var c in inflows)
             rows.Add(new[] { "داخل — " + c.CategoryName, Money(c.Amount) });

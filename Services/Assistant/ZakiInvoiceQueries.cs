@@ -370,13 +370,21 @@ public static class ZakiInvoiceQueries
 
     /// <summary>فواتير البيع: شاشة الفواتير (frm_PartiesInvoices:View)</summary>
     public static bool CanViewSalesInvoices(ClaimsPrincipal user) =>
-        user.IsInRole("Admin") || user.HasClaim("Permission", "frm_PartiesInvoices:View");
+        (user.IsInRole("Admin") || user.HasClaim("Permission", "frm_PartiesInvoices:View"))
+        // فصل صلب: طاقم المصنع لا يرى أسعار البيع ولو مُنح claim بالخطأ
+        && (user.IsInRole("Admin") || user.IsInRole("AccountManager") || user.IsInRole("Account")
+            || user.IsInRole("Sales") || user.IsInRole("SalesManager")
+            || (!user.IsInRole("factory") && !user.IsInRole("FactoryManager")
+                && !user.IsInRole("ProductionManager")));
 
     /// <summary>فواتير الشراء: شاشة فواتير الشراء (/factory/purchases)</summary>
     public static bool CanViewPurchaseInvoices(ClaimsPrincipal user) =>
-        user.IsInRole("Admin")
-        || user.HasClaim("Permission", "frm_SupplierInvoices:View")
-        || user.IsInRole("factory");
+        (user.IsInRole("Admin")
+         || user.HasClaim("Permission", "frm_SupplierInvoices:View")
+         || user.IsInRole("factory"))
+        // فصل صلب: البائع لا يرى أسعار الشراء/التكلفة ولو مُنح claim بالخطأ
+        && (user.IsInRole("Admin") || user.IsInRole("AccountManager") || user.IsInRole("Account")
+            || user.IsInRole("factory") || !user.IsInRole("Sales"));
 
     /// <summary>حالة التسليم: نفس بند القائمة الجانبية (frmInvoiceDeliveryStatus:View)</summary>
     public static bool CanViewDeliveryStatus(ClaimsPrincipal user) =>
@@ -384,7 +392,11 @@ public static class ZakiInvoiceQueries
 
     /// <summary>عروض الأسعار: شاشة عروض الأسعار (frmQuotationsList:View)</summary>
     public static bool CanViewQuotations(ClaimsPrincipal user) =>
-        user.IsInRole("Admin") || user.HasClaim("Permission", "frmQuotationsList:View");
+        (user.IsInRole("Admin") || user.HasClaim("Permission", "frmQuotationsList:View"))
+        && (user.IsInRole("Admin") || user.IsInRole("AccountManager") || user.IsInRole("Account")
+            || user.IsInRole("Sales") || user.IsInRole("SalesManager")
+            || (!user.IsInRole("factory") && !user.IsInRole("FactoryManager")
+                && !user.IsInRole("ProductionManager")));
 
     /// <summary>مقبوضات العملاء: شاشة المدفوعات (frm_Payments:View)</summary>
     public static bool CanViewReceipts(ClaimsPrincipal user) =>

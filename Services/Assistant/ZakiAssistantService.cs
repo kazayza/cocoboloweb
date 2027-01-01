@@ -68,6 +68,7 @@ public class ZakiAssistantService
     private readonly ZakiDeliveriesService _deliveries;
     private readonly ZakiWebInfoService _webInfo;
     private readonly ZakiHrExtraService _hrExtra;
+    private readonly ZakiFactoryService _factory;
     private readonly ZakiUserContext _userContext;
     private readonly ZakiLogService _log;
     private readonly AssistantOptions _opt;
@@ -99,6 +100,7 @@ public class ZakiAssistantService
         ZakiDeliveriesService deliveries,
         ZakiWebInfoService webInfo,
         ZakiHrExtraService hrExtra,
+        ZakiFactoryService factory,
         ZakiUserContext userContext,
         ZakiLogService log,
         IOptions<AssistantOptions> options,
@@ -129,6 +131,7 @@ public class ZakiAssistantService
         _deliveries = deliveries;
         _webInfo = webInfo;
         _hrExtra = hrExtra;
+        _factory = factory;
         _userContext = userContext;
         _log = log;
         _opt = options.Value;
@@ -160,6 +163,7 @@ public class ZakiAssistantService
         list.AddRange(_deliveries.DefinitionsFor(user));
         list.AddRange(_webInfo.DefinitionsFor(user));
         list.AddRange(_hrExtra.DefinitionsFor(user));
+        list.AddRange(_factory.DefinitionsFor(user));
         if (ZakiEmployeeActivityService.CanView(user))
             list.Add(ZakiEmployeeActivityService.Definition());
         return list;
@@ -227,7 +231,7 @@ public class ZakiAssistantService
         var isSales = ZakiToolExecutor.IsSalesOnly(user);
 
         // أسئلة الاختبار (golden set) بتتعلم في اللوج وما بتحسبش في الحد اليومي
-        var loggedQuestion = isTest ? $"[اختبار] {question}" : question;
+        var loggedQuestion = ZakiSecurity.RedactForLog(isTest ? $"[اختبار] {question}" : question);
 
         conversationId ??= await _log.StartConversationAsync(userName, info.EmployeeId, loggedQuestion, ct);
 
@@ -381,6 +385,18 @@ public class ZakiAssistantService
 
                 var toolSw = Stopwatch.StartNew();
                 ZakiToolOutcome outcome;
+                // حارس مركزي: النموذج لا يستدعي أداة خارج صلاحيات السائل أصلًا،
+                // ولو سمّاها بالاسم. إعادة فحص كل خدمة تبقى خط الدفاع الثاني.
+                if (allowedTools.All(t => t.Name != call.Name))
+                {
+                    outcome = new ZakiToolOutcome(
+                        "{\"خطأ\":\"ليس لديك صلاحية لهذه البيانات.\"}", null, IsDenied: true);
+                    toolSw.Stop();
+                    toolLogs.Add(new ToolLog(call.Name, ZakiSecurity.RedactForLog(call.ArgumentsJson),
+                        0, true, (int)toolSw.ElapsedMilliseconds));
+                    messages.Add(new AiMessage("tool", outcome.Json, ToolCallId: call.Id, Name: call.Name));
+                    continue;
+                }
                 try
                 {
                     outcome = await RunToolAsync(user, call.Name, call.ArgumentsJson, info, isSales, ct);
@@ -400,7 +416,7 @@ public class ZakiAssistantService
                 if (outcome.Table != null)
                     tables.Add(outcome.Table);
 
-                toolLogs.Add(new ToolLog(call.Name, call.ArgumentsJson, rows, outcome.IsDenied, (int)toolSw.ElapsedMilliseconds));
+                toolLogs.Add(new ToolLog(call.Name, ZakiSecurity.RedactForLog(call.ArgumentsJson), rows, outcome.IsDenied, (int)toolSw.ElapsedMilliseconds));
 
                 messages.Add(new AiMessage("tool", outcome.Json, ToolCallId: call.Id, Name: call.Name));
             }
@@ -444,7 +460,7 @@ public class ZakiAssistantService
             return await _hr.ExecuteAsync(user, toolName, argumentsJson, ct);
 
         if (ZakiBalancesService.Handles(toolName))
-            return await _balances.ExecuteAsync(user, toolName, argumentsJson, ct);
+            return await _balances.ExecuteAsync(user, toolName, argumentsJson, info.EmployeeId, ct);
 
         if (ZakiCashboxService.Handles(toolName))
             return await _cashbox.ExecuteAsync(user, toolName, argumentsJson, ct);
@@ -453,7 +469,7 @@ public class ZakiAssistantService
             return await _stockAlerts.ExecuteAsync(user, toolName, argumentsJson, ct);
 
         if (ZakiReturnsAdvancesService.Handles(toolName))
-            return await _returnsAdvances.ExecuteAsync(user, toolName, argumentsJson, ct);
+            return await _returnsAdvances.ExecuteAsync(user, toolName, argumentsJson, info.EmployeeId, ct);
 
         if (ZakiFeedbackService.Handles(toolName))
             return await _feedback.ExecuteAsync(user, toolName, argumentsJson, ct);
@@ -472,6 +488,9 @@ public class ZakiAssistantService
 
         if (ZakiHrExtraService.Handles(toolName))
             return await _hrExtra.ExecuteAsync(user, toolName, argumentsJson, ct);
+
+        if (ZakiFactoryService.Handles(toolName))
+            return await _factory.ExecuteAsync(user, toolName, argumentsJson, ct);
 
         if (ZakiApprovalsService.Handles(toolName))
             return await _approvals.ExecuteAsync(user, toolName, argumentsJson, ct);
@@ -556,7 +575,7 @@ public class ZakiAssistantService
             : "مفيش أدوات متاحة لك دلوقتي. لو السؤال عن بيانات النظام، قول إنه خارج صلاحياتك.";
 
         return $"""
-أنت زكي، المساعد الذكي لنظام COCOBOLO ERP (شركة أثاث: مبيعات، مشتريات، مخزون، خزينة، CRM، موارد بشرية، خدمة عملاء).
+أنت زكي، المساعد الذكي لنظام COCOBOLO ERP (شركة أثاث: مبيعات، مشتريات، مخزون، خزينة، CRM، موارد بشرية، خدمة عملاء، ومصنع: خطط ومراحل وعينة وصيانة وخامات).
 ## طريقة الرد
 - ابدأ بالإجابة مباشرة (الرقم أو النتيجة)، وبعدين التفاصيل المهمة في نقطتين أو تلاتة. ماتبدأش بالاسم ولا بكلمات ترحيب.
 - اكتب عربي مصري واضح ومحترف، مختصر، من غير حشو ولا تكرار.
@@ -566,6 +585,7 @@ public class ZakiAssistantService
 - ماتذكرش أسماء الأدوات ولا الحقول الإنجليزية ولا أي تفاصيل تقنية أو JSON.
 - لو الرد مش كامل بسبب الصلاحيات، قول ده في جملة واحدة من غير ما تشرح الصلاحيات الداخلية.
 - لو الأداة رجعت قائمة فاضية، قول إنه مفيش بيانات مطابقة في نطاق صلاحياتك. ماتقولش إنها مش موجودة في النظام.
+- لو الأداة رجعت رفض صلاحية، ارفض بجملة واحدة قصيرة من غير ما تؤكد وجود البيانات أو تنفيه، ومن غير أي رقم أو اسم.
 - لو السؤال عن فرع معين (مثلاً «فرع المعادي»)، مرّر اسم الفرع في حقل الفرع للأداة، واذكر اسم الفرع في ردك. لو مذكورش فرع، الأرقام لكل الفروع. «فرعي» = فرع المستخدم.
 - لو السؤال متابعة لرد قبله، استخدم سياق المحادثة السابقة.
 - أخبار العالم أو الأخبار العامة: استخدم أداة الأخبار. وسعر الدولار أو أي عملة أو الصرف: استخدم أداة سعر الصرف.

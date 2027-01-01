@@ -10,7 +10,7 @@ namespace COCOBOLOERPNEW.Services.Assistant;
 /// أدوات HR إضافية في زكي — قراءة فقط وتجميعي:
 /// - get_employee_loans: السلف النشطة (أسماء + متبقي) من جدول EmployeeLoan.
 /// - get_payroll_summary: ملخص شهور الرواتب (إجماليات فقط — مفيش راتب فردي لأي حد).
-/// الصلاحية: Admin / HrManager / AccountManager (بيانات حساسة).
+/// الصلاحية: السلف بصلاحية شاشتها frmEmployeeLoans:View، وإجمالي الرواتب Admin/AccountManager فقط.
 /// </summary>
 public class ZakiHrExtraService
 {
@@ -34,18 +34,27 @@ public class ZakiHrExtraService
     public static bool Handles(string toolName) =>
         toolName is GetEmployeeLoans or GetPayrollSummary;
 
-    public static bool CanView(ClaimsPrincipal user) =>
-        user.IsInRole("Admin") || user.IsInRole("HrManager") || user.IsInRole("AccountManager");
+    /// <summary>سلف فردية: نفس شاشة السلف — claim حتى للأدمن</summary>
+    public static bool CanViewLoans(ClaimsPrincipal user) =>
+        user.HasClaim("Permission", "frmEmployeeLoans:View");
 
-    public IReadOnlyList<AiToolDefinition> DefinitionsFor(ClaimsPrincipal user) =>
-        CanView(user)
-            ? new[] { LoansDefinition(), PayrollDefinition() }
-            : Array.Empty<AiToolDefinition>();
+    /// <summary>إجمالي الرواتب: إدارة الحسابات فقط — لا HrManager</summary>
+    public static bool CanViewPayrollSummary(ClaimsPrincipal user) =>
+        user.IsInRole("Admin") || user.IsInRole("AccountManager");
+
+    public IReadOnlyList<AiToolDefinition> DefinitionsFor(ClaimsPrincipal user)
+    {
+        var list = new List<AiToolDefinition>();
+        if (CanViewLoans(user)) list.Add(LoansDefinition());
+        if (CanViewPayrollSummary(user)) list.Add(PayrollDefinition());
+        return list;
+    }
 
     public async Task<ZakiToolOutcome> ExecuteAsync(
         ClaimsPrincipal user, string name, string argumentsJson, CancellationToken ct = default)
     {
-        if (!CanView(user)) return Denied();
+        var allowed = name == GetEmployeeLoans ? CanViewLoans(user) : CanViewPayrollSummary(user);
+        if (!allowed) return Denied();
 
         var args = ParseArgs(argumentsJson);
 

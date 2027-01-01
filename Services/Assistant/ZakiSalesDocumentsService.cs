@@ -109,9 +109,14 @@ public class ZakiSalesDocumentsService
             // Admin ومدير الحسابات بلا قيد، وباقي الأدوار تفضل زي ما هي بالظبط.
             var isUnrestricted = user.IsInRole(SystemRoles.Admin)
                                  || user.IsInRole(SystemRoles.AccountManager);
-            int? employeeScope = !isUnrestricted && user.IsInRole(SystemRoles.Sales)
-                ? info.EmployeeId
-                : null;
+            var salesScoped = !isUnrestricted && user.IsInRole(SystemRoles.Sales)
+                              && !user.IsInRole(SystemRoles.SalesManager)
+                              && !user.IsInRole(SystemRoles.GeneralManager);
+            // بائع غير مربوط بموظف: لا نطاق له أصلًا — الرفض، لا كل المبيعات
+            if (salesScoped && info.EmployeeId == null
+                && name != GetUndeliveredSalesInvoices)
+                return Denied();
+            int? employeeScope = salesScoped ? info.EmployeeId : null;
 
             // نفس نطاق الشاشات: تاريخ الاطلاع + فواتير مديري الحسابات المخفية (الكل زي الشاشة)
             var scope = await BuildScopeAsync(db, user, employeeScope);
@@ -131,7 +136,7 @@ public class ZakiSalesDocumentsService
             {
                 GetSalesInvoicesSummary => await SummaryAsync(db, scope, args, ct),
                 GetOpenSalesInvoices => await OpenInvoicesAsync(db, scope, args, ct),
-                GetUndeliveredSalesInvoices => await UndeliveredAsync(db, scope, args, ct),
+                GetUndeliveredSalesInvoices => await UndeliveredAsync(db, scope, user, args, ct),
                 GetLargestSalesInvoices => await LargestInvoicesAsync(db, scope, args, ct),
                 GetSalesByEmployee => await SalesByEmployeeAsync(db, scope, args, ct),
                 GetTopCustomers => await TopCustomersAsync(db, scope, args, ct),
@@ -290,7 +295,7 @@ public class ZakiSalesDocumentsService
     // 3) فواتير لسه ماتسلمتش
     // ════════════════════════════════════════════════════════════
     private static async Task<ZakiToolOutcome> UndeliveredAsync(
-        db24804Context db, ZakiInvoiceScope scope, JsonElement args, CancellationToken ct)
+        db24804Context db, ZakiInvoiceScope scope, ClaimsPrincipal user, JsonElement args, CancellationToken ct)
     {
         var limit = ReadInt(args, "limit", 15, 1, 20);
         var today = DateTime.Today;
@@ -312,20 +317,28 @@ public class ZakiSalesDocumentsService
         var partyNames = await PartyNamesAsync(db, items.Select(i => i.PartyId), ct);
         var empNames = await EmployeeNamesAsync(db, EmpIds(items.Select(i => i.EmpId)), ct);
 
-        var headers = new[]
-        {
-            "رقم الفاتورة", "التاريخ", "العميل", "الإجمالي", "المدفوع", "البائع", "عمر الفاتورة (أيام)"
-        };
+        // المبالغ لأصحابها فقط — دور التسليم وحده لا يراها
+        var showAmounts = DeliveryPermissions.CanSeeSalesAmounts(user);
+        var headers = showAmounts
+            ? new[] { "رقم الفاتورة", "التاريخ", "العميل", "الإجمالي", "المدفوع", "البائع", "عمر الفاتورة (أيام)" }
+            : new[] { "رقم الفاتورة", "التاريخ", "العميل", "البائع", "عمر الفاتورة (أيام)" };
 
-        var rows = items.Select(i => (IReadOnlyList<string>)new[]
+        var rows = items.Select(i =>
         {
-            i.ReferenceNumber ?? "—",
-            Date(i.TransactionDate),
-            NameOf(i.PartyId, partyNames),
-            Money(i.GrandTotal),
-            Money(i.PaidAmount),
-            NameOf(i.EmpId, empNames),
-            (today - i.TransactionDate.Date).Days.ToString(Culture)
+            var cells = new List<string>
+            {
+                i.ReferenceNumber ?? "—",
+                Date(i.TransactionDate),
+                NameOf(i.PartyId, partyNames)
+            };
+            if (showAmounts)
+            {
+                cells.Add(Money(i.GrandTotal));
+                cells.Add(Money(i.PaidAmount));
+            }
+            cells.Add(NameOf(i.EmpId, empNames));
+            cells.Add((today - i.TransactionDate.Date).Days.ToString(Culture));
+            return (IReadOnlyList<string>)cells;
         }).ToList();
 
         var json = ToJson(new Dictionary<string, object?>

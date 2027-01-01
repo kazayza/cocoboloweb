@@ -52,6 +52,15 @@ public static class ZakiLabels
 
         // ── أوامر التشغيل والمخزون ──
         ["get_job_orders"] = "أوامر التشغيل",
+        ["get_factory_overview"] = "نظرة عامة على المصنع",
+        ["get_production_plans"] = "خطط الإنتاج",
+        ["get_production_stages"] = "مراحل التصنيع",
+        ["get_execution_sample_status"] = "عينات العملاء",
+        ["get_maintenance_orders"] = "أوامر الصيانة",
+        ["get_material_stock"] = "مخزون الخامات",
+        ["get_material_purchase_requests"] = "طلبات شراء الخامات",
+        ["get_material_purchase_invoices"] = "فواتير شراء الخامات",
+        ["get_material_issues"] = "طلبات صرف الخامات",
         ["get_product_stock"] = "رصيد المنتج",
         ["get_stock_by_warehouse"] = "المخزون حسب المخزن",
         ["get_stock_movements"] = "حركات المخزون",

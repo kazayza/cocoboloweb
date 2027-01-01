@@ -94,11 +94,24 @@ public static class ZakiToolRouter
         new("production", new[]
             {
                 "تشغيل", "تصنيع", "انتاج", "مصنع", "ورشه", "ورشة", "اوامر", "أوامر", "امر شغل", "أمر شغل",
-                "اوردر", "أوردر", "مواعيد التسليم", "موعد التسليم"
+                "اوردر", "أوردر", "مواعيد التسليم", "موعد التسليم", "خطة الانتاج", "خطط الانتاج", "خطة",
+                "مرحلة", "مراحل", "نجارة", "قشرة", "دهان", "تنجيد", "جودة", "عينة", "عينات", "صيانة"
             },
             new[]
             {
-                "get_job_orders"
+                "get_job_orders", "get_factory_overview", "get_production_plans",
+                "get_production_stages", "get_execution_sample_status", "get_maintenance_orders"
+            }),
+
+        new("materials", new[]
+            {
+                "خامة", "خامات", "مواد خام", "طلب شراء خامات", "فواتير شراء الخامات",
+                "صرف خامات", "طلب صرف", "مخزون الخامات", "الحد الأدنى للخامات"
+            },
+            new[]
+            {
+                "get_factory_overview", "get_material_stock", "get_material_purchase_requests",
+                "get_material_purchase_invoices", "get_material_issues"
             }),
 
         new("deliveries", new[]
@@ -248,7 +261,7 @@ public static class ZakiToolRouter
     {
         ["sales"] = "money", ["receivables"] = "money", ["finance"] = "money",
         ["returns"] = "money", ["financial_statements"] = "money", ["approvals"] = "money",
-        ["production"] = "ops", ["deliveries"] = "ops", ["inventory"] = "ops",
+        ["production"] = "ops", ["deliveries"] = "ops", ["inventory"] = "ops", ["materials"] = "ops",
         ["hr"] = "people", ["crm"] = "people", ["care"] = "people"
     };
 
@@ -261,7 +274,8 @@ public static class ZakiToolRouter
         ["returns"] = "المرتجعات والسلف والدفعات المقدمة",
         ["financial_statements"] = "القوائم المالية والأرباح",
         ["approvals"] = "الطلبات والاعتمادات المعلقة",
-        ["production"] = "أوامر التشغيل",
+        ["production"] = "المصنع وخطط الإنتاج والمراحل",
+        ["materials"] = "الخامات وطلباتها وفواتيرها",
         ["deliveries"] = "حالة التسليمات",
         ["inventory"] = "المخزون",
         ["hr"] = "الموظفين والحضور والرواتب",

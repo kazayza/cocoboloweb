@@ -89,7 +89,10 @@ public class ZakiToolExecutor
     }
 
     /// <summary>البائع: يشوف بياناته هو بس</summary>
-    public static bool IsSalesOnly(ClaimsPrincipal user) => user.IsInRole("Sales");
+    public static bool IsSalesOnly(ClaimsPrincipal user) =>
+        user.IsInRole("Sales")
+        && !user.IsInRole("Admin") && !user.IsInRole("AccountManager")
+        && !user.IsInRole("SalesManager") && !user.IsInRole("GeneralManager");
 
     // ════════════════════════════════════════════════════════════
     // تعريف الأدوات (الموديل بيشوف بس الأدوات المسموحة للمستخدم)

@@ -48,7 +48,6 @@ public class ZakiFinancialStatementsService
     public static bool CanView(ClaimsPrincipal user) =>
         user.HasClaim("Permission", "frmIncomeStatement:View")
         || user.HasClaim("Permission", "rpt_IncomeStatement:View")
-        || user.HasClaim("Permission", "frmCashBoxDashboard:View")
         || user.IsInRole("Admin");
 
     /// <summary>بنود الرواتب: نفس صلاحيات شاشات المرتبات</summary>
@@ -136,6 +135,7 @@ public class ZakiFinancialStatementsService
         }
 
         var expenseGroups = dto.ExpensesByGroup
+            .Where(e => CanViewPayroll(user) || !ZakiSecurity.IsPayrollLabel(e.GroupName))
             .OrderByDescending(e => e.Amount)
             .Select(e => new Dictionary<string, object?>
             {

@@ -28,7 +28,11 @@ public static class ZakiPermissionPolicy
         SystemRoles.Account,
         SystemRoles.SocialManager,
         SystemRoles.ProductionManager,
-        SystemRoles.FactoryManager
+        SystemRoles.FactoryManager,
+        SystemRoles.Factory,
+        SystemRoles.MaterialStorekeeper,
+        SystemRoles.DeliveryOfficer,
+        "User"
     };
 
     /// <summary>
@@ -72,6 +76,18 @@ public static class ZakiPermissionPolicy
     /// <summary>المخزون وأرصدته</summary>
     public static bool CanViewStock(ClaimsPrincipal user) =>
         ZakiStockAlertsService.CanView(user);
+
+    /// <summary>خطط ومراحل المصنع — عرض عام لأدوار الشاشة، وغيرهم المسند إليه فقط</summary>
+    public static bool CanViewFactoryPlans(ClaimsPrincipal user) =>
+        ZakiFactoryService.CanViewPlansGlobally(user);
+
+    /// <summary>فواتير شراء الخامات بالأسعار — بوابة الخامات الحرفية</summary>
+    public static bool CanViewMaterialPurchaseInvoices(ClaimsPrincipal user) =>
+        MaterialGates.CanViewPurchaseInvoices(user);
+
+    /// <summary>كميات مخزون الخامات — مجموعة الأرصدة، بلا أسعار</summary>
+    public static bool CanViewMaterialStock(ClaimsPrincipal user) =>
+        MaterialGates.CanViewStock(user);
 
     /// <summary>المؤشرات التنفيذية (نفس ExecutiveRoles في ZakiToolExecutor)</summary>
     public static bool CanViewExecutive(ClaimsPrincipal user) =>

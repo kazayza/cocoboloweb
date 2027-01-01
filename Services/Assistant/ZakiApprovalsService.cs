@@ -209,7 +209,11 @@ public class ZakiApprovalsService
 
         var names = await PartyNamesAsync(db, shown.Select(p => byId[p.TxId].PartyId), ct);
 
-        var headers = new[] { "رقم الفاتورة", "تاريخ الطلب", "العميل", "المتبقي", "طلب بواسطة", "سبب الطلب" };
+        var showRemaining = DeliveryPermissions.CanSeeSalesAmounts(user)
+                            || DeliveryPermissions.CanOverrideRemaining(user);
+        var headers = showRemaining
+            ? new[] { "رقم الفاتورة", "تاريخ الطلب", "العميل", "المتبقي", "طلب بواسطة", "سبب الطلب" }
+            : new[] { "رقم الفاتورة", "تاريخ الطلب", "العميل", "طلب بواسطة", "سبب الطلب" };
 
         var rows = shown.Select(p =>
         {
@@ -217,15 +221,16 @@ public class ZakiApprovalsService
             var note = ZakiInvoiceEditDiff.Compute(DeliveryRequest, null, p.Req.NewData)
                 .FirstOrDefault()?.New ?? "—";
 
-            return (IReadOnlyList<string>)new[]
+            var cells = new List<string>
             {
                 inv.ReferenceNumber ?? "—",
                 Date(p.Req.ActionDate),
-                NameOf(inv.PartyId, names),
-                Money(inv.GrandTotal - inv.PaidAmount),
-                string.IsNullOrWhiteSpace(p.Req.LoginName) ? "—" : p.Req.LoginName,
-                note
+                NameOf(inv.PartyId, names)
             };
+            if (showRemaining) cells.Add(Money(inv.GrandTotal - inv.PaidAmount));
+            cells.Add(string.IsNullOrWhiteSpace(p.Req.LoginName) ? "—" : p.Req.LoginName);
+            cells.Add(note);
+            return (IReadOnlyList<string>)cells;
         }).ToList();
 
         var json = ToJson(new Dictionary<string, object?>

@@ -53,21 +53,24 @@ public class ZakiReturnsAdvancesService
     }
 
     public async Task<ZakiToolOutcome> ExecuteAsync(
-        ClaimsPrincipal user, string name, string argumentsJson, CancellationToken ct = default)
+        ClaimsPrincipal user, string name, string argumentsJson, int? ownEmployeeId = null, CancellationToken ct = default)
     {
         var args = ParseArgs(argumentsJson);
 
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
-            var scope = await BuildScopeAsync(db, user, null);
+            var salesScoped = ZakiToolExecutor.IsSalesOnly(user);
+            if (salesScoped && ownEmployeeId == null)
+                return Denied();
+            var scope = await BuildScopeAsync(db, user, salesScoped ? ownEmployeeId : null);
 
             return name == GetReturnsSummary
                 ? (CanViewReturns(user)
                     ? await ReturnsAsync(db, scope, user, args, ct)
                     : Denied())
                 : (CanViewAdvances(user)
-                    ? await AdvancesAsync(db, args, ct)
+                    ? await AdvancesAsync(db, user, salesScoped ? ownEmployeeId : null, args, ct)
                     : Denied());
         }
         catch (Exception ex)
@@ -164,11 +167,16 @@ public class ZakiReturnsAdvancesService
     }
 
     private async Task<ZakiToolOutcome> AdvancesAsync(
-        db24804Context db, System.Text.Json.JsonElement args, CancellationToken ct)
+        db24804Context db, ClaimsPrincipal user, int? salesEmployeeId,
+        System.Text.Json.JsonElement args, CancellationToken ct)
     {
         var search = ReadRawString(args, "customer_name");
         if (search.Length == 0)
+        {
+            // نظرة كل العملاء ليست للبائع المقيد بنطاقه
+            if (salesEmployeeId.HasValue) return Denied();
             return await UnappliedAdvancesOverviewAsync(db, ct);
+        }
 
         var unappliedOnly = ReadBool(args, "unapplied_only", false);
 
@@ -181,6 +189,18 @@ public class ZakiReturnsAdvancesService
 
         if (parties.Count == 0)
             return Message($"مالقتش عميل بالاسم ده: {search}");
+
+        if (salesEmployeeId.HasValue)
+        {
+            var partyIds = parties.Select(x => x.PartyId).ToList();
+            var ownPartyIds = await db.Transactions.AsNoTracking()
+                .Where(t => partyIds.Contains(t.PartyId)
+                            && t.TransactionType == TransactionTypes.Sale
+                            && t.EmpId == salesEmployeeId.Value)
+                .Select(t => t.PartyId).Distinct().ToListAsync(ct);
+            parties = parties.Where(x => ownPartyIds.Contains(x.PartyId)).ToList();
+            if (parties.Count == 0) return Denied();
+        }
 
         var headers = new[] { "العميل", "النوع", "البيان", "المبلغ", "الحالة", "التاريخ" };
         var rows = new List<IReadOnlyList<string>>();

@@ -87,12 +87,41 @@ public class ZakiCashboxService
     }
 
     // ── ملخص الخزن: أرصدة + وارد/صادر ──
+    /// <summary>
+    /// خزن فرع المصنع لا تظهر للمعرض — حسابات المصنع لأصحابها فقط.
+    /// null = بلا قيد (Admin/AccountManager/Account/factory).
+    /// </summary>
+    private async Task<HashSet<int>?> AllowedBoxIdsAsync(ClaimsPrincipal user, CancellationToken ct)
+    {
+        if (user.IsInRole("Admin") || user.IsInRole("AccountManager")
+            || user.IsInRole("Account") || user.IsInRole("factory"))
+            return null;
+
+        await using var db = await _dbFactory.CreateDbContextAsync(ct);
+        // نفس تعريف فرع المصنع في أوامر الإنتاج الداخلية
+        var branches = await db.Branches.AsNoTracking().Where(b => b.IsActive)
+            .Select(b => new { b.BranchId, b.BranchCode, b.BranchNameAr }).ToListAsync(ct);
+        var factoryBranchId =
+            branches.FirstOrDefault(b => string.Equals((b.BranchCode ?? "").Trim(), "3", StringComparison.OrdinalIgnoreCase))?.BranchId
+            ?? branches.FirstOrDefault(b => b.BranchId == 3)?.BranchId
+            ?? branches.FirstOrDefault(b => (b.BranchNameAr ?? "").Contains("مصنع"))?.BranchId;
+
+        var ids = await db.CashBoxes.AsNoTracking()
+            .Where(c => factoryBranchId == null || c.BranchId != factoryBranchId)
+            .Select(c => c.CashBoxId)
+            .ToListAsync(ct);
+        return ids.ToHashSet();
+    }
+
     private async Task<ZakiToolOutcome> SummaryAsync(
         ClaimsPrincipal user, System.Text.Json.JsonElement args, CancellationToken ct)
     {
         var (start, label) = PeriodRange(ReadString(args, "period", "all"), DateTime.Today);
 
         var boxes = await _cashbox.GetSummaryAsync(start, null);
+        var allowedBoxes = await AllowedBoxIdsAsync(user, ct);
+        if (allowedBoxes != null)
+            boxes = boxes.Where(b => allowedBoxes.Contains(b.CashBoxId)).ToList();
 
         // الرصيد الحالي الحقيقي = الافتتاحي المخزّن + كل الحركات من غير فلتر فترة.
         // (الـ DTO بيحسب CurrentBalance من إجماليات الفترة نفسها، فمن غير الخطوة دي
@@ -197,6 +226,9 @@ public class ZakiCashboxService
         var boxes = await db.CashBoxes.AsNoTracking()
             .Select(c => new { c.CashBoxId, c.CashBoxName, c.OpeningBalance, c.BranchId, c.IsActive })
             .ToListAsync(ct);
+        var allowedBoxes = await AllowedBoxIdsAsync(user, ct);
+        if (allowedBoxes != null)
+            boxes = boxes.Where(b => allowedBoxes.Contains(b.CashBoxId)).ToList();
 
         // فلتر الفرع اختياري (نفس أسلوب الملخص)
         var label = "يوم " + Date(day);
@@ -331,6 +363,12 @@ public class ZakiCashboxService
             label = label + " — " + branchName;
         }
 
+        var allowedBoxes = await AllowedBoxIdsAsync(user, ct);
+        if (allowedBoxes != null)
+            branchBoxIds = branchBoxIds == null
+                ? allowedBoxes.ToList()
+                : branchBoxIds.Where(allowedBoxes.Contains).ToList();
+
         var filters = branchBoxIds == null
             ? new List<CashBoxTransactionFilterDto>
             {
@@ -366,14 +404,14 @@ public class ZakiCashboxService
         if (items.Count == 0)
             return Message($"مفيش حركات خزينة في الفترة دي ({label}).");
 
-        var headers = new[] { "التاريخ", "الخزينة", "النوع", "المبلغ", "البيان", "بواسطة" };
+        // البيان الخام لا يصل النموذج ولا الجدول — قد يحمل راتبًا أو مورد خامات
+        var headers = new[] { "التاريخ", "الخزينة", "النوع", "المبلغ", "بواسطة" };
         var rows = items.Select(t => (IReadOnlyList<string>)new[]
         {
             Date(t.TransactionDate),
             t.CashBoxName,
             t.TransactionType == "In" ? "وارد" : "صادر",
             Money(t.Amount),
-            string.IsNullOrWhiteSpace(t.Notes) ? "—" : t.Notes!,
             string.IsNullOrWhiteSpace(t.CreatedBy) ? "—" : t.CreatedBy!
         }).ToList();
 

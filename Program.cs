@@ -226,6 +226,7 @@ builder.Services.AddScoped<ZakiJobOrdersService>();
 builder.Services.AddScoped<ZakiDeliveriesService>();
 builder.Services.AddScoped<ZakiWebInfoService>();
 builder.Services.AddScoped<ZakiHrExtraService>();
+builder.Services.AddScoped<ZakiFactoryService>();
 builder.Services.AddScoped<ZakiChatState>();
 builder.Services.AddHttpClient<ZakiVoiceService>();
 

@@ -44,7 +44,7 @@ public class ZakiBalancesService
     }
 
     public async Task<ZakiToolOutcome> ExecuteAsync(
-        ClaimsPrincipal user, string name, string argumentsJson, CancellationToken ct = default)
+        ClaimsPrincipal user, string name, string argumentsJson, int? ownEmployeeId = null, CancellationToken ct = default)
     {
         var allowed = name == GetCustomerBalances
             ? CanViewReceipts(user)
@@ -57,7 +57,10 @@ public class ZakiBalancesService
         try
         {
             await using var db = await _dbFactory.CreateDbContextAsync(ct);
-            var scope = await BuildScopeAsync(db, user, null);
+            var salesScoped = ZakiToolExecutor.IsSalesOnly(user);
+            if (salesScoped && ownEmployeeId == null && name == GetCustomerBalances)
+                return Denied();
+            var scope = await BuildScopeAsync(db, user, salesScoped ? ownEmployeeId : null);
 
             return name == GetCustomerBalances
                 ? await BalancesAsync(db, scope, TransactionTypes.Sale, args, "العميل", "مديونيات العملاء", ct)
