@@ -112,6 +112,19 @@ else
     <!-- ═══ المحادثة (من تحت لفوق: آخر رسالة دايماً ظاهرة) ═══ -->
     <div class="zk-chat">
 
+        @* مقترحات المتابعة أول عنصر في DOM: مع column-reverse تظهر أسفل
+           آخر رد مباشرة (فوق حقل الكتابة) لا أعلى المحادثة عند التمرير *@
+        @if (!State.IsBusy && Suggestions.Count > 0)
+        {
+            <div class="zk-followup">
+                <span class="zk-followup-label">أسئلة مقترحة:</span>
+                @foreach (var sug in Suggestions)
+                {
+                    <button type="button" class="zk-followup-chip" @onclick="() => AskSuggested(sug)">@sug</button>
+                }
+            </div>
+        }
+
         @if (State.IsBusy)
         {
             <div class="zk-row zk-row-bot">
@@ -146,7 +159,9 @@ else
 
                         <div class="zk-bubble @(item.Ok ? "" : "zk-bubble-error")">@RenderRich(item.Text)</div>
 
-                        @if (FirstInternalLink(item.Text) is { } actionUrl)
+                        @* بلا جداول: زر فتح الشاشة وحده. ومع الجداول ينتقل لصف
+                           إجراءات البطاقة مع التصدير في سطر واحد مرتب *@
+                        @if (item.Tables.Count == 0 && FirstInternalLink(item.Text) is { } actionUrl)
                         {
                             <div class="zk-actions">
                                 <button class="zk-action-gold" @onclick="() => OpenActionAsync(actionUrl)">افتح الشاشة</button>
@@ -191,26 +206,17 @@ else
                             </div>
                         }
 
-                        @foreach (var t in item.Tables)
+                        @for (int ti = 0; ti < item.Tables.Count; ti++)
                         {
+                            var t = item.Tables[ti];
                             <div class="zk-table-card">
                                 <div class="zk-table-head">
                                     <span class="zk-table-title">@t.Title</span>
-                                    <span class="zk-export-actions">
-                                    <button class="zk-export" @onclick="() => ExportExcelAsync(t)">
-                                        <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" />
-                                        تصدير Excel
-                                    </button>
-                                    <button class="zk-export zk-export-pdf" @onclick="() => ExportPdfAsync(t)">
-                                        <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" />
-                                        تصدير PDF
-                                    </button>
-                                    </span>
                                 </div>
                                 @if (IsTileTable(t))
                                 {
                                     <div class="zk-tiles">
-                                        @foreach (var row in t.Rows.Take(8))
+                                        @foreach (var row in t.Rows)
                                         {
                                             <div class="zk-tile">
                                                 <div class="zk-tile-v @TileTone(row)">@row[1]</div>
@@ -261,6 +267,20 @@ else
                                 </div>
                                 }
                                 <div class="zk-table-stamp">البيانات حتى @item.CreatedAt.ToString("dd/MM/yyyy HH:mm")</div>
+                                <div class="zk-card-actions">
+                                    @if (ti == 0 && FirstInternalLink(item.Text) is { } cardUrl)
+                                    {
+                                        <button class="zk-action-gold zk-card-open" @onclick="() => OpenActionAsync(cardUrl)">افتح الشاشة</button>
+                                    }
+                                    <button class="zk-export" @onclick="() => ExportExcelAsync(t)">
+                                        <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" />
+                                        Excel
+                                    </button>
+                                    <button class="zk-export zk-export-pdf" @onclick="() => ExportPdfAsync(t)">
+                                        <MudIcon Icon="@Icons.Material.Filled.PictureAsPdf" Size="Size.Small" />
+                                        PDF
+                                    </button>
+                                </div>
                             </div>
                         }
 
@@ -339,16 +359,6 @@ else
             </div>
         }
 
-        @if (!State.IsBusy && Suggestions.Count > 0)
-        {
-            <div class="zk-followup">
-                <span class="zk-followup-label">أسئلة مقترحة:</span>
-                @foreach (var sug in Suggestions)
-                {
-                    <button type="button" class="zk-followup-chip" @onclick="() => AskSuggested(sug)">@sug</button>
-                }
-            </div>
-        }
     </div>
 
     <div class="zk-future">
@@ -457,6 +467,12 @@ else
 
     private readonly Suggestion[] _suggestions =
     {
+        new("إيه وضع المصنع النهاردة؟", Icons.Material.Filled.PrecisionManufacturing, new[] { "get_factory_overview" }),
+        new("المراحل المتأخرة ومين مسؤول عنها؟", Icons.Material.Filled.AssignmentLate, new[] { "get_production_stages" }),
+        new("المراحل بانتظار اعتماد الجودة", Icons.Material.Filled.FactCheck, new[] { "get_production_stages" }),
+        new("خطة إنتاج كل عميل وصلت لفين؟", Icons.Material.Filled.AccountTree, new[] { "get_production_plans" }),
+        new("الخامات تحت الحد الأدنى", Icons.Material.Filled.Warehouse, new[] { "get_material_stock" }),
+        new("أوامر الصيانة المتأخرة", Icons.Material.Filled.Build, new[] { "get_maintenance_orders" }),
         new("كم فرصة مفتوحة لدي؟", Icons.Material.Filled.TrendingUp, new[] { "get_open_opportunities" }),
         new("المهام المتأخرة لدي", Icons.Material.Filled.AlarmOn, new[] { "get_overdue_tasks", "get_open_tasks" }),
         new("اعرض ملخص أرقامي", Icons.Material.Filled.Dashboard, new[] { "get_executive_summary", "get_marketing_summary" }),
@@ -477,11 +493,32 @@ else
     };
 
     /// <summary>الشيبسات السريعة الظاهرة للمستخدم الحالي: المتفلترة حسب أدواته + الجمل الآمنة، ولو مفيش حاجة خالص بنرجع للآمنة</summary>
+    /// <summary>هل الشاشة الحالية من شاشات المصنع/الخامات؟ عندها تتقدم
+    /// مقترحات المصنع على العامة (سياق الشاشة فقط، لا عميل ولا فاتورة)</summary>
+    private bool OnFactoryScreen
+    {
+        get
+        {
+            var path = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?')[0].Trim('/');
+            return path.StartsWith("/factory", StringComparison.OrdinalIgnoreCase)
+                || path.StartsWith("/production", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("/job-spec", StringComparison.OrdinalIgnoreCase)
+                || path.Equals("/execution", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static readonly string[] FactoryTools =
+        { "get_factory_overview", "get_production_stages", "get_production_plans",
+          "get_material_stock", "get_maintenance_orders", "get_execution_sample_status",
+          "get_material_purchase_requests", "get_material_purchase_invoices", "get_material_issues" };
+
     private List<Suggestion> VisibleChips
     {
         get
         {
             var list = _suggestions.Where(CanShow).ToList();
+            if (OnFactoryScreen)
+                list = list.OrderByDescending(s => s.Tools.Any(t => FactoryTools.Contains(t))).ToList();
             foreach (var s in SafeSuggestions)
                 if (!list.Any(x => x.Text == s.Text)) list.Add(s);
             return list.Count > 0 ? list : SafeSuggestions.ToList();
@@ -647,7 +684,12 @@ else
             ("get_unread_notifications", new FollowUp[] { new("ما المهام المتأخرة؟", new[] { "get_overdue_tasks", "get_open_tasks" }), new("ملخص مبيعات هذا الشهر", new[] { "get_sales_invoices_summary", "get_open_sales_invoices" }) }),
             ("get_today_deliveries_summary", new FollowUp[] { new("ما التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }), new("كيف هو حمل مناديب التسليم؟", new[] { "get_delivery_loads" }) }),
             ("get_overdue_deliveries", new FollowUp[] { new("ما تسليمات اليوم؟", new[] { "get_today_deliveries_summary", "get_deliveries_schedule" }), new("كم نسبة الالتزام بمواعيد التسليم؟", new[] { "get_delivery_performance" }) }),
-            ("get_deliveries_schedule", new FollowUp[] { new("ما التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }) })
+            ("get_deliveries_schedule", new FollowUp[] { new("ما التسليمات المتأخرة؟", new[] { "get_overdue_deliveries" }) }),
+            ("get_factory_overview", new FollowUp[] { new("المراحل المتأخرة ومين مسؤول عنها؟", new[] { "get_production_stages" }), new("الخامات تحت الحد الأدنى", new[] { "get_material_stock" }), new("أوامر الصيانة المتأخرة", new[] { "get_maintenance_orders" }) }),
+            ("get_production_stages", new FollowUp[] { new("إيه وضع المصنع النهاردة؟", new[] { "get_factory_overview" }), new("خطة إنتاج كل عميل وصلت لفين؟", new[] { "get_production_plans" }) }),
+            ("get_production_plans", new FollowUp[] { new("المراحل المتأخرة ومين مسؤول عنها؟", new[] { "get_production_stages" }), new("إيه وضع المصنع النهاردة؟", new[] { "get_factory_overview" }) }),
+            ("get_material_stock", new FollowUp[] { new("طلبات شراء الخامات بانتظار الاعتماد", new[] { "get_material_purchase_requests" }), new("إيه وضع المصنع النهاردة؟", new[] { "get_factory_overview" }) }),
+            ("get_maintenance_orders", new FollowUp[] { new("إيه وضع المصنع النهاردة؟", new[] { "get_factory_overview" }), new("المراحل المتأخرة ومين مسؤول عنها؟", new[] { "get_production_stages" }) })
         };
 
         var picks = new List<string>();
@@ -740,10 +782,12 @@ else
         await State.RefreshHistoryAsync(LogService, _userName ?? "");
     }
 
-    /// <summary>جدول من عمودين (بند/قيمة) يُعرض بلاطات أرقام بدل جدول</summary>
+    /// <summary>جدول من عمودين (بند/قيمة قصيرة) يُعرض بلاطات أرقام بدل جدول —
+    /// بلا حد لعدد البنود: ملخص المصنع وحده نحو 18 بندًا، وكلها بلاطات
+    /// حتى لا يضيع رقم. القيم الطويلة النصية تبقى جدولًا كما هي.</summary>
     private static bool IsTileTable(ZakiTable t) =>
-        t.Headers.Count == 2 && t.Rows.Count is >= 2 and <= 12 &&
-        t.Rows.All(r => r.Count == 2);
+        t.Headers.Count == 2 && t.Rows.Count >= 2 &&
+        t.Rows.All(r => r.Count == 2 && r[0].Length <= 48 && r[1].Length <= 16);
 
     private static string TileTone(IReadOnlyList<string> row)
     {

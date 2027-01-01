@@ -286,8 +286,15 @@ window.zakiAnchorPanel = function () {
     const bottom = window.innerHeight - rect.bottom;
 
     const maxPanelRight = Math.max(MARGIN, window.innerWidth - panel.offsetWidth - MARGIN);
+    panel.style.left = 'auto';
     panel.style.right = Math.max(MARGIN, Math.min(right, maxPanelRight)) + 'px';
-    panel.style.bottom = (bottom + rect.height + 12) + 'px';
+    const panelBottom = bottom + rect.height + 12;
+    panel.style.bottom = panelBottom + 'px';
+    // لا تصعد اللوحة فوق الترويسة أبدًا (أزرار الثيم/الخط تبقى مكشوفة):
+    // سقف ارتفاعها ما بين موضعها وأسفل الترويسة بهامش آمن
+    const maxPanelHeight = Math.max(320, window.innerHeight - 76 - panelBottom);
+    panel.style.maxHeight = maxPanelHeight + 'px';
+    if (panel.offsetHeight > maxPanelHeight) panel.style.height = maxPanelHeight + 'px';
 };
 
 
