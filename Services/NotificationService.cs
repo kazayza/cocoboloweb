@@ -9,14 +9,16 @@ namespace COCOBOLOERPNEW.Services
         private readonly db24804Context _db;
         private readonly NotificationPushQueue _pushQueue;
         private readonly IMemoryCache? _cache;
+        private readonly IDbContextFactory<db24804Context>? _dbFactory;
         private static readonly SemaphoreSlim RoleUsersGate = new(1, 1);
 
         public NotificationService(db24804Context db, NotificationPushQueue pushQueue,
-            IMemoryCache? cache = null)
+            IMemoryCache? cache = null, IDbContextFactory<db24804Context>? dbFactory = null)
         {
             _db = db;
             _pushQueue = pushQueue;
             _cache = cache;
+            _dbFactory = dbFactory;
         }
 
         // جلب عدد الإشعارات غير المقروءة
@@ -154,8 +156,19 @@ namespace COCOBOLOERPNEW.Services
                 RelatedId = relatedId,
                 CreatedAt = DateTime.Now
             };
-            _db.Notifications.Add(notification);
-            await _db.SaveChangesAsync();
+            // سياق مستقل عند توفر المصنع: سياق الدائرة مشترك وقد يعمل
+            // بالتوازي مع مكوّنات أخرى فيفشل الحفظ بلا ذنب للمستخدم.
+            if (_dbFactory != null)
+            {
+                await using var fresh = await _dbFactory.CreateDbContextAsync();
+                fresh.Notifications.Add(notification);
+                await fresh.SaveChangesAsync();
+            }
+            else
+            {
+                _db.Notifications.Add(notification);
+                await _db.SaveChangesAsync();
+            }
 
             EnqueuePushFor(notification);
         }

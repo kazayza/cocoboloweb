@@ -15,14 +15,17 @@ public class TaskService : ITaskService
     private readonly NotificationService _notify;
     private readonly IAuditService _audit;
     private readonly ILogger<TaskService> _logger;
+    private readonly IDbContextFactory<db24804Context>? _dbFactory;
 
-    public TaskService(db24804Context db, IHttpContextAccessor http, NotificationService notify, IAuditService audit, ILogger<TaskService> logger)
+    public TaskService(db24804Context db, IHttpContextAccessor http, NotificationService notify, IAuditService audit, ILogger<TaskService> logger,
+        IDbContextFactory<db24804Context>? dbFactory = null)
     {
         _db = db;
         _http = http;
         _notify = notify;
         _audit = audit;
         _logger = logger;
+        _dbFactory = dbFactory;
     }
 
     // ⚡ صف موحّد داخلي: تُسقَط عليه المصادر الثلاثة بشكل واحد حتى تُدمج
@@ -626,16 +629,18 @@ public class TaskService : ITaskService
 
     /// <summary>نتيجة فحص مستند مرتبط: الرابط المحسوم أو سبب رفض عربي واضح بلا كشف بيانات.</summary>
     private async Task<(LinkedEntityLookupDto? Link, string? Error)> ResolveLinkedEntityCoreAsync(
-        string? entityType, int entityId, int? assignedToEmployeeId = null, bool checkState = true)
+        string? entityType, int entityId, int? assignedToEmployeeId = null, bool checkState = true,
+        db24804Context? dbOverride = null, ClaimsPrincipal? principalOverride = null)
     {
+        var db = dbOverride ?? _db;
         if (!GeneralTaskLinks.IsValidType(entityType) || entityId <= 0)
             return (null, "نوع المستند المرتبط أو رقمه غير صحيح.");
 
-        var creator = await CurrentPrincipalAsync();
+        var creator = principalOverride ?? await CurrentPrincipalAsync();
         ClaimsPrincipal? assignee = null;
         if (assignedToEmployeeId is int assigneeId)
         {
-            assignee = await PrincipalForEmployeeAsync(assigneeId);
+            assignee = await PrincipalForEmployeeAsync(assigneeId, db);
             if (assignee == null)
                 return (null, "المسؤول لا يملك حساب مستخدم نشطًا، فلا يستطيع فتح المستند المرتبط.");
         }
@@ -644,7 +649,7 @@ public class TaskService : ITaskService
         // لا رقم الفاتورة. يُحسم هنا إلى فاتورته حتى يفتح الرابط صفحة
         // أمر تنفيذ تلك الفاتورة، ويظهر عنوانه برقمه واسم العميل للتحقق.
         if (entityType == GeneralTaskLinks.ExecutionOrder)
-            return await ResolveExecutionOrderLinkAsync(entityId, creator, assignee, assignedToEmployeeId, checkState);
+            return await ResolveExecutionOrderLinkAsync(db, entityId, creator, assignee, assignedToEmployeeId, checkState);
 
         string? title;
         int? partyId = null;
@@ -656,7 +661,7 @@ public class TaskService : ITaskService
             case GeneralTaskLinks.EngineerAssignment:
             case GeneralTaskLinks.DesignAssignment:
             {
-                var (name, error) = await RealCustomerNameAsync(entityId);
+                var (name, error) = await RealCustomerNameAsync(db, entityId);
                 if (error != null) return (null, error);
                 partyId = entityId;
                 title = entityType == GeneralTaskLinks.Customer
@@ -667,7 +672,7 @@ public class TaskService : ITaskService
                 if (checkState && GeneralTaskLinks.IsAssignmentType(entityType))
                 {
                     var kind = GeneralTaskLinks.AssignmentKindForType(entityType)!;
-                    var seatHolder = await SeatHolderEmployeeIdAsync(entityId, kind);
+                    var seatHolder = await SeatHolderEmployeeIdAsync(entityId, kind, db);
                     if (seatHolder.HasValue)
                         stateError = kind == GeneralTaskLinks.DesignKind
                             ? "مهندس التصميم مسند إلى هذا العميل بالفعل، فلا حاجة إلى مهمة إسناد."
@@ -679,7 +684,7 @@ public class TaskService : ITaskService
             case GeneralTaskLinks.Delivery:
             case GeneralTaskLinks.JobOrder:
             {
-                var row = await _db.Transactions.AsNoTracking()
+                var row = await db.Transactions.AsNoTracking()
                     .Where(t => t.TransactionId == entityId)
                     .Select(t => new { t.ReferenceNumber, t.PartyId, t.TransactionType, t.InvoiceStatus })
                     .FirstOrDefaultAsync();
@@ -691,12 +696,12 @@ public class TaskService : ITaskService
                 partyId = row.PartyId;
                 var prefix = entityType == GeneralTaskLinks.Invoice ? "فاتورة"
                     : entityType == GeneralTaskLinks.Delivery ? "تسليمة فاتورة" : "أمر تشغيل";
-                title = $"{prefix} {row.ReferenceNumber ?? $"#{entityId}"} — {await PartyNameAsync(row.PartyId)}";
+                title = $"{prefix} {row.ReferenceNumber ?? $"#{entityId}"} — {await PartyNameAsync(row.PartyId, db)}";
                 break;
             }
             case GeneralTaskLinks.Quotation:
             {
-                var row = await _db.Quotations.AsNoTracking()
+                var row = await db.Quotations.AsNoTracking()
                     .Where(q => q.QuotationId == entityId)
                     .Select(q => new { q.ReferenceNumber, q.PartyId, q.Status })
                     .FirstOrDefaultAsync();
@@ -706,12 +711,12 @@ public class TaskService : ITaskService
                 if (checkState && row.Status == QuotationStatuses.Converted)
                     return (null, "عرض السعر تحوّل إلى فاتورة؛ اربط المهمة بالفاتورة بدلًا منه.");
                 partyId = row.PartyId;
-                title = $"عرض سعر {row.ReferenceNumber ?? $"#{entityId}"} — {await PartyNameAsync(row.PartyId)}";
+                title = $"عرض سعر {row.ReferenceNumber ?? $"#{entityId}"} — {await PartyNameAsync(row.PartyId, db)}";
                 break;
             }
             case GeneralTaskLinks.Maintenance:
             {
-                var row = await _db.DeliveryMaintenanceItems.AsNoTracking()
+                var row = await db.DeliveryMaintenanceItems.AsNoTracking()
                     .Where(m => m.MaintenanceId == entityId)
                     .Select(m => new { m.MaintenanceId, m.IssueDescription, m.Status, m.IsVoided, m.PartyId, m.TransactionId })
                     .FirstOrDefaultAsync();
@@ -731,10 +736,10 @@ public class TaskService : ITaskService
             return (null, "المستند المرتبط غير موجود — تحقق من النوع والرقم.");
 
         // صلاحية فتح صفحة الوجهة للمنشئ والمسؤول معًا، قبل كشف العنوان.
-        if (!await CanOpenLinkedEntityAsync(entityType!, creator, null, partyId))
+        if (!await CanOpenLinkedEntityAsync(db, entityType!, creator, null, partyId))
             return (null, "ليست لديك صلاحية فتح هذا المستند، فلا يجوز ربطه بمهمة.");
         if (assignee != null
-            && !await CanOpenLinkedEntityAsync(entityType!, assignee, assignedToEmployeeId, partyId))
+            && !await CanOpenLinkedEntityAsync(db, entityType!, assignee, assignedToEmployeeId, partyId))
             return (null, "المسؤول لا يملك صلاحية فتح المستند المرتبط، فاختر مكلَّفًا آخر أو مستندًا آخر.");
 
         if (title.Length > 250) title = title[..250];
@@ -742,14 +747,14 @@ public class TaskService : ITaskService
     }
 
     private async Task<(LinkedEntityLookupDto? Link, string? Error)> ResolveExecutionOrderLinkAsync(
-        int executionOrderId, ClaimsPrincipal creator, ClaimsPrincipal? assignee,
+        db24804Context db, int executionOrderId, ClaimsPrincipal creator, ClaimsPrincipal? assignee,
         int? assignedToEmployeeId, bool checkState)
     {
-        var byOrder = await _db.ExecutionOrders.AsNoTracking()
+        var byOrder = await db.ExecutionOrders.AsNoTracking()
             .Where(o => o.ExecutionOrderId == executionOrderId)
             .Select(o => new { o.ExecutionOrderId, o.TransactionId, o.Status })
             .FirstOrDefaultAsync();
-        var byInvoice = await _db.ExecutionOrders.AsNoTracking()
+        var byInvoice = await db.ExecutionOrders.AsNoTracking()
             .Where(o => o.TransactionId == executionOrderId)
             .OrderByDescending(o => o.ExecutionOrderId)
             .Select(o => new { o.ExecutionOrderId, o.TransactionId, o.Status })
@@ -765,7 +770,7 @@ public class TaskService : ITaskService
         if (checkState && string.Equals(order.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
             return (null, "أمر التنفيذ ملغى، فلا يجوز ربط مهمة به.");
 
-        var invoice = await _db.Transactions.AsNoTracking()
+        var invoice = await db.Transactions.AsNoTracking()
             .Where(t => t.TransactionId == order.TransactionId)
             .Select(t => new { t.PartyId, t.TransactionType, t.InvoiceStatus })
             .FirstOrDefaultAsync();
@@ -774,13 +779,13 @@ public class TaskService : ITaskService
         if (checkState && invoice.InvoiceStatus == InvoiceStatuses.Cancelled)
             return (null, "فاتورة أمر التنفيذ ملغاة، فلا يجوز ربط مهمة بها.");
 
-        if (!await CanOpenLinkedEntityAsync(GeneralTaskLinks.ExecutionOrder, creator, null, invoice.PartyId))
+        if (!await CanOpenLinkedEntityAsync(db, GeneralTaskLinks.ExecutionOrder, creator, null, invoice.PartyId))
             return (null, "ليست لديك صلاحية فتح هذا المستند، فلا يجوز ربطه بمهمة.");
         if (assignee != null
-            && !await CanOpenLinkedEntityAsync(GeneralTaskLinks.ExecutionOrder, assignee, assignedToEmployeeId, invoice.PartyId))
+            && !await CanOpenLinkedEntityAsync(db, GeneralTaskLinks.ExecutionOrder, assignee, assignedToEmployeeId, invoice.PartyId))
             return (null, "المسؤول لا يملك صلاحية فتح المستند المرتبط، فاختر مكلَّفًا آخر أو مستندًا آخر.");
 
-        var title = $"أمر تنفيذ EXE-{order.ExecutionOrderId:D5} — {await PartyNameAsync(invoice.PartyId)}";
+        var title = $"أمر تنفيذ EXE-{order.ExecutionOrderId:D5} — {await PartyNameAsync(invoice.PartyId, db)}";
         if (title.Length > 250) title = title[..250];
         return (new LinkedEntityLookupDto
         {
@@ -791,11 +796,11 @@ public class TaskService : ITaskService
     }
 
     /// <summary>عميل فعلي: لا مورد ولا مورد خامات ولا طرف المصنع ولا حساب موقوف.</summary>
-    private async Task<(string? Name, string? Error)> RealCustomerNameAsync(int partyId)
+    private async Task<(string? Name, string? Error)> RealCustomerNameAsync(db24804Context db, int partyId)
     {
         if (partyId == 11)
             return (null, "طرف المصنع ليس عميلًا، فلا يجوز ربطه بمهمة بصفته عميلًا.");
-        var party = await _db.Parties.AsNoTracking()
+        var party = await db.Parties.AsNoTracking()
             .Where(p => p.PartyId == partyId)
             .Select(p => new
             {
@@ -827,7 +832,7 @@ public class TaskService : ITaskService
     /// لا تُفتح لأدوار المصنع، وملف العميل لا يُفتح بلا صلاحيته.
     /// </summary>
     private async Task<bool> CanOpenLinkedEntityAsync(
-        string entityType, ClaimsPrincipal user, int? employeeId, int? partyId)
+        db24804Context db, string entityType, ClaimsPrincipal user, int? employeeId, int? partyId)
     {
         if (user.Identity?.IsAuthenticated != true) return false;
         if (user.IsInRole(SystemRoles.Admin) || user.IsInRole("Admin")) return true;
@@ -848,14 +853,14 @@ public class TaskService : ITaskService
                     || Claim("frm_JobOrders:View"))
                     return true;
                 return employeeId.HasValue && partyId.HasValue
-                    && await IsSeatHolderAsync(partyId.Value, employeeId.Value);
+                    && await IsSeatHolderAsync(partyId.Value, employeeId.Value, db);
             case GeneralTaskLinks.ExecutionOrder:
                 if (managers || Role(SystemRoles.Sales, SystemRoles.SalesManager, SystemRoles.Factory,
                         SystemRoles.FactoryManager, SystemRoles.ProductionManager, SystemRoles.ProductionOfficer)
                     || Claim("frm_JobOrders:View"))
                     return true;
                 return employeeId.HasValue && partyId.HasValue
-                    && await IsSeatHolderAsync(partyId.Value, employeeId.Value);
+                    && await IsSeatHolderAsync(partyId.Value, employeeId.Value, db);
             case GeneralTaskLinks.Quotation:
                 return managers || Role(SystemRoles.SalesManager, SystemRoles.Sales, SystemRoles.Account, "Accountant")
                     || Claim("frmQuotationsList:View", "frmNewQuotation:View");
@@ -865,7 +870,7 @@ public class TaskService : ITaskService
                     return false;
                 if (partyId.HasValue)
                 {
-                    var isB2b = await _db.Parties.AsNoTracking()
+                    var isB2b = await db.Parties.AsNoTracking()
                         .Where(p => p.PartyId == partyId.Value).Select(p => p.IsB2B)
                         .FirstOrDefaultAsync();
                     if (isB2b && !B2bCrmPermissions.CanView(user) && !managers)
@@ -889,10 +894,10 @@ public class TaskService : ITaskService
                 if (partyId.HasValue)
                 {
                     var kind = GeneralTaskLinks.AssignmentKindForType(entityType);
-                    var designHolder = await SeatHolderEmployeeIdAsync(partyId.Value, GeneralTaskLinks.DesignKind);
+                    var designHolder = await SeatHolderEmployeeIdAsync(partyId.Value, GeneralTaskLinks.DesignKind, db);
                     if (kind == GeneralTaskLinks.ExecutionKind && designHolder == employeeId)
                         return true;
-                    var holder = await SeatHolderEmployeeIdAsync(partyId.Value, kind!);
+                    var holder = await SeatHolderEmployeeIdAsync(partyId.Value, kind!, db);
                     return holder == employeeId;
                 }
                 return false;
@@ -918,13 +923,14 @@ public class TaskService : ITaskService
         return current ?? new ClaimsPrincipal(new ClaimsIdentity());
     }
 
-    private async Task<ClaimsPrincipal?> PrincipalForEmployeeAsync(int employeeId)
+    private async Task<ClaimsPrincipal?> PrincipalForEmployeeAsync(int employeeId, db24804Context? dbOverride = null)
     {
-        var user = await _db.Users.AsNoTracking()
+        var db = dbOverride ?? _db;
+        var user = await db.Users.AsNoTracking()
             .Where(u => u.EmployeeId == employeeId && u.IsActive != false)
             .Select(u => new { u.UserId, u.Username, u.Role })
             .FirstOrDefaultAsync();
-        return user == null ? null : await BuildPrincipalAsync(user.UserId, user.Username, user.Role);
+        return user == null ? null : await BuildPrincipalAsync(user.UserId, user.Username, user.Role, db);
     }
 
     private async Task<ClaimsPrincipal?> PrincipalForUserNameAsync(string userName)
@@ -937,15 +943,16 @@ public class TaskService : ITaskService
     }
 
     /// <summary>بناء صلاحيات حساب كما عند تسجيل الدخول: الدور وصلاحيات العرض.</summary>
-    private async Task<ClaimsPrincipal> BuildPrincipalAsync(int userId, string? userName, string? role)
+    private async Task<ClaimsPrincipal> BuildPrincipalAsync(int userId, string? userName, string? role, db24804Context? dbOverride = null)
     {
+        var db = dbOverride ?? _db;
         var claims = new List<Claim>
         {
             new(ClaimTypes.Name, userName ?? ""),
             new(ClaimTypes.Role, string.IsNullOrWhiteSpace(role) ? "User" : role)
         };
-        var forms = await (from up in _db.UserPermissions.AsNoTracking()
-                           join p in _db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
+        var forms = await (from up in db.UserPermissions.AsNoTracking()
+                           join p in db.Permissions.AsNoTracking() on up.PermissionId equals p.PermissionId
                            where up.UserId == userId && up.CanView
                            select p.FormName).ToListAsync();
         foreach (var form in forms.Where(f => !string.IsNullOrWhiteSpace(f)))
@@ -954,12 +961,12 @@ public class TaskService : ITaskService
     }
 
     /// <summary>صاحب مقعد مهندس لعميل، أو null عند فراغه أو غياب بيانات المقاعد.</summary>
-    private async Task<int?> SeatHolderEmployeeIdAsync(int partyId, string kind)
+    private async Task<int?> SeatHolderEmployeeIdAsync(int partyId, string kind, db24804Context? dbOverride = null)
     {
         try
         {
             var column = kind == GeneralTaskLinks.DesignKind ? "DesignEmployeeId" : "ExecutionEmployeeId";
-            var connection = _db.Database.GetDbConnection();
+            var connection = (dbOverride ?? _db).Database.GetDbConnection();
             var opened = connection.State != System.Data.ConnectionState.Open;
             if (opened) await connection.OpenAsync();
             try
@@ -985,12 +992,12 @@ public class TaskService : ITaskService
         }
     }
 
-    private async Task<bool> IsSeatHolderAsync(int partyId, int employeeId)
-        => await SeatHolderEmployeeIdAsync(partyId, GeneralTaskLinks.DesignKind) == employeeId
-           || await SeatHolderEmployeeIdAsync(partyId, GeneralTaskLinks.ExecutionKind) == employeeId;
+    private async Task<bool> IsSeatHolderAsync(int partyId, int employeeId, db24804Context? dbOverride = null)
+        => await SeatHolderEmployeeIdAsync(partyId, GeneralTaskLinks.DesignKind, dbOverride) == employeeId
+           || await SeatHolderEmployeeIdAsync(partyId, GeneralTaskLinks.ExecutionKind, dbOverride) == employeeId;
 
-    private async Task<string> PartyNameAsync(int partyId)
-        => await _db.Parties.AsNoTracking()
+    private async Task<string> PartyNameAsync(int partyId, db24804Context? dbOverride = null)
+        => await (dbOverride ?? _db).Parties.AsNoTracking()
             .Where(p => p.PartyId == partyId)
             .Select(p => p.PartyName)
             .FirstOrDefaultAsync() ?? "غير محدد";
@@ -1299,10 +1306,29 @@ public class TaskService : ITaskService
     }
 
     public async Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskAsync(GeneralEmployeeTaskDto dto, string userName)
+        => await AddGeneralEmployeeTaskCoreAsync(_db, await CurrentPrincipalAsync(userName), dto, userName);
+
+    /// <summary>
+    /// إنشاء بهوية المؤكِّد الصريحة وسياق قاعدة مستقل: مسار زكي يعمل داخل
+    /// دائرة Blazor حيث سياق الطلب غير مضمون، وسياق الدائرة مشترك مع
+    /// مكوّنات أخرى قد تعمل بالتوازي — فلا يُعتمد على أيٍّ منهما هنا.
+    /// التحققات والصلاحية الأصلية نفسها تمامًا كمسار شاشة «مهامي».
+    /// </summary>
+    public async Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskAsync(GeneralEmployeeTaskDto dto, ClaimsPrincipal user)
+    {
+        var userName = user.Identity?.Name ?? "";
+        if (_dbFactory == null)
+            return await AddGeneralEmployeeTaskCoreAsync(_db, user, dto, userName);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await AddGeneralEmployeeTaskCoreAsync(db, user, dto, userName);
+    }
+
+    private async Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskCoreAsync(
+        db24804Context db, ClaimsPrincipal principal, GeneralEmployeeTaskDto dto, string userName)
     {
         try
         {
-            if (!CanCreateGeneralTasks())
+            if (!GeneralTaskPermissions.CanCreate(principal))
                 return (false, "ليست لديك صلاحية إنشاء مهام عامة للموظفين.", null);
 
             if (dto.AssignedTo <= 0)
@@ -1315,10 +1341,10 @@ public class TaskService : ITaskService
                 return (false, dueError, null);
             if (ValidatePriority(dto.Priority) is string priorityError)
                 return (false, priorityError, null);
-            if (await ValidateTaskTypeAsync(dto.TaskTypeId) is string typeError)
+            if (await ValidateTaskTypeAsync(dto.TaskTypeId, db) is string typeError)
                 return (false, typeError, null);
 
-            var assignee = await _db.Employees.AsNoTracking()
+            var assignee = await db.Employees.AsNoTracking()
                 .Where(e => e.EmployeeId == dto.AssignedTo)
                 .Select(e => new { e.EmployeeId, e.FullName, e.Status, e.EndDate })
                 .FirstOrDefaultAsync();
@@ -1333,7 +1359,7 @@ public class TaskService : ITaskService
             LinkedEntityLookupDto? link = null;
             if (followUpKey != null)
             {
-                var existing = await OpenFollowUpTaskIdAsync(followUpKey);
+                var existing = await OpenFollowUpTaskIdAsync(followUpKey, db);
                 if (existing.HasValue)
                     return (false, "يوجد تصعيد مفتوح بالفعل لهذه المتابعة، فلم يُنشأ مهمة مكرر.", existing);
                 link = new LinkedEntityLookupDto
@@ -1357,7 +1383,7 @@ public class TaskService : ITaskService
                     && GeneralTaskLinks.AssignmentKindFor(null, dto.TaskDescription, entityType) is string assignKind)
                     entityType = GeneralTaskLinks.TypeForAssignmentKind(assignKind);
                 var (resolved, linkError) = await ResolveLinkedEntityCoreAsync(
-                    entityType, dto.LinkedEntityId.Value, dto.AssignedTo);
+                    entityType, dto.LinkedEntityId.Value, dto.AssignedTo, dbOverride: db, principalOverride: principal);
                 if (resolved == null)
                     return (false, linkError ?? "المستند المرتبط غير موجود — تحقق من النوع والرقم.", null);
                 link = resolved;
@@ -1365,11 +1391,11 @@ public class TaskService : ITaskService
 
             // منع مهمة عام مفتوح مكرر لنفس المسؤول والمستند بعنوان قريب.
             if (followUpKey == null
-                && await HasSimilarOpenTaskAsync(dto.AssignedTo, link, dto.TaskDescription, null))
+                && await HasSimilarOpenTaskAsync(dto.AssignedTo, link, dto.TaskDescription, null, db))
                 return (false, "يوجد مهمة عام مفتوح مشابه لنفس الموظف والمستند، فلم يُنشأ مهمة مكرر.", null);
 
             var now = DateTime.Now;
-            var assignmentSource = ResolveGeneralTaskAssignmentSource();
+            var assignmentSource = ResolveGeneralTaskAssignmentSource(principal);
 
             var task = new CrmTask
             {
@@ -1392,8 +1418,8 @@ public class TaskService : ITaskService
                 CreatedAt = now
             };
 
-            _db.CrmTasks.Add(task);
-            await _db.SaveChangesAsync();
+            db.CrmTasks.Add(task);
+            await db.SaveChangesAsync();
 
             await _audit.LogAsync("CRM_Tasks", "GeneralEmployeeTaskAssign", task.TaskId.ToString(), null,
                 new
@@ -1413,7 +1439,7 @@ public class TaskService : ITaskService
                 }, userName);
 
             var assignmentNotificationWarning = await NotifyGeneralEmployeeTaskAssignedToEmployeeAsync(
-                task.TaskId,
+                db, task.TaskId,
                 assignee.EmployeeId,
                 assignee.FullName ?? "غير محدد",
                 task.TaskDescription ?? "",
@@ -2033,7 +2059,7 @@ public class TaskService : ITaskService
                     userName, task.TaskId);
 
                 var warning = await NotifyGeneralEmployeeTaskAssignedToEmployeeAsync(
-                    task.TaskId,
+                    _db, task.TaskId,
                     dto.AssignedTo, newAssigneeName ?? "غير محدد", task.TaskDescription ?? "",
                     task.DueDate, task.DueTime, task.Priority, task.AssignmentSource ?? "GeneralTask", userName);
 
@@ -2059,14 +2085,16 @@ public class TaskService : ITaskService
     // ═══════════════════════════════════════════════════════════════════
 
     /// <summary>هل المستخدم طرف في المهمة؟ مكلَّف/منشئ/مدير/مذكور في خيطه — شرط التعليق والعرض</summary>
-    private async Task<bool> IsTaskParticipantAsync(CrmTask task, string userName)
+    private async Task<bool> IsTaskParticipantAsync(CrmTask task, string userName,
+        db24804Context? dbOverride = null, ClaimsPrincipal? principal = null)
     {
-        if (CanAdministerGeneralTask(task, userName)) return true;
-        var empId = await ResolveEmployeeIdAsync(userName);
+        var db = dbOverride ?? _db;
+        if (CanAdministerGeneralTask(task, userName, principal)) return true;
+        var empId = await ResolveEmployeeIdAsync(userName, db);
         if (!empId.HasValue) return false;
         if (empId.Value == task.AssignedTo) return true;
         // المدير المباشر (ومن فوقه) ومدير فرع المسؤول فقط — لا مدير فرع آخر.
-        var employees = await _db.Employees.AsNoTracking()
+        var employees = await db.Employees.AsNoTracking()
             .Select(e => new { e.EmployeeId, e.BranchId, e.DirectManagerId }).ToListAsync();
         var byId = employees.GroupBy(e => e.EmployeeId).ToDictionary(g => g.Key, g => g.First());
         if (byId.TryGetValue(task.AssignedTo, out var assignee))
@@ -2079,13 +2107,13 @@ public class TaskService : ITaskService
                 managerId = byId.TryGetValue(mid, out var mgr) ? mgr.DirectManagerId : null;
             }
             if (assignee.BranchId is int branchId
-                && await _db.Branches.AsNoTracking().AnyAsync(b =>
+                && await db.Branches.AsNoTracking().AnyAsync(b =>
                     b.BranchId == branchId && b.IsActive && b.ManagerEmployeeId == empId.Value))
                 return true;
         }
         try
         {
-            return await _db.TaskCommentMentions.AsNoTracking()
+            return await db.TaskCommentMentions.AsNoTracking()
                 .AnyAsync(m => m.MentionedEmployeeId == empId.Value && m.Comment.TaskId == task.TaskId);
         }
         catch { return false; }
@@ -2149,6 +2177,19 @@ public class TaskService : ITaskService
     /// المناداة تصل صراحة من الواجهة (بلا تحليل نصي هش) وتُشعر أصحابها.
     /// </summary>
     public async Task<(bool Success, string Message)> AddTaskCommentAsync(AddTaskCommentDto dto, string userName)
+        => await AddTaskCommentCoreAsync(_db, await CurrentPrincipalAsync(userName), dto, userName);
+
+    public async Task<(bool Success, string Message)> AddTaskCommentAsync(AddTaskCommentDto dto, ClaimsPrincipal user)
+    {
+        var userName = user.Identity?.Name ?? "";
+        if (_dbFactory == null)
+            return await AddTaskCommentCoreAsync(_db, user, dto, userName);
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        return await AddTaskCommentCoreAsync(db, user, dto, userName);
+    }
+
+    private async Task<(bool Success, string Message)> AddTaskCommentCoreAsync(
+        db24804Context db, ClaimsPrincipal principal, AddTaskCommentDto dto, string userName)
     {
         try
         {
@@ -2157,11 +2198,11 @@ public class TaskService : ITaskService
             if (dto.Body.Trim().Length > 2000)
                 return (false, "نص التعليق أطول من الحد المسموح (2000 حرف).");
 
-            var task = await _db.CrmTasks.FirstOrDefaultAsync(t => t.TaskId == dto.TaskId && t.IsActive);
+            var task = await db.CrmTasks.FirstOrDefaultAsync(t => t.TaskId == dto.TaskId && t.IsActive);
             if (task == null) return (false, "المهمة غير موجودة");
             if (!string.Equals(task.TaskScope, TaskScopes.General, StringComparison.OrdinalIgnoreCase))
                 return (false, "التعليق متاح للمهام العامة فقط.");
-            if (!await IsTaskParticipantAsync(task, userName))
+            if (!await IsTaskParticipantAsync(task, userName, db, principal))
                 return (false, "التعليق متاح لأطراف المهمة فقط (المسؤول والمنشئ والإدارة والمذكورون).");
             // بعد إتمام المهمة أو إلغائه يبقى النقاش مفتوحًا، لكن
             // تحديث التقدم لا معنى له على مهمة منتهٍ.
@@ -2169,9 +2210,9 @@ public class TaskService : ITaskService
                 && dto.Kind == TaskCommentKinds.Progress)
                 return (false, "المهمة منتهٍ، فيمكنك إضافة تعليق فقط دون تحديث تقدم.");
 
-            var authorEmpId = await ResolveEmployeeIdAsync(userName);
+            var authorEmpId = await ResolveEmployeeIdAsync(userName, db);
             var authorName = authorEmpId.HasValue
-                ? await _db.Employees.AsNoTracking()
+                ? await db.Employees.AsNoTracking()
                     .Where(e => e.EmployeeId == authorEmpId.Value)
                     .Select(e => e.FullName)
                     .FirstOrDefaultAsync()
@@ -2196,7 +2237,7 @@ public class TaskService : ITaskService
                 return (false, "عدد المنادَين في التعليق الواحد لا يزيد على عشرين موظفًا.");
             if (mentionIds.Count > 0)
             {
-                var mentioned = await _db.Employees.AsNoTracking()
+                var mentioned = await db.Employees.AsNoTracking()
                     .Where(e => mentionIds.Contains(e.EmployeeId))
                     .Select(e => new { e.EmployeeId, e.Status, e.EndDate })
                     .ToListAsync();
@@ -2207,10 +2248,10 @@ public class TaskService : ITaskService
             foreach (var mid in mentionIds)
                 comment.Mentions.Add(new TaskCommentMention { MentionedEmployeeId = mid });
 
-            _db.TaskComments.Add(comment);
+            db.TaskComments.Add(comment);
             try
             {
-                await _db.SaveChangesAsync();
+                await db.SaveChangesAsync();
             }
             catch (Exception ex) when (IsMissingThreadTable(ex))
             {
@@ -2556,11 +2597,11 @@ public class TaskService : ITaskService
         }
     }
 
-    private async Task<string?> NotifyGeneralEmployeeTaskAssignedToEmployeeAsync(int taskId, int assignedEmployeeId, string assignedEmployeeName, string taskDescription, DateTime dueDate, TimeOnly? dueTime, string priority, string assignmentSource, string actor)
+    private async Task<string?> NotifyGeneralEmployeeTaskAssignedToEmployeeAsync(db24804Context db, int taskId, int assignedEmployeeId, string assignedEmployeeName, string taskDescription, DateTime dueDate, TimeOnly? dueTime, string priority, string assignmentSource, string actor)
     {
         try
         {
-            var user = await _db.Users.AsNoTracking()
+            var user = await db.Users.AsNoTracking()
                 .Where(u => u.EmployeeId == assignedEmployeeId && u.IsActive == true)
                 .Select(u => u.Username)
                 .FirstOrDefaultAsync();
@@ -2662,10 +2703,10 @@ public class TaskService : ITaskService
         return null;
     }
 
-    private async Task<string?> ValidateTaskTypeAsync(int? taskTypeId)
+    private async Task<string?> ValidateTaskTypeAsync(int? taskTypeId, db24804Context? dbOverride = null)
     {
         if (!taskTypeId.HasValue) return null;
-        var exists = await _db.TaskTypes.AsNoTracking()
+        var exists = await (dbOverride ?? _db).TaskTypes.AsNoTracking()
             .AnyAsync(t => t.TaskTypeId == taskTypeId.Value && t.IsActive);
         return exists ? null : "نوع المهمة غير موجود أو غير مفعّل.";
     }
@@ -2710,11 +2751,12 @@ public class TaskService : ITaskService
 
     /// <summary>مهمة عام مفتوح مشابه لنفس المسؤول والمستند بعنوان قريب؟</summary>
     private async Task<bool> HasSimilarOpenTaskAsync(
-        int assignedTo, LinkedEntityLookupDto? link, string? description, int? excludeTaskId)
+        int assignedTo, LinkedEntityLookupDto? link, string? description, int? excludeTaskId,
+        db24804Context? dbOverride = null)
     {
         var normalized = GeneralTaskLinks.NormalizeArabic(description);
         if (normalized.Length == 0) return false;
-        var open = await _db.CrmTasks.AsNoTracking()
+        var open = await (dbOverride ?? _db).CrmTasks.AsNoTracking()
             .Where(t => t.IsActive && t.TaskScope == TaskScopes.General
                 && t.AssignedTo == assignedTo
                 && (t.Status == "Pending" || t.Status == "In Progress")
@@ -2742,10 +2784,10 @@ public class TaskService : ITaskService
         return false;
     }
 
-    private async Task<int?> OpenFollowUpTaskIdAsync(string followUpKey)
+    private async Task<int?> OpenFollowUpTaskIdAsync(string followUpKey, db24804Context? dbOverride = null)
     {
         var prefix = $"followup:{followUpKey}|";
-        return await _db.CrmTasks.AsNoTracking()
+        return await (dbOverride ?? _db).CrmTasks.AsNoTracking()
             .Where(t => t.IsActive && t.TaskScope == TaskScopes.General
                 && (t.Status == "Pending" || t.Status == "In Progress")
                 && t.LinkedEntityType == GeneralTaskLinks.FollowUp
@@ -2873,9 +2915,9 @@ public class TaskService : ITaskService
         _ => "الإدارة"
     };
 
-    private string ResolveGeneralTaskAssignmentSource()
+    private string ResolveGeneralTaskAssignmentSource(ClaimsPrincipal? principal = null)
     {
-        var user = _http.HttpContext?.User;
+        var user = principal ?? _http.HttpContext?.User;
         if (user?.IsInRole(SystemRoles.GeneralManager) == true) return SystemRoles.GeneralManager;
         if (user?.IsInRole(SystemRoles.AccountManager) == true) return SystemRoles.AccountManager;
         if (user?.IsInRole(SystemRoles.Admin) == true || user?.IsInRole("Admin") == true) return SystemRoles.Admin;
@@ -2901,10 +2943,10 @@ public class TaskService : ITaskService
     }
 
     /// <summary>رقم الموظف المرتبط بحساب المستخدم (null لو الحساب غير مربوط بموظف)</summary>
-    private async Task<int?> ResolveEmployeeIdAsync(string? userName)
+    private async Task<int?> ResolveEmployeeIdAsync(string? userName, db24804Context? dbOverride = null)
     {
         if (string.IsNullOrWhiteSpace(userName)) return null;
-        return await _db.Users.AsNoTracking()
+        return await (dbOverride ?? _db).Users.AsNoTracking()
             .Where(u => u.Username == userName && u.EmployeeId != null)
             .Select(u => u.EmployeeId)
             .FirstOrDefaultAsync();
@@ -2923,8 +2965,8 @@ public class TaskService : ITaskService
     }
 
     /// <summary>من يحق له إلغاء/تعديل مهمة عام بعينه: منشؤه أو مدير.</summary>
-    private bool CanAdministerGeneralTask(CrmTask task, string userName)
-        => CanManageGeneralTasks()
+    private bool CanAdministerGeneralTask(CrmTask task, string userName, ClaimsPrincipal? principal = null)
+        => (principal != null ? GeneralTaskPermissions.CanManageAll(principal) : CanManageGeneralTasks())
            || string.Equals(task.CreatedBy, userName, StringComparison.OrdinalIgnoreCase);
 
     private bool CanManageLeadTasks()

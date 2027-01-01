@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using COCOBOLOERPNEW.DTOs;
 
 namespace COCOBOLOERPNEW.Services;
@@ -11,6 +12,8 @@ public interface ITaskService
     Task<(bool Success, string Message)> AddQuickAsync(QuickTaskDto dto, string userName);
     Task<(bool Success, string Message, int? TaskId)> AddGeneralManagerOpportunityTaskAsync(GeneralManagerOpportunityTaskDto dto, string userName);
     Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskAsync(GeneralEmployeeTaskDto dto, string userName);
+    /// <summary>إنشاء بهوية صريحة وسياق مستقل — لمسار تأكيد زكي داخل الدائرة، حيث لا يُعتمد على سياق الطلب ولا على سياق الدائرة المشترك.</summary>
+    Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskAsync(GeneralEmployeeTaskDto dto, ClaimsPrincipal user);
     Task<(bool Success, string Message, int? TaskId)> AddLeadTaskAsync(LeadTaskDto dto, string userName);
     Task<(bool Success, string Message)> StartAsync(int taskId, string? notes, string userName);
     Task<(bool Success, string Message)> CompleteAsync(int taskId, string notes, string userName, string? completionLink = null);
@@ -20,6 +23,7 @@ public interface ITaskService
     Task<(bool Success, string Message)> UpdateGeneralTaskAsync(UpdateGeneralTaskDto dto, string userName);
     Task<TaskDetailDto?> GetTaskDetailAsync(int taskId, string userName);
     Task<(bool Success, string Message)> AddTaskCommentAsync(AddTaskCommentDto dto, string userName);
+    Task<(bool Success, string Message)> AddTaskCommentAsync(AddTaskCommentDto dto, ClaimsPrincipal user);
     Task<(bool Success, string Message)> AcknowledgeTaskAsync(int taskId, string userName);
     Task<(bool Success, string Message)> ReturnTaskAsync(int taskId, string reason, string userName);
     // ─── على مستوى النظام: ربط المستندات + «مهامي» ───

@@ -23,7 +23,7 @@ public sealed class ZakiPendingAction
     public string? ResultText { get; set; }
     internal string Username { get; init; } = "";
     internal DateTime ExpiresAt { get; init; }
-    internal Func<Task<(bool Ok, string Message)>>? Execute { get; set; }
+    internal Func<ClaimsPrincipal, Task<(bool Ok, string Message)>>? Execute { get; set; }
 }
 
 /// <summary>نتيجة اقتراح فعل: بطاقة تأكيد، أو رفض/توضيح بلا أي كتابة.</summary>
@@ -211,6 +211,9 @@ public sealed class ZakiActionService
             AssignedTo = assignee.EmployeeId,
             TaskDescription = description,
             DueDate = due,
+            // نفس افتراضيات حوار «مهامي»: العاشرة صباحًا وتذكير قبلها بنصف ساعة.
+            DueTime = new TimeOnly(10, 0),
+            ReminderMinutes = 30,
             Priority = priority
         };
         var pending = NewPending(username, CreateTaskTool, "إنشاء مهمة عامة وإسنادها",
@@ -218,13 +221,14 @@ public sealed class ZakiActionService
             {
                 new ZakiActionLine("المهمة", description),
                 new ZakiActionLine("المسؤول", assignee.FullName ?? assigneeName),
-                new ZakiActionLine("الاستحقاق", due.ToString("yyyy-MM-dd")),
+                new ZakiActionLine("الاستحقاق", due.ToString("yyyy-MM-dd") + " الساعة 10:00"),
                 new ZakiActionLine("الأولوية", PriorityLabel(priority))
             },
-            async () =>
+            async confirmer =>
             {
-                // إعادة فحص الصلاحية الأصلية لحظة التنفيذ نفسها.
-                var (ok, message, _) = await _tasks.AddGeneralEmployeeTaskAsync(dto, username);
+                // إعادة فحص الصلاحية الأصلية لحظة التنفيذ نفسها، بهوية
+                // المؤكِّد الصريحة وسياق مستقل داخل خدمة المهام.
+                var (ok, message, _) = await _tasks.AddGeneralEmployeeTaskAsync(dto, confirmer);
                 return (ok, ok ? $"أُنشئت المهمة وأُسندت إلى {assignee.FullName}." : message);
             });
         await AuditAsync("Proposed", pending.Token, username,
@@ -266,9 +270,9 @@ public sealed class ZakiActionService
                 new ZakiActionLine("المهمة", $"#{taskId} — {Truncate(task.TaskDescription, 120)}"),
                 new ZakiActionLine(kind == "Progress" ? "التقدم" : "التعليق", body)
             },
-            async () =>
+            async confirmer =>
             {
-                var (ok, message) = await _tasks.AddTaskCommentAsync(dto, username);
+                var (ok, message) = await _tasks.AddTaskCommentAsync(dto, confirmer);
                 return (ok, ok ? "سُجّل على المهمة." : message);
             });
         await AuditAsync("Proposed", pending.Token, username, $"تعليق على مهمة {taskId}: {body}");
@@ -315,7 +319,7 @@ public sealed class ZakiActionService
                 new ZakiActionLine("المدة", $"{duration} يومًا من اليوم"),
                 new ZakiActionLine("الحالة", activate ? "مفعّل فورًا" : "مسودة غير مفعّلة")
             },
-            async () =>
+            async _ =>
             {
                 await _announcements.SaveAsync(item, username);
                 return (true, activate
@@ -361,7 +365,7 @@ public sealed class ZakiActionService
         await AuditAsync("Confirmed", pending.Token, username, pending.Title);
         try
         {
-            var (ok, message) = await pending.Execute!();
+            var (ok, message) = await pending.Execute!(user);
             lock (_lock)
             {
                 pending.State = ok ? "Executed" : "Failed";
@@ -403,7 +407,7 @@ public sealed class ZakiActionService
     private ZakiPendingAction NewPending(
         string username, string kind, string title,
         IReadOnlyList<ZakiActionLine> lines,
-        Func<Task<(bool Ok, string Message)>> execute)
+        Func<ClaimsPrincipal, Task<(bool Ok, string Message)>> execute)
     {
         var pending = new ZakiPendingAction
         {
