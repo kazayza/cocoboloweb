@@ -374,14 +374,16 @@ public sealed class ZakiActionService
             await AuditAsync(ok ? "Executed" : "Rejected", pending.Token, username, message);
             return (ok, message);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             lock (_lock)
             {
                 pending.State = "Failed";
                 pending.ResultText = "تعذر التنفيذ الآن، ولم يُكتب شيء. حاول مرة أخرى.";
             }
-            await AuditAsync("Rejected", pending.Token, username, "فشل تنفيذ غير متوقع");
+            // نوع الاستثناء فقط للتشخيص، بلا رسالته ولا أي بيانات.
+            await AuditAsync("Rejected", pending.Token, username,
+                $"فشل تنفيذ غير متوقع: {ex.GetType().FullName}");
             return (false, pending.ResultText);
         }
     }

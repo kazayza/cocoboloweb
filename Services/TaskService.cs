@@ -1319,13 +1319,23 @@ public class TaskService : ITaskService
         var userName = user.Identity?.Name ?? "";
         if (_dbFactory == null)
             return await AddGeneralEmployeeTaskCoreAsync(_db, user, dto, userName);
-        await using var db = await _dbFactory.CreateDbContextAsync();
-        return await AddGeneralEmployeeTaskCoreAsync(db, user, dto, userName);
+        try
+        {
+            await using var db = await _dbFactory.CreateDbContextAsync();
+            return await AddGeneralEmployeeTaskCoreAsync(db, user, dto, userName);
+        }
+        catch (Exception ex)
+        {
+            return await GeneralTaskCreateFailedAsync("فتح الاتصال", ex, dto, userName);
+        }
     }
 
     private async Task<(bool Success, string Message, int? TaskId)> AddGeneralEmployeeTaskCoreAsync(
         db24804Context db, ClaimsPrincipal principal, GeneralEmployeeTaskDto dto, string userName)
     {
+        // مرحلة التنفيذ الحالية: تُسجل مع أي فشل حتى يُعرف موضعه بالضبط
+        // (تحقق/مسؤول/ربط/تكرار/حفظ/تدقيق/إشعار) دون أي بيانات حساسة.
+        var stage = "التحقق";
         try
         {
             if (!GeneralTaskPermissions.CanCreate(principal))
@@ -1344,6 +1354,7 @@ public class TaskService : ITaskService
             if (await ValidateTaskTypeAsync(dto.TaskTypeId, db) is string typeError)
                 return (false, typeError, null);
 
+            stage = "المسؤول";
             var assignee = await db.Employees.AsNoTracking()
                 .Where(e => e.EmployeeId == dto.AssignedTo)
                 .Select(e => new { e.EmployeeId, e.FullName, e.Status, e.EndDate })
@@ -1354,6 +1365,7 @@ public class TaskService : ITaskService
 
             // تصعيد متابعة: مفتاح جاهز من مهمة نظام، يُحفظ رابط متابعة
             // ويُمنع تكراره مفتوحًا لنفس المصدر.
+            stage = "الربط";
             var followUpKey = GeneralTaskLinks.SanitizeFollowUpKey(
                 ReadOptionalString(dto, "PresetFollowUpKey"));
             LinkedEntityLookupDto? link = null;
@@ -1361,7 +1373,7 @@ public class TaskService : ITaskService
             {
                 var existing = await OpenFollowUpTaskIdAsync(followUpKey, db);
                 if (existing.HasValue)
-                    return (false, "يوجد تصعيد مفتوح بالفعل لهذه المتابعة، فلم يُنشأ مهمة مكرر.", existing);
+                    return (false, "يوجد تصعيد مفتوح بالفعل لهذه المتابعة، فلم تُنشأ مهمة مكررة.", existing);
                 link = new LinkedEntityLookupDto
                 {
                     EntityType = GeneralTaskLinks.FollowUp,
@@ -1389,10 +1401,11 @@ public class TaskService : ITaskService
                 link = resolved;
             }
 
-            // منع مهمة عام مفتوح مكرر لنفس المسؤول والمستند بعنوان قريب.
+            // منع مهمة عامة مفتوحة مكررة لنفس المسؤول والمستند بعنوان قريب.
+            stage = "التكرار";
             if (followUpKey == null
                 && await HasSimilarOpenTaskAsync(dto.AssignedTo, link, dto.TaskDescription, null, db))
-                return (false, "يوجد مهمة عام مفتوح مشابه لنفس الموظف والمستند، فلم يُنشأ مهمة مكرر.", null);
+                return (false, "توجد مهمة عامة مفتوحة مشابهة لنفس الموظف والمستند، فلم تُنشأ مهمة مكررة.", null);
 
             var now = DateTime.Now;
             var assignmentSource = ResolveGeneralTaskAssignmentSource(principal);
@@ -1418,9 +1431,11 @@ public class TaskService : ITaskService
                 CreatedAt = now
             };
 
+            stage = "الحفظ";
             db.CrmTasks.Add(task);
             await db.SaveChangesAsync();
 
+            stage = "التدقيق";
             await _audit.LogAsync("CRM_Tasks", "GeneralEmployeeTaskAssign", task.TaskId.ToString(), null,
                 new
                 {
@@ -1438,6 +1453,7 @@ public class TaskService : ITaskService
                     task.LinkedEntityTitle
                 }, userName);
 
+            stage = "الإشعار";
             var assignmentNotificationWarning = await NotifyGeneralEmployeeTaskAssignedToEmployeeAsync(
                 db, task.TaskId,
                 assignee.EmployeeId,
@@ -1457,8 +1473,38 @@ public class TaskService : ITaskService
         }
         catch (Exception ex)
         {
-            return (false, SafeError(ex, "إنشاء المهمة العام"), null);
+            return await GeneralTaskCreateFailedAsync(stage, ex, dto, userName);
         }
+    }
+
+    /// <summary>
+    /// تشخيص آمن لفشل إنشاء مهمة عامة: المرحلة ورقم خطأ قاعدة البيانات
+    /// ونوع الاستثناء فقط — بلا نص مهمة ولا أسماء ولا أي بيانات حساسة.
+    /// يُحفظ في التدقيق ويظهر رمزه للمستخدم حتى يُحسم السبب من أول مرة.
+    /// </summary>
+    private async Task<(bool Success, string Message, int? TaskId)> GeneralTaskCreateFailedAsync(
+        string stage, Exception ex, GeneralEmployeeTaskDto dto, string userName)
+    {
+        var sqlNumber = SqlErrorNumber(ex);
+        var code = sqlNumber?.ToString() ?? ex.GetType().Name;
+        _logger.LogError(ex,
+            "General task creation failed at stage {Stage} (code {Code})", stage, code);
+        await _audit.LogAsync("CRM_Tasks", "GeneralEmployeeTaskCreateFailed",
+            dto.AssignedTo.ToString(), null,
+            new { Stage = stage, ErrorType = ex.GetType().FullName, SqlNumber = sqlNumber },
+            userName);
+        return (false,
+            $"تعذر إنشاء المهمة العامة حاليًا عند مرحلة {stage} (رمز التشخيص: {code}). حاول مرة أخرى، وإن استمرت المشكلة تواصل مع مدير النظام وأخبره برمز التشخيص.",
+            null);
+    }
+
+    /// <summary>رقم خطأ SQL Server إن كان الاستثناء منه، دون أي نص من رسالته.</summary>
+    private static int? SqlErrorNumber(Exception ex)
+    {
+        for (var current = ex; current != null; current = current.InnerException)
+            if (current is Microsoft.Data.SqlClient.SqlException sql)
+                return sql.Number;
+        return null;
     }
 
     public async Task<(bool Success, string Message, int? TaskId)> AddLeadTaskAsync(LeadTaskDto dto, string userName)
@@ -1849,7 +1895,7 @@ public class TaskService : ITaskService
     }
 
     /// <summary>
-    /// إلغاء مهمة عام (منشئ المهمة أو مدير) بسبب إلزامي — من Pending/In Progress فقط.
+    /// إلغاء مهمة عامة (منشئ المهمة أو مدير) بسبب إلزامي — من Pending/In Progress فقط.
     /// حالة "Cancelled" لم يكن أي كود يكتبها قبل الآن؛ الإلغاء موثّق
     /// (CancelledAt/By/Reason) وبيُشعر المسؤول وبيُدقَّق.
     /// </summary>
@@ -1894,7 +1940,7 @@ public class TaskService : ITaskService
     }
 
     /// <summary>
-    /// تعديل مهمة عام (منشئ المهمة أو مدير): المسؤول/النوع/الوصف/التاريخ/الأولوية.
+    /// تعديل مهمة عامة (منشئ المهمة أو مدير): المسؤول/النوع/الوصف/التاريخ/الأولوية.
     /// ممنوع على المكتمل والملغى. إعادة الإسناد تُصفّر الاستلام وتُشعر الطرفين،
     /// والتعديل الجوهري يُشعر المسؤول — الكل بتدقيق قبل/بعد.
     /// </summary>
@@ -2005,7 +2051,7 @@ public class TaskService : ITaskService
                 };
             if (newLinkType != GeneralTaskLinks.FollowUp
                 && await HasSimilarOpenTaskAsync(dto.AssignedTo, effectiveLink, dto.TaskDescription, task.TaskId))
-                return (false, "يوجد مهمة عام مفتوح مشابه لنفس الموظف والمستند، فلم يُحفظ التعديل.");
+                return (false, "توجد مهمة عامة مفتوحة مشابهة لنفس الموظف والمستند، فلم يُحفظ التعديل.");
 
             task.AssignedTo = dto.AssignedTo;
             task.TaskTypeId = dto.TaskTypeId;
@@ -2749,7 +2795,7 @@ public class TaskService : ITaskService
     private static bool? ReadOptionalBool(object dto, string property)
         => dto.GetType().GetProperty(property)?.GetValue(dto) as bool?;
 
-    /// <summary>مهمة عام مفتوح مشابه لنفس المسؤول والمستند بعنوان قريب؟</summary>
+    /// <summary>مهمة عامة مفتوحة مشابهة لنفس المسؤول والمستند بعنوان قريب؟</summary>
     private async Task<bool> HasSimilarOpenTaskAsync(
         int assignedTo, LinkedEntityLookupDto? link, string? description, int? excludeTaskId,
         db24804Context? dbOverride = null)
@@ -2964,7 +3010,7 @@ public class TaskService : ITaskService
         return empId.HasValue && empId.Value == task.AssignedTo;
     }
 
-    /// <summary>من يحق له إلغاء/تعديل مهمة عام بعينه: منشؤه أو مدير.</summary>
+    /// <summary>من يحق له إلغاء/تعديل مهمة عامة بعينها: منشؤه أو مدير.</summary>
     private bool CanAdministerGeneralTask(CrmTask task, string userName, ClaimsPrincipal? principal = null)
         => (principal != null ? GeneralTaskPermissions.CanManageAll(principal) : CanManageGeneralTasks())
            || string.Equals(task.CreatedBy, userName, StringComparison.OrdinalIgnoreCase);
