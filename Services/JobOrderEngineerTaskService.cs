@@ -1676,24 +1676,21 @@ WHERE TransactionId = @invoice AND Status = @from",
             // فشل إعادة بناء فهرس لا يحجب رفع خانة لا تحتاجه؛ يُسجَّل فقط.
             await EnsureImageIndexesAsync(db);
 
+            // حاسم: لا نثق بتحليل نص القيد القائم لتقرير سلامته. تعريف
+            // SQL Server يرجع بأقواس مربعة ([ComponentId] IS NULL) ففشل
+            // فحص سابق في مطابقة "ComponentId IS NULL"، وحُكم على القيد
+            // القديم الرافض لرسم 2D بلا مكوّن بأنه سليم، وخزّن الكاش
+            // الحكم طوال عمر العملية (تدقيق 210005: خطأ 547 على
+            // CK_JobOrderImages_WholeKinds بعد نشر 10e7e9d). لذلك تُعاد
+            // كتابة القيدين المعروفين دائمًا مرة واحدة لكل عملية، وتُسقط
+            // أي قيود ImageKind أخرى، ثم تُقرأ التعريفات وتُتحقق.
             var definitions = await ReadImageConstraintDefinitionsAsync(db);
-            var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
-                Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
-            var wholeOk = WholeKindsOk(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
-            // قيد قديم باسم مختلف يرفض الأنواع الجديدة رغم سلامة القيدين
-            // المعروفين؛ وجوده وحده كان يكفي لإسقاط كل حفظ.
-            var stale = definitions
-                .Where(d => d.Key is not ("CK_JobOrderImages_Kind" or "CK_JobOrderImages_WholeKinds")
-                            && !(ContainsAll(d.Value, Model3D, Drawing, Manufacturing, Final)
-                                 && WholeKindsOk(d.Value)))
-                .Select(d => d.Key)
+            var stale = definitions.Keys
+                .Where(name => name is not ("CK_JobOrderImages_Kind" or "CK_JobOrderImages_WholeKinds"))
                 .ToList();
-            if (kindOk && wholeOk && stale.Count == 0)
-            {
-                _imageConstraintsVerified = true;
-                return true;
-            }
-
+            _logger.LogInformation(
+                "JobOrder image constraints rebuild starting; existing={Existing} stale={Stale}",
+                string.Join(",", definitions.Keys), string.Join(",", stale));
             try
             {
                 await ExecAsync(db, @"
@@ -1701,7 +1698,7 @@ SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 " + string.Concat(stale.Select(name =>
                     $"ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT [{name.Replace("]", "]]")}];\n"))
-                + (kindOk ? "" : @"
+                + @"
 IF EXISTS (SELECT 1 FROM sys.check_constraints
            WHERE name = N'CK_JobOrderImages_Kind'
              AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
@@ -1711,7 +1708,6 @@ ALTER TABLE dbo.JobOrderImages WITH NOCHECK
     CHECK (ImageKind IN (N'Main', N'Gallery', N'Reference', N'Model3D',
                          N'Drawing', N'Manufacturing', N'Final',
                          N'Component', N'Detail', N'DetailComponent', N'Extra'));
-") + (wholeOk ? "" : @"
 IF EXISTS (SELECT 1 FROM sys.check_constraints
            WHERE name = N'CK_JobOrderImages_WholeKinds'
              AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
@@ -1723,25 +1719,35 @@ ALTER TABLE dbo.JobOrderImages WITH NOCHECK
                  N'Drawing', N'Manufacturing', N'Final'))
            OR (ComponentId IS NOT NULL AND ImageKind IN
                 (N'Drawing', N'Manufacturing', N'Final')));
-") + @"
 COMMIT TRANSACTION;");
             }
-            catch
+            catch (Exception ex)
             {
-                // نسخة أخرى من التطبيق قد تكون أصلحت القيد في اللحظة نفسها؛
-                // إعادة القراءة تحسم، ولا تصل رسالة قاعدة البيانات للمستخدم.
-                definitions = await ReadImageConstraintDefinitionsAsync(db);
-                kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
-                    Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
-                wholeOk = WholeKindsOk(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
-                if (!kindOk || !wholeOk)
-                {
-                    _logger.LogError("JobOrder image constraint repair failed kindOk={KindOk} wholeOk={WholeOk}", kindOk, wholeOk);
-                    _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
-                    return false;
-                }
+                // لا ابتلاع صامت: نسخة أخرى قد تكون أصلحت القيد في اللحظة
+                // نفسها، فتُسجَّل الخطوة والاستثناء ثم تحسم إعادة القراءة.
+                _logger.LogError(ex,
+                    "JobOrder image constraint rebuild step failed; verifying by read-back");
             }
 
+            definitions = await ReadImageConstraintDefinitionsAsync(db);
+            var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
+                Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+            var wholeOk = WholeKindsOk(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
+            var remainingStale = definitions.Keys
+                .Where(name => name is not ("CK_JobOrderImages_Kind" or "CK_JobOrderImages_WholeKinds"))
+                .ToList();
+            if (!kindOk || !wholeOk || remainingStale.Count > 0)
+            {
+                _logger.LogError(
+                    "JobOrder image constraint verify failed kindOk={KindOk} wholeOk={WholeOk} stale={Stale} wholeDefinition={WholeDefinition}",
+                    kindOk, wholeOk, string.Join(",", remainingStale),
+                    definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds") ?? "<missing>");
+                _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
+                return false;
+            }
+            _logger.LogInformation(
+                "JobOrder image constraints rebuilt and verified; wholeDefinition={WholeDefinition}",
+                definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
             _imageConstraintsVerified = true;
             return true;
         }
@@ -1867,12 +1873,17 @@ WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
     {
         if (definition == null)
             return false;
-        var nullBranch = definition;
-        var orIndex = definition.IndexOf("OR", StringComparison.OrdinalIgnoreCase);
-        if (definition.Contains("ComponentId IS NULL", StringComparison.OrdinalIgnoreCase)
-            && orIndex > 0)
-            nullBranch = definition[..orIndex];
-        return ContainsAll(nullBranch, Model3D, Drawing, Manufacturing, Final);
+        // SQL Server يطبع التعريف بأقواس مربعة: [ComponentId] IS NULL.
+        // إزالتها شرط لمطابقة أي فرع (غيابها كان سبب الحكم الخاطئ).
+        var text = definition.Replace("[", "").Replace("]", "");
+        var nullAt = text.IndexOf("ComponentId IS NULL", StringComparison.OrdinalIgnoreCase);
+        var notNullAt = text.IndexOf("ComponentId IS NOT NULL", StringComparison.OrdinalIgnoreCase);
+        if (nullAt < 0 || notNullAt < 0)
+            return false;
+        var nullBranch = nullAt < notNullAt ? text[nullAt..notNullAt] : text[nullAt..];
+        var notNullBranch = notNullAt < nullAt ? text[notNullAt..nullAt] : text[notNullAt..];
+        return ContainsAll(nullBranch, Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final)
+               && ContainsAll(notNullBranch, Drawing, Manufacturing, Final);
     }
 
     private static async Task<Dictionary<string, string>> ReadImageConstraintDefinitionsAsync(
