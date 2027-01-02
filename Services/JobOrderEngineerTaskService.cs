@@ -69,11 +69,57 @@ public class JobOrderEngineerTaskService
 
     private readonly IDbContextFactory<db24804Context> _dbFactory;
     private readonly IWebHostEnvironment _env;
+    private readonly ILogger<JobOrderEngineerTaskService> _logger;
+    private readonly IAuditService _audit;
 
-    public JobOrderEngineerTaskService(IDbContextFactory<db24804Context> dbFactory, IWebHostEnvironment env)
+    public JobOrderEngineerTaskService(IDbContextFactory<db24804Context> dbFactory, IWebHostEnvironment env,
+        ILogger<JobOrderEngineerTaskService> logger, IAuditService audit)
     {
         _dbFactory = dbFactory;
         _env = env;
+        _logger = logger;
+        _audit = audit;
+    }
+
+    /// <summary>
+    /// فشل حفظ صورة لا يصل المستخدم خامًا ولا يضيع سببه: يُسجَّل في سجل
+    /// التدقيق برقم الخطأ واسم القيد وحدهما (بلا محتوى الصورة)، ويعود
+    /// للمستخدم سبب عربي محدد قدر الإمكان.
+    /// </summary>
+    private async Task<string> ImageSaveFailureAsync(Exception ex, string stage, string kind,
+        int invoiceId, int detailId, int? componentId, string username)
+    {
+        var sql = ex as Microsoft.Data.SqlClient.SqlException
+            ?? ex.InnerException as Microsoft.Data.SqlClient.SqlException;
+        var constraint = sql == null ? null
+            : System.Text.RegularExpressions.Regex.Match(sql.Message,
+                @"(?:constraint|index) ""([^""]+)""|(?:constraint|index) '([^']+)'",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase) is { Success: true } m
+                ? (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value)
+                : null;
+        _logger.LogError(ex,
+            "JobOrder image save failed stage={Stage} kind={Kind} invoice={Invoice} detail={Detail} component={Component} sql={SqlNumber} constraint={Constraint}",
+            stage, kind, invoiceId, detailId, componentId, sql?.Number, constraint);
+        await _audit.LogAsync("JobOrderImages", "JobOrderImageSaveFailed",
+            invoiceId.ToString(), null,
+            new
+            {
+                Stage = stage,
+                Kind = kind,
+                DetailId = detailId,
+                ComponentId = componentId,
+                SqlNumber = sql?.Number,
+                Constraint = constraint,
+                ErrorType = ex.GetType().Name
+            }, username);
+        return sql?.Number switch
+        {
+            2601 or 2627 => $"توجد صورة حيّة أخرى لخانة {KindText(kind)} نفسها. حدّث الشاشة ثم حاول مرة أخرى.",
+            547 => $"رفض النظام حفظ {KindText(kind)} لتعارض في بيانات الخانة. حدّث الشاشة، وإن تكرر أبلغ مدير النظام برقم الفاتورة.",
+            207 or 208 => "حفظ الصور غير متاح حاليًا. تواصل مع مدير النظام.",
+            -2 => "تأخر حفظ الصورة عن المعتاد. حاول مرة أخرى بصورة أصغر إن أمكن.",
+            _ => $"تعذر حفظ {KindText(kind)}. حاول مرة أخرى، وإن تكرر أبلغ مدير النظام برقم الفاتورة."
+        };
     }
 
     // ---------------------------------------------------------------- list
@@ -277,10 +323,21 @@ public class JobOrderEngineerTaskService
             return (false, gate.Error);
         var ctx = gate.Context!;
         var def = gate.Def!;
-        await ReplaceSlotAsync(db, ctx, def, StatusReady, SourceUpload,
-            sourceRefId: null, sourcePath: null, fileName: name, mimeType: mime,
-            content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
-        return (true, $"تم حفظ {KindText(NormalizeKind(kind))} (نسخة {gate.NextVersion}).");
+        int newId;
+        try
+        {
+            newId = await ReplaceSlotAsync(db, ctx, def, StatusReady, SourceUpload,
+                sourceRefId: null, sourcePath: null, fileName: name, mimeType: mime,
+                content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
+        }
+        catch (Exception ex)
+        {
+            return (false, await ImageSaveFailureAsync(ex, "UploadSlot", NormalizeKind(kind),
+                invoiceId, detailId, componentId, gate.Actor!.Username));
+        }
+        var synced = await SyncUploadedToCatalogAsync(db, def, content, mime, gate.Actor!.Username);
+        return (true, $"تم حفظ {KindText(NormalizeKind(kind))} (نسخة {gate.NextVersion})"
+            + (synced ? "، وتظهر الآن في شاشة المنتجات والمكونات." : "."));
     }
 
     public async Task<(bool Ok, string Message)> AdoptProposalAsync(
@@ -334,7 +391,19 @@ public class JobOrderEngineerTaskService
             if (string.IsNullOrWhiteSpace(sourcePath))
                 return (false, "صورة الكتالوج المقترحة بلا ملف.");
             fileName = SafeFileName(Path.GetFileName(sourcePath));
-            content = await TryCopyCatalogFileAsync(sourcePath);
+            // صورة مكون منسوخة من مركز المراجعة محتواها في قاعدة البيانات
+            // لا ملفًا في wwwroot؛ تُنسخ من صفها مباشرة.
+            if (sourcePath.StartsWith("api/component-images/", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(Path.GetFileName(sourcePath), out var componentImageId)
+                && await ColumnExistsAsync(db, "ComponentImages", "ImageContent"))
+            {
+                content = await ScalarAsync<byte[]>(db,
+                    "SELECT ImageContent FROM dbo.ComponentImages WHERE ComponentImageId = @id",
+                    ("@id", componentImageId));
+                if (content is { Length: > 0 })
+                    mime = DetectMime(content) ?? "image/jpeg";
+            }
+            content ??= await TryCopyCatalogFileAsync(sourcePath);
             if (content == null)
                 return (false, "صورة الكتالوج غير متاحة. ارفع صورة خاصة بهذا الأمر بدلًا منها.");
             mime = DetectMime(content) ?? MimeFromExtension(sourcePath);
@@ -372,6 +441,122 @@ public class JobOrderEngineerTaskService
         return failed.Count == 0
             ? (true, $"تم استخدام {adopted} صورة من الكتالوج لهذا الأمر دون تغيير الكتالوج.")
             : (adopted > 0, $"تم استخدام {adopted} من {slots.Count}. تعذر: {string.Join("؛ ", failed.Take(3))}");
+    }
+
+    // ------------------------------------------------- catalog sync
+
+    /// <summary>
+    /// قرار المالك 2027-01-02: الصورة المرفوعة من مركز المراجعة تظهر
+    /// أيضًا في شاشة المنتجات والمكونات. صورة القطعة تُنسخ محتوًى إلى
+    /// صور المكون بنوعها، وصورة المنتج (3D) إلى معرض صور المنتج دون
+    /// أن تصبح الرئيسية. النسخ مكرر المحتوى لا يتكرر، وفشل المزامنة
+    /// لا يُسقط حفظ صورة الأمر نفسه بل يُسجَّل.
+    /// </summary>
+    private async Task<bool> SyncUploadedToCatalogAsync(
+        db24804Context db, SlotDef def, byte[] content, string mime, string username)
+    {
+        try
+        {
+            if (def.ComponentId is int componentId)
+                return await SyncComponentImageToCatalogAsync(db, componentId, def.Kind, content, mime);
+            return await SyncProductImageToCatalogAsync(db, def.ProductId, content, username);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "JobOrder image catalog sync failed kind={Kind} product={Product} component={Component}",
+                def.Kind, def.ProductId, def.ComponentId);
+            await _audit.LogAsync("JobOrderImages", "JobOrderImageCatalogSyncFailed",
+                def.ProductId.ToString(), null,
+                new { def.Kind, def.ComponentId, ErrorType = ex.GetType().Name }, username);
+            return false;
+        }
+    }
+
+    private async Task<bool> SyncComponentImageToCatalogAsync(
+        db24804Context db, int componentId, string kind, byte[] content, string mime)
+    {
+        if (!await TableExistsAsync(db, "ComponentImages"))
+            return false;
+        if (!await ColumnExistsAsync(db, "ComponentImages", "ImageContent"))
+            await ExecAsync(db, "ALTER TABLE dbo.ComponentImages ADD ImageContent VARBINARY(MAX) NULL");
+        if (!await ColumnExistsAsync(db, "ComponentImages", "MimeType"))
+            await ExecAsync(db, "ALTER TABLE dbo.ComponentImages ADD MimeType NVARCHAR(100) NULL");
+        var exists = await ScalarAsync<int>(db, @"
+SELECT COUNT(1) FROM dbo.ComponentImages
+WHERE ComponentId = @component AND ImageKind = @kind
+  AND ImageContent IS NOT NULL
+  AND DATALENGTH(ImageContent) = DATALENGTH(@content)
+  AND HASHBYTES('SHA2_256', ImageContent) = HASHBYTES('SHA2_256', @content)",
+            ("@component", componentId), ("@kind", kind), ("@content", content));
+        if (exists > 0)
+            return true;
+        var hasCreatedAt = await ColumnExistsAsync(db, "ComponentImages", "CreatedAt");
+        var newId = await ScalarAsync<int>(db, @"
+INSERT INTO dbo.ComponentImages (ComponentId, ImagePath, ImageKind, ImageContent, MimeType"
+            + (hasCreatedAt ? ", CreatedAt" : "") + @")
+OUTPUT INSERTED.ComponentImageId
+VALUES (@component, N'', @kind, @content, @mime"
+            + (hasCreatedAt ? ", GETDATE()" : "") + ")",
+            ("@component", componentId), ("@kind", kind),
+            ("@content", content), ("@mime", mime));
+        await ExecAsync(db,
+            "UPDATE dbo.ComponentImages SET ImagePath = @path WHERE ComponentImageId = @id",
+            ("@path", $"/api/component-images/{newId}"), ("@id", newId));
+        return true;
+    }
+
+    private async Task<bool> SyncProductImageToCatalogAsync(
+        db24804Context db, int productId, byte[] content, string username)
+    {
+        try
+        {
+            var exists = await ScalarAsync<int>(db, @"
+SELECT COUNT(1) FROM dbo.ProductImages
+WHERE ProductID = @product AND ImageProduct IS NOT NULL
+  AND DATALENGTH(ImageProduct) = DATALENGTH(@content)
+  AND HASHBYTES('SHA2_256', ImageProduct) = HASHBYTES('SHA2_256', @content)",
+                ("@product", productId), ("@content", content));
+            if (exists > 0)
+                return true;
+            await ExecAsync(db, @"
+INSERT INTO dbo.ProductImages (ProductID, ImagePath, ImageProduct, ImageNote, CreatedAt, IsPrimary)
+VALUES (@product, N'', @content, N'من مركز مراجعة أوامر التشغيل', GETDATE(), 0)",
+                ("@product", productId), ("@content", content));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "JobOrder product image catalog sync failed product={Product}", productId);
+            await _audit.LogAsync("JobOrderImages", "JobOrderImageCatalogSyncFailed",
+                productId.ToString(), null,
+                new { Kind = Gallery, ErrorType = ex.GetType().Name }, username);
+            return false;
+        }
+    }
+
+    /// <summary>محتوى صورة مكون منسوخة من مركز المراجعة، لمستخدم داخلي فقط.</summary>
+    public async Task<(byte[] Content, string MimeType)?> GetComponentImageAsync(int imageId, ClaimsPrincipal user)
+    {
+        if (imageId <= 0 || !AppAuthorization.IsInternalUser(user))
+            return null;
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        if (!await TableExistsAsync(db, "ComponentImages")
+            || !await ColumnExistsAsync(db, "ComponentImages", "ImageContent"))
+            return null;
+        return await WithConnectionAsync(db, async conn =>
+        {
+            await using var cmd = Command(db, conn);
+            cmd.CommandText = @"
+SELECT ImageContent, MimeType FROM dbo.ComponentImages
+WHERE ComponentImageId = @id AND ImageContent IS NOT NULL";
+            Add(cmd, "@id", imageId);
+            await using var reader = await cmd.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return ((byte[], string)?)null;
+            var bytes = (byte[])reader.GetValue(0);
+            var mime = reader.IsDBNull(1) ? DetectMime(bytes) ?? "image/jpeg" : reader.GetString(1);
+            return (bytes, mime);
+        });
     }
 
     // ------------------------------------------------------------ gallery
@@ -415,10 +600,20 @@ public class JobOrderEngineerTaskService
         var gate = await GalleryGateAsync(db, invoiceId, detailId, user);
         if (gate.Error != null)
             return (false, gate.Error);
-        await InsertGalleryAsync(db, gate.Context!, gate.Detail!, SourceUpload,
-            sourceRefId: null, sourcePath: null, fileName: SafeFileName(fileName),
-            mimeType: mime, content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
-        return (true, "تمت إضافة الصورة إلى معرض هذا الأمر.");
+        try
+        {
+            await InsertGalleryAsync(db, gate.Context!, gate.Detail!, SourceUpload,
+                sourceRefId: null, sourcePath: null, fileName: SafeFileName(fileName),
+                mimeType: mime, content: content, note: null, actor: gate.Actor!.Username, action: "Upload");
+        }
+        catch (Exception ex)
+        {
+            return (false, await ImageSaveFailureAsync(ex, "UploadGallery", Gallery,
+                invoiceId, detailId, null, gate.Actor!.Username));
+        }
+        var synced = await SyncProductImageToCatalogAsync(db, gate.Detail!.ProductId, content, gate.Actor!.Username);
+        return (true, "تمت إضافة الصورة إلى معرض هذا الأمر"
+            + (synced ? "، وتظهر الآن في صور المنتج." : "."));
     }
 
     /// <summary>استخدام صورة معرض من كتالوج المنتج لهذا الأمر، نسخًا في قاعدة البيانات.</summary>
@@ -1456,6 +1651,11 @@ WHERE TransactionId = @invoice AND Status = @from",
         {
             if (_imageConstraintsVerified)
                 return true;
+            if (!await EnsureImageColumnsAndIndexesAsync(db))
+            {
+                _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
+                return false;
+            }
 
             var definitions = await ReadImageConstraintDefinitionsAsync(db);
             var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
@@ -1520,6 +1720,61 @@ COMMIT TRANSACTION;");
         finally
         {
             ImageConstraintLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// انحراف مخطط حيّ كان يُسقط الحفظ برسالة عامة: أعمدة أضيفت في
+    /// نسخ لاحقة قد تغيب، وفهرس الخانة الحيّة القديم كان يرفض صورة
+    /// معرض ثانية. الإصلاح إضافة/توسيع فقط، ولا يمس أي صف قائم.
+    /// </summary>
+    private static async Task<bool> EnsureImageColumnsAndIndexesAsync(db24804Context db)
+    {
+        try
+        {
+            var columns = new (string Table, string Column, string Definition)[]
+            {
+                ("JobOrderImages", "SourceRefId", "INT NULL"),
+                ("JobOrderImages", "SourcePath", "NVARCHAR(500) NULL"),
+                ("JobOrderImages", "FileName", "NVARCHAR(260) NULL"),
+                ("JobOrderImages", "MimeType", "NVARCHAR(100) NULL"),
+                ("JobOrderImages", "ImageContent", "VARBINARY(MAX) NULL"),
+                ("JobOrderImages", "Note", "NVARCHAR(1000) NULL"),
+                ("JobOrderImages", "ApprovedBy", "NVARCHAR(100) NULL"),
+                ("JobOrderImages", "ApprovedAt", "DATETIME2 NULL"),
+                ("JobOrderImages", "SupersededAt", "DATETIME2 NULL"),
+                ("JobOrderImageEvents", "Note", "NVARCHAR(1000) NULL")
+            };
+            foreach (var (table, column, definition) in columns)
+                if (!await ColumnExistsAsync(db, table, column))
+                    await ExecAsync(db, $"ALTER TABLE dbo.{table} ADD {column} {definition}");
+
+            // فهرسا الخانة الحيّة يجب أن يستثنيا المعرض المتعدد بطبيعته.
+            foreach (var (index, keys, filter) in new[]
+            {
+                ("UX_JobOrderImages_ActiveWhole", "TransactionId, DetailId, ImageKind",
+                    "ComponentId IS NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')"),
+                ("UX_JobOrderImages_ActiveComponent", "TransactionId, DetailId, ComponentId, ImageKind",
+                    "ComponentId IS NOT NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')")
+            })
+            {
+                var currentFilter = await ScalarAsync<string>(db, @"
+SELECT filter_definition FROM sys.indexes
+WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
+                    ("@index", index));
+                if (currentFilter != null
+                    && currentFilter.Contains("Gallery", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (currentFilter != null)
+                    await ExecAsync(db, $"DROP INDEX {index} ON dbo.JobOrderImages");
+                await ExecAsync(db,
+                    $"CREATE UNIQUE INDEX {index} ON dbo.JobOrderImages ({keys}) WHERE {filter}");
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -2029,6 +2284,8 @@ ORDER BY ComponentImageId";
             var value = await cmd.ExecuteScalarAsync();
             if (value == null || value == DBNull.Value)
                 return default;
+            if (value is T typed)
+                return typed;
             return (T)Convert.ChangeType(value, Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T));
         });
     }
@@ -2050,6 +2307,8 @@ ORDER BY ComponentImageId";
     {
         var cmd = connection.CreateCommand();
         cmd.Transaction = db.Database.CurrentTransaction?.GetDbTransaction();
+        // محتوى صورة حتى 5MB على استضافة مشتركة قد يتجاوز مهلة 30 ثانية.
+        cmd.CommandTimeout = 120;
         return cmd;
     }
 
