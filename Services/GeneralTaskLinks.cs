@@ -99,11 +99,8 @@ public static class GeneralTaskLinks
     /// يستقبل رقم العميل ونوع الإسناد ويحسم الفاتورة المفتوحة بنفسه.
     /// </summary>
     public static string RouteForAssignment(int partyId, string? kind)
-        => $"/production/job-orders?review=1&partyId={partyId}&assign={NormalizeKind(kind) ?? ExecutionKind}";
+        => $"/customers/{partyId}/job-spec?assign={NormalizeKind(kind) ?? ExecutionKind}";
 
-    /// <summary>مسار لوحة الإسناد لفاتورة معلومة.</summary>
-    public static string RouteForAssignmentInvoice(int invoiceId, string? kind)
-        => $"/sales/invoices/{invoiceId}/job-order?assign={NormalizeKind(kind) ?? ExecutionKind}";
 
     public static string? RouteFor(string? type, int? id)
         => RouteFor(type, id, null);

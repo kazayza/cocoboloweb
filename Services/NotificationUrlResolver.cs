@@ -79,6 +79,19 @@ public static class NotificationUrlResolver
 
         var form = notif.FormName.Trim().TrimStart('/');
 
+        // شاشة مركز المراجعة أُلغيت: إشعاراتها القديمة تذهب إلى صفحة
+        // التحويل التي تحسم العميل من الفاتورة وتفتح الجوب أوردر نفسه.
+        if (form.StartsWith("factory/job-order-review-center", StringComparison.OrdinalIgnoreCase)
+            || form.StartsWith("factory/engineer-tasks", StringComparison.OrdinalIgnoreCase))
+        {
+            var tail = form.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (tail.Length >= 3 && int.TryParse(tail[2], out var legacyInvoiceId) && legacyInvoiceId > 0)
+                return $"/factory/job-order-review-center/{legacyInvoiceId}";
+            return notif.RelatedId.HasValue
+                ? $"/factory/job-order-review-center/{notif.RelatedId.Value}"
+                : "/job-spec";
+        }
+
         // 🏭 روابط التصنيع: رقم المرحلة لا يدخل مسار الخطة أبدًا (معامله رقم
         // أمر التنفيذ، فيفتح خطة عميل آخر)، ومتابعة المراحل بلا معامل أصلًا.
         // الإشعارات القديمة المخزنة برقم مرحلة تذهب لمتابعة المراحل، والمسار

@@ -262,6 +262,19 @@ public class ZakiNotificationService
 
     var form = notif.FormName.Trim().TrimStart('/');
 
+    // شاشة مركز المراجعة أُلغيت: إشعاراتها القديمة تذهب إلى صفحة
+    // التحويل التي تحسم العميل من الفاتورة وتفتح الجوب أوردر نفسه.
+    if (form.StartsWith("factory/job-order-review-center", StringComparison.OrdinalIgnoreCase)
+        || form.StartsWith("factory/engineer-tasks", StringComparison.OrdinalIgnoreCase))
+    {
+        var tail = form.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (tail.Length >= 3 && int.TryParse(tail[2], out var legacyInvoiceId) && legacyInvoiceId > 0)
+            return $"/factory/job-order-review-center/{legacyInvoiceId}";
+        return notif.RelatedId.HasValue
+            ? $"/factory/job-order-review-center/{notif.RelatedId.Value}"
+            : "/job-spec";
+    }
+
     // 📋 شاشات القوائم (لا تقبل id في المسار) — نتجاهل RelatedId نهائياً
     if (string.Equals(form, "production/job-orders", StringComparison.OrdinalIgnoreCase))
         return "/production/job-orders";

@@ -4,9 +4,13 @@
 @page "/factory/engineer-tasks/{InvoiceId:int}"
 @attribute [Authorize]
 @using Microsoft.AspNetCore.Authorization
+@using Microsoft.EntityFrameworkCore
+@using COCOBOLOERPNEW.Models
 @inject NavigationManager Navigation
+@inject IDbContextFactory<db24804Context> DbFactory
 
-@* الشاشة المستقلة أُلغيت: الروابط القديمة تذهب إلى صفحة الجوب أوردر نفسها. *@
+@* شاشة مركز المراجعة أُلغيت نهائيًا: الروابط القديمة تذهب إلى
+   الجوب أوردر (ملف العميل) نفسه، بالفاتورة والمنتج إن وُجدا. *@
 <MudProgressCircular Indeterminate="true" Color="Color.Primary" />
 
 @code {
@@ -14,20 +18,27 @@
     [SupplyParameterFromQuery(Name = "product")] public int? Product { get; set; }
     [SupplyParameterFromQuery(Name = "assign")] public string? Assign { get; set; }
     [SupplyParameterFromQuery(Name = "partyId")] public int? PartyId { get; set; }
-    [SupplyParameterFromQuery(Name = "tab")] public int? Tab { get; set; }
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
+        var partyId = PartyId;
+        if (partyId is not > 0 && InvoiceId is > 0)
+        {
+            await using var db = await DbFactory.CreateDbContextAsync();
+            partyId = await db.Transactions.AsNoTracking()
+                .Where(t => t.TransactionId == InvoiceId.Value)
+                .Select(t => (int?)t.PartyId)
+                .FirstOrDefaultAsync();
+        }
+
         var q = new List<string>();
-        if (Product.HasValue) q.Add($"product={Product.Value}");
+        if (InvoiceId is > 0) q.Add($"invoice={InvoiceId.Value}");
+        if (Product is > 0) q.Add($"product={Product.Value}");
         if (!string.IsNullOrWhiteSpace(Assign)) q.Add($"assign={Uri.EscapeDataString(Assign)}");
-        if (Tab.HasValue) q.Add($"tab={Tab.Value}");
         var suffix = q.Count > 0 ? "?" + string.Join("&", q) : "";
-        var target = InvoiceId is > 0
-            ? $"/sales/invoices/{InvoiceId.Value}/job-order{suffix}"
-            : PartyId.HasValue
-                ? $"/production/job-orders?review=1&partyId={PartyId.Value}" + (string.IsNullOrWhiteSpace(Assign) ? "" : $"&assign={Uri.EscapeDataString(Assign)}")
-                : "/production/job-orders?review=1";
+        var target = partyId is > 0
+            ? $"/customers/{partyId.Value}/job-spec{suffix}"
+            : "/job-spec";
         Navigation.NavigateTo(target, replace: true);
     }
 }

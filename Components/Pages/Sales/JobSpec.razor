@@ -792,13 +792,17 @@ else
                         }
                         <div class="js-sheet-actions js-no-print">
                             <button type="button" class="js-reply-btn" @onclick="() => OpenProduct(card.ProductId)"><MudIcon Icon="@Icons.Material.Filled.OpenInNew" Size="Size.Small" /> عرض المنتج</button>
-                            @if (_canAddOrderImages && ReviewCenterInvoice(card) is int reviewInvoiceId)
+                            @if (_canEditComponents && EmbeddedInvoiceIdFor(card) is int embeddedInvoiceId)
                             {
-                                <button type="button" class="js-reply-btn gold" @onclick="() => OpenReviewCenter(reviewInvoiceId, card.ProductId)"><MudIcon Icon="@Icons.Material.Filled.AddPhotoAlternate" Size="Size.Small" /> إضافة صور المنتج</button>
+                                <button type="button" class="js-reply-btn gold" disabled="@(_embeddedOpeningProductId == card.ProductId)"
+                                        @onclick="() => OpenEmbeddedAsync(card.ProductId, embeddedInvoiceId)">
+                                    <MudIcon Icon="@Icons.Material.Filled.Category" Size="Size.Small" />
+                                    @(_embeddedOpeningProductId == card.ProductId ? "جارٍ فتح المكونات…" : "المكونات والمتغيرات والصور")
+                                </button>
                             }
-                            else if (_canAddOrderImages)
+                            else if (_canEditComponents)
                             {
-                                <span class="js-hint">إضافة صور المنتج من الجوب أوردر تحتاج فاتورة مرتبطة بالمنتج.</span>
+                                <span class="js-hint">المكونات والمتغيرات والصور تحتاج فاتورة مرتبطة بالمنتج.</span>
                             }
                             <button type="button" class="js-change-icon @(card.Changes.Count > 0 && _canAsk ? "js-pulse" : "")" title="سجل التغيرات" @onclick="() => OpenChanges(card.ProductId, null)">
                                 <MudIcon Icon="@Icons.Material.Filled.History" Size="Size.Small" />
@@ -835,6 +839,22 @@ else
                                 <button type="button" class="js-reply-btn" @onclick="() => OpenNoPrice(card.ProductId)">لا يمكن التسعير</button>
                             }
                         </div>
+                        @if (_embeddedOpeningProductId == card.ProductId && _embeddedProductId != card.ProductId)
+                        {
+                            <section id="js-embedded-panel" class="js-embedded js-embedded-opening js-no-print" dir="rtl" aria-live="polite">
+                                <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Small" />
+                                <span>جارٍ فتح المكونات والمتغيرات والصور…</span>
+                            </section>
+                        }
+                        @if (_embeddedProductId == card.ProductId && _embeddedInvoiceId is int openEmbeddedInvoiceId)
+                        {
+                            <section id="js-embedded-panel" class="js-embedded js-no-print" dir="rtl">
+                                <COCOBOLOERPNEW.Components.Pages.ProductForm Id="card.ProductId"
+                                    EmbeddedComponentsOnly="true" EmbeddedInvoiceId="openEmbeddedInvoiceId"
+                                    OnEmbeddedSaved="EmbeddedSavedAsync"
+                                    OnEmbeddedClose="CloseEmbedded" />
+                            </section>
+                        }
                         @if (_replyProductId == card.ProductId && _replyMode != "alt")
                         {
                             <div class="js-reply-panel js-no-print">
@@ -1217,6 +1237,8 @@ else
     .js-op-cta { flex: 1; background: linear-gradient(135deg, #C29B2E, #D4AF37); color: #0A1628; border: 0; border-radius: 14px; padding: .8rem; font-size: .95rem; font-weight: 900; cursor: pointer; font-family: inherit; box-shadow: 0 10px 24px rgba(212,175,55,.35); }
     .js-op-cta:disabled { opacity: .55; cursor: not-allowed; box-shadow: none; }
     .js-op-ghost { background: #fff; color: #5B6B84; border: 1.5px solid #D9E0EB; border-radius: 14px; padding: .8rem 1.8rem; font-size: .9rem; font-weight: 800; cursor: pointer; font-family: inherit; }
+    .js-embedded { scroll-margin-top: 90px; margin: 1rem 0; border: 1px solid var(--mud-palette-divider); border-radius: 14px; padding: .75rem; background: var(--mud-palette-background); }
+    .js-embedded-opening { display: flex; align-items: center; gap: .6rem; font-weight: 700; color: var(--mud-palette-text-primary); }
     .js-filter { background: #fff; color: #1a2842; border: 1px solid #e7e1d1; border-radius: 999px; padding: .42rem .9rem; cursor: pointer; font-size: .92rem; font-weight: 800; }
     .js-filter.active { background: linear-gradient(180deg, #ffe9a3, #d4af37); color: #1a2842; border-color: #d4af37; box-shadow: 0 0 12px rgba(212,175,55,.4); }
     .js-head h1, .js-card h2, .js-card h3 { margin: 0; }
@@ -1895,6 +1917,8 @@ else
     private List<CustomerPick> _customerChoices = new();
     private List<FactoryInvoicePick> _factoryInvoices = new();
     private int _partyId;
+    private int? _seenFocusInvoice;
+    private int? _seenFocusProduct;
     private int _seenParty = -1;
     private int _seenProduct = -1;
     private string _partyName = "";
@@ -1943,6 +1967,17 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (_scrollEmbeddedPending)
+        {
+            _scrollEmbeddedPending = false;
+            try
+            {
+                await JS.InvokeVoidAsync("eval",
+                    "document.getElementById('js-embedded-panel')?.scrollIntoView({behavior:'smooth',block:'start'})");
+            }
+            catch { /* التمرير تيسير؛ اللوحة مفتوحة أصلًا */ }
+            return;
+        }
         if (_focusScrolled || _loading || FocusProductId is not int focusId || focusId <= 0) return;
         _focusScrolled = true;
         try
@@ -1966,12 +2001,29 @@ else
         }
         if (PartyId == _seenParty && ProductId == _seenProduct)
         {
+            // تغيّر معاملا الفاتورة/المنتج وحدهما (رابط إشعار أو مهمة):
+            // يُطبَّق التركيز الجديد دون إعادة تحميل ملف العميل كله.
+            if (FocusInvoiceId != _seenFocusInvoice || FocusProductId != _seenFocusProduct)
+            {
+                _seenFocusInvoice = FocusInvoiceId;
+                _seenFocusProduct = FocusProductId;
+                CloseEmbedded();
+                ApplyFocusInvoice();
+                if (FocusProductId is int focusProduct && focusProduct > 0)
+                {
+                    _pickedProductId = focusProduct;
+                    _focusScrolled = false;
+                }
+            }
             _loading = false;
             return;
         }
         var serial = ++_loadSerial;
         _seenParty = PartyId;
         _seenProduct = ProductId;
+        _seenFocusInvoice = FocusInvoiceId;
+        _seenFocusProduct = FocusProductId;
+        CloseEmbedded();
         _focusScrolled = false;
         _loading = true;
         await _loadLock.WaitAsync();
@@ -2000,6 +2052,7 @@ else
                 }
                 await LoadReviewAsync();
             }
+            if (!redirected) ApplyFocusInvoice();
             if (serial == _loadSerial && !redirected)
                 _loading = false;
         }
@@ -3629,7 +3682,11 @@ else
     private bool _canTransferExecution;
     private bool _clientApproved;
     private bool _isAssignedDesign;
-    private bool _canAddOrderImages;
+    private bool _canEditComponents;
+    private int? _embeddedProductId;
+    private int? _embeddedInvoiceId;
+    private int? _embeddedOpeningProductId;
+    private bool _scrollEmbeddedPending;
     private bool _helpOpen;
     private string _helpSearch = "";
     private string TransferReasonLabel => _transferSeat == JobOrderEngineerService.ExecutionSeat
@@ -3778,7 +3835,9 @@ else
         _canTransferExecution = view.CanTransferExecution;
         _clientApproved = view.ClientApproved;
         _isAssignedDesign = view.IsAssignedDesign;
-        _canAddOrderImages = view.IsAssignedDesign || view.IsAssignedExecution
+        // المكونات والمتغيرات والصور: مهندس التنفيذ المسند وحده، أو الإدارة.
+        // مهندس التصميم لا يرى هذا الزر، والحفظ نفسه مفحوص على الخادم.
+        _canEditComponents = view.IsAssignedExecution
             || (_user != null && (_user.IsInRole(SystemRoles.Admin) || _user.IsInRole("Admin")
                 || _user.IsInRole(SystemRoles.FactoryManager) || _user.IsInRole(SystemRoles.ProductionManager)));
     }
@@ -3847,8 +3906,8 @@ else
          "الشريط العلوي يعرض صورة المنتج واسمه وحالته وكوده ومدة تصنيعه وعدد قطعه وتاريخ إضافته. الضغط على الصورة يكبّرها، والصور الصغيرة أسفلها تبدّل الصورة المعروضة.\nأسفل الشريط تظهر مواصفات المنتج، ثم فواتيره ومواعيد تسليمها وحالة العينة إن وُجدت، ثم وصف المنتج وملاحظات التصنيع."),
         ("القطع والمقاسات والصور",
          "كل قطعة تظهر في صف مستقل: صورتها واسمها وعددها ومواصفاتها.\nالمقاس يظهر بأسمائه، مثال: المقاس: الطول 260 سم · العرض 210 سم · الارتفاع 72 سم · العمق 100 سم، والمقاس الصفري لا يظهر.\nأسفل القطعة تظهر الصور الموجودة فقط، واسم كل صورة تحتها: صورة العينة، رسم 2D، صورة 3D، تصميم التصنيع، الصورة النهائية. الضغط على أي صورة يكبّرها، ويمكن التنقل بين صور القطعة من نافذة التكبير.\nإذا وُجدت ملاحظات مكتوبة على المكوّن نفسه تظهر في صندوق «ملاحظات المكوّن» أسفل صوره."),
-        ("إضافة صور المنتج",
-         "زر «إضافة صور المنتج» يظهر لمهندس التنفيذ المسند إليه العميل، ولمهندس التصميم المسند، ولمدير المصنع ومدير الإنتاج والأدمن.\nالضغط عليه يفتح صفحة الجوب أوردر على فاتورة المنتج والمنتج نفسه مباشرة، وهناك يضغط مهندس التنفيذ زر «المكونات والمتغيرات والصور» فيضيف المكونات ومتغيراتها وصورها من تبويب المكونات نفسه بلا أسعار، ومهندس التصميم يرفع صورة 3D والمعرض.\nإذا لم يكن المنتج مرتبطًا بفاتورة بعد، لا يمكن إضافة صور الأمر، لأن الصور تُحفظ على فاتورة بعينها."),
+        ("المكونات والمتغيرات والصور",
+         "زر «المكونات والمتغيرات والصور» يظهر أسفل المنتج المفتوح لمهندس التنفيذ المسند إليه العميل، ولمدير المصنع ومدير الإنتاج والأدمن.\nالضغط عليه يفتح تبويب المكونات والمتغيرات والصور نفسه داخل شاشة الجوب أوردر هذه، فيضيف مهندس التنفيذ المكونات ومتغيراتها وصورها ويحفظها بلا أسعار، ثم يعود إلى ملف العميل نفسه.\nإذا لم يكن المنتج مرتبطًا بفاتورة بعد، لا يمكن فتح هذا التبويب، لأن الصور تُحفظ على فاتورة بعينها."),
         ("مهندس التصميم ومهندس التنفيذ وموظف المبيعات",
          "أعلى الشاشة تظهر أسماء مهندس التصميم ومهندس التنفيذ المسندين إلى العميل وموظف المبيعات صاحب الفاتورة.\nمهندس التصميم المسند يستطيع تعيين مهندس التنفيذ أو تغييره قبل موافقة العميل، مع كتابة سبب، وتصل إشعارات للمهندس الجديد والقديم ومديري المصنع والإنتاج. بعد موافقة العميل يصبح التغيير لمدير المصنع أو الأدمن فقط."),
         ("مراجعة التنفيذ",
@@ -3860,20 +3919,82 @@ else
         ("الطباعة",
          "زر «طباعة» أعلى الشاشة يفتح اختيار الفاتورة أولًا، ويمكن البحث بالعميل أو رقم الهاتف أو اسم المنتج أو كوده أو رقم الفاتورة، كما يمكن اختيار منتجات غير مرتبطة بفاتورة.\nورقة الجوب أوردر المطبوعة تبدأ بصفحة غلاف، ثم كل منتج بصفحاته وصوره وقطعه، وتنتهي بصفحة اعتماد العميل، دون أسعار أو تكاليف."),
         ("من يرى ماذا؟",
-         "الأدمن ومديرا المصنع والإنتاج يرون كل الأوامر. مهندسا التصميم والتنفيذ يريان أوامر العملاء المسندة إليهما فقط، ومهندس التصميم يضيف صور 3D والمعرض، ومهندس التنفيذ يضيف المكونات والمتغيرات ورسم 2D وتصميم المصنع والصورة النهائية من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر بلا أسعار، وهو المسؤول عن اكتمال الصور وإنهاء مراجعته.\nالمبيعات لا تعدّل صور التنفيذ. التكلفة لا تظهر للمبيعات، وسعر البيع لا يظهر للمصنع، وفواتير خامات المصنع لا تظهر للمعرض أو المبيعات في أي شاشة."),
+         "الأدمن ومديرا المصنع والإنتاج يرون كل الأوامر. مهندسا التصميم والتنفيذ يريان أوامر العملاء المسندة إليهما فقط، ومهندس التنفيذ يضيف المكونات والمتغيرات ورسم 2D وتصميم المصنع والصورة النهائية من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر بلا أسعار، وهو المسؤول عن اكتمال الصور وإنهاء مراجعته.\nالمبيعات لا تعدّل صور التنفيذ. التكلفة لا تظهر للمبيعات، وسعر البيع لا يظهر للمصنع، وفواتير خامات المصنع لا تظهر للمعرض أو المبيعات في أي شاشة."),
         ("أسئلة شائعة",
-         "لا أرى زر «إضافة صور المنتج»: الزر يظهر للمهندسين المسندين إلى هذا العميل ولمديري المصنع والإنتاج والأدمن فقط، ويحتاج المنتج إلى فاتورة مرتبطة.\nصورة ناقصة في صف القطعة: الصور الموجودة فقط هي التي تظهر، والناقصة تُضاف بزر «إضافة صور المنتج» ثم زر «المكونات والمتغيرات والصور» داخل الجوب أوردر.\nالمقاس ناقص قيمة: القيمة الصفرية لا تظهر، فإذا كان العمق صفرًا في بيانات القطعة لن تراه في سطر المقاس."),
+         "لا أرى زر «المكونات والمتغيرات والصور»: الزر يظهر لمهندس التنفيذ المسند إلى هذا العميل ولمديري المصنع والإنتاج والأدمن فقط، ويحتاج المنتج إلى فاتورة مرتبطة.\nصورة ناقصة في صف القطعة: الصور الموجودة فقط هي التي تظهر، والناقصة تُضاف بزر «المكونات والمتغيرات والصور» أسفل المنتج المفتوح داخل الجوب أوردر.\nالمقاس ناقص قيمة: القيمة الصفرية لا تظهر، فإذا كان العمق صفرًا في بيانات القطعة لن تراه في سطر المقاس."),
     };
 
-    private int? ReviewCenterInvoice(ProductCard card)
+    // رابط ?invoice=&product= يختار فاتورة المنتج في القائمة نفسها،
+    // فيفتح المنتج المطلوب وتُحفظ مكوناته على فاتورته لا على غيرها.
+    private void ApplyFocusInvoice()
     {
+        if (FocusInvoiceId is not int focusInvoice || focusInvoice <= 0) return;
+        if (InvoiceOptions.All(o => o.TransactionId != focusInvoice)) return;
+        if (FocusProductId is int focusProduct && focusProduct > 0
+            && _cards.All(c => c.ProductId != focusProduct
+                || c.Invoices.All(i => i.TransactionId != focusInvoice)))
+            return;
+        _selectedInvoiceId = focusInvoice;
+    }
+
+    private int? EmbeddedInvoiceIdFor(ProductCard card)
+    {
+        if (FocusInvoiceId is int focusInvoice && card.Invoices.Any(i => i.TransactionId == focusInvoice))
+            return focusInvoice;
         if (card.Invoices.Any(i => i.TransactionId == _selectedInvoiceId)) return _selectedInvoiceId;
         if (card.Invoices.Any(i => i.TransactionId == _reviewInvoiceId)) return _reviewInvoiceId;
         return card.Invoices.FirstOrDefault()?.TransactionId;
     }
 
-    private void OpenReviewCenter(int invoiceId, int productId) =>
-        Navigation.NavigateTo($"/sales/invoices/{invoiceId}/job-order?product={productId}");
+    private async Task OpenEmbeddedAsync(int productId, int invoiceId)
+    {
+        if (_embeddedProductId == productId && _embeddedInvoiceId == invoiceId)
+        {
+            _scrollEmbeddedPending = true;
+            StateHasChanged();
+            return;
+        }
+        // حالة الفتح والتمرير من أول ضغطة، قبل تركيب نموذج المنتج الثقيل،
+        // حتى لا تبدو الضغطة مهملة.
+        _embeddedOpeningProductId = productId;
+        _scrollEmbeddedPending = true;
+        StateHasChanged();
+        await Task.Yield();
+        _pickedProductId = productId;
+        _embeddedProductId = productId;
+        _embeddedInvoiceId = invoiceId;
+        _embeddedOpeningProductId = null;
+        _scrollEmbeddedPending = true;
+        StateHasChanged();
+    }
+
+    private void CloseEmbedded()
+    {
+        _embeddedProductId = null;
+        _embeddedInvoiceId = null;
+        _embeddedOpeningProductId = null;
+    }
+
+    private async Task EmbeddedSavedAsync()
+    {
+        CloseEmbedded();
+        _loading = true;
+        StateHasChanged();
+        try
+        {
+            await LoadAsync();
+            if (_partyId > 0)
+            {
+                await LoadEngineersAsync();
+                await LoadReviewAsync();
+            }
+        }
+        finally
+        {
+            _loading = false;
+            StateHasChanged();
+        }
+    }
     private async Task OpenExternal(string url) => await JS.InvokeVoidAsync("open", url, "_blank");
 
     private async Task CopyPhone()
