@@ -1715,8 +1715,7 @@ IF EXISTS (SELECT 1 FROM sys.check_constraints
 ALTER TABLE dbo.JobOrderImages WITH NOCHECK
     ADD CONSTRAINT CK_JobOrderImages_WholeKinds
     CHECK ((ComponentId IS NULL AND ImageKind IN
-                (N'Main', N'Gallery', N'Reference', N'Model3D',
-                 N'Drawing', N'Manufacturing', N'Final'))
+                (N'Main', N'Gallery', N'Reference', N'Model3D'))
            OR (ComponentId IS NOT NULL AND ImageKind IN
                 (N'Drawing', N'Manufacturing', N'Final')));
 COMMIT TRANSACTION;");
@@ -1882,7 +1881,12 @@ WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
             return false;
         var nullBranch = nullAt < notNullAt ? text[nullAt..notNullAt] : text[nullAt..];
         var notNullBranch = notNullAt < nullAt ? text[notNullAt..nullAt] : text[notNullAt..];
-        return ContainsAll(nullBranch, Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final)
+        // قرار المالك: رسم/تصنيع/نهائية للمكوّن فقط؛ بلا مكوّن يُمنع الرفع
+        // ويُشعر من كوّد المنتج. للمنتج بالكامل 3D والمعرض فقط.
+        return ContainsAll(nullBranch, Main, Gallery, Reference, Model3D)
+               && !ContainsAll(nullBranch, Drawing)
+               && !ContainsAll(nullBranch, Manufacturing)
+               && !ContainsAll(nullBranch, Final)
                && ContainsAll(notNullBranch, Drawing, Manufacturing, Final);
     }
 
@@ -1969,6 +1973,88 @@ ORDER BY EventId DESC";
         public int NextVersion { get; init; }
     }
 
+    /// <summary>
+    /// منتج بلا مكونات حاول أحدهم رفع صورة قطعة له: يُشعر من كوّد
+    /// المنتج (Products.CreatedBy، اسم مستخدم) ليضيف مكوّنًا من شاشة
+    /// المنتجات والمكونات. إن غاب المكوّد أو لم يعد مستخدمًا نشطًا،
+    /// يُشعر الأدمن ومدير الحسابات. إزالة التكرار: إشعار غير مقروء
+    /// واحد لكل بند/نوع/مستلم (RelatedTable يحمل النوع، RelatedId البند)،
+    /// فلا تتكرر الإشعارات مع كل محاولة، وتعود بعد قراءتها إن تكررت.
+    /// يرجع true إن وصل الإشعار لمن كوّد المنتج نفسه.
+    /// </summary>
+    private async Task<bool> NotifyProductCoderNoComponentAsync(
+        db24804Context db, OrderContext ctx, DetailRow detail, string kind, string actorUsername)
+    {
+        try
+        {
+            var creator = await db.Products.AsNoTracking()
+                .Where(p => p.ProductId == detail.ProductId)
+                .Select(p => p.CreatedBy)
+                .FirstOrDefaultAsync();
+            var recipients = new List<string>();
+            var notifiedCreator = false;
+            if (!string.IsNullOrWhiteSpace(creator))
+            {
+                var activeCreator = await db.Users.AsNoTracking()
+                    .Where(u => u.Username == creator && u.IsActive != false)
+                    .Select(u => u.Username)
+                    .FirstOrDefaultAsync();
+                if (!string.IsNullOrWhiteSpace(activeCreator))
+                {
+                    recipients.Add(activeCreator);
+                    notifiedCreator = true;
+                }
+            }
+            if (recipients.Count == 0)
+            {
+                var users = await db.Users.AsNoTracking()
+                    .Where(u => u.IsActive != false && u.Username != null && u.Role != null)
+                    .Select(u => new { u.Username, u.Role })
+                    .ToListAsync();
+                recipients = users
+                    .Where(u =>
+                    {
+                        var role = (u.Role ?? "").Replace(" ", "").Replace("_", "").Replace("-", "");
+                        return role.Equals(SystemRoles.Admin, StringComparison.OrdinalIgnoreCase)
+                            || role.Equals(SystemRoles.AccountManager, StringComparison.OrdinalIgnoreCase);
+                    })
+                    .Select(u => u.Username!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
+            var marker = $"JobOrderNoComponent:{kind}";
+            foreach (var recipient in recipients)
+            {
+                var already = await db.Notifications.AsNoTracking().AnyAsync(n =>
+                    !n.IsRead && n.RecipientUser == recipient
+                    && n.RelatedTable == marker && n.RelatedId == detail.DetailId);
+                if (already)
+                    continue;
+                db.Notifications.Add(new Notification
+                {
+                    Title = "منتج بلا مكونات يحتاج إضافة مكوّن",
+                    Message = $"المنتج «{detail.ProductName}» في فاتورة {ctx.Invoice.InvoiceNumber} للعميل {ctx.Invoice.PartyName} "
+                        + $"ليس له مكونات، فتعذر رفع {KindText(kind)} له. "
+                        + "أضف مكوّنًا للمنتج من شاشة المنتجات والمكونات حتى يمكن رفع صور القطعة.",
+                    RecipientUser = recipient,
+                    CreatedBy = actorUsername,
+                    RelatedTable = marker,
+                    RelatedId = detail.DetailId,
+                    CreatedAt = DateTime.Now
+                });
+            }
+            await db.SaveChangesAsync();
+            return notifiedCreator;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "JobOrder no-component coder notification failed product={ProductId} detail={DetailId} kind={Kind}",
+                detail.ProductId, detail.DetailId, kind);
+            return false;
+        }
+    }
+
     private async Task<Gate> MutationGateAsync(
         db24804Context db, int invoiceId, int detailId, int? componentId, string kind,
         ClaimsPrincipal user, bool managerOnly)
@@ -2017,6 +2103,20 @@ ORDER BY EventId DESC";
             .FirstOrDefault(d => d.Kind == kind && d.ComponentId == componentId);
         if (def == null)
             return new Gate { Error = "هذه الخانة غير موجودة لهذا البند. صور القطعة لكل قطعة إن كان للمنتج مكونات." };
+        if (kind is Drawing or Manufacturing or Final && !componentId.HasValue)
+        {
+            // قرار المالك: المنتج يجب أن يكون له مكوّن أولًا. لا تُحفظ
+            // صورة قطعة بلا مكوّن، ويُشعر من كوّد المنتج ليضيف المكوّن.
+            var notifiedCreator = await NotifyProductCoderNoComponentAsync(db, ctx, detail, kind, actor.Username);
+            return new Gate
+            {
+                Error = $"لا يمكن رفع {KindText(kind)} لهذا المنتج قبل إضافة مكوّن له. "
+                    + "أضف المكوّن أولًا من شاشة المنتجات والمكونات، ثم ارفع الصورة على المكوّن. "
+                    + (notifiedCreator
+                        ? "وقد أُرسل إشعار إلى من كوّد المنتج."
+                        : "وقد أُرسل إشعار إلى الإدارة لمتابعة تكويد المنتج.")
+            };
+        }
         var nextVersion = await NextVersionAsync(db, invoiceId, detailId, componentId, kind);
         return new Gate { Actor = actor, Context = ctx, Def = def, NextVersion = nextVersion };
     }
