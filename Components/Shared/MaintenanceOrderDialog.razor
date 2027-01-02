@@ -27,6 +27,21 @@
                 <div class="mo-wide"><span>العيب</span><strong>@Item.IssueDescription</strong></div>
             </section>
 
+            @if (!Item.IsTerminal)
+            {
+                <section class="mo-card">
+                    <h4>قرار خطة المراحل</h4>
+                    <p class="mo-muted">@(Item.StagePlanDecision == "Plan" ? "يحتاج خطة مراحل" : Item.StagePlanDecision == "NoPlan" ? "لا يحتاج خطة مراحل" : "لم يُحسم بعد — لا بدء قبل الحسم")</p>
+                    @if (_canTransition)
+                    {
+                        <div class="mo-grid"><div class="mo-field"><span class="mo-label">سبب عدم الحاجة لخطة</span><div class="mo-box"><MudTextField T="string" @bind-Value="_planReason" Variant="Variant.Text" Margin="Margin.Dense" Class="mo-bare" MaxLength="500" /></div></div></div>
+                        <div class="mo-row">
+                            <button type="button" class="mo-btn" disabled="@_busy" @onclick="() => SetPlanDecisionAsync(true)">يحتاج خطة مراحل</button>
+                            <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="() => SetPlanDecisionAsync(false)">لا يحتاج خطة</button>
+                        </div>
+                    }
+                </section>
+            }
             @if ((_canSetBearer || _canSetCauser) && !Item.IsTerminal)
             {
                 <section class="mo-card">
@@ -40,7 +55,7 @@
                                            Variant="Variant.Text" Margin="Margin.Dense" Class="mo-bare"
                                            AnchorOrigin="Origin.BottomCenter">
                                     <MudSelectItem T="string" Value="@MaintenanceVocab.BearerCompany">على الشركة — مستند داخلي</MudSelectItem>
-                                    <MudSelectItem T="string" Value="@MaintenanceVocab.BearerClient">على العميل — عرض سعر وفاتورة</MudSelectItem>
+                                    <MudSelectItem T="string" Value="@MaintenanceVocab.BearerClient">على العميل — فاتورة صيانة واحدة</MudSelectItem>
                                 </MudSelect>
                             </div>
                         </div>
@@ -138,58 +153,15 @@
             @if (Item.CostBearer == MaintenanceVocab.BearerClient)
             {
                 <section class="mo-card">
-                    <h4><MudIcon Icon="@Icons.Material.Outlined.RequestQuote" /> عرض السعر وفاتورة الصيانة</h4>
+                    <h4><MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" /> فاتورة الصيانة</h4>
                     <p class="mo-muted">
-                        الحالة: @(Item.QuoteStatusName ?? "لا عرض سعر بعد")
-                        @if (Item.QuoteAmount.HasValue && _canSeeAmounts)
-                        {
-                            <text> — @Item.QuoteAmount.Value.ToString("N2") ج.م</text>
-                        }
-                        @if (Item.MaintenanceInvoiceRef != null)
-                        {
-                            <text> — فاتورة الصيانة @Item.MaintenanceInvoiceRef</text>
-                        }
-                        @if (Item.MaintenanceInvoiceRemaining.HasValue)
-                        {
-                            <text> — المتبقي @Item.MaintenanceInvoiceRemaining.Value.ToString("N2") ج.م</text>
-                        }
+                        @(Item.MaintenanceInvoiceRef != null ? $"فاتورة الصيانة {Item.MaintenanceInvoiceRef}" : "لا فاتورة صيانة بعد")
+                        @if (Item.MaintenanceInvoiceRemaining.HasValue) { <text> — المتبقي @Item.MaintenanceInvoiceRemaining.Value.ToString("N2") ج.م</text> }
                     </p>
-                    @if (!Item.IsTerminal && Item.QuoteStatus != MaintenanceVocab.QuoteApproved)
+                    @if (!Item.IsTerminal && Item.MaintenanceInvoiceId == null && _canIssueInvoice)
                     {
-                        @if (_canQuote && Item.TransactionRef != null && Item.LinkedInvoicePaidInFull)
-                        {
-                            <div class="mo-row">
-                                <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="LinkExistingPaidInvoiceAsync">
-                                    <MudIcon Icon="@Icons.Material.Outlined.ReceiptLong" /> الفاتورة @Item.TransactionRef موجودة ومدفوعة — اربطها بلا تكرار
-                                </button>
-                            </div>
-                        }
-                        @if (_canQuote)
-                        {
-                            <div class="mo-grid">
-                                <div class="mo-field">
-                                    <span class="mo-label">مبلغ عرض السعر ج.م</span>
-                                    <div class="mo-box">
-                                        <MudNumericField T="decimal" @bind-Value="_quoteAmount" Variant="Variant.Text"
-                                                         Margin="Margin.Dense" Class="mo-bare" Min="0m" Step="50m" />
-                                    </div>
-                                </div>
-                            </div>
-                            <button type="button" class="mo-btn" disabled="@_busy" @onclick="SaveQuoteAsync">
-                                <MudIcon Icon="@Icons.Material.Outlined.Send" /> إرسال عرض السعر
-                            </button>
-                        }
-                        @if (_canRecordQuote && Item.QuoteStatus == MaintenanceVocab.QuotePending)
-                        {
-                            <div class="mo-row">
-                                <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="() => DecideQuoteAsync(true)">
-                                    <MudIcon Icon="@Icons.Material.Outlined.CheckCircle" /> وافق العميل
-                                </button>
-                                <button type="button" class="mo-btn danger" disabled="@_busy" @onclick="() => DecideQuoteAsync(false)">
-                                    <MudIcon Icon="@Icons.Material.Outlined.Cancel" /> رفض العميل
-                                </button>
-                            </div>
-                        }
+                        <div class="mo-grid"><div class="mo-field"><span class="mo-label">مبلغ فاتورة الصيانة ج.م</span><div class="mo-box"><MudNumericField T="decimal" @bind-Value="_invoiceAmount" Variant="Variant.Text" Margin="Margin.Dense" Class="mo-bare" Min="0m" Step="50m" /></div></div></div>
+                        <button type="button" class="mo-btn gold" disabled="@_busy" @onclick="IssueInvoiceAsync">إصدار فاتورة الصيانة</button>
                     }
                 </section>
             }
@@ -303,7 +275,7 @@
     private bool _busy;
     private bool _changed;
     private string _userName = "";
-    private bool _canSetBearer, _canSetCauser, _canSeeCost, _canSeeAmounts, _canQuote, _canRecordQuote,
+    private bool _canSetBearer, _canSetCauser, _canSeeCost, _canSeeAmounts, _canIssueInvoice,
                  _canDecidePenalty, _canTransition, _canOverridePayment;
     private List<(int EmployeeId, string FullName)> _employees = new();
 
@@ -312,7 +284,8 @@
     private string _lineType = MaintenanceVocab.LineMaterials;
     private string? _lineDesc;
     private decimal _lineAmount;
-    private decimal _quoteAmount;
+    private decimal _invoiceAmount;
+    private string? _planReason;
     private decimal _penaltyAmount;
     private string? _penaltyReason;
     private bool _paymentOverride;
@@ -326,14 +299,13 @@
         _canSetCauser = DeliveryPermissions.CanSetMaintenanceCauser(user);
         _canSeeCost = DeliveryPermissions.CanSeeRepairCost(user);
         _canSeeAmounts = DeliveryPermissions.CanSeeSalesAmounts(user);
-        _canQuote = DeliveryPermissions.CanQuoteMaintenance(user);
-        _canRecordQuote = DeliveryPermissions.CanRecordQuoteDecision(user);
+        _canIssueInvoice = DeliveryPermissions.CanIssueMaintenanceInvoice(user);
         _canDecidePenalty = DeliveryPermissions.CanDecideMaintenancePenalty(user);
         _canTransition = DeliveryPermissions.CanTransitionMaintenance(user);
         _canOverridePayment = DeliveryPermissions.CanOverrideMaintenancePayment(user);
         _bearer = Item.CostBearer;
         _responsibleId = Item.ResponsibleEmployeeId;
-        _quoteAmount = Item.QuoteAmount ?? Item.CostLinesTotal;
+        _invoiceAmount = Item.QuoteAmount ?? Item.CostLinesTotal;
         _penaltyAmount = Item.CostLinesTotal;
         if (_canSetBearer || _canSetCauser)
             _employees = await MaintenanceService.GetEmployeeOptionsAsync();
@@ -381,14 +353,10 @@
     private Task DeleteLineAsync(int id) => RunAsync(() =>
         MaintenanceService.DeleteCostLineAsync(id, _userName));
 
-    private Task SaveQuoteAsync() => RunAsync(() =>
-        MaintenanceService.SetQuoteAsync(Item.MaintenanceId, _quoteAmount, _userName));
-
-    private Task DecideQuoteAsync(bool approved) => RunAsync(() =>
-        MaintenanceService.DecideQuoteAsync(Item.MaintenanceId, approved, _userName));
-
-    private Task LinkExistingPaidInvoiceAsync() => RunAsync(() =>
-        MaintenanceService.LinkExistingPaidInvoiceAsync(Item.MaintenanceId, _userName));
+    private Task IssueInvoiceAsync() => RunAsync(() =>
+        MaintenanceService.IssueMaintenanceInvoiceAsync(Item.MaintenanceId, _invoiceAmount, _userName));
+    private Task SetPlanDecisionAsync(bool needs) => RunAsync(() =>
+        MaintenanceService.SetStagePlanDecisionAsync(Item.MaintenanceId, needs, _planReason, _userName));
 
     private Task DecidePenaltyAsync(bool waive) => RunAsync(() =>
         MaintenanceService.DecidePenaltyAsync(Item.MaintenanceId, waive,

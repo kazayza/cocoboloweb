@@ -69,4 +69,5 @@ public interface IComplaintService
 
     // ─── Excel Export ──────────────────────────────────────
     Task<byte[]> ExportToExcelAsync(ComplaintFilterDto filter);
+    Task<byte[]> ExportUnreadComplaintNotificationsExcelAsync();
 }

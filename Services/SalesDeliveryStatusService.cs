@@ -1977,6 +1977,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                     IssueDescription    = entity.DispositionNotes ?? "",
                     Status              = DeliveryMaintenanceStatuses.Pending,
                     Billable            = billable,
+                    CostBearer          = billable ? MaintenanceVocab.BearerClient : MaintenanceVocab.BearerCompany,
+                    DueDate             = DateTime.Today.AddDays(7),
                     CreatedAt           = DateTime.Now,
                     StatusBy            = userName
                 };
@@ -1995,24 +1997,8 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                 }
                 if (it.ReturnedModificationQty > QtyEpsilon)
                 {
-                    var charge = new AdditionalCharge
-                    {
-                        TransactionId     = dto.TransactionId,
-                        PartyId           = transaction.PartyId,
-                        ChargeType        = ChargeTypes.Modification,
-                        ChargeDescription = entity.DispositionNotes,
-                        ChargeAmount      = it.AgreedModificationPrice is > 0 ? it.AgreedModificationPrice : null,
-                        Status            = ChargeStatuses.PendingApproval,
-                        SourceDeliveryId  = ev.DeliveryId,
-                        Notes             = $"رسوم تعديل من تسليمة — {productName}",
-                        CreatedBy         = userName,
-                        CreatedAt         = DateTime.Now
-                    };
-                    db.AdditionalCharges.Add(charge);
-                    createdCharges.Add(charge);
-
                     var r = NewRecord(DeliveryDispositions.CustomerModification, it.ReturnedModificationQty, true);
-                    r.AdditionalCharge = charge;   // تُملأ AdditionalChargeId عند الحفظ بالتنقل
+                    if (it.AgreedModificationPrice is > 0) r.QuoteAmount = it.AgreedModificationPrice;
                     db.DeliveryMaintenanceItems.Add(r);
                     createdRecords.Add(r);
                 }
@@ -2039,8 +2025,11 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                                 IssueDescription    = linked.IssueDescription,
                                 Status              = DeliveryMaintenanceStatuses.ReadyForRedelivery,
                                 Billable            = linked.Billable,
-                                AdditionalChargeId  = linked.AdditionalChargeId,
-                                RepairCost          = linked.RepairCost,
+                                CostBearer          = linked.CostBearer,
+                                QuoteAmount         = linked.QuoteAmount,
+                                MaintenanceInvoiceId = linked.MaintenanceInvoiceId,
+                                StagePlanDecision   = linked.StagePlanDecision,
+                                DueDate             = linked.DueDate ?? DateTime.Today.AddDays(7),
                                 RepairCostNotes     = linked.RepairCostNotes,
                                 HandledByEmployeeId = linked.HandledByEmployeeId,
                                 CreatedAt           = DateTime.Now,
@@ -2144,11 +2133,6 @@ public class SalesDeliveryStatusService : ISalesDeliveryStatusService
                     $"↩️ مرتجع صيانة من تسليمة — عيب تصنيع {mfg:0.###} · تلف مناولة {hnd:0.###} · تعديل عميل {mod:0.###}",
                     userName, transaction.EmpId,
                     createdRecords.Select(r => r.MaintenanceId).ToList());
-            }
-            if (createdCharges.Count > 0)
-            {
-                await NotifyModificationChargePendingAsync(dto.TransactionId,
-                    createdCharges.Count, userName);
             }
 
             var outcomeNote = totalReturned > QtyEpsilon

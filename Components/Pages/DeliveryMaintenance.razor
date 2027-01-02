@@ -40,7 +40,7 @@ else
                 <div class="dm-icon"><MudIcon Icon="@Icons.Material.Outlined.Build" /></div>
                 <div>
                     <h1>متابعة الصيانة</h1>
-                    <p>أوامر الصيانة من الشكاوى ومرتجعات التسليم والمباشرة. على الشركة مستند داخلي وجزاء، وعلى العميل عرض سعر وفاتورة. التكلفة الداخلية لأصحابها فقط.</p>
+                    <p>أوامر الصيانة من الشكاوى ومرتجعات التسليم والمباشرة. على الشركة مستند داخلي وجزاء، وعلى العميل فاتورة صيانة واحدة. التكلفة الداخلية لأصحابها فقط.</p>
                 </div>
             </div>
             <div class="dm-header-actions">
@@ -136,7 +136,7 @@ else
         <section class="dm-stats">
             <article class="dm-stat"><span>في الحلقة</span><strong>@LoopCount</strong></article>
             <article class="dm-stat warn"><span>على الشركة بانتظار حسم الجزاء</span><strong>@PendingPenaltyCount</strong></article>
-            <article class="dm-stat warn"><span>على العميل بانتظار موافقة السعر</span><strong>@PendingQuoteCount</strong></article>
+            <article class="dm-stat warn"><span>على العميل بلا فاتورة صيانة</span><strong>@PendingInvoiceCount</strong></article>
             <article class="dm-stat good"><span>جاهز للتسليم</span><strong>@ReadyCount</strong></article>
             <article class="dm-stat bad"><span>تعذّر إصلاحه</span><strong>@BlockedCount</strong></article>
         </section>
@@ -169,7 +169,6 @@ else
                         <MudTh>العمر</MudTh>
                         @if (_canSeeSalesAmounts)
                         {
-                            <MudTh>رسم التعديل</MudTh>
                         }
                         @if (_canSeeCost)
                         {
@@ -232,7 +231,6 @@ else
                         </MudTd>
                         @if (_canSeeSalesAmounts)
                         {
-                            <MudTd DataLabel="رسم التعديل">@ChargeText(context)</MudTd>
                         }
                         @if (_canSeeCost)
                         {
@@ -269,20 +267,20 @@ else
                                         }
                                         @if (context.Status == DeliveryMaintenanceStatuses.Unrepairable)
                                         {
-                                            @if (_canReplace)
-                                            {
-                                                <MudMenuItem Icon="@Icons.Material.Outlined.SwapHoriz" OnClick="@(() => OpenActionAsync(context, "replace"))">إغلاق باستبدال</MudMenuItem>
-                                            }
                                             @if (_canCredit)
                                             {
                                                 <MudMenuItem Icon="@Icons.Material.Outlined.MoneyOff" OnClick="@(() => OpenActionAsync(context, "credit"))">إغلاق بردّ نهائي</MudMenuItem>
                                             }
                                         }
-                                        @if (_canReclassify)
+                                        @if (_canCredit && context.IsTerminal)
+                                        {
+                                            <MudMenuItem Icon="@Icons.Material.Outlined.RestartAlt" OnClick="@(() => OpenActionAsync(context, "reopen"))">إعادة فتح</MudMenuItem>
+                                        }
+                                        @if (_canReclassify && !context.IsTerminal)
                                         {
                                             <MudMenuItem Icon="@Icons.Material.Outlined.SwapHorizontalCircle" OnClick="@(() => OpenActionAsync(context, "reclassify"))">إعادة تصنيف السبب</MudMenuItem>
                                         }
-                                        @if (_canCredit)
+                                        @if (_canCredit && !context.IsTerminal)
                                         {
                                             <MudMenuItem Icon="@Icons.Material.Outlined.Cancel" OnClick="@(() => OpenActionAsync(context, "cancel"))">إلغاء الطلب</MudMenuItem>
                                         }
@@ -382,7 +380,6 @@ else
     private bool _canView;
     private bool _canCreateTask;
     private bool _canTransition;
-    private bool _canReplace;
     private bool _canCredit;
     private bool _canReclassify;
     private bool _canSeeCost;
@@ -403,9 +400,9 @@ else
     private int BlockedCount => _items.Count(i => i.Status == DeliveryMaintenanceStatuses.Unrepairable);
     private int PendingPenaltyCount => _items.Count(i => i.IsInLoop
         && i.CostBearer == MaintenanceVocab.BearerCompany && i.PenaltyDecision == null);
-    private int PendingQuoteCount => _items.Count(i => i.IsInLoop
+    private int PendingInvoiceCount => _items.Count(i => i.IsInLoop
         && i.CostBearer == MaintenanceVocab.BearerClient
-        && i.QuoteStatus == MaintenanceVocab.QuotePending);
+        && i.MaintenanceInvoiceId == null);
 
     protected override async Task OnInitializedAsync()
     {
@@ -416,7 +413,6 @@ else
         _canStagePlan = MaintenanceStagePlanService.CanCreatePlan(user);
         _canCreateTask = GeneralTaskPermissions.CanCreate(user);
         _canTransition = DeliveryPermissions.CanTransitionMaintenance(user);
-        _canReplace = DeliveryPermissions.CanCloseMaintenanceByReplacement(user);
         _canCredit = DeliveryPermissions.CanCloseMaintenanceByCredit(user);
         _canReclassify = DeliveryPermissions.CanReclassifyMaintenance(user);
         _canSeeCost = DeliveryPermissions.CanSeeRepairCost(user);
@@ -611,22 +607,13 @@ else
     private static string RefText(DeliveryMaintenanceItemDto item) =>
         string.IsNullOrWhiteSpace(item.TransactionRef) ? $"#{item.TransactionId}" : item.TransactionRef;
 
-    private static string ChargeText(DeliveryMaintenanceItemDto item)
-    {
-        if (!item.Billable) return "—";
-        if (item.ChargeAmount.HasValue)
-            return item.ChargeStatusName == null
-                ? item.ChargeAmount.Value.ToString("N2")
-                : $"{item.ChargeAmount.Value:N2} — {item.ChargeStatusName}";
-        return item.ChargeStatusName ?? "رسم تعديل";
-    }
 
     private bool HasActions(DeliveryMaintenanceItemDto item)
     {
-        if (item.IsTerminal) return false;
+        if (item.IsTerminal) return _canCredit;
         if (_canTransition && (item.Status == DeliveryMaintenanceStatuses.Pending || item.Status == DeliveryMaintenanceStatuses.InProgress))
             return true;
-        if (item.Status == DeliveryMaintenanceStatuses.Unrepairable && (_canReplace || _canCredit))
+        if (item.Status == DeliveryMaintenanceStatuses.Unrepairable && _canCredit)
             return true;
         return _canReclassify || _canCredit;
     }

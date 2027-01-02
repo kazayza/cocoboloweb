@@ -198,6 +198,9 @@ public class DeliveryMaintenanceItemDto
     public string? CostBearerName => CostBearer == null ? null
         : MaintenanceVocab.NameOf(MaintenanceVocab.Bearers, CostBearer);
     public decimal? QuoteAmount { get; set; }
+    public string? StagePlanDecision { get; set; }
+    public decimal? CreditAmount { get; set; }
+    public int? CreditInvoiceId { get; set; }
     public string? QuoteStatus { get; set; }
     public string? QuoteStatusName => QuoteStatus == null ? null
         : MaintenanceVocab.NameOf(MaintenanceVocab.QuoteStatuses, QuoteStatus);

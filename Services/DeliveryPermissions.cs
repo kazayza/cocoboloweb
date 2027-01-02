@@ -142,9 +142,6 @@ public static class DeliveryPermissions
         || user.IsInRole(RoleFactoryManager)
         || user.HasClaim("Permission", PermMaintenanceEdit);
 
-    /// <summary>إغلاق باستبدال: أدوار الانتقالات + مدير الحسابات.</summary>
-    public static bool CanCloseMaintenanceByReplacement(ClaimsPrincipal user) =>
-        CanTransitionMaintenance(user) || user.IsInRole(RoleAccountManager);
 
     /// <summary>إغلاق بردّ نهائي/رصيد — قرار مالي الأثر: المدير ومدير الحسابات فقط (قرار المالك D11).</summary>
     public static bool CanCloseMaintenanceByCredit(ClaimsPrincipal user) =>
@@ -183,12 +180,11 @@ public static class DeliveryPermissions
          || user.IsInRole(RoleSales)
          || user.HasClaim("Permission", PermMaintenanceEdit));
 
-    /// <summary>تحديد متحمّل التكلفة والمتسبب: إدارة/حسابات/إنتاج/مصنع.</summary>
+    /// <summary>تحديد متحمّل التكلفة: الحسابات والإدارة فقط.</summary>
     public static bool CanSetMaintenanceBearer(ClaimsPrincipal user) =>
         user.IsInRole(RoleAdmin)
         || user.IsInRole(RoleAccountManager)
-        || user.IsInRole(RoleProductionManager)
-        || user.IsInRole(RoleFactoryManager);
+        || user.IsInRole(RoleAccountant);
 
     /// <summary>تحديد المتسبب للجزاء: مدير الإنتاج وعمليات الموارد البشرية، والمدير.</summary>
     public static bool CanSetMaintenanceCauser(ClaimsPrincipal user) =>
@@ -199,15 +195,11 @@ public static class DeliveryPermissions
     /// <summary>بنود التكلفة: أصحاب رؤية التكلفة الداخلية فقط.</summary>
     public static bool CanEditMaintenanceCost(ClaimsPrincipal user) => CanSeeRepairCost(user);
 
-    /// <summary>عرض سعر العميل وإصدار فاتورة الصيانة: الحسابات.</summary>
-    public static bool CanQuoteMaintenance(ClaimsPrincipal user) =>
+    /// <summary>إصدار فاتورة الصيانة الواحدة للعميل: الحسابات والإدارة فقط. لا عرض سعر.</summary>
+    public static bool CanIssueMaintenanceInvoice(ClaimsPrincipal user) =>
         user.IsInRole(RoleAdmin)
         || user.IsInRole(RoleAccountManager)
         || user.IsInRole(RoleAccountant);
-
-    /// <summary>تسجيل موافقة/رفض العميل على عرض السعر: مبيعات/حسابات/إدارة.</summary>
-    public static bool CanRecordQuoteDecision(ClaimsPrincipal user) =>
-        CanQuoteMaintenance(user) || user.IsInRole(RoleSales);
 
     /// <summary>حسم جزاء الصيانة على الشركة: مدير الموارد البشرية أو مدير الإنتاج (قرار المالك) + المدير.</summary>
     public static bool CanDecideMaintenancePenalty(ClaimsPrincipal user) =>

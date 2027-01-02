@@ -94,6 +94,17 @@ public partial class DeliveryMaintenanceItem
     public DateTime? ClientDeliveredAt { get; set; }
     public string? DeliveryOverrideBy { get; set; }
     public string? CreatedBy { get; set; }
+    /// <summary>قرار خطة المراحل: Plan / NoPlan — لا بدء قبل حسمه</summary>
+    public string? StagePlanDecision { get; set; }
+    public string? StagePlanDecisionReason { get; set; }
+    public string? StagePlanDecisionBy { get; set; }
+    public DateTime? StagePlanDecisionAt { get; set; }
+    /// <summary>تسوية الرد النهائي: مبلغ حق العميل ومستنده</summary>
+    public decimal? CreditAmount { get; set; }
+    public int? CreditInvoiceId { get; set; }
+    public string? ReopenReason { get; set; }
+    public string? ReopenedBy { get; set; }
+    public DateTime? ReopenedAt { get; set; }
 
     public virtual InvoiceDeliveryItem? DeliveryItem { get; set; }
 

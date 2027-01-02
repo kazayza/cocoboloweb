@@ -20,11 +20,8 @@ public interface IDeliveryMaintenanceService
     Task<(bool Success, string Message)> MarkReadyAsync(
         int maintenanceId, decimal? repairCost, string? repairCostNotes, int? handledByEmployeeId, string userName);
 
-    /// <summary>تعذّر إصلاحه — تنتظر قرار استبدال/ردّ نهائي من الإدارة أو الحسابات (D11)</summary>
+    /// <summary>تعذّر إصلاحه — تنتظر قرار الردّ النهائي من الإدارة أو الحسابات (D11)</summary>
     Task<(bool Success, string Message)> MarkUnrepairableAsync(int maintenanceId, string? notes, string userName);
-
-    /// <summary>إغلاق باستبدال: الكمية تعود لـ«بانتظار التسليم» وتُسلَّم وحدتها البديلة بحدث عادي</summary>
-    Task<(bool Success, string Message)> CloseByReplacementAsync(int maintenanceId, string? notes, string userName);
 
     /// <summary>إغلاق بردّ نهائي/رصيد: الكمية تُسوّى (قد يُكمل الفاتورة — يُعاد بناء إسقاطها) — المدير ومدير الحسابات فقط</summary>
     Task<(bool Success, string Message)> CloseByCreditAsync(int maintenanceId, string? notes, string userName);
@@ -55,9 +52,9 @@ public interface IDeliveryMaintenanceService
     Task<(bool Success, string Message)> AddCostLineAsync(
         int maintenanceId, string lineType, string? description, decimal amount, string userName);
     Task<(bool Success, string Message)> DeleteCostLineAsync(int costLineId, string userName);
-    Task<(bool Success, string Message)> SetQuoteAsync(int maintenanceId, decimal amount, string userName);
-    Task<(bool Success, string Message)> DecideQuoteAsync(int maintenanceId, bool approved, string userName);
-    Task<(bool Success, string Message)> LinkExistingPaidInvoiceAsync(int maintenanceId, string userName);
+    Task<(bool Success, string Message)> IssueMaintenanceInvoiceAsync(int maintenanceId, decimal amount, string userName);
+    Task<(bool Success, string Message)> SetStagePlanDecisionAsync(int maintenanceId, bool needsPlan, string? reason, string userName);
+    Task<(bool Success, string Message)> ReopenAsync(int maintenanceId, string reason, string userName);
     Task<(bool Success, string Message)> DecidePenaltyAsync(
         int maintenanceId, bool waive, decimal? amount, string? reason, string userName);
     Task<(bool Success, string Message)> CloseOrderAsync(

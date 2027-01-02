@@ -1178,6 +1178,44 @@ public class ComplaintService : IComplaintService
         return stream.ToArray();
     }
 
+    public async Task<byte[]> ExportUnreadComplaintNotificationsExcelAsync()
+    {
+        if (CurrentUser?.IsInRole(SystemRoles.Admin) != true) return Array.Empty<byte>();
+        using var db = await _factory.CreateDbContextAsync();
+        var rows = await db.Notifications.AsNoTracking()
+            .Where(n => !n.IsRead && n.RelatedTable == "Complaints")
+            .OrderBy(n => n.CreatedAt).Take(10000).ToListAsync();
+        var complaintIds = rows.Where(r=>r.RelatedId.HasValue).Select(r=>r.RelatedId!.Value).Distinct().ToList();
+        var complaints = await db.Complaints.AsNoTracking().Where(c=>complaintIds.Contains(c.ComplaintId)).ToListAsync();
+        var cmap = complaints.ToDictionary(c=>c.ComplaintId);
+        var partyIds = complaints.Select(c=>c.PartyId).Distinct().ToList();
+        var parties = await db.Parties.AsNoTracking().Where(p=>partyIds.Contains(p.PartyId)).ToDictionaryAsync(p=>p.PartyId,p=>p.PartyName);
+        var empIds = complaints.Where(c=>c.AssignedTo.HasValue).Select(c=>c.AssignedTo!.Value).Distinct().ToList();
+        var emps = await db.Employees.AsNoTracking().Where(e=>empIds.Contains(e.EmployeeId)).ToDictionaryAsync(e=>e.EmployeeId,e=>e.FullName);
+        var users = await db.Users.AsNoTracking().Where(u=>u.IsActive==true).Select(u=>new{u.Username,u.EmployeeId,u.Role}).ToListAsync();
+        using var workbook = new XLWorkbook();
+        var ws = workbook.Worksheets.Add("إشعارات شكاوى غير مقروءة"); ws.RightToLeft = true;
+        var headers = new[]{"المستلم","نوع المستلم","المسؤولية","رقم الشكوى","العميل","موضوع الشكوى","حالة الشكوى","المسند إليه","عنوان الإشعار","نص الإشعار","المرسل","تاريخ الإشعار","أيام التأخر","رابط الشكوى"};
+        for(int i=0;i<headers.Length;i++) ws.Cell(1,i+1).Value=headers[i];
+        ws.Row(1).Style.Font.Bold=true; ws.Row(1).Style.Fill.BackgroundColor=XLColor.FromHtml("#1a237e"); ws.Row(1).Style.Font.FontColor=XLColor.White;
+        int row=2;
+        foreach(var n in rows){
+            cmap.TryGetValue(n.RelatedId??0,out var c);
+            var user = users.FirstOrDefault(u=>string.Equals(u.Username,n.RecipientUser,StringComparison.OrdinalIgnoreCase));
+            var isRole = user==null;
+            var responsible = c!=null && user?.EmployeeId!=null && c.AssignedTo==user.EmployeeId ? "مسؤول فعلي" : "للعلم";
+            ws.Cell(row,1).Value=n.RecipientUser??""; ws.Cell(row,2).Value=isRole?"دور":"مستخدم"; ws.Cell(row,3).Value=responsible;
+            ws.Cell(row,4).Value=n.RelatedId?.ToString()??""; ws.Cell(row,5).Value=c!=null&&parties.TryGetValue(c.PartyId,out var pn)?pn:"";
+            ws.Cell(row,6).Value=c?.Subject??""; ws.Cell(row,7).Value=c?.Status?.ToString()??"";
+            ws.Cell(row,8).Value=c?.AssignedTo!=null&&emps.TryGetValue(c.AssignedTo.Value,out var en)?en:"";
+            ws.Cell(row,9).Value=n.Title; ws.Cell(row,10).Value=n.Message; ws.Cell(row,11).Value=n.CreatedBy;
+            ws.Cell(row,12).Value=n.CreatedAt.ToString("yyyy/MM/dd HH:mm"); ws.Cell(row,13).Value=Math.Max(0,(DateTime.Now-n.CreatedAt).Days);
+            ws.Cell(row,14).Value=n.RelatedId.HasValue?$"/complaints/{n.RelatedId.Value}":""; row++;
+        }
+        ws.Columns().AdjustToContents(); ws.SheetView.FreezeRows(1);
+        using var stream=new MemoryStream(); workbook.SaveAs(stream); return stream.ToArray();
+    }
+
     // ═══════════════════════════════════════════════════════
     //                        HELPERS
     // ═══════════════════════════════════════════════════════
