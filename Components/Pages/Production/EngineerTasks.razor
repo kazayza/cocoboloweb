@@ -11,6 +11,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject ILogger<EngineerTasks> Logger
+@inject IJSRuntime JS
 
 <PageTitle>مركز مراجعة أوامر التشغيل</PageTitle>
 
@@ -151,8 +152,10 @@
                                     </div>
                                     @if (_detail.CanEditImages)
                                     {
-                                        <button type="button" class="et-btn small" @onclick="() => _embeddedProduct = selected">
-                                            <MudIcon Icon="@Icons.Material.Rounded.Category" /> المكونات والمتغيرات والصور
+                                        <button type="button" class="et-btn small" disabled="@(_embeddedOpeningDetailId == selected.DetailId)"
+                                                @onclick="() => OpenEmbeddedAsync(selected)">
+                                            <MudIcon Icon="@Icons.Material.Rounded.Category" />
+                                            @(_embeddedOpeningDetailId == selected.DetailId ? "جارٍ فتح المكونات…" : "المكونات والمتغيرات والصور")
                                         </button>
                                     }
                                     @if (AdoptableCount(selected.DetailId) > 0)
@@ -164,9 +167,16 @@
                                     }
                                 </div>
 
+                                @if (_embeddedOpeningDetailId == selected.DetailId && _embeddedProduct?.DetailId != selected.DetailId)
+                                {
+                                    <section id="et-embedded-panel" class="et-embedded et-embedded-opening" dir="rtl" aria-live="polite">
+                                        <MudProgressCircular Indeterminate="true" Color="Color.Primary" Size="Size.Small" />
+                                        <span>جارٍ فتح المكونات والمتغيرات والصور…</span>
+                                    </section>
+                                }
                                 @if (_embeddedProduct?.DetailId == selected.DetailId)
                                 {
-                                    <section class="et-embedded" dir="rtl">
+                                    <section id="et-embedded-panel" class="et-embedded" dir="rtl">
                                         <COCOBOLOERPNEW.Components.Pages.ProductForm Id="selected.ProductId"
                                             EmbeddedComponentsOnly="true" EmbeddedInvoiceId="InvoiceId!.Value"
                                             OnEmbeddedSaved="EmbeddedSavedAsync"
@@ -850,6 +860,8 @@
     private int? _selectedDetailId;
     private EngineerTaskSlot? _previewSlot;
     private EngineerTaskProduct? _embeddedProduct;
+    private int? _embeddedOpeningDetailId;
+    private bool _scrollEmbeddedPending;
     private int _tab;
     private bool _tabChosen;
 
@@ -950,6 +962,38 @@
             : "مهندس التنفيذ" + (string.IsNullOrWhiteSpace(order?.ExecutionName) ? " — غير مسند" : $" — {order.ExecutionName}");
     }
 
+
+    private async Task OpenEmbeddedAsync(EngineerTaskProduct product)
+    {
+        if (_embeddedProduct?.DetailId == product.DetailId)
+        {
+            _scrollEmbeddedPending = true;
+            StateHasChanged();
+            return;
+        }
+        // Show the opening state and scroll to it on the FIRST click, before the
+        // heavy embedded ProductForm mounts, so the click never looks ignored.
+        _embeddedOpeningDetailId = product.DetailId;
+        _scrollEmbeddedPending = true;
+        StateHasChanged();
+        await Task.Yield();
+        _embeddedProduct = product;
+        _embeddedOpeningDetailId = null;
+        _scrollEmbeddedPending = true;
+        StateHasChanged();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!_scrollEmbeddedPending) return;
+        _scrollEmbeddedPending = false;
+        try
+        {
+            await JS.InvokeVoidAsync("eval",
+                "document.getElementById('et-embedded-panel')?.scrollIntoView({behavior:'smooth',block:'start'})");
+        }
+        catch { /* scrolling is a convenience; the panel is already open */ }
+    }
 
     private async Task EmbeddedSavedAsync()
     {
@@ -2006,6 +2050,7 @@
         .et-side-list { max-height: none; }
         .et-kind-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
-    .et-embedded{margin:1rem 0;border:1px solid var(--mud-palette-divider);border-radius:14px;padding:.75rem;background:var(--mud-palette-background)}
+    .et-embedded-opening{display:flex;align-items:center;gap:.6rem;font-weight:700}
+    .et-embedded{scroll-margin-top:90px;margin:1rem 0;border:1px solid var(--mud-palette-divider);border-radius:14px;padding:.75rem;background:var(--mud-palette-background)}
 </style>
 
