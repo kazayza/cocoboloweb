@@ -747,6 +747,23 @@ WHERE JobOrderImageId = @id AND Status <> @superseded",
         int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
         byte[]? content, string? note, string actor, string action)
     {
+        try
+        {
+            await InsertGalleryOnceAsync(db, ctx, detail, source, sourceRefId, sourcePath,
+                fileName, mimeType, content, note, actor, action);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
+        {
+            await InsertGalleryOnceAsync(db, ctx, detail, source, sourceRefId, sourcePath,
+                fileName, mimeType, content, note, actor, action);
+        }
+    }
+
+    private static async Task InsertGalleryOnceAsync(
+        db24804Context db, OrderContext ctx, DetailRow detail, string source,
+        int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
+        byte[]? content, string? note, string actor, string action)
+    {
         await using var tx = await db.Database.BeginTransactionAsync();
         var version = await ScalarAsync<int>(db, @"
 SELECT ISNULL(MAX(VersionNo), 0) + 1 FROM dbo.JobOrderImages
@@ -1662,13 +1679,13 @@ WHERE TransactionId = @invoice AND Status = @from",
             var definitions = await ReadImageConstraintDefinitionsAsync(db);
             var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
                 Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
-            var wholeOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"),
-                Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+            var wholeOk = WholeKindsOk(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
             // قيد قديم باسم مختلف يرفض الأنواع الجديدة رغم سلامة القيدين
             // المعروفين؛ وجوده وحده كان يكفي لإسقاط كل حفظ.
             var stale = definitions
                 .Where(d => d.Key is not ("CK_JobOrderImages_Kind" or "CK_JobOrderImages_WholeKinds")
-                            && !ContainsAll(d.Value, Model3D, Drawing, Manufacturing, Final))
+                            && !(ContainsAll(d.Value, Model3D, Drawing, Manufacturing, Final)
+                                 && WholeKindsOk(d.Value)))
                 .Select(d => d.Key)
                 .ToList();
             if (kindOk && wholeOk && stale.Count == 0)
@@ -1716,8 +1733,7 @@ COMMIT TRANSACTION;");
                 definitions = await ReadImageConstraintDefinitionsAsync(db);
                 kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
                     Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
-                wholeOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"),
-                    Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
+                wholeOk = WholeKindsOk(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"));
                 if (!kindOk || !wholeOk)
                 {
                     _logger.LogError("JobOrder image constraint repair failed kindOk={KindOk} wholeOk={WholeOk}", kindOk, wholeOk);
@@ -1840,6 +1856,24 @@ WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
     private static bool ContainsAll(string? definition, params string[] values)
         => definition != null && values.All(v =>
             definition.Contains(v, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// قيد WholeKinds القديم كان يسمح برسم/تصنيع/نهائية للمكونات فقط
+    /// (ComponentId NOT NULL) ويرفضها لمنتج بلا مكونات (ComponentId NULL)
+    /// بخطأ 547، رغم أن نص القيد يذكر الأنواع كلها. الفحص إذن على فرع
+    /// NULL نفسه لا على النص كله.
+    /// </summary>
+    private static bool WholeKindsOk(string? definition)
+    {
+        if (definition == null)
+            return false;
+        var nullBranch = definition;
+        var orIndex = definition.IndexOf("OR", StringComparison.OrdinalIgnoreCase);
+        if (definition.Contains("ComponentId IS NULL", StringComparison.OrdinalIgnoreCase)
+            && orIndex > 0)
+            nullBranch = definition[..orIndex];
+        return ContainsAll(nullBranch, Model3D, Drawing, Manufacturing, Final);
+    }
 
     private static async Task<Dictionary<string, string>> ReadImageConstraintDefinitionsAsync(
         db24804Context db)
@@ -1995,6 +2029,25 @@ WHERE TransactionId = @invoice AND DetailId = @detail
         int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
         byte[]? content, string? note, string actor, string action, string? approvedBy = null)
     {
+        try
+        {
+            return await ReplaceSlotOnceAsync(db, ctx, def, status, source, sourceRefId,
+                sourcePath, fileName, mimeType, content, note, actor, action, approvedBy);
+        }
+        catch (Microsoft.Data.SqlClient.SqlException ex) when (ex.Number is 2601 or 2627)
+        {
+            // صف حيّ ظهر بين القراءة والحفظ؛ المحاولة الثانية تستبدله من
+            // قاعدة البيانات نفسها ثم تُدخل، مرة واحدة فقط.
+            return await ReplaceSlotOnceAsync(db, ctx, def, status, source, sourceRefId,
+                sourcePath, fileName, mimeType, content, note, actor, action, approvedBy);
+        }
+    }
+
+    private static async Task<int> ReplaceSlotOnceAsync(
+        db24804Context db, OrderContext ctx, SlotDef def, string status, string source,
+        int? sourceRefId, string? sourcePath, string? fileName, string? mimeType,
+        byte[]? content, string? note, string actor, string action, string? approvedBy = null)
+    {
         await using var tx = await db.Database.BeginTransactionAsync();
         // الحيّ السابق قد يكون صفًا وسيطًا Main لصورة 3D؛ يُستبدل كله
         // حتى لا يبقى صفان حيّان للخانة نفسها بتصنيفين.
@@ -2013,6 +2066,19 @@ WHERE JobOrderImageId = @id AND Status <> @superseded",
             await InsertEventAsync(db, row.Id, ctx, def.DetailId, def.ComponentId, def.Kind,
                 "Supersede", row.Status, StatusSuperseded, null, actor);
         }
+        // أي صف حيّ للخانة نفسها في قاعدة البيانات، ولو لم يظهر في قراءة
+        // الشاشة (قديمة أو بتصنيف وسيط)، يُستبدل قبل الإدخال مع بقاء تاريخه.
+        var variants = def.Kind == Model3D ? new[] { Model3D, Main } : new[] { def.Kind };
+        await ExecAsync(db, @"
+UPDATE dbo.JobOrderImages
+SET Status = @superseded, SupersededAt = GETDATE()
+WHERE TransactionId = @invoice AND DetailId = @detail
+  AND ImageKind IN (" + string.Join(",", variants.Select(v => $"N'{v}'")) + @")
+  AND ((@component IS NULL AND ComponentId IS NULL) OR ComponentId = @component)
+  AND Status <> @superseded",
+            ("@superseded", StatusSuperseded), ("@invoice", ctx.Invoice.InvoiceId),
+            ("@detail", def.DetailId),
+            ("@component", (object?)def.ComponentId ?? DBNull.Value));
         var version = await NextVersionAsync(db, ctx.Invoice.InvoiceId, def.DetailId, def.ComponentId, def.Kind);
         var newId = await ScalarAsync<int>(db, @"
 INSERT INTO dbo.JobOrderImages
