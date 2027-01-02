@@ -442,7 +442,7 @@ public class JobOrderEngineerTaskService
         var slots = detail.Products
             .Where(p => !detailId.HasValue || p.DetailId == detailId.Value)
             .SelectMany(p => p.AllSlots)
-            .Where(s => s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl)
+            .Where(s => IsProductKind(s.ImageKind) && s.CanAdopt && !string.IsNullOrWhiteSpace(s.ProposalUrl)
                         && !(s.ImageId is int id && id > 0))
             .ToList();
         if (slots.Count == 0)
@@ -458,6 +458,33 @@ public class JobOrderEngineerTaskService
         return failed.Count == 0
             ? (true, $"تم استخدام {adopted} صورة من الكتالوج لهذا الأمر دون تغيير الكتالوج.")
             : (adopted > 0, $"تم استخدام {adopted} من {slots.Count}. تعذر: {string.Join("؛ ", failed.Take(3))}");
+    }
+
+
+    /// <summary>بعد حفظ تبويب المكونات المدمج: صور المكونات الأصلية تصبح
+    /// صور هذا الأمر تلقائيًا حتى تتحدث أعداد الناقص والورقة والاعتماد،
+    /// دون خطوة «استخدام صورة الكتالوج» يدوية لكل خانة.</summary>
+    public async Task SyncEmbeddedComponentsAsync(int invoiceId, int productId, ClaimsPrincipal user)
+    {
+        try
+        {
+            var detail = await GetDetailAsync(invoiceId, user);
+            if (!detail.Ready) return;
+            var slots = detail.Products.Where(p => p.ProductId == productId)
+                .SelectMany(p => p.AllSlots)
+                .Where(s => s.ComponentId.HasValue && s.CanAdopt
+                    && !string.IsNullOrWhiteSpace(s.ProposalUrl)
+                    && !(s.ImageId is int id && id > 0
+                         && s.Status is StatusReady or StatusApproved
+                         && s.Source is SourceCatalogComponent))
+                .ToList();
+            foreach (var slot in slots)
+                await AdoptProposalAsync(invoiceId, slot.DetailId, slot.ComponentId, slot.ImageKind, user);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Embedded components sync to order failed invoice={Invoice} product={Product}", invoiceId, productId);
+        }
     }
 
     // ------------------------------------------------- catalog sync
@@ -966,7 +993,7 @@ WHERE JobOrderImageId = @id AND Status = @ready",
                 ? $" (المسؤول: مهندس التصميم{(ctx.DesignName.Length > 0 ? $" — {ctx.DesignName}" : " — غير مسند")})"
                 : $" (المسؤول: مهندس التنفيذ{(ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : " — غير مسند")})")));
         var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
-        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من مركز مراجعة أوامر التشغيل أو سجّل أنه لا توجد صورة بسبب أو إعفاءً من مدير.");
+        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر، وصورة 3D من مركز المراجعة، أو إعفاءً من مدير.");
     }
 
     /// <summary>تجميد/فك تجميد صور فاتورة عند موافقة العميل أو طلب تعديله؛ لا شيء إن لم يوجد الجدول بعد.</summary>
@@ -1076,7 +1103,8 @@ WHERE TransactionId = @invoice AND Status = @from",
                 || normalized.Equals("مهندسالتنفيذ", StringComparison.Ordinal),
             IsDesignRole = Is(SystemRoles.DesignEngineer)
                 || normalized.Equals("مهندستصميم", StringComparison.Ordinal),
-            HasView = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksView),
+            HasView = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksView)
+                || ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksEdit),
             HasEdit = ScreenPermissions.Has(user, ScreenPermissions.EngineerTasksEdit),
             Label = fullName.Length > 0 ? $"{roleLabel} — {fullName}" : roleLabel
         };
@@ -2052,7 +2080,7 @@ ORDER BY EventId DESC";
                     Title = "منتج بلا مكونات يحتاج إضافة مكوّن",
                     Message = $"المنتج «{detail.ProductName}» في فاتورة {ctx.Invoice.InvoiceNumber} للعميل {ctx.Invoice.PartyName} "
                         + $"ليس له مكونات، فتعذر رفع {KindText(kind)} له. "
-                        + "أضف مكوّنًا للمنتج من شاشة المنتجات والمكونات حتى يمكن رفع صور القطعة.",
+                        + "أضف مكوّنًا للمنتج من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر حتى يمكن رفع صور القطعة.",
                     RecipientUser = recipient,
                     CreatedBy = actorUsername,
                     RelatedTable = marker,
@@ -2128,7 +2156,7 @@ ORDER BY EventId DESC";
             return new Gate
             {
                 Error = $"لا يمكن رفع {KindText(kind)} لهذا المنتج قبل إضافة مكوّن له. "
-                    + "أضف المكوّن أولًا من شاشة المنتجات والمكونات، ثم ارفع الصورة على المكوّن. "
+                    + "أضف المكوّن أولًا من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر، ثم ارفع الصورة على المكوّن. "
                     + (notifiedCreator
                         ? "وقد أُرسل إشعار إلى من كوّد المنتج."
                         : "وقد أُرسل إشعار إلى الإدارة لمتابعة تكويد المنتج.")

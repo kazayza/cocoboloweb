@@ -50,6 +50,14 @@
         </div>
     </div>
 }
+else if (_engineerDirectDenied)
+{
+    <div class="product-form-page" dir="rtl">
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Filled">
+            تعديل المكونات والمتغيرات والصور يكون من داخل الجوب أوردر للعميل المسند إليك، لا من شاشة المنتجات.
+        </MudAlert>
+    </div>
+}
 else if (EmbeddedComponentsOnly && _embeddedChecked && !_embeddedAllowed)
 {
     <div class="product-form-page" dir="rtl">
@@ -893,9 +901,12 @@ else
 
                                                 <div class="factory-alt-metrics">
                                                     <div class="factory-alt-metric duration"><span>المدة</span><strong>@(alt.Period.HasValue ? $"{alt.Period} يوم" : "—")</strong></div>
-                                                    <div class="factory-alt-metric cost"><span>تكلفة ستاندرد</span><strong>@FormatAmount(alt.PurchasePriceCClass)</strong></div>
-                                                    <div class="factory-alt-metric cost"><span>تكلفة بريميوم</span><strong>@FormatAmount(alt.PurchasePricePremium)</strong></div>
-                                                    <div class="factory-alt-metric cost"><span>تكلفة إيليت</span><strong>@FormatAmount(alt.PurchasePriceElite)</strong></div>
+                                                    @if (ShowCost)
+                                                    {
+                                                        <div class="factory-alt-metric cost"><span>تكلفة ستاندرد</span><strong>@FormatAmount(alt.PurchasePriceCClass)</strong></div>
+                                                        <div class="factory-alt-metric cost"><span>تكلفة بريميوم</span><strong>@FormatAmount(alt.PurchasePricePremium)</strong></div>
+                                                        <div class="factory-alt-metric cost"><span>تكلفة إيليت</span><strong>@FormatAmount(alt.PurchasePriceElite)</strong></div>
+                                                    }
                                                     @if (ShowSale)
                                                     {
                                                         <div class="factory-alt-metric sale"><span>بيع ستاندرد</span><strong>@FormatAmount(alt.SuggestedSalePriceCClass)</strong></div>
@@ -3872,6 +3883,7 @@ else
     [Parameter] public EventCallback OnEmbeddedSaved { get; set; }
     [Parameter] public EventCallback OnEmbeddedClose { get; set; }
     private bool _embeddedAllowed;
+    private bool _engineerDirectDenied;
     private bool _embeddedChecked;
     private bool FromJobOrder => string.Equals(FromQuery, "job", StringComparison.OrdinalIgnoreCase);
 
@@ -4601,6 +4613,8 @@ private List<AuditParsedField> _auditNewFields = new();
         {
             _isLoading = true;
             await LoadUserContext();
+            if (!EmbeddedComponentsOnly && _currentRole is "ExecutionEngineer" or "DesignEngineer")
+            { _engineerDirectDenied = true; _isLoading = false; return; }
             if (EmbeddedComponentsOnly)
             {
                 _activeTab = 2;
@@ -6099,11 +6113,19 @@ private void CloseAlternativeImagePreview()
         _isSaving = true;
         try
         {
+            try { await SnapshotJobSpecAsync(); } catch { }
+            var costReview = await ComponentChangeTouchesCostAsync() || JobSpecMemoryTouchesCost();
             // المكونات فقط: لا يُكتب أي حقل من حقول المنتج (أسعار/حالة/نشر/عميل)
             var entry = Db.Entry(_model);
             foreach (var prop in entry.Properties) prop.IsModified = false;
             await Db.SaveChangesAsync();
             await SaveComponentExtrasAsync();
+            await EngineerTasks.SyncEmbeddedComponentsAsync(EmbeddedInvoiceId, _model.ProductId, authState.User);
+            try { await WriteJobSpecChangesAsync(); } catch { }
+            if (costReview)
+            {
+                try { await SendNotifications(new SaveContext { CustomerName = "", SpecCostReview = true }); } catch { }
+            }
             try { await AuditService.LogAsync<Product>("Products", "UPDATE_COMPONENTS", _model.ProductId.ToString(), null, null, _currentUserName ?? "System"); } catch { }
             _isDirty = false;
             Snackbar.Add("تم حفظ المكونات والمتغيرات والصور", Severity.Success);
@@ -6119,6 +6141,7 @@ private void CloseAlternativeImagePreview()
 
     private async Task SaveProduct(bool isDraft = false)
     {
+        if (EmbeddedComponentsOnly || _engineerDirectDenied) return;
         _errorMessage = null;
         _isSaving     = true;
 
@@ -6901,6 +6924,7 @@ private void CloseAlternativeImagePreview()
     // ============================
     private async Task ChangeStatus(int newStatusId)
     {
+        if (EmbeddedComponentsOnly || _engineerDirectDenied) return;
         try
         {
             // 1. جلب البيانات الحالية قبل التعديل فقط لأغراض المراجعة (Audit)

@@ -167,6 +167,9 @@ ORDER BY ReviewId DESC",
         var by = string.IsNullOrWhiteSpace(username) ? "System" : username.Trim();
         if ((await ApprovedOrderAtAsync(db, invoiceId)).HasValue)
             return (false, "أمر التنفيذ معتمد ومنتهى. المراجعة مغلقة.");
+        var existing = await ReadEntriesAsync(db, partyId, invoiceId);
+        if (existing.Any(e => e.RoundNo == state.RoundNo && e.Kind == KindClientApproved))
+            return (false, "وافق العميل وسُجّلت الموافقة. المراجعة معتمدة ومنتهية.");
 
         switch (kind)
         {

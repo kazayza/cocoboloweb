@@ -1278,7 +1278,7 @@ public class SystemTasksService
         // مقعد تنفيذ واحد لكل عميل لديه عمل مفتوح، حتى لو لم تبدأ
         // المراجعة أو لم يوجد مهندس تصميم. الفاتورة المفتوحة الأصلح
         // هي وجهة الإسناد، والموعد هو أقرب موعد عمل للعميل.
-        foreach (var partyGroup in invoices.GroupBy(tx => tx.PartyId))
+        foreach (var partyGroup in included.GroupBy(tx => tx.PartyId))
         {
             ctx.Seats.TryGetValue(partyGroup.Key, out var seat);
             if (SeatIsValid(ctx, seat.Execution, SystemRoles.ExecutionEngineer)) continue;
@@ -1354,7 +1354,7 @@ public class SystemTasksService
             Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                 "إنشاء أمر تنفيذ بعد موافقة العميل", ClientName(ctx, tx.PartyId),
                 "وافق العميل ولم يصدر أمر تنفيذ معتمد بعد",
-                RealDue(tx), $"/factory/job-order-review-center/{tx.Id}", tx.BranchId,
+                RealDue(tx), $"/sales/invoices/{tx.Id}/job-order", tx.BranchId,
                 employeeIds: people,
                 audienceRoleKeys: people.Count == 0
                     ? new[] { SystemRoles.Sales, SystemRoles.SalesManager } : null,
@@ -1478,7 +1478,7 @@ public class SystemTasksService
                 Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                     "متابعة موافقة العميل على أمر التشغيل", client,
                     "تسجيل موافقة العميل أو طلب تعديله",
-                    due, route, tx.BranchId, employeeIds: people,
+                    due, $"/customers/{tx.PartyId}/job-spec?invoice={tx.Id}", tx.BranchId, employeeIds: people,
                     roleKey: people.Count == 0 ? SystemRoles.Sales : null,
                     audienceRoleKeys: people.Count == 0
                         ? new[] { SystemRoles.Sales, SystemRoles.SalesManager } : null,
