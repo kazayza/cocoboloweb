@@ -93,6 +93,7 @@ public sealed class ZakiActionService
                     ["description"] = Str("نص المهمة المطلوب تنفيذها"),
                     ["assignee_name"] = Str("اسم الموظف المسؤول كما قاله المستخدم"),
                     ["due_date"] = Str("تاريخ الاستحقاق yyyy-MM-dd إن ذُكر"),
+                    ["due_time"] = Str("وقت الاستحقاق HH:mm بنظام 24 ساعة إن ذكره المستخدم صراحة (مثال: 11:00 لعبارة الساعة 11 صباحًا، و23:00 لعبارة 11 مساءً). لا تخترع وقتًا إن لم يُذكر"),
                     ["priority"] = Str("الأولوية: Low أو Medium أو High أو Urgent إن ذُكرت")
                 }, "description", "assignee_name")));
         // التعليق متاح لأطراف المهمة؛ الفحص الحقيقي عند الاقتراح والتنفيذ.
@@ -169,9 +170,22 @@ public sealed class ZakiActionService
             return Clarify("لمن أُسند المهمة؟ اذكر اسم الموظف.");
 
         var due = DateTime.Today.AddDays(1);
+        // الافتراضي العاشرة صباحًا كحوار «مهامي»، لكن الوقت الصريح الذي
+        // يقوله المستخدم يُحترم دائمًا ولا يُستبدل بالافتراضي.
+        var dueTime = new TimeOnly(10, 0);
         if (GetString(args, "due_date") is { } dueText
-            && DateTime.TryParse(dueText, out var parsed))
+            && DateTime.TryParse(NormalizeDigits(dueText), out var parsed))
+        {
             due = parsed.Date;
+            if (parsed.TimeOfDay != TimeSpan.Zero)
+                dueTime = TimeOnly.FromDateTime(parsed);
+        }
+        if (GetString(args, "due_time") is { } dueTimeText
+            && !string.IsNullOrWhiteSpace(dueTimeText))
+        {
+            if (!TryParseDueTime(dueTimeText, out dueTime))
+                return Clarify("لم أفهم وقت الاستحقاق. اذكره بصيغة واضحة، مثال: الساعة 11 صباحًا.");
+        }
         if (due < DateTime.Today)
             return Clarify("تاريخ الاستحقاق في الماضي. اذكر تاريخًا قادمًا.");
 
@@ -241,8 +255,8 @@ public sealed class ZakiActionService
             TaskTypeId = taskType?.TaskTypeId,
             TaskDescription = description,
             DueDate = due,
-            // نفس افتراضيات حوار «مهامي»: العاشرة صباحًا وتذكير قبلها بنصف ساعة.
-            DueTime = new TimeOnly(10, 0),
+            // الوقت الصريح من المستخدم، أو العاشرة صباحًا افتراضيًا كحوار «مهامي».
+            DueTime = dueTime,
             ReminderMinutes = 30,
             Priority = priority
         };
@@ -250,7 +264,7 @@ public sealed class ZakiActionService
         {
             new("المهمة", description),
             new("المسؤول", assignee.FullName ?? assigneeName),
-            new("الاستحقاق", due.ToString("yyyy-MM-dd") + " الساعة 10:00"),
+            new("الاستحقاق", due.ToString("yyyy-MM-dd") + " الساعة " + dueTime.ToString("HH:mm")),
             new("الأولوية", PriorityLabel(priority))
         };
         if (!string.IsNullOrWhiteSpace(taskTypeLabel))
@@ -265,7 +279,7 @@ public sealed class ZakiActionService
                 return (ok, ok ? $"أُنشئت المهمة وأُسندت إلى {assignee.FullName}." : message);
             });
         await AuditAsync("Proposed", pending.Token, username,
-            $"مهمة إلى {assignee.FullName} استحقاق {due:yyyy-MM-dd}: {description}");
+            $"مهمة إلى {assignee.FullName} استحقاق {due:yyyy-MM-dd} {dueTime:HH:mm}: {description}");
         return Ready(pending);
     }
 
@@ -504,6 +518,26 @@ public sealed class ZakiActionService
     private static bool IsAssignable(string? status, DateTime? endDate)
         => (endDate == null || endDate.Value.Date > DateTime.Today)
            && status is "نشط" or "Active" or "Working" or "بالإجازة" or "إجازة" or "OnLeave";
+
+    // أرقام عربية مشرقية (١١) إلى غربية (11) قبل أي تحليل.
+    private static string NormalizeDigits(string text)
+        => new(text.Select(c => c is >= '٠' and <= '٩' ? (char)('0' + c - '٠') : c).ToArray());
+
+    // يقبل HH:mm وH:mm وساعة وحدها، مع «صباحًا/مساءً» أو AM/PM إن وُجدت.
+    private static bool TryParseDueTime(string text, out TimeOnly time)
+    {
+        time = default;
+        var t = NormalizeDigits(text).Trim();
+        var evening = t.Contains("مساء") || t.Contains("PM", StringComparison.OrdinalIgnoreCase);
+        var morning = t.Contains("صباح") || t.Contains("AM", StringComparison.OrdinalIgnoreCase);
+        var digits = new string(t.Where(c => char.IsDigit(c) || c == ':').ToArray()).Trim(':');
+        if (string.IsNullOrEmpty(digits)) return false;
+        if (!digits.Contains(':')) digits += ":00";
+        if (!TimeOnly.TryParse(digits, out time)) return false;
+        if (evening && time.Hour < 12) time = time.AddHours(12);
+        else if (morning && time.Hour == 12) time = time.AddHours(-12);
+        return true;
+    }
 
     private static string NormalizePriority(string? priority) => priority?.Trim().ToLowerInvariant() switch
     {
