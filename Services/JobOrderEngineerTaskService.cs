@@ -167,6 +167,23 @@ public class JobOrderEngineerTaskService
         return result;
     }
 
+
+    /// <summary>صلاحية تعديل مكونات منتج من داخل الجوب أوردر: مقعد مهندس التنفيذ
+    /// المسند لهذا العميل فقط، أو الإدارة، والمنتج على الفاتورة، وقبل التجميد.</summary>
+    public async Task<bool> CanEditComponentsAsync(ClaimsPrincipal user, int invoiceId, int productId)
+    {
+        await using var db = await _dbFactory.CreateDbContextAsync();
+        var actor = await ActorAsync(db, user);
+        if (!actor.IsInternal) return false;
+        var invoice = await LoadInvoiceAsync(db, invoiceId);
+        if (invoice == null) return false;
+        var contexts = await LoadContextsAsync(db, new List<InvoiceRow> { invoice });
+        var ctx = contexts[0];
+        if (ctx.Closed) return false;
+        if (!ctx.Details.Any(d => d.ProductId == productId)) return false;
+        return AccessFor(actor, ctx).CanEditExecutionKinds;
+    }
+
     // -------------------------------------------------------------- detail
 
     public async Task<EngineerTaskDetail> GetDetailAsync(int invoiceId, ClaimsPrincipal user)

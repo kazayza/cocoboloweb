@@ -149,6 +149,12 @@
                                         <h2>@selected.ProductName</h2>
                                         <span class="et-muted">الكمية: @selected.Quantity.ToString("0.###") · @ProductSummary(selected)</span>
                                     </div>
+                                    @if (_detail.CanEditImages)
+                                    {
+                                        <button type="button" class="et-btn small" @onclick="() => _embeddedProduct = selected">
+                                            <MudIcon Icon="@Icons.Material.Rounded.Category" /> المكونات والمتغيرات والصور
+                                        </button>
+                                    }
                                     @if (AdoptableCount(selected.DetailId) > 0)
                                     {
                                         <button type="button" class="et-btn small ghost" disabled="@(_busy == "adopt-" + selected.DetailId)"
@@ -158,6 +164,15 @@
                                     }
                                 </div>
 
+                                @if (_embeddedProduct?.DetailId == selected.DetailId)
+                                {
+                                    <section class="et-embedded" dir="rtl">
+                                        <COCOBOLOERPNEW.Components.Pages.ProductForm Id="selected.ProductId"
+                                            EmbeddedComponentsOnly="true" EmbeddedInvoiceId="InvoiceId!.Value"
+                                            OnEmbeddedSaved="EmbeddedSavedAsync"
+                                            OnEmbeddedClose="() => _embeddedProduct = null" />
+                                    </section>
+                                }
                                 <div class="et-main-grid">
                                     @SlotCard(selected.Model3D)
 
@@ -834,6 +849,7 @@
     private bool _missingProductsOnly;
     private int? _selectedDetailId;
     private EngineerTaskSlot? _previewSlot;
+    private EngineerTaskProduct? _embeddedProduct;
     private int _tab;
     private bool _tabChosen;
 
@@ -911,7 +927,7 @@
     private int AdoptableCount(int? detailId) => _detail == null ? 0 : _detail.Products
         .Where(p => !detailId.HasValue || p.DetailId == detailId.Value)
         .SelectMany(p => p.AllSlots)
-        .Count(s => s.CanAdopt && KindsWritable(s) && !string.IsNullOrWhiteSpace(s.ProposalUrl)
+        .Count(s => JobOrderEngineerTaskService.IsProductKind(s.ImageKind) && s.CanAdopt && KindsWritable(s) && !string.IsNullOrWhiteSpace(s.ProposalUrl)
                     && !(s.ImageId is int id && id > 0));
 
     private bool ImagesComplete =>
@@ -932,6 +948,19 @@
         return slot.ImageKind == JobOrderEngineerTaskService.Model3D
             ? "مهندس التصميم" + (string.IsNullOrWhiteSpace(order?.DesignName) ? " — غير مسند" : $" — {order.DesignName}")
             : "مهندس التنفيذ" + (string.IsNullOrWhiteSpace(order?.ExecutionName) ? " — غير مسند" : $" — {order.ExecutionName}");
+    }
+
+
+    private async Task EmbeddedSavedAsync()
+    {
+        var detailId = _embeddedProduct?.DetailId;
+        _embeddedProduct = null;
+        if (InvoiceId is int invoiceId)
+        {
+            _loadedInvoiceId = null;
+            await LoadDetailAsync(invoiceId);
+            if (detailId.HasValue) _selectedDetailId = detailId;
+        }
     }
 
     private void OpenMissingProduct(int detailId)
@@ -1291,9 +1320,9 @@
     private bool CanEditSlot(EngineerTaskSlot slot)
     {
         if (_detail == null || _detail.Order?.Closed == true || !KindsWritable(slot)) return false;
+        // صور المكونات تُحرَّر من تبويب المكونات المدمج فقط؛ هنا 3D/المعرض فقط
         return JobOrderEngineerTaskService.IsProductKind(slot.ImageKind)
-            ? _detail.CanEditDesignImages
-            : _detail.CanEditImages;
+            && _detail.CanEditDesignImages;
     }
 
     private bool CanEditGallery =>
@@ -1977,5 +2006,6 @@
         .et-side-list { max-height: none; }
         .et-kind-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
+    .et-embedded{margin:1rem 0;border:1px solid var(--mud-palette-divider);border-radius:14px;padding:.75rem;background:var(--mud-palette-background)}
 </style>
 

@@ -20,6 +20,7 @@
 @inject ISnackbar Snackbar
 @inject IDbContextFactory<db24804Context> DbFactory
 @inject JobOrderReviewService Reviews
+@inject JobOrderEngineerTaskService EngineerTasks
 @inject FactoryCostCatalog CostNames
 @inject FactoryCostOrderExport CostExport
 @inject IJSRuntime JS
@@ -49,10 +50,20 @@
         </div>
     </div>
 }
+else if (EmbeddedComponentsOnly && _embeddedChecked && !_embeddedAllowed)
+{
+    <div class="product-form-page" dir="rtl">
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Filled">
+            تعديل المكونات متاح لمهندس التنفيذ المسند لهذا العميل فقط، وقبل اعتماد العميل وتجميد المواصفات.
+        </MudAlert>
+    </div>
+}
 else
 {
     <div class="product-form-page">
 
+        @if (!EmbeddedComponentsOnly)
+        {
         <div class="page-header">
             <div class="pf-shimmer"></div>
             <div class="header-content">
@@ -107,6 +118,22 @@ else
                 </div>
             </div>
         </div>
+        }
+        @if (EmbeddedComponentsOnly)
+        {
+            <div class="pf-embedded-head" dir="rtl">
+                <div>
+                    <h2>المكونات والمتغيرات والصور — @_model.ProductName</h2>
+                    <p>تعديلك هنا على بيانات المنتج الأصلية، ويظهر في الجوب أوردر فور الحفظ.</p>
+                </div>
+                <div class="pf-embedded-actions">
+                    <button type="button" class="pf-add-btn" @onclick="SaveEmbeddedComponentsAsync" disabled="@_isSaving">
+                        <MudIcon Icon="@Icons.Material.Filled.Check" /><span>حفظ والعودة إلى الجوب أوردر</span>
+                    </button>
+                    <button type="button" class="pf-side-btn" @onclick="() => OnEmbeddedClose.InvokeAsync()">إلغاء</button>
+                </div>
+            </div>
+        }
         @*
         @if (!string.IsNullOrEmpty(_errorMessage))
         {
@@ -124,6 +151,8 @@ else
             <MudForm @ref="_form" @bind-IsValid="_formIsValid">
                 <div class="custom-tabs-wrapper">
                     <!-- ✅ Custom Tab Navigation Bar -->
+                    @if (!EmbeddedComponentsOnly)
+                    {
                     <div class="custom-tab-nav">
                         <button type="button" class="custom-tab-btn @(_activeTab == 0 ? "active" : "")" @onclick="() => SetActiveTab(0)">
                             <MudIcon Icon="@Icons.Material.Filled.Info" Size="Size.Small" />
@@ -161,12 +190,13 @@ else
                             </button>
                         }
                     </div>
+                    }
 
                     <!-- ✅ Custom Tab Panels -->
                     <div class="custom-tab-panels">
 
                     <!-- Tab 1: البيانات الأساسية -->
-                    @if (_activeTab == 0)
+                    @if (!EmbeddedComponentsOnly && _activeTab == 0)
                     {
                         <div class="tab-content pf-basic">
                             <div class="tab-header">
@@ -292,7 +322,7 @@ else
                     }
 
                     <!-- Tab 2: التسعير والمالية -->
-                    @if (_activeTab == 1)
+                    @if (!EmbeddedComponentsOnly && _activeTab == 1)
                     {
     <div class="tab-content pf-pricing">
         <div class="tab-header">
@@ -1095,7 +1125,7 @@ else
                     }
 
                     <!-- Tab 4: الوسائط -->
-                    @if (_activeTab == 3)
+                    @if (!EmbeddedComponentsOnly && _activeTab == 3)
                     {
                         <div class="tab-content">
                             <div class="tab-header">
@@ -1241,7 +1271,7 @@ else
                     }
 
                     <!-- Tab 5: الإجراءات -->
-                    @if (_activeTab == 4 && _model.ProductId != 0)
+                    @if (!EmbeddedComponentsOnly && _activeTab == 4 && _model.ProductId != 0)
                     {
                             <div class="tab-content">
                                 <div class="tab-header">
@@ -1308,7 +1338,7 @@ else
                     }
 
                     <!-- ✅ Tab 6: سجل الأحداث (المراجعة / Audit Trail) -->
-                    @if (_activeTab == 5 && _model.ProductId != 0)
+                    @if (!EmbeddedComponentsOnly && _activeTab == 5 && _model.ProductId != 0)
                     {
                             <div class="tab-content">
                                 <div class="tab-header">
@@ -1373,6 +1403,8 @@ else
             </MudForm>
         </MudPaper>
 
+        @if (!EmbeddedComponentsOnly)
+        {
         <div class="pf-fab-wrap @(_fabOpen ? "open" : "")">
             @if (_fabOpen)
             {
@@ -1424,6 +1456,7 @@ else
                 <MudIcon Icon="@(_fabOpen ? Icons.Material.Filled.Close : Icons.Material.Filled.SaveAs)" />
             </button>
         </div>
+        }
 
     </div>
 }
@@ -3719,6 +3752,10 @@ else
         .fcs-drawer { width: 100%; }
     }
 
+    .pf-embedded-head{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;padding:1rem 1.25rem;background:var(--mud-palette-surface);border:1px solid var(--mud-palette-divider);border-radius:14px;margin-bottom:1rem}
+    .pf-embedded-head h2{margin:0;color:var(--mud-palette-text-primary);font-size:1.1rem;font-weight:800}
+    .pf-embedded-head p{margin:.25rem 0 0;color:var(--mud-palette-text-secondary)}
+    .pf-embedded-actions{display:flex;gap:.5rem;flex-wrap:wrap}
 </style>
 
 <MudDialog @bind-Visible="_groupsOpen" Options="@(new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseButton = true })">
@@ -3829,6 +3866,13 @@ else
     [SupplyParameterFromQuery(Name = "sent")] public int? SentFromQuery { get; set; }
     [SupplyParameterFromQuery(Name = "tab")] public string? TabFromQuery { get; set; }
     [SupplyParameterFromQuery(Name = "from")] public string? FromQuery { get; set; }
+    // وضع مدمج داخل الجوب أوردر: تبويب المكونات والمتغيرات والصور فقط، بلا أسعار أصلًا
+    [Parameter] public bool EmbeddedComponentsOnly { get; set; }
+    [Parameter] public int EmbeddedInvoiceId { get; set; }
+    [Parameter] public EventCallback OnEmbeddedSaved { get; set; }
+    [Parameter] public EventCallback OnEmbeddedClose { get; set; }
+    private bool _embeddedAllowed;
+    private bool _embeddedChecked;
     private bool FromJobOrder => string.Equals(FromQuery, "job", StringComparison.OrdinalIgnoreCase);
 
     // ============================
@@ -4041,10 +4085,10 @@ private List<AuditParsedField> _auditNewFields = new();
     // ⭐ المحاسب (Account): صلاحية كاملة على التكاليف وأسعار البيع وبدائل المنتج (طلب المستخدم 2026-09-17)
     private bool CanPriceAndCost => IsAdminOrAccountManager || IsAccountant;
 
-    private bool ShowCost    => CanPriceAndCost || IsFactory;
-    private bool CanEditCost => CanPriceAndCost || IsFactory;
+    private bool ShowCost    => !EmbeddedComponentsOnly && (CanPriceAndCost || IsFactory);
+    private bool CanEditCost => !EmbeddedComponentsOnly && (CanPriceAndCost || IsFactory);
     // نفس قائمة سماح سعر البيع في شاشة كل المنتجات (قرار المالك 2026-12-20)
-    private bool ShowSale    => CanPriceAndCost || _currentRole == Roles.Sales || _currentRole == Roles.SalesManager || _currentRole == Roles.GeneralManager;
+    private bool ShowSale    => !EmbeddedComponentsOnly && (CanPriceAndCost || _currentRole == Roles.Sales || _currentRole == Roles.SalesManager || _currentRole == Roles.GeneralManager);
     private bool CanEditSale => CanPriceAndCost;
     private bool CanManageFactoryAlternatives => IsFactory || IsAdminOrAccountManager || IsAccountant;
     private bool CanApproveFactoryAlternatives => IsAdminOrAccountManager || _currentRole == Roles.SalesManager;
@@ -4557,6 +4601,15 @@ private List<AuditParsedField> _auditNewFields = new();
         {
             _isLoading = true;
             await LoadUserContext();
+            if (EmbeddedComponentsOnly)
+            {
+                _activeTab = 2;
+                var authState = await AuthProvider.GetAuthenticationStateAsync();
+                _embeddedAllowed = Id is int embeddedProductId && embeddedProductId > 0
+                    && await EngineerTasks.CanEditComponentsAsync(authState.User, EmbeddedInvoiceId, embeddedProductId);
+                _embeddedChecked = true;
+                if (!_embeddedAllowed) { _isLoading = false; return; }
+            }
             await LoadLookups();
             if (Id.HasValue) await LoadProduct(Id.Value);
             else
@@ -4602,6 +4655,7 @@ private List<AuditParsedField> _auditNewFields = new();
     {
         // ⚡ قوائم مرجعية للعرض والاختيار فقط: بلا تعقّب، والعملاء بالأعمدة
         // المستخدمة فعليًا (المعرف/الاسم/الهاتف) بدل كل كيانات الأطراف متعقَّبة.
+        if (EmbeddedComponentsOnly) return;
         _groups       = await Db.ProductGroups.AsNoTracking().ToListAsync();
         _customers    = await Db.Parties.AsNoTracking()
             .Select(p => new Party { PartyId = p.PartyId, PartyName = p.PartyName, Phone = p.Phone })
@@ -4623,6 +4677,16 @@ private List<AuditParsedField> _auditNewFields = new();
 
         _selectedCustomer = _customers.FirstOrDefault(c => c.PartyId == _model.Customer);
         _initialPeriod = _model.Period;
+        if (EmbeddedComponentsOnly)
+        {
+            // لا أسعار تصل إلى المهندس أصلًا: تُفرَّغ من النموذج على الخادم،
+            // وحفظ الوضع المدمج لا يكتب أي حقل منتج (المكونات فقط).
+            _model.PurchasePrice = null; _model.SuggestedSalePrice = null;
+            _model.PurchasePriceElite = null; _model.SuggestedSalePriceElite = null;
+            _model.PurchasePriceCClass = null; _model.SuggestedSalePriceCClass = null;
+            await LoadComponentLinksAsync();
+            return;
+        }
         UpdateMarginDisplay();
         await LoadFactoryAlternatives();
         await LoadComponentLinksAsync();
@@ -6021,6 +6085,38 @@ private void CloseAlternativeImagePreview()
     // ============================
     // Save Product
     // ============================
+
+    private async Task SaveEmbeddedComponentsAsync()
+    {
+        if (!EmbeddedComponentsOnly || _model.ProductId <= 0) return;
+        var authState = await AuthProvider.GetAuthenticationStateAsync();
+        if (!await EngineerTasks.CanEditComponentsAsync(authState.User, EmbeddedInvoiceId, _model.ProductId))
+        {
+            Snackbar.Add("تعديل المكونات متاح لمهندس التنفيذ المسند لهذا العميل فقط، وقبل اعتماد العميل.", Severity.Error);
+            return;
+        }
+        if (!ValidateProduct()) return;
+        _isSaving = true;
+        try
+        {
+            // المكونات فقط: لا يُكتب أي حقل من حقول المنتج (أسعار/حالة/نشر/عميل)
+            var entry = Db.Entry(_model);
+            foreach (var prop in entry.Properties) prop.IsModified = false;
+            await Db.SaveChangesAsync();
+            await SaveComponentExtrasAsync();
+            try { await AuditService.LogAsync<Product>("Products", "UPDATE_COMPONENTS", _model.ProductId.ToString(), null, null, _currentUserName ?? "System"); } catch { }
+            _isDirty = false;
+            Snackbar.Add("تم حفظ المكونات والمتغيرات والصور", Severity.Success);
+            await OnEmbeddedSaved.InvokeAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ProductForm] Embedded save: {ex}");
+            Snackbar.Add("تعذر حفظ المكونات. حاول مرة أخرى، وإن تكرر أبلغ مدير النظام.", Severity.Error);
+        }
+        finally { _isSaving = false; }
+    }
+
     private async Task SaveProduct(bool isDraft = false)
     {
         _errorMessage = null;
