@@ -1297,7 +1297,7 @@ public class SystemTasksService
             Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                 "تعيين مهندس تنفيذ للعميل", client, WithReviewWarning(detail),
                 earliest == default ? null : earliest,
-                $"/factory/job-order-review-center/{chosen.Id}?assign=execution",
+                $"/sales/invoices/{chosen.Id}/job-order?assign=execution",
                 chosen.BranchId, roleKey: SystemRoles.FactoryManager,
                 area: "factory", followUpKey: $"job-order-party:{partyGroup.Key}:execution-assignment",
                 escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
@@ -1327,7 +1327,7 @@ public class SystemTasksService
             Add(all, ctx, "job-order", "مراجعة أمر التشغيل",
                 "تعيين مهندس تصميم للعميل", ClientName(ctx, partyGroup.Key),
                 WithReviewWarning(detail), RealDue(chosen),
-                $"/factory/job-order-review-center/{chosen.Id}?assign=design",
+                $"/sales/invoices/{chosen.Id}/job-order?assign=design",
                 chosen.BranchId, roleKey: SystemRoles.FactoryManager,
                 area: "factory", followUpKey: $"job-order-party:{partyGroup.Key}:design-assignment",
                 escalationEmployeeIds: RoleEmployeeIds(ctx, SystemRoles.FactoryManager),
@@ -1373,7 +1373,7 @@ public class SystemTasksService
             var phase = hasState ? state.Phase : JobOrderReviewService.PhaseReviewing;
             var client = ClientName(ctx, tx.PartyId);
             var due = RealDue(tx);
-            var route = $"/factory/job-order-review-center/{tx.Id}";
+            var route = $"/sales/invoices/{tx.Id}/job-order";
             missing.TryGetValue(tx.Id, out var miss);
             var executionSeat = SeatIsValid(ctx, seat.Execution, SystemRoles.ExecutionEngineer)
                 ? seat.Execution : null;
@@ -1865,7 +1865,7 @@ public class SystemTasksService
                                 $"مرحلة {stage.StageName} انتهت ولا مهندس تنفيذ مسندًا للعميل"),
                             stage.PlannedEnd,
                             info.InvoiceId is int assignInvoiceId
-                                ? $"/factory/job-order-review-center/{assignInvoiceId}?assign=execution"
+                                ? $"/sales/invoices/{assignInvoiceId}/job-order?assign=execution"
                                 : info.Route,
                             info.BranchId, roleKey: SystemRoles.FactoryManager,
                             area: "factory",

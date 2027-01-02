@@ -18,6 +18,7 @@
 @inject JobOrderEngineerService Engineers
 @inject InternalBranchOrderService Internal
 @inject IInvoiceService InvoiceService
+@using COCOBOLOERPNEW.Components.Pages.Production
 
 <PageTitle>أمر تشغيل الفاتورة</PageTitle>
 
@@ -90,6 +91,8 @@ else
         </MudPaper>
 
 
+        <EngineerTasks InvoiceId="@InvoiceId" FocusProductId="@FocusProductId" AssignFocus="@AssignFocus" InitialTab="@InitialTab" />
+
         @if (_isInternal && _internalView is { Found: true })
         {
             <MudPaper Class="ijo-summary-box" Elevation="0">
@@ -103,7 +106,7 @@ else
                     <div class="ijo-summary-item"><span>الفرع الطالب</span><strong>@_internalView.BranchName</strong></div>
                     <div class="ijo-summary-item"><span>مخزن الاستلام</span><strong>@_internalView.WarehouseName</strong></div>
                     <div class="ijo-summary-item"><span>موعد التسليم</span><strong>@(_internalView.DueDate?.ToString("yyyy/MM/dd") ?? "يُحدد عند اعتماد الفرع")</strong></div>
-                    @if (_internalView.GrandTotal.HasValue)
+                    @if (!_engineerOnly && _internalView.GrandTotal.HasValue)
                     {
                         <div class="ijo-summary-item"><span>إجمالي فاتورة الشراء</span><strong>@_internalView.GrandTotal.Value.ToString("N2") ج</strong></div>
                     }
@@ -348,9 +351,12 @@ else
                                                StartIcon="@Icons.Material.Filled.PictureAsPdf"
                                                OnClick='() => OpenPdfAsync(item)'>فتح PDF</MudButton>
                                 }
-                                <MudButton Variant="Variant.Outlined" Color="Color.Info" Size="Size.Small"
-                                           StartIcon="@Icons.Material.Filled.OpenInNew"
-                                           OnClick='() => Navigation.NavigateTo($"/products/form/{item.ProductId}")'>فتح المنتج</MudButton>
+                                @if (!_engineerOnly)
+                                {
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Info" Size="Size.Small"
+                                               StartIcon="@Icons.Material.Filled.OpenInNew"
+                                               OnClick='() => Navigation.NavigateTo($"/products/form/{item.ProductId}")'>فتح المنتج</MudButton>
+                                }
                             </div>
                         </div>
                     </div>
@@ -458,6 +464,10 @@ else
 
 @code {
     [Parameter] public int InvoiceId { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "product")] public int? FocusProductId { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "assign")] public string? AssignFocus { get; set; }
+    [Parameter, SupplyParameterFromQuery(Name = "tab")] public int? InitialTab { get; set; }
+    private bool _engineerOnly;
 
     private bool _isLoading = true;
     private bool _canView;
@@ -519,6 +529,10 @@ else
         _canSeeRealDate = DeliveryPermissions.CanSeeRealDeliveryDate(user);
         _dateBufferDays = Config.GetValue<int?>("Delivery:DateBufferDays") is int buffer && buffer >= 0 ? buffer : 4;
 
+        _engineerOnly = (user.IsInRole(SystemRoles.DesignEngineer) || user.IsInRole(SystemRoles.ExecutionEngineer))
+                        && !user.IsInRole(SystemRoles.Admin) && !user.IsInRole(SystemRoles.FactoryManager)
+                        && !user.IsInRole(SystemRoles.ProductionManager) && !user.IsInRole(SystemRoles.Sales)
+                        && !user.IsInRole(SystemRoles.SalesManager) && !user.IsInRole(SystemRoles.AccountManager);
         if (!_canView)
         {
             _isLoading = false;

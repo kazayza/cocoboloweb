@@ -1141,7 +1141,7 @@ app.MapGet("/api/job-order-images/{id:int}", async (
     return Results.File(file.Value.Content, file.Value.MimeType);
 }).RequireAuthorization(AppAuthorization.InternalUserPolicy);
 
-// صورة مكون منسوخة من مركز مراجعة أوامر التشغيل إلى كتالوج المكونات،
+// صورة مكون منسوخة من الجوب أوردر إلى كتالوج المكونات،
 // فتظهر في شاشة المنتجات والمكونات. مستخدم داخلي فقط.
 app.MapGet("/api/component-images/{id:int}", async (
     int id,

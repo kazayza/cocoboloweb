@@ -9,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Storage;
 namespace COCOBOLOERPNEW.Services;
 
 /// <summary>
-/// مركز مراجعة أوامر التشغيل وصور الجوب أوردر الخاصة بكل فاتورة (قرار المالك 2026-12-25):
+/// مراجعة الجوب أوردر وصوره الخاصة بكل فاتورة (قرار المالك 2026-12-25):
 /// مهندس التنفيذ ومهندس التصميم يعملان على أوامرهما المسندة فقط (مقعدا
 /// العميل في JobOrderEngineers)، ومدير المصنع ومدير الإنتاج والأدمن على
 /// الكل، والمبيعات لا تعدّل. صلاحية frm_EngineerTasks:View وحدها عرضٌ
@@ -140,7 +140,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = "مركز مراجعة أوامر التشغيل وصور الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.";
+            result.Message = "مراجعة الجوب أوردر وصوره غير متاح حاليًا. تواصل مع مدير النظام.";
             return result;
         }
         var hasSeat = actor.EmployeeId is int seatEmployeeId
@@ -198,7 +198,7 @@ public class JobOrderEngineerTaskService
         }
         if (!await ImagesTableReadyAsync(db))
         {
-            result.Message = "مركز مراجعة أوامر التشغيل وصور الجوب أوردر غير متاح حاليًا. تواصل مع مدير النظام.";
+            result.Message = "مراجعة الجوب أوردر وصوره غير متاح حاليًا. تواصل مع مدير النظام.";
             return result;
         }
         var invoice = await LoadInvoiceAsync(db, invoiceId);
@@ -408,7 +408,7 @@ public class JobOrderEngineerTaskService
             if (string.IsNullOrWhiteSpace(sourcePath))
                 return (false, "صورة الكتالوج المقترحة بلا ملف.");
             fileName = SafeFileName(Path.GetFileName(sourcePath));
-            // صورة مكون منسوخة من مركز المراجعة محتواها في قاعدة البيانات
+            // صورة مكون منسوخة من الجوب أوردر محتواها في قاعدة البيانات
             // لا ملفًا في wwwroot؛ تُنسخ من صفها مباشرة.
             if (sourcePath.StartsWith("api/component-images/", StringComparison.OrdinalIgnoreCase)
                 && int.TryParse(Path.GetFileName(sourcePath), out var componentImageId)
@@ -490,7 +490,7 @@ public class JobOrderEngineerTaskService
     // ------------------------------------------------- catalog sync
 
     /// <summary>
-    /// قرار المالك 2027-01-02: الصورة المرفوعة من مركز المراجعة تظهر
+    /// قرار المالك 2027-01-02: الصورة المرفوعة من الجوب أوردر تظهر
     /// أيضًا في شاشة المنتجات والمكونات. صورة القطعة تُنسخ محتوًى إلى
     /// صور المكون بنوعها، وصورة المنتج (3D) إلى معرض صور المنتج دون
     /// أن تصبح الرئيسية. النسخ مكرر المحتوى لا يتكرر، وفشل المزامنة
@@ -564,7 +564,7 @@ WHERE ProductID = @product AND ImageProduct IS NOT NULL
                 return true;
             await ExecAsync(db, @"
 INSERT INTO dbo.ProductImages (ProductID, ImagePath, ImageProduct, ImageNote, CreatedAt, IsPrimary)
-VALUES (@product, N'', @content, N'من مركز مراجعة أوامر التشغيل', GETDATE(), 0)",
+VALUES (@product, N'', @content, N'من الجوب أوردر', GETDATE(), 0)",
                 ("@product", productId), ("@content", content));
             return true;
         }
@@ -578,7 +578,7 @@ VALUES (@product, N'', @content, N'من مركز مراجعة أوامر الت�
         }
     }
 
-    /// <summary>محتوى صورة مكون منسوخة من مركز المراجعة، لمستخدم داخلي فقط.</summary>
+    /// <summary>محتوى صورة مكون منسوخة من الجوب أوردر، لمستخدم داخلي فقط.</summary>
     public async Task<(byte[] Content, string MimeType)?> GetComponentImageAsync(int imageId, ClaimsPrincipal user)
     {
         if (imageId <= 0 || !AppAuthorization.IsInternalUser(user))
@@ -613,7 +613,7 @@ WHERE ComponentImageId = @id AND ImageContent IS NOT NULL";
         if (!actor.IsInternal)
             return ("الدخول للمستخدمين الداخليين فقط.", null, null, null);
         if (!await ImagesTableReadyAsync(db))
-            return ("مركز مراجعة أوامر التشغيل غير متاح حاليًا. تواصل مع مدير النظام.", null, null, null);
+            return ("مراجعة الجوب أوردر غير متاحة حاليًا. تواصل مع مدير النظام.", null, null, null);
         if (!await EnsureImageConstraintsAsync(db))
             return ("صور المعرض غير متاحة حاليًا. تواصل مع مدير النظام.", null, null, null);
         var invoice = await LoadInvoiceAsync(db, invoiceId);
@@ -993,7 +993,7 @@ WHERE JobOrderImageId = @id AND Status = @ready",
                 ? $" (المسؤول: مهندس التصميم{(ctx.DesignName.Length > 0 ? $" — {ctx.DesignName}" : " — غير مسند")})"
                 : $" (المسؤول: مهندس التنفيذ{(ctx.ExecutionName.Length > 0 ? $" — {ctx.ExecutionName}" : " — غير مسند")})")));
         var more = missing.Count > 6 ? $" وغيرها ({missing.Count - 6})" : "";
-        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر، وصورة 3D من مركز المراجعة، أو إعفاءً من مدير.");
+        return (false, $"لا يمكن الإنهاء. صور مطلوبة ناقصة ({missing.Count}): {shown}{more}. أكملها من زر «المكونات والمتغيرات والصور» داخل الجوب أوردر، وصورة 3D من الجوب أوردر، أو إعفاءً من مدير.");
     }
 
     /// <summary>تجميد/فك تجميد صور فاتورة عند موافقة العميل أو طلب تعديله؛ لا شيء إن لم يوجد الجدول بعد.</summary>

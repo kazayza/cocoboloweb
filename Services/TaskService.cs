@@ -882,7 +882,7 @@ public class TaskService : ITaskService
             case GeneralTaskLinks.EngineerAssignment:
             case GeneralTaskLinks.DesignAssignment:
             {
-                // وجهة الإسناد لوحة مركز المراجعة. المنشئ (بلا رقم موظف
+                // وجهة الإسناد لوحة الجوب أوردر. المنشئ (بلا رقم موظف
                 // في هذا الفحص) إدارة أو مبيعات تنشئ المهمة لمن يعيّن،
                 // أما المسؤول فيجب أن يكون ممن يعيّن فعلًا حتى لا يتكرر
                 // إسناد المهمة لمن لا يستطيع فتح لوحة التعيين.

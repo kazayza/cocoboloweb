@@ -873,7 +873,7 @@ public sealed class JobEngineerCandidate
 }
 
 
-/// <summary>سياق لوحة إسناد مهندس لعميل في مركز المراجعة.</summary>
+/// <summary>سياق لوحة إسناد مهندس لعميل في الجوب أوردر.</summary>
 public sealed class JobEngineerAssignmentContext
 {
     public int PartyId { get; init; }

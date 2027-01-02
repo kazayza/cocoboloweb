@@ -9,7 +9,7 @@ namespace COCOBOLOERPNEW.Services;
 /// والمسار يُبنى من النوع والرقم وقت العرض.
 ///
 /// أنواع الإسناد (EngineerAssignment / DesignAssignment): الرقم المرتبط هو
-/// رقم العميل (PartyId)، والمسار يفتح مركز مراجعة أوامر التشغيل بمعامل
+/// رقم العميل (PartyId)، والمسار يفتح صفحة الجوب أوردر بمعامل
 /// العميل ونوع الإسناد، فيختار المركز فاتورة مفتوحة أو يعرض اختيارًا واضحًا
 /// أو لوحة إسناد على مستوى العميل إن لم توجد فاتورة مفتوحة. لا تُربط مهمة
 /// إسناد مهندس بملف العميل في CRM أبدًا، لأن المسؤول بها (مدير المصنع
@@ -95,15 +95,15 @@ public static class GeneralTaskLinks
     }
 
     /// <summary>
-    /// مسار لوحة إسناد مهندس لعميل دون الحاجة إلى رقم فاتورة: مركز المراجعة
+    /// مسار لوحة إسناد مهندس لعميل دون الحاجة إلى رقم فاتورة: الجوب أوردر
     /// يستقبل رقم العميل ونوع الإسناد ويحسم الفاتورة المفتوحة بنفسه.
     /// </summary>
     public static string RouteForAssignment(int partyId, string? kind)
-        => $"/factory/job-order-review-center?partyId={partyId}&assign={NormalizeKind(kind) ?? ExecutionKind}";
+        => $"/production/job-orders?review=1&partyId={partyId}&assign={NormalizeKind(kind) ?? ExecutionKind}";
 
     /// <summary>مسار لوحة الإسناد لفاتورة معلومة.</summary>
     public static string RouteForAssignmentInvoice(int invoiceId, string? kind)
-        => $"/factory/job-order-review-center/{invoiceId}?assign={NormalizeKind(kind) ?? ExecutionKind}";
+        => $"/sales/invoices/{invoiceId}/job-order?assign={NormalizeKind(kind) ?? ExecutionKind}";
 
     public static string? RouteFor(string? type, int? id)
         => RouteFor(type, id, null);
