@@ -1637,7 +1637,7 @@ WHERE TransactionId = @invoice AND Status = @from",
     /// لا يغيّر أي صف قائم، ويُضاف WITH NOCHECK حتى لا تمنع صفوف قديمة
     /// بأنواع وسيطة إنشاء القيد، بينما تُفرض القاعدة على كل كتابة جديدة.
     /// </summary>
-    private static async Task<bool> EnsureImageConstraintsAsync(db24804Context db)
+    private async Task<bool> EnsureImageConstraintsAsync(db24804Context db)
     {
         if (_imageConstraintsVerified)
             return true;
@@ -1651,18 +1651,27 @@ WHERE TransactionId = @invoice AND Status = @from",
         {
             if (_imageConstraintsVerified)
                 return true;
-            if (!await EnsureImageColumnsAndIndexesAsync(db))
+            if (!await EnsureImageColumnsAsync(db))
             {
                 _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
                 return false;
             }
+            // فشل إعادة بناء فهرس لا يحجب رفع خانة لا تحتاجه؛ يُسجَّل فقط.
+            await EnsureImageIndexesAsync(db);
 
             var definitions = await ReadImageConstraintDefinitionsAsync(db);
             var kindOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_Kind"),
                 Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
             var wholeOk = ContainsAll(definitions.GetValueOrDefault("CK_JobOrderImages_WholeKinds"),
                 Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
-            if (kindOk && wholeOk)
+            // قيد قديم باسم مختلف يرفض الأنواع الجديدة رغم سلامة القيدين
+            // المعروفين؛ وجوده وحده كان يكفي لإسقاط كل حفظ.
+            var stale = definitions
+                .Where(d => d.Key is not ("CK_JobOrderImages_Kind" or "CK_JobOrderImages_WholeKinds")
+                            && !ContainsAll(d.Value, Model3D, Drawing, Manufacturing, Final))
+                .Select(d => d.Key)
+                .ToList();
+            if (kindOk && wholeOk && stale.Count == 0)
             {
                 _imageConstraintsVerified = true;
                 return true;
@@ -1673,7 +1682,9 @@ WHERE TransactionId = @invoice AND Status = @from",
                 await ExecAsync(db, @"
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
-" + (kindOk ? "" : @"
+" + string.Concat(stale.Select(name =>
+                    $"ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT [{name.Replace("]", "]]")}];\n"))
+                + (kindOk ? "" : @"
 IF EXISTS (SELECT 1 FROM sys.check_constraints
            WHERE name = N'CK_JobOrderImages_Kind'
              AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages'))
@@ -1709,6 +1720,7 @@ COMMIT TRANSACTION;");
                     Main, Gallery, Reference, Model3D, Drawing, Manufacturing, Final);
                 if (!kindOk || !wholeOk)
                 {
+                    _logger.LogError("JobOrder image constraint repair failed kindOk={KindOk} wholeOk={WholeOk}", kindOk, wholeOk);
                     _imageConstraintRetryAfterUtc = DateTime.UtcNow.AddMinutes(5);
                     return false;
                 }
@@ -1728,35 +1740,60 @@ COMMIT TRANSACTION;");
     /// نسخ لاحقة قد تغيب، وفهرس الخانة الحيّة القديم كان يرفض صورة
     /// معرض ثانية. الإصلاح إضافة/توسيع فقط، ولا يمس أي صف قائم.
     /// </summary>
-    private static async Task<bool> EnsureImageColumnsAndIndexesAsync(db24804Context db)
+    private async Task<bool> EnsureImageColumnsAsync(db24804Context db)
     {
-        try
+        var columns = new (string Table, string Column, string Definition)[]
         {
-            var columns = new (string Table, string Column, string Definition)[]
+            ("JobOrderImages", "SourceRefId", "INT NULL"),
+            ("JobOrderImages", "SourcePath", "NVARCHAR(500) NULL"),
+            ("JobOrderImages", "FileName", "NVARCHAR(260) NULL"),
+            ("JobOrderImages", "MimeType", "NVARCHAR(100) NULL"),
+            ("JobOrderImages", "ImageContent", "VARBINARY(MAX) NULL"),
+            ("JobOrderImages", "Note", "NVARCHAR(1000) NULL"),
+            ("JobOrderImages", "ApprovedBy", "NVARCHAR(100) NULL"),
+            ("JobOrderImages", "ApprovedAt", "DATETIME2 NULL"),
+            ("JobOrderImages", "SupersededAt", "DATETIME2 NULL"),
+            ("JobOrderImageEvents", "Note", "NVARCHAR(1000) NULL")
+        };
+        foreach (var (table, column, definition) in columns)
+        {
+            try
             {
-                ("JobOrderImages", "SourceRefId", "INT NULL"),
-                ("JobOrderImages", "SourcePath", "NVARCHAR(500) NULL"),
-                ("JobOrderImages", "FileName", "NVARCHAR(260) NULL"),
-                ("JobOrderImages", "MimeType", "NVARCHAR(100) NULL"),
-                ("JobOrderImages", "ImageContent", "VARBINARY(MAX) NULL"),
-                ("JobOrderImages", "Note", "NVARCHAR(1000) NULL"),
-                ("JobOrderImages", "ApprovedBy", "NVARCHAR(100) NULL"),
-                ("JobOrderImages", "ApprovedAt", "DATETIME2 NULL"),
-                ("JobOrderImages", "SupersededAt", "DATETIME2 NULL"),
-                ("JobOrderImageEvents", "Note", "NVARCHAR(1000) NULL")
-            };
-            foreach (var (table, column, definition) in columns)
                 if (!await ColumnExistsAsync(db, table, column))
                     await ExecAsync(db, $"ALTER TABLE dbo.{table} ADD {column} {definition}");
-
-            // فهرسا الخانة الحيّة يجب أن يستثنيا المعرض المتعدد بطبيعته.
-            foreach (var (index, keys, filter) in new[]
+            }
+            catch (Exception ex)
             {
-                ("UX_JobOrderImages_ActiveWhole", "TransactionId, DetailId, ImageKind",
-                    "ComponentId IS NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')"),
-                ("UX_JobOrderImages_ActiveComponent", "TransactionId, DetailId, ComponentId, ImageKind",
-                    "ComponentId IS NOT NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')")
-            })
+                // نسخة أخرى قد أضافت العمود في اللحظة نفسها؛ إعادة الفحص تحسم.
+                if (await ColumnExistsAsync(db, table, column))
+                    continue;
+                _logger.LogError(ex, "JobOrder image column ensure failed {Table}.{Column}", table, column);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// فهرسا الخانة الحيّة يجب أن يستثنيا المعرض المتعدد. الفشل هنا لا
+    /// يحجب الرفع كله (كان يحجبه: أي خطأ في إعادة البناء يجعل الحفظ
+    /// «غير متاح» لكل الخانات). يُعالج سببان حقيقيان: فهرس مقيد بقيد
+    /// فريد لا يُسقط بـ DROP INDEX، وصفوف حيّة مكررة ترفض إنشاء الفهرس
+    /// الفريد فتُستبدل الأقدم ويبقى الأحدث (النسخ محفوظة).
+    /// </summary>
+    private async Task EnsureImageIndexesAsync(db24804Context db)
+    {
+        foreach (var (index, keys, partition, filter) in new[]
+        {
+            ("UX_JobOrderImages_ActiveWhole", "TransactionId, DetailId, ImageKind",
+                "TransactionId, DetailId, ImageKind",
+                "ComponentId IS NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')"),
+            ("UX_JobOrderImages_ActiveComponent", "TransactionId, DetailId, ComponentId, ImageKind",
+                "TransactionId, DetailId, ComponentId, ImageKind",
+                "ComponentId IS NOT NULL AND Status <> N'Superseded' AND ImageKind NOT IN (N'Gallery', N'Reference')")
+        })
+        {
+            try
             {
                 var currentFilter = await ScalarAsync<string>(db, @"
 SELECT filter_definition FROM sys.indexes
@@ -1765,18 +1802,40 @@ WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
                 if (currentFilter != null
                     && currentFilter.Contains("Gallery", StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (currentFilter != null)
-                    await ExecAsync(db, $"DROP INDEX {index} ON dbo.JobOrderImages");
+                if (currentFilter != null || await IndexExistsAsync(db, index))
+                {
+                    var constraintBacked = await ScalarAsync<int>(db, @"
+SELECT COUNT(1) FROM sys.key_constraints
+WHERE name = @index AND parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')",
+                        ("@index", index)) > 0;
+                    await ExecAsync(db, constraintBacked
+                        ? $"ALTER TABLE dbo.JobOrderImages DROP CONSTRAINT {index}"
+                        : $"DROP INDEX {index} ON dbo.JobOrderImages");
+                }
+                // صفوف حيّة مكررة للخانة نفسها ترفض الفهرس الفريد؛ الأحدث يبقى.
+                await ExecAsync(db, $@"
+UPDATE i SET Status = N'Superseded', SupersededAt = GETDATE()
+FROM dbo.JobOrderImages i
+WHERE {filter}
+  AND EXISTS (SELECT 1 FROM dbo.JobOrderImages n
+              WHERE {string.Join(" AND ", partition.Split(", ").Select(k => $"n.{k} = i.{k}"))}
+                AND {filter.Replace("ComponentId", "n.ComponentId").Replace("Status", "n.Status").Replace("ImageKind", "n.ImageKind")}
+                AND n.JobOrderImageId > i.JobOrderImageId)");
                 await ExecAsync(db,
                     $"CREATE UNIQUE INDEX {index} ON dbo.JobOrderImages ({keys}) WHERE {filter}");
             }
-            return true;
-        }
-        catch
-        {
-            return false;
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "JobOrder image index ensure failed {Index}; uploads continue", index);
+            }
         }
     }
+
+    private static async Task<bool> IndexExistsAsync(db24804Context db, string index)
+        => await ScalarAsync<int>(db, @"
+SELECT COUNT(1) FROM sys.indexes
+WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
+            ("@index", index)) > 0;
 
     private static bool ContainsAll(string? definition, params string[] values)
         => definition != null && values.All(v =>
@@ -1792,7 +1851,7 @@ WHERE name = @index AND object_id = OBJECT_ID(N'dbo.JobOrderImages')",
             cmd.CommandText = @"
 SELECT name, definition FROM sys.check_constraints
 WHERE parent_object_id = OBJECT_ID(N'dbo.JobOrderImages')
-  AND name IN (N'CK_JobOrderImages_Kind', N'CK_JobOrderImages_WholeKinds')";
+  AND definition LIKE N'%ImageKind%'";
             await using var reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
                 definitions[reader.GetString(0)] = reader.GetString(1);
